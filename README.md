@@ -267,7 +267,9 @@ core/
                       worker-run.mjs, worker-package.mjs
   lessons-library/    51 curated, frontmatter-validated cross-project lessons
   workflows/          long-form procedures & multi-provider worker briefs
-  templates/          CLAUDE.md, GEMINI.md, copilot-instructions.md, spec.md.tmpl, settings, hooks, repo-gates
+  templates/          CLAUDE.md.tmpl (also renders AGENTS.md / GEMINI.md), spec-{full,mini,small,spike,proto}.md.tmpl,
+                      settings, re-ground & post-edit hooks, adr-template.md, project-brief-overlay.md,
+                      gh-issue-templates/, repo-gates/, review/
 
 stacks/               24 detachable capability packs — compose per project (scalar or list)
   cloud/              aws · azure · gcp · cloudflare

@@ -201,16 +201,15 @@ const OLD_NAME_ALLOWED_LINES = [
   ['docs/architecture.md', '      design-change.md     generate-project.md   (deprecated aliases of spec.md)'],
 ];
 
-// The path-like token of `line` that ends at index `end` (scanning back to a delimiter).
-function pathTokenEndingAt(line, end) {
-  let start = end;
-  while (start > 0 && !/[\s`'"()\[\],]/.test(line[start - 1])) start--;
-  return line.slice(start, end);
-}
+// A path token ends at whitespace, a quote, a bracket, a parenthesis or a comma. A token longer than
+// this is not a path; it is rejected rather than normalized.
+const PATH_DELIMITER = /[\s`'"()\[\],]/;
+const MAX_PATH_TOKEN = 1024;
 
 // True when every mention of the old file name on `line` (of tracked `file`) means the alias command
 // file core/commands/generate-project.md: written as `commands/generate-project.md`, a Markdown link
 // that resolves to it, or a reviewed allowlisted line. Anything else is the old workflow path.
+// Linear in the line length: token starts are computed in one pass and link spans walked in order.
 function oldNameIsAliasCommand(file, line) {
   if (OLD_NAME_ALLOWED_LINES.some(([f, l]) => f === file && l === line)) return true;
   const okSpans = [];
@@ -218,9 +217,15 @@ function oldNameIsAliasCommand(file, line) {
     const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1].replace(/#.*$/, '')));
     if (target === `core/commands/${OLD_NAME}`) okSpans.push([m.index, m.index + m[0].length]);
   }
+  const tokenStart = new Int32Array(line.length + 1); // tokenStart[i]: where the token ending at i begins
+  for (let i = 1; i <= line.length; i++) tokenStart[i] = PATH_DELIMITER.test(line[i - 1]) ? i : tokenStart[i - 1];
+  let span = 0;
   for (let at = line.indexOf(OLD_NAME); at !== -1; at = line.indexOf(OLD_NAME, at + 1)) {
-    if (/(^|\/)commands\/generate-project\.md$/.test(path.posix.normalize(pathTokenEndingAt(line, at + OLD_NAME.length)))) continue;
-    if (okSpans.some(([a, b]) => at >= a && at < b)) continue;
+    while (span < okSpans.length && okSpans[span][1] <= at) span++;
+    if (span < okSpans.length && okSpans[span][0] <= at) continue;
+    const end = at + OLD_NAME.length;
+    const token = end - tokenStart[end] <= MAX_PATH_TOKEN ? line.slice(tokenStart[end], end) : null;
+    if (token !== null && /(^|\/)commands\/generate-project\.md$/.test(path.posix.normalize(token))) continue;
     return false;
   }
   return true;
@@ -234,8 +239,11 @@ function aliasProblems(name, text, a1) {
   if (descriptionOf(text) !== ALIAS_DESCRIPTION) problems.push(`description is ${JSON.stringify(descriptionOf(text))}`);
   if (text.split(notice).length !== 2) problems.push('does not print A1 with its own name exactly once');
   if (!/\bRead\b[^\n]*<engsys-root>\/workflows\/spec-workflow\.md/.test(text)) problems.push('does not Read <engsys-root>/workflows/spec-workflow.md');
-  if (/Skill\(/.test(text)) problems.push('invokes a skill');
   const body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+  if (/Skill\(/.test(text)) problems.push('invokes a skill');
+  // The plugin form of the command, or the Skill tool named with `spec`, is the same "already loaded" trap.
+  if (/\bengsys:spec\b/.test(text)) problems.push('names the plugin command /engsys:spec');
+  if (body.split('\n').some((l) => /\bSkill\b/.test(l) && /\bspec\b(?!-workflow)/.test(l))) problems.push('calls the Skill tool with spec');
   const rest = body.split(notice).join('');
   if (/\/spec\b(?!-workflow)/.test(rest)) problems.push('mentions /spec outside A1 (an instruction to run it)');
   if (ALIASES.some((a) => rest.includes(`/${a}`))) problems.push('names an alias command outside A1 (could loop)');
@@ -274,6 +282,11 @@ describe('SPEC-2026-INTENT-GRADIENT /spec rename (#320)', () => {
     for (const [label, text] of Object.entries(bad)) {
       assert.notDeepEqual(aliasProblems('design-change', text, a1), [], label);
     }
+    // The plugin form and a Skill tool call naming spec are caught by their own rules, not by the /spec rule.
+    const plugin = aliasProblems('design-change', good.replace('Goal / Context', 'Run /engsys:spec with it. Goal / Context'), a1);
+    assert.deepEqual(plugin, ['names the plugin command /engsys:spec']);
+    const skillTool = aliasProblems('design-change', good.replace('Goal / Context', 'Use the Skill tool with skill: "spec". Goal / Context'), a1);
+    assert.deepEqual(skillTool, ['calls the Skill tool with spec']);
   });
 
   it('CT-IG-13: the workflow is renamed and nothing tracked outside docs/specs/** points at the old path', () => {
@@ -309,6 +322,24 @@ describe('SPEC-2026-INTENT-GRADIENT /spec rename (#320)', () => {
     assert.equal(oldNameIsAliasCommand('README.md', 'see core/workflows/../commands/generate-project.md'), true);
     assert.equal(oldNameIsAliasCommand('README.md', 'see x/subcommands/generate-project.md'), false);
     assert.equal(oldNameIsAliasCommand('README.md', 'see core/commands/../workflows/generate-project.md'), false);
+    assert.equal(oldNameIsAliasCommand('README.md', `see ${'a/'.repeat(600)}commands/generate-project.md`), false, 'an over-long token is not a path');
+  });
+
+  it('CT-IG-13 control: a 232k-character line is checked in linear time', () => {
+    // Worst cases for a per-occurrence backward scan: every mention acceptable, so none returns early.
+    const lines = [
+      ['README.md', `commands/${OLD_NAME} `.repeat(232000 / 29)],
+      ['README.md', `commands/${OLD_NAME}/`.repeat(232000 / 29)], // one long token, every mention acceptable
+      ['core/commands/x.md', `[${OLD_NAME}](${OLD_NAME})`.repeat(232000 / 42)],
+      ['README.md', OLD_NAME.repeat(232000 / OLD_NAME.length)],
+      ['README.md', `${'a'.repeat(232000)}/commands/${OLD_NAME}`],
+    ];
+    for (const [file, line] of lines) {
+      const started = process.hrtime.bigint();
+      oldNameIsAliasCommand(file, line);
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 2000, `${file}: ${line.length} characters took ${ms.toFixed(0)} ms`);
+    }
   });
 
   it('CT-IG-13: spec-workflow.md keeps the old triggers, adds spec:, and has the Phase 2 Tier Recommendation block', () => {
