@@ -103,6 +103,14 @@ function globMatches(pattern, name) {
   return at <= name.length - parts.at(-1).length;
 }
 
+// Drop trailing sentence punctuation with a loop: `/[.,]+$/` backtracks quadratically on a long run
+// of `.`/`,` followed by another character.
+function trimTrailingPunctuation(s) {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === '.' || s[end - 1] === ',')) end--;
+  return s.slice(0, end);
+}
+
 // Whether a repo-relative POSIX path (possibly with one `*` segment at the end) is tracked.
 function resolvesTracked(rel, index) {
   if (rel === '' || rel.startsWith('../') || rel === '..' || path.posix.isAbsolute(rel)) return false;
@@ -158,7 +166,7 @@ function deadLinks(file, text, index, exemptions = LINK_EXEMPTIONS) {
     }
     for (const m of line.matchAll(/<engsys-root>\/([A-Za-z0-9_.{},*\/-]*)/g)) {
       if (line[m.index + m[0].length] === '<') continue; // `<engsys-root>/agents/<name>.md`
-      const raw = m[1].replace(/[.,]+$/, '');
+      const raw = trimTrailingPunctuation(m[1]);
       if (raw) check(raw, 'core');
     }
   });
@@ -515,6 +523,17 @@ describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15
     ];
     for (const [text, isDead] of cases) {
       assert.equal(deadLinks('tests/fixtures/x.md', text, index).length > 0, isDead, text);
+    }
+  });
+
+  test('CT-IG-14 control: a 200k-character line is scanned in linear time', () => {
+    // A quadratic pattern takes tens of seconds here; the linear scan takes milliseconds.
+    for (const filler of [',', '.', '[', '](', '<engsys-root>/']) {
+      const line = `<engsys-root>/${filler.repeat(200000 / filler.length)}a`;
+      const started = process.hrtime.bigint();
+      deadLinks('tests/fixtures/x.md', line, index);
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 2000, `${JSON.stringify(filler)} x200k took ${ms.toFixed(0)} ms`);
     }
   });
 

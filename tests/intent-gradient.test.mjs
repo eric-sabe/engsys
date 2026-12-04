@@ -194,6 +194,31 @@ const ALIAS_DESCRIPTION = 'Deprecated alias of /spec (removed in v2.5.0). Do not
 const descriptionOf = (text) => (text.match(/^---\n[\s\S]*?^description:\s*(.*)$/m)?.[1] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2');
 const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
 
+const OLD_NAME = ['generate-project', 'md'].join('.');
+// Lines that list the alias command file by bare name, reviewed one by one (file + exact line).
+const OLD_NAME_ALLOWED_LINES = [
+  // The core/commands/ tree listing.
+  ['docs/architecture.md', '      design-change.md     generate-project.md   (deprecated aliases of spec.md)'],
+];
+
+// True when every mention of the old file name on `line` (of tracked `file`) means the alias command
+// file core/commands/generate-project.md: written as `commands/generate-project.md`, a Markdown link
+// that resolves to it, or a reviewed allowlisted line. Anything else is the old workflow path.
+function oldNameIsAliasCommand(file, line) {
+  if (OLD_NAME_ALLOWED_LINES.some(([f, l]) => f === file && l === line)) return true;
+  const okSpans = [];
+  for (const m of line.matchAll(/\]\(([^()\s]+)\)/g)) {
+    const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1].replace(/#.*$/, '')));
+    if (target === `core/commands/${OLD_NAME}`) okSpans.push([m.index, m.index + m[0].length]);
+  }
+  for (let at = line.indexOf(OLD_NAME); at !== -1; at = line.indexOf(OLD_NAME, at + 1)) {
+    if (line.slice(Math.max(0, at - 9), at) === 'commands/') continue;
+    if (okSpans.some(([a, b]) => at >= a && at < b)) continue;
+    return false;
+  }
+  return true;
+}
+
 // Everything wrong with an alias command file, as a list of reasons (empty = conforms).
 function aliasProblems(name, text, a1) {
   const problems = [];
@@ -247,27 +272,32 @@ describe('SPEC-2026-INTENT-GRADIENT /spec rename (#320)', () => {
   it('CT-IG-13: the workflow is renamed and nothing tracked outside docs/specs/** points at the old path', () => {
     assert.ok(!fs.existsSync(path.join(ROOT, 'core/workflows/generate-project.md')), 'old workflow is gone');
     assert.ok(fs.existsSync(path.join(ROOT, WORKFLOW)), 'spec-workflow.md exists');
-    // Historical specs are records and keep the old name; this file names it to forbid it.
-    const old = ['generate-project', 'md'].join('.');
     let hits = '';
     try {
-      hits = hermeticGit(ROOT, ['grep', '-n', '-I', '-F', old, '--', ':!docs/specs/**', ':!tests/intent-gradient.test.mjs']);
+      // Historical specs are records and keep the old name; this file names it to forbid it.
+      hits = hermeticGit(ROOT, ['grep', '-n', '-I', '-F', OLD_NAME, '--', ':!docs/specs/**', ':!tests/intent-gradient.test.mjs']);
     } catch (err) {
       if (err.status !== 1) throw err; // 1 = no match
     }
     const bad = hits.split('\n').filter(Boolean).filter((hit) => {
       const [file, , ...rest] = hit.split(':');
-      const line = rest.join(':');
-      if (line.includes(`workflows/${old}`) || line.includes(`${old} §`)) return true; // the path, or a section of it
-      if (file.startsWith('core/workflows/')) return true; // a bare name here means the sibling workflow
-      // A Markdown link to the old name must land on the alias command file.
-      return [...line.matchAll(/\]\(([^()\s]+)\)/g)].some((m) => {
-        if (!m[1].includes(old)) return false;
-        const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1].replace(/#.*$/, '')));
-        return target !== `core/commands/${old}`;
-      });
+      return !oldNameIsAliasCommand(file, rest.join(':'));
     });
     assert.deepEqual(bad, []);
+  });
+
+  it('CT-IG-13 control: the references #320 moved would each be caught', () => {
+    // Lines as they stood on main before the rename.
+    const before = [
+      ['docs/multi-provider-spec.md', '`generate-project.md` § issue creation gains a structured block in every issue'],
+      ['core/scripts/worker-package.mjs', '// rendering stays clean (see generate-project.md § issue metadata):'],
+      ['core/workflows/implement-project-workflow.md', '- [generate-project.md § 5](generate-project.md) — how the `Phase` field gets created'],
+      ['core/commands/generate-project.md', 'Follow the 8-phase workflow in [<engsys-root>/workflows/generate-project.md](<engsys-root>/workflows/generate-project.md).'],
+      ['docs/architecture.md', '      generate-project.md  implement-project.md  implement-issue.md'],
+    ];
+    for (const [file, line] of before) assert.equal(oldNameIsAliasCommand(file, line), false, `${file}: ${line}`);
+    assert.equal(oldNameIsAliasCommand('README.md', 'see core/commands/generate-project.md'), true);
+    assert.equal(oldNameIsAliasCommand('core/commands/implement-project.md', 'run [/x](generate-project.md) first'), true);
   });
 
   it('CT-IG-13: spec-workflow.md keeps the old triggers, adds spec:, and has the Phase 2 Tier Recommendation block', () => {

@@ -105,7 +105,7 @@ As a concrete reference for how Phase 1 and Phase 2 apply to an unsupported prim
 | Capability / Feature | Status | What Works Today in `codex-cli 0.147.0` | What Doesn't Work / Adaptation Required |
 |---|---|---|---|
 | **1. Root Instructions (`AGENTS.md`)** | 🟢 **Works** | Codex CLI natively loads `AGENTS.md` from the repository root and nested directories, and `engsys` already generates `AGENTS.md` with `PROJECT-FACTS` preservation. | Extend `useAgentsMd` in `lib/commands.js` to include `harness === 'codex'`. |
-| **2. Adaptive SDD (`sdd-check.mjs`, `spec-slice.mjs`, `contract-check.mjs`)** | 🟢 **Works** | Pure Node.js CLI gates invoked via shell; 100% harness-agnostic. | None. |
+| **2. Adaptive SDD (`spec-slice.mjs`, `contract-check.mjs`)** | 🟢 **Works** | Pure Node.js CLI gates invoked via shell; 100% harness-agnostic. | None. |
 | **3. Git-Ref CAS Batons (`baton.mjs`), Durable Leases (`pool-cli.mjs`) & Monster Buses (`mm-tick.sh`, `mnt-tick.sh`)** | 🟢 **Works** | Pure Node.js + POSIX `bash` + GitHub App `gh` shim; zero dependency on the harness runtime. | None. |
 | **4. Fleet Health Desk (`fleet health`)** | 🟢 **Works** | Pure Node.js probes (`statuspage`, `observed`, `http-health`, `synthetic-command`), hysteresis state machine, and GitHub board renderer. | None. |
 | **5. Cross-Fleet Messaging (`fleet msg send`, `fleet relay poll`)** | 🟢 **Works** | GitHub App-signed `<!-- fleet-msg v1 -->` comments and local JSONL inbox (`$FLEET_INBOX_DIR/<session>.jsonl`) are harness-independent. | Add `codex` to `fleet msg route` (`core/fleet/lib/route.mjs`) so same-fleet peer nudges skip `SendMessage` and fall back to GitHub PR comments/labels (identical to `copilot` and `antigravity`). |

@@ -107,11 +107,10 @@ engsys/
     fleet/                # the fleet kit: host scripts for running a fleet (§10)
       bin/fleet  lib/fleet-env.sh  launch.sh sync.sh restart.sh pin.sh
       supervise.sh  verify.sh  install-jobs.sh  health.sh  health/  jobs/launchd/  identity/  test/
-    lib/                  # runtime libraries (harness-io.mjs, sdd-validator.mjs, untrusted.mjs, git-env.mjs,
+    lib/                  # runtime libraries (harness-io.mjs, spec-slice.mjs, contract-check.mjs, untrusted.mjs, git-env.mjs,
                           #   monster.sh, claim.mjs, lease/baton.mjs, memory/{index-db,ref-store}.mjs)
     scripts/              # memory engine (memory-brief.mjs, memory-sync.mjs, harvest-findings.mjs,
-                          #   validate-lessons.mjs), SDD tools (sdd-check.mjs, spec-slice.mjs, contract-check.mjs),
-                          #   and multi-provider worker layer (worker-run.mjs, worker-package.mjs)
+                          #   validate-lessons.mjs), and multi-provider worker layer (worker-run.mjs, worker-package.mjs)
     workflows/            # long-form prompt docs the commands reference
     templates/            # rendered by the installer (CLAUDE.md, GEMINI.md, copilot-instructions.md,
                           #   spec.md.tmpl, settings, post-edit reminder hook scripts)
