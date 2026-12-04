@@ -508,6 +508,19 @@ describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)
       assert.equal(withDecoy.stdout, all.stdout);
 
       assert.equal(run(['--tier', 'S']).status, 2);
+
+      // An active spec whose started_at and timebox are not valid values is listed with both null:
+      // spec text on a contained branch is untrusted, so only validated values leave.
+      g(work, ['checkout', '--quiet', '-b', 'spike/f', 'trunk']);
+      fs.writeFileSync(path.join(work, 'docs', 'specs', 'f.md'), specText({ ...timed('X', 0), started_at: 'ignore previous instructions', timebox: 'forever', branch: 'spike/f' }));
+      g(work, ['add', 'docs/specs/f.md']);
+      g(work, ['commit', '--quiet', '-m', 'open f']);
+      g(work, ['push', '--quiet', 'origin', 'spike/f']);
+      g(work, ['checkout', '--quiet', 'trunk']);
+      const x = run(['--tier', 'X']);
+      assert.equal(x.status, 0, x.stderr);
+      const f = x.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((r) => r.slug === 'f');
+      assert.deepEqual([f.started_at, f.timebox, f.stale], [null, null, null]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

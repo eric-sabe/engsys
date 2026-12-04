@@ -683,8 +683,13 @@ function runExtend(spec, amount, { repoRoot, now, out }) {
 
   // Temp file plus rename in the same directory, so a crash never leaves a half-written spec.
   const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}.${Date.now()}.tmp`);
-  fs.writeFileSync(tmp, lines.join('\n'), { flag: 'wx' });
-  fs.renameSync(tmp, abs);
+  try {
+    fs.writeFileSync(tmp, lines.join('\n'), { flag: 'wx' });
+    fs.renameSync(tmp, abs);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw cliError(`${spec}: could not write: ${e.code || e.message}`, 1);
+  }
   out.write(`timebox=${timebox} extended=${m[1]}m\n`);
   return 0;
 }
@@ -733,8 +738,9 @@ export function listOpenSpecs(repoRoot, { tiers = ['X', 'P'], now = Date.now(), 
       tier: fm.tier,
       branch,
       tip,
-      started_at: fm.started_at || null,
-      timebox: fm.timebox || null,
+      // Only validated values leave: the spec text on a contained branch is untrusted.
+      started_at: startedMs(fm) === null ? null : fm.started_at,
+      timebox: timeboxMinutes(fm.timebox) === null ? null : fm.timebox,
       stale: inspectSpecLifecycle(fm, now).stale,
     });
   }
