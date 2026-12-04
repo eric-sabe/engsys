@@ -537,6 +537,59 @@ describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)
       assert.match(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root, now: NOW + 40 * MIN }).out, /reached again/);
     }));
 
+  it('CT-IG-06: --extend edge cases: CRLF kept, mixed endings, duplicate timebox, fenced extended:, file mode', () =>
+    withSpecDir((root, write) => {
+      const file = path.join(root, 'docs', 'specs', 't.md');
+      const ext = () => cli(['--extend', 'docs/specs/t.md', '30m'], { repoRoot: root });
+
+      // A CRLF spec is extended and keeps CRLF on every line.
+      write('t.md', specText(timed('X', 100)).replace(/\n/g, '\r\n'));
+      assert.deepEqual(ext(), { code: 0, out: 'timebox=130m extended=30m\n', err: '' });
+      const crlf = fs.readFileSync(file, 'utf8');
+      assert.doesNotMatch(crlf, /(^|[^\r])\n/, 'no bare LF');
+      assert.match(crlf, /\r\ntimebox: 130m\r\n/);
+      assert.equal(crlf.split('\r\n').filter((l) => l === 'extended: 30m').length, 1);
+      assert.match(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root, now: NOW + 40 * MIN }).out, /reached again/, 'the CRLF Log line counts');
+
+      // Refusals leave the file byte-identical and say why.
+      const refused = (text, why) => {
+        write('t.md', text);
+        const before = fs.readFileSync(file);
+        const r = ext();
+        assert.equal(r.code, 1, why.source);
+        assert.match(r.err, why);
+        assert.ok(fs.readFileSync(file).equals(before), why.source);
+      };
+      refused(specText(timed('X', 100)).replace('## Question\n', '## Question\r\n'), /mixed CRLF and LF/);
+      refused(specText(timed('X', 100)).replace('timebox: 90m\n', 'timebox: 90m\ntimebox: 90m\n'), /more than one timebox:/);
+
+      // An extended: line inside a fence in ## Log is quoted text, not an extension.
+      write('t.md', specText(timed('X', 100), { log: ['```text', 'extended: 30m', '```'] }));
+      assert.match(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }).out, /Timebox \(90m\) reached\. Reply: conclude, narrow/);
+      assert.equal(ext().code, 0);
+
+      // The file mode is kept; a read-only spec is refused.
+      write('t.md', specText(timed('X', 100)));
+      fs.chmodSync(file, 0o640);
+      assert.equal(ext().code, 0);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+      write('t.md', specText(timed('X', 100)));
+      fs.chmodSync(file, 0o444);
+      try {
+        if (process.getuid?.() !== 0) {
+          const before = fs.readFileSync(file);
+          const r = ext();
+          assert.equal(r.code, 1);
+          assert.match(r.err, /not writable/);
+          assert.ok(fs.readFileSync(file).equals(before));
+          assert.equal(fs.statSync(file).mode & 0o777, 0o444);
+        }
+      } finally {
+        fs.chmodSync(file, 0o644);
+      }
+      assert.deepEqual(fs.readdirSync(path.join(root, 'docs', 'specs')), ['t.md'], 'no temp file left behind');
+    }));
+
   it('CT-IG-07: --open lists active specs at origin/spike/** and origin/proto/** tips only (hermetic, default branch trunk)', () => {
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-open-')));
     const ident = { GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
@@ -622,6 +675,18 @@ describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)
       assert.equal(x.status, 0, x.stderr);
       const f = x.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((r) => r.slug === 'f');
       assert.deepEqual([f.started_at, f.timebox, f.stale], [null, null, null]);
+
+      // One spec too large to read is skipped with a warning; the rest are still listed (exit 0).
+      g(work, ['checkout', '--quiet', '-b', 'spike/g', 'trunk']);
+      fs.writeFileSync(path.join(work, 'docs', 'specs', 'g.md'), specText({ ...timed('X', 0), branch: 'spike/g' }) + 'x'.repeat(5 * 1024 * 1024));
+      g(work, ['add', 'docs/specs/g.md']);
+      g(work, ['commit', '--quiet', '-m', 'open g']);
+      g(work, ['push', '--quiet', 'origin', 'spike/g']);
+      g(work, ['checkout', '--quiet', 'trunk']);
+      const big = run([]);
+      assert.equal(big.status, 0, big.stderr);
+      assert.deepEqual(big.stdout.trim().split('\n').map((l) => JSON.parse(l).slug).sort(), ['a', 'c', 'f']);
+      assert.match(big.stderr, /skipped spike\/g: could not read docs\/specs\/g\.md/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -550,6 +550,7 @@ export function sliceSpecHeading(
 // Lifecycle (Architecture § 1-2, Infrastructure § 4). Elapsed time is a script's job (NA-IG-6).
 
 const MINUTE_MS = 60_000;
+const MAX_SPEC_BYTES = 4 * 1024 * 1024; // a spec blob larger than this is skipped by --open
 const DAY_MS = 86_400_000;
 const RETENTION_DAYS = 14;
 
@@ -636,9 +637,16 @@ function findSection(lines, title) {
 
 const EXTENDED_RE = /^\s*extended:\s*\d+(m|h|d)\s*$/;
 
+// True when `## Log` holds an `extended:` line outside a code fence.
 function logExtended(lines) {
   const sec = findSection(lines, 'Log');
-  return !!sec && lines.slice(sec[0] + 1, sec[1]).some((l) => EXTENDED_RE.test(l));
+  if (!sec) return false;
+  let inFence = false;
+  for (const l of lines.slice(sec[0] + 1, sec[1])) {
+    if (/^```/.test(l.trim())) inFence = !inFence;
+    else if (!inFence && EXTENDED_RE.test(l)) return true;
+  }
+  return false;
 }
 
 function cliError(message, exitCode) {
@@ -665,7 +673,7 @@ function readTimedSpec(spec, repoRoot) {
   if (start === null) throw cliError(`${spec}: started_at is missing or not an ISO instant; explore-start.mjs writes it`, 1);
   const box = timeboxMinutes(fm.timebox);
   if (box === null) throw cliError(`${spec}: timebox must be <number>m, <number>h or <number>d`, 1);
-  return { abs, text, fm, start, box };
+  return { abs, st, text, fm, start, box };
 }
 
 function runTimebox(spec, { repoRoot, now, out }) {
@@ -673,7 +681,7 @@ function runTimebox(spec, { repoRoot, now, out }) {
   const elapsed = Math.max(0, Math.floor((now - start) / MINUTE_MS));
   out.write(`elapsed=${elapsed}m remaining=${Math.max(0, box - elapsed)}m\n`);
   if (elapsed < box) return 0;
-  const again = logExtended(text.split('\n'));
+  const again = logExtended(text.split(/\r?\n/));
   const id = fm.tier === 'X' ? (again ? 'T2' : 'T1') : again ? 'T4' : 'T3';
   out.write(`${MESSAGES[id](fm.timebox)}\n`);
   return 3;
@@ -682,14 +690,25 @@ function runTimebox(spec, { repoRoot, now, out }) {
 function runExtend(spec, amount, { repoRoot, now, out }) {
   const m = /^([1-9]\d{0,5})m$/.exec(String(amount ?? ''));
   if (!m) throw cliError('Usage: spec-slice.mjs --extend <docs/specs/slug.md> <N>m', 2);
-  const { abs, text, start } = readTimedSpec(spec, repoRoot);
-  const lines = text.split('\n');
+  const { abs, st, text, start } = readTimedSpec(spec, repoRoot);
+  // Keep the file's line endings; a file that mixes them is refused rather than rewritten.
+  const crlf = text.includes('\r\n');
+  if (crlf && /(^|[^\r])\n/.test(text)) throw cliError(`${spec}: mixed CRLF and LF line endings; normalize the file, then re-run`, 1);
+  const eol = crlf ? '\r\n' : '\n';
+  const lines = text.split(eol);
   if (logExtended(lines)) throw cliError(`${spec}: already extended once (an extended: line is in ## Log); conclude or narrow instead`, 1);
   const sec = findSection(lines, 'Log');
   if (!sec) throw cliError(`${spec}: no ## Log section to record the extension in`, 1);
   const fmEnd = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
-  const boxIdx = lines.findIndex((l, i) => i > 0 && i < fmEnd && /^timebox\s*:/.test(l));
-  if (fmEnd === -1 || boxIdx === -1) throw cliError(`${spec}: no timebox: line in the frontmatter`, 1);
+  const boxLines = lines.flatMap((l, i) => (i > 0 && i < fmEnd && /^timebox\s*:/.test(l) ? [i] : []));
+  if (fmEnd === -1 || boxLines.length === 0) throw cliError(`${spec}: no timebox: line in the frontmatter`, 1);
+  if (boxLines.length > 1) throw cliError(`${spec}: more than one timebox: line in the frontmatter; keep one, then re-run`, 1);
+  const boxIdx = boxLines[0];
+  try {
+    fs.accessSync(abs, fs.constants.W_OK);
+  } catch {
+    throw cliError(`${spec}: the file is not writable`, 1);
+  }
 
   const elapsed = Math.max(0, Math.ceil((now - start) / MINUTE_MS));
   const timebox = `${elapsed + Number(m[1])}m`;
@@ -701,7 +720,8 @@ function runExtend(spec, amount, { repoRoot, now, out }) {
   // Temp file plus rename in the same directory, so a crash never leaves a half-written spec.
   const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}.${Date.now()}.tmp`);
   try {
-    fs.writeFileSync(tmp, lines.join('\n'), { flag: 'wx' });
+    fs.writeFileSync(tmp, lines.join(eol), { flag: 'wx', mode: st.mode & 0o777 });
+    fs.chmodSync(tmp, st.mode & 0o777); // the umask may have narrowed it
     fs.renameSync(tmp, abs);
   } catch (e) {
     fs.rmSync(tmp, { force: true });
@@ -741,14 +761,22 @@ export function listOpenSpecs(repoRoot, { tiers = ['X', 'P'], now = Date.now(), 
     }
     const slug = branch.split('/').at(-1);
     const rel = `docs/specs/${slug}.md`;
-    const entry = git(repoRoot, ['ls-tree', '-z', tip, '--', rel]).replace(/\0$/, '');
-    if (!entry) continue; // no spec at the tip (e.g. a branch made by hand)
-    const em = /^(\d+) (\w+) ([0-9a-f]+)\t/.exec(entry);
-    if (!em || em[1] !== '100644' || em[2] !== 'blob') {
-      warn(`skipped ${branch}: ${rel} is not a regular file at ${tip}`);
+    let blob;
+    try {
+      const entry = git(repoRoot, ['ls-tree', '-z', tip, '--', rel]).replace(/\0$/, '');
+      if (!entry) continue; // no spec at the tip (e.g. a branch made by hand)
+      const em = /^(\d+) (\w+) ([0-9a-f]+)\t/.exec(entry);
+      if (!em || em[1] !== '100644' || em[2] !== 'blob') {
+        warn(`skipped ${branch}: ${rel} is not a regular file at ${tip}`);
+        continue;
+      }
+      blob = git(repoRoot, ['cat-file', 'blob', em[3]], { maxBuffer: MAX_SPEC_BYTES });
+    } catch (e) {
+      // One unreadable or oversized spec never hides the others (the stale list never blocks).
+      warn(`skipped ${branch}: could not read ${rel}: ${e.code || String(e.message).split('\n')[0]}`);
       continue;
     }
-    const { frontmatter: fm } = parseSpecFrontmatter(git(repoRoot, ['cat-file', 'blob', em[3]]));
+    const { frontmatter: fm } = parseSpecFrontmatter(blob);
     if (fm.status !== 'active' || !tiers.includes(fm.tier)) continue;
     open.push({
       slug,
