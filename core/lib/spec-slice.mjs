@@ -77,87 +77,318 @@ export function validateSpecPath(specPath, repoRoot = process.cwd()) {
   return targetAbs;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The spec frontmatter contract (SPEC-2026-INTENT-GRADIENT Architecture § 1).
+
+/** Spec slugs (the `<slug>` of `docs/specs/<slug>.md` and of contained branches). */
+export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+/** Contained branch names: `spike/<slug>`, `proto/<slug>`, optionally with one `<fleet>/` segment. */
+export const BRANCH_RE = /^(spike|proto)\/([a-z0-9][a-z0-9-]*\/)?[a-z0-9][a-z0-9-]*$/;
+export const SPEC_ID_RE = /^SPEC-\d{4}-[A-Z0-9-]+$/;
+export const TIMEBOX_RE = /^\d+(m|h|d)$/;
+export const SPEC_STATUSES = Object.freeze(['draft', 'active', 'shipped', 'concluded', 'archived']);
+export const SPEC_TIERS = Object.freeze(['X', 'P', 'S', 'M', 'L']);
+export const SPEC_OUTCOMES = Object.freeze(['go', 'no-go', 'inconclusive', 'promoted', 'killed']);
+export const SPEC_CONTAINMENT = Object.freeze(['enforced', 'advisory', 'convention']);
+
+const KNOWN_KEYS = new Set([
+  'spec_id', 'status', 'tier', 'owners', 'generated', 'issues', 'supercedes', 'supersedes', 'amends',
+  'promoted_from', 'non_negotiable_anchors', 'branch', 'timebox', 'started_at', 'containment',
+  'outcome', 'concluded_on', 'final_sha',
+]);
+const LIST_KEYS = ['owners', 'issues', 'supercedes', 'supersedes', 'amends', 'non_negotiable_anchors'];
+const EXPLORATION_ONLY_KEYS = ['branch', 'timebox', 'started_at', 'containment'];
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const SHA40_RE = /^[0-9a-f]{40}$/;
+
+// Read one quoted scalar starting at s[0] (a `"` or `'`). Returns { value, rest } or null when the
+// closing quote is missing. Double quotes honour `\"` and `\\`; single quotes honour `''`.
+function readQuoted(s) {
+  const q = s[0];
+  let out = '';
+  for (let i = 1; i < s.length; i++) {
+    const c = s[i];
+    if (q === '"' && c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\')) {
+      out += s[i + 1];
+      i++;
+    } else if (q === "'" && c === "'" && s[i + 1] === "'") {
+      out += "'";
+      i++;
+    } else if (c === q) {
+      return { value: out, rest: s.slice(i + 1) };
+    } else {
+      out += c;
+    }
+  }
+  return null;
+}
+
+// True when `rest` (what follows a closed quote or list) is empty or only a ` #comment`.
+const onlyComment = (rest) => /^\s*(?:#.*)?$/.test(rest);
+
+// An unquoted scalar: a trailing ` #comment` (whitespace, then `#`) is stripped; a value that is only
+// a comment is empty.
+function unquotedScalar(raw) {
+  const v = raw.trim();
+  if (v.startsWith('#')) return '';
+  return v.replace(/\s+#.*$/, '').trim();
+}
+
+// Parse one scalar value (a key's value or a block-list item). Returns { value, warning? }.
+function parseScalar(raw) {
+  const v = raw.trim();
+  if (v.startsWith('"') || v.startsWith("'")) {
+    const q = readQuoted(v);
+    if (q && onlyComment(q.rest)) return { value: q.value };
+    return { value: v.replace(/^["']|["']$/g, ''), warning: 'unterminated or trailing text after a quoted value' };
+  }
+  return { value: unquotedScalar(v) };
+}
+
+// Parse an inline `[a, "b, c"]` list starting at v[0] === '['. Quoted items are kept whole.
+function parseInlineList(v) {
+  const items = [];
+  let i = 1;
+  let cur = '';
+  let curQuoted = null;
+  const push = () => {
+    if (curQuoted !== null) items.push(curQuoted);
+    else if (cur.trim() !== '') items.push(cur.trim());
+    else return false;
+    return true;
+  };
+  while (i < v.length) {
+    const c = v[i];
+    if ((c === '"' || c === "'") && cur.trim() === '' && curQuoted === null) {
+      const q = readQuoted(v.slice(i));
+      if (!q) return null;
+      curQuoted = q.value;
+      i = v.length - q.rest.length;
+      continue;
+    }
+    if (c === ',') {
+      if (!push()) return null;
+      cur = '';
+      curQuoted = null;
+    } else if (c === ']') {
+      push(); // nothing to push for `[]` or a trailing comma (`[a, ]`)
+      return onlyComment(v.slice(i + 1)) ? items : null;
+    } else if (curQuoted !== null) {
+      if (!/\s/.test(c)) return null; // text after a quoted item
+    } else {
+      cur += c;
+    }
+    i++;
+  }
+  return null;
+}
+
 /**
- * Parse YAML frontmatter from a spec Markdown document, extracting `spec_id`, `status`, `tier`,
- * and `non_negotiable_anchors` list items.
+ * Parse YAML-subset frontmatter from a spec Markdown document.
+ *
+ * Values are scalars or inline `[a, b]` lists; a block list (`key:` then `  - item` lines) is read for
+ * every key. An unquoted value has a trailing ` #comment` stripped; quoted values and quoted inline-list
+ * items are kept whole. `non_negotiable_anchors` defaults to `[]`. Scalars stay strings (`issues: [12]`
+ * gives `['12']`). Never throws: anything it cannot read is skipped and reported in `warnings`.
+ *
+ * @returns {{ frontmatter: object, body: string, warnings: string[] }}
  */
 export function parseSpecFrontmatter(markdown) {
   const text = String(markdown ?? '');
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   if (!m) {
-    return { frontmatter: {}, body: text };
+    return { frontmatter: {}, body: text, warnings: [] };
   }
   const fmBlock = m[1];
   const body = text.slice(m[0].length);
   const fm = {
     non_negotiable_anchors: [],
   };
+  const warnings = [];
 
-  let inAnchors = false;
+  let listKey = null;
   for (const line of fmBlock.split(/\r?\n/)) {
-    if (inAnchors) {
-      const itemMatch = line.match(/^\s*-\s+(.+)$/);
+    if (listKey) {
+      const itemMatch = line.match(/^\s*-\s+(.*)$/);
       if (itemMatch) {
-        fm.non_negotiable_anchors.push(itemMatch[1].trim().replace(/^["']|["']$/g, ''));
+        if (!Array.isArray(fm[listKey])) fm[listKey] = [];
+        const { value, warning } = parseScalar(itemMatch[1]);
+        if (warning) warnings.push(`${listKey}: ${warning}`);
+        fm[listKey].push(value);
         continue;
       }
       if (/^\S/.test(line)) {
-        inAnchors = false;
+        listKey = null;
       } else {
-        continue;
+        continue; // blank or indented continuation line
       }
     }
+    if (/^\s*(?:#.*)?$/.test(line)) continue; // blank or comment line
     const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
-    if (!kv) continue;
+    if (!kv) {
+      if (/^\S/.test(line)) warnings.push(`frontmatter line not understood: ${line.slice(0, 80)}`);
+      continue;
+    }
     const [, key, rawVal] = kv;
     const val = rawVal.trim();
-    if (key === 'non_negotiable_anchors') {
-      if (val.startsWith('[') && val.endsWith(']')) {
-        const inner = val.slice(1, -1).trim();
-        fm.non_negotiable_anchors = inner
-          ? inner.split(',').map((s) => s.trim().replace(/^["']|["']$/g, ''))
-          : [];
+    if (val.startsWith('[')) {
+      const items = parseInlineList(val);
+      if (items) {
+        fm[key] = items;
       } else {
-        inAnchors = true;
+        warnings.push(`${key}: malformed inline list`);
+        const inner = val.replace(/\s+#.*$/, '').replace(/^\[|\]$/g, '').trim();
+        fm[key] = inner ? inner.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')) : [];
       }
       continue;
     }
-    if (val.startsWith('[') && val.endsWith(']')) {
-      const inner = val.slice(1, -1).trim();
-      fm[key] = inner ? inner.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')) : [];
-    } else {
-      fm[key] = val.replace(/^["']|["']$/g, '');
+    const { value, warning } = parseScalar(val);
+    if (warning) warnings.push(`${key}: ${warning}`);
+    if (value === '' && !/^["']/.test(val)) {
+      // `key:` with nothing after it: a block list may follow. It stays '' unless an item arrives
+      // (non_negotiable_anchors keeps its [] default).
+      listKey = key;
+      if (key !== 'non_negotiable_anchors') fm[key] = '';
+      continue;
+    }
+    fm[key] = value;
+  }
+
+  return { frontmatter: fm, body, warnings };
+}
+
+function isRealDate(s) {
+  const m = DATE_RE.exec(s);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+
+const present = (fm, k) => fm[k] !== undefined && fm[k] !== null && fm[k] !== '';
+const isList = (v) => Array.isArray(v);
+
+/**
+ * Validate parsed frontmatter against the spec contract (Architecture § 1). Pure; never throws.
+ * Every error names its field first (`<field>: <reason>`), one error per bad field. Unknown keys go to
+ * `warnings` and never affect `ok`. Rules that depend on `tier` or `status` are skipped while that
+ * field is itself invalid, so one bad field never yields a second error.
+ *
+ * @returns {{ ok: boolean, errors: string[], warnings: string[] }}
+ */
+export function validateSpecFrontmatter(fm) {
+  const errors = [];
+  const warnings = [];
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) {
+    return { ok: false, errors: ['frontmatter: missing or not a mapping'], warnings };
+  }
+  const err = (field, reason) => errors.push(`${field}: ${reason}`);
+  const scalar = (k) => (typeof fm[k] === 'string' ? fm[k] : typeof fm[k] === 'number' ? String(fm[k]) : null);
+
+  for (const k of Object.keys(fm)) {
+    if (!KNOWN_KEYS.has(k)) warnings.push(`${k}: unknown key (ignored)`);
+  }
+
+  // spec_id
+  if (!present(fm, 'spec_id')) err('spec_id', 'required');
+  else if (!SPEC_ID_RE.test(scalar('spec_id') ?? '')) err('spec_id', `must match ${SPEC_ID_RE.source}`);
+
+  // status, tier
+  let status = null;
+  if (!present(fm, 'status')) err('status', 'required');
+  else if (!SPEC_STATUSES.includes(scalar('status'))) err('status', `must be one of ${SPEC_STATUSES.join(', ')}`);
+  else status = scalar('status');
+  let tier = null;
+  if (!present(fm, 'tier')) err('tier', 'required');
+  else if (!SPEC_TIERS.includes(scalar('tier'))) err('tier', `must be one of ${SPEC_TIERS.join(', ')}`);
+  else tier = scalar('tier');
+  const exploration = tier === 'X' || tier === 'P';
+
+  // owners, generated
+  if (!present(fm, 'owners')) err('owners', 'required');
+  else if (!isList(fm.owners) || fm.owners.some((o) => typeof o !== 'string' || o === '')) err('owners', 'must be a list of names');
+  if (!present(fm, 'generated')) err('generated', 'required');
+  else if (!isRealDate(scalar('generated') ?? '')) err('generated', 'must be a YYYY-MM-DD date');
+
+  // list keys
+  for (const k of ['supercedes', 'supersedes', 'amends']) {
+    if (present(fm, k) && (!isList(fm[k]) || fm[k].some((x) => typeof x !== 'string' || x === ''))) err(k, 'must be a list of spec ids');
+  }
+  if (present(fm, 'issues')) {
+    if (!isList(fm.issues) || fm.issues.some((n) => !/^[1-9]\d*$/.test(String(n)))) err('issues', 'must be a list of issue numbers');
+    else if (tier === 'S' && fm.issues.length === 0) err('issues', 'Tier S needs at least one issue');
+  } else if (tier === 'S') {
+    err('issues', 'required for Tier S (at least one issue)');
+  }
+  const anchors = fm.non_negotiable_anchors;
+  if (anchors !== undefined && anchors !== '' && (!isList(anchors) || anchors.some((a) => typeof a !== 'string' || a === ''))) {
+    err('non_negotiable_anchors', 'must be a list of anchors');
+  } else if ((tier === 'M' || tier === 'L') && !(isList(anchors) && anchors.length > 0)) {
+    err('non_negotiable_anchors', `required for Tier ${tier} (at least one anchor)`);
+  }
+
+  // promoted_from: S, M, L only
+  if (present(fm, 'promoted_from')) {
+    if (tier && !['S', 'M', 'L'].includes(tier)) err('promoted_from', 'allowed only on Tier S, M or L');
+    else if (!SPEC_ID_RE.test(scalar('promoted_from') ?? '')) err('promoted_from', `must be a spec_id matching ${SPEC_ID_RE.source}`);
+  }
+
+  // X/P-only keys
+  for (const k of EXPLORATION_ONLY_KEYS) {
+    if (!present(fm, k)) continue;
+    if (tier && !exploration) {
+      err(k, 'allowed only on Tier X or P');
+      continue;
+    }
+    const v = scalar(k) ?? '';
+    if (k === 'branch' && !BRANCH_RE.test(v)) err(k, `must match ${BRANCH_RE.source}`);
+    if (k === 'timebox' && !TIMEBOX_RE.test(v)) err(k, 'must be <number>m, <number>h or <number>d');
+    if (k === 'started_at' && !(INSTANT_RE.test(v) && Number.isFinite(Date.parse(v)))) err(k, 'must be an ISO 8601 instant');
+    if (k === 'containment' && !SPEC_CONTAINMENT.includes(v)) err(k, `must be one of ${SPEC_CONTAINMENT.join(', ')}`);
+  }
+
+  // outcome, concluded_on, final_sha: required iff concluded
+  if (status) {
+    const concluded = status === 'concluded';
+    const checks = [
+      ['outcome', (v) => SPEC_OUTCOMES.includes(v), `must be one of ${SPEC_OUTCOMES.join(', ')}`],
+      ['concluded_on', isRealDate, 'must be a YYYY-MM-DD date'],
+      ['final_sha', (v) => SHA40_RE.test(v), 'must be a 40-character hex commit SHA'],
+    ];
+    for (const [k, ok, reason] of checks) {
+      if (concluded && !present(fm, k)) err(k, 'required when status is concluded');
+      else if (!concluded && present(fm, k)) err(k, 'allowed only when status is concluded');
+      else if (concluded && !ok(scalar(k) ?? '')) err(k, reason);
     }
   }
 
-  return { frontmatter: fm, body };
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+// Cheap, non-throwing notes the slicer attaches to its result. Not validation: the slicer never calls
+// validateSpecFrontmatter (Architecture § 1); it only flags enum values it does not recognize.
+function frontmatterNotes(fm, parseWarnings) {
+  const notes = [...parseWarnings];
+  if (typeof fm.status === 'string' && fm.status && !SPEC_STATUSES.includes(fm.status)) notes.push(`status: unrecognized value "${fm.status}"`);
+  if (typeof fm.tier === 'string' && fm.tier && !SPEC_TIERS.includes(fm.tier)) notes.push(`tier: unrecognized value "${fm.tier}"`);
+  return notes;
 }
 
 /**
- * Slice a Markdown heading subtree from a spec under `docs/specs/`.
+ * Slice a Markdown heading subtree out of spec text. The pure core of `sliceSpecHeading`: no file
+ * access, no path checks, no validation. Never throws on a frontmatter value; anything odd in the
+ * frontmatter is reported in `frontmatterWarnings`. Throws `heading_not_found` (exit 2) only when a
+ * heading was asked for and is not there.
  *
- * @param {string} specPathOrRef - Either `docs/specs/foo.md#Heading` or `docs/specs/foo.md`
- * @param {string|null} [headingArg] - Optional heading name/slug if not embedded in `specPathOrRef`
- * @param {object} [opts]
- * @returns {{ specPath: string, heading: string, headingTitle: string, level: number, section: string, anchors: string[], formatted: string, frontmatter: object }}
+ * @param {string} text - The whole spec document, frontmatter included
+ * @param {string} [heading] - Heading name or slug; empty for the whole body
+ * @param {{ includeAnchors?: boolean, specPath?: string }} [opts] - `specPath` labels messages and output
+ * @returns {{ specPath: string, heading: string, headingTitle: string, level: number, section: string, anchors: string[], formatted: string, frontmatter: object, frontmatterWarnings: string[] }}
  */
-export function sliceSpecHeading(
-  specPathOrRef,
-  headingArg = null,
-  { repoRoot = process.cwd(), includeAnchors = true } = {},
-) {
-  const parsed =
-    headingArg !== null && headingArg !== undefined && !String(specPathOrRef).includes('#')
-      ? { specPath: String(specPathOrRef).trim(), heading: String(headingArg).trim() }
-      : parseSpecRef(specPathOrRef);
-
-  const absPath = validateSpecPath(parsed.specPath, repoRoot);
-  if (!fs.existsSync(absPath)) {
-    throw makeSliceError('spec_not_found', `spec file does not exist: ${parsed.specPath}`);
-  }
-
-  const rawText = fs.readFileSync(absPath, 'utf8');
-  const { frontmatter, body } = parseSpecFrontmatter(rawText);
+export function sliceSpecText(text, heading = '', { includeAnchors = true, specPath = '' } = {}) {
+  const rawText = String(text ?? '');
+  const wanted = String(heading ?? '').trim();
+  const { frontmatter, body, warnings } = parseSpecFrontmatter(rawText);
   const anchors = Array.isArray(frontmatter.non_negotiable_anchors)
     ? frontmatter.non_negotiable_anchors
     : [];
@@ -166,10 +397,12 @@ export function sliceSpecHeading(
   let matchedTitle = '';
   let matchedLevel = 1;
 
-  if (parsed.heading) {
-    const wantSlug = slugifyHeading(parsed.heading);
-    const wantRawLower = parsed.heading.toLowerCase().trim();
+  if (wanted) {
+    const wantSlug = slugifyHeading(wanted);
+    const wantRawLower = wanted.toLowerCase().trim();
     const lines = rawText.split(/\r?\n/);
+    // Headings are searched in the body only: a `# comment` line in the frontmatter is not a heading.
+    const firstBodyLine = rawText.length - body.length > 0 ? rawText.slice(0, rawText.length - body.length).split(/\r?\n/).length - 1 : 0;
 
     let startIdx = -1;
     let level = 0;
@@ -178,7 +411,7 @@ export function sliceSpecHeading(
     let subLevel = 0;
     let subTitle = '';
 
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = firstBodyLine; i < lines.length; i++) {
       const line = lines[i];
       if (/^```/.test(line.trim())) {
         inFence = !inFence;
@@ -214,7 +447,7 @@ export function sliceSpecHeading(
     if (startIdx === -1) {
       throw makeSliceError(
         'heading_not_found',
-        `section "#${parsed.heading}" not found in ${parsed.specPath}`,
+        `section "#${wanted}" not found in ${specPath || 'spec text'}`,
       );
     }
 
@@ -239,21 +472,50 @@ export function sliceSpecHeading(
 
   let formatted = section;
   if (includeAnchors && anchors.length > 0) {
-    const specLabel = frontmatter.spec_id || parsed.specPath;
+    const specLabel = frontmatter.spec_id || specPath;
     const anchorLines = anchors.map((a) => `> - ${a}`).join('\n');
     formatted = `> **Non-Negotiable Anchors (${specLabel}):**\n${anchorLines}\n\n${section}`;
   }
 
   return {
-    specPath: parsed.specPath,
-    heading: parsed.heading,
+    specPath,
+    heading: wanted,
     headingTitle: matchedTitle,
     level: matchedLevel,
     section,
     anchors,
     formatted,
     frontmatter,
+    frontmatterWarnings: frontmatterNotes(frontmatter, warnings),
   };
+}
+
+/**
+ * Slice a Markdown heading subtree from a spec under `docs/specs/`: the file-reading wrapper around
+ * `sliceSpecText` (path containment, NA-SDD-1).
+ *
+ * @param {string} specPathOrRef - Either `docs/specs/foo.md#Heading` or `docs/specs/foo.md`
+ * @param {string|null} [headingArg] - Optional heading name/slug if not embedded in `specPathOrRef`
+ * @param {object} [opts]
+ * @returns {{ specPath: string, heading: string, headingTitle: string, level: number, section: string, anchors: string[], formatted: string, frontmatter: object, frontmatterWarnings: string[] }}
+ */
+export function sliceSpecHeading(
+  specPathOrRef,
+  headingArg = null,
+  { repoRoot = process.cwd(), includeAnchors = true } = {},
+) {
+  const parsed =
+    headingArg !== null && headingArg !== undefined && !String(specPathOrRef).includes('#')
+      ? { specPath: String(specPathOrRef).trim(), heading: String(headingArg).trim() }
+      : parseSpecRef(specPathOrRef);
+
+  const absPath = validateSpecPath(parsed.specPath, repoRoot);
+  if (!fs.existsSync(absPath)) {
+    throw makeSliceError('spec_not_found', `spec file does not exist: ${parsed.specPath}`);
+  }
+
+  const rawText = fs.readFileSync(absPath, 'utf8');
+  return sliceSpecText(rawText, parsed.heading, { includeAnchors, specPath: parsed.specPath });
 }
 
 export function main(argv = process.argv.slice(2), { out = process.stdout, err = process.stderr } = {}) {
