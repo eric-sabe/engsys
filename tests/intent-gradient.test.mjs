@@ -201,18 +201,25 @@ const OLD_NAME_ALLOWED_LINES = [
   ['docs/architecture.md', '      design-change.md     generate-project.md   (deprecated aliases of spec.md)'],
 ];
 
+// The path-like token of `line` that ends at index `end` (scanning back to a delimiter).
+function pathTokenEndingAt(line, end) {
+  let start = end;
+  while (start > 0 && !/[\s`'"()\[\],]/.test(line[start - 1])) start--;
+  return line.slice(start, end);
+}
+
 // True when every mention of the old file name on `line` (of tracked `file`) means the alias command
 // file core/commands/generate-project.md: written as `commands/generate-project.md`, a Markdown link
 // that resolves to it, or a reviewed allowlisted line. Anything else is the old workflow path.
 function oldNameIsAliasCommand(file, line) {
   if (OLD_NAME_ALLOWED_LINES.some(([f, l]) => f === file && l === line)) return true;
   const okSpans = [];
-  for (const m of line.matchAll(/\]\(([^()\s]+)\)/g)) {
+  for (const m of line.matchAll(/\[[^\[\]\n]*\]\(([^()\s]+)\)/g)) { // the span covers the link text too
     const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1].replace(/#.*$/, '')));
     if (target === `core/commands/${OLD_NAME}`) okSpans.push([m.index, m.index + m[0].length]);
   }
   for (let at = line.indexOf(OLD_NAME); at !== -1; at = line.indexOf(OLD_NAME, at + 1)) {
-    if (line.slice(Math.max(0, at - 9), at) === 'commands/') continue;
+    if (/(^|\/)commands\/generate-project\.md$/.test(path.posix.normalize(pathTokenEndingAt(line, at + OLD_NAME.length)))) continue;
     if (okSpans.some(([a, b]) => at >= a && at < b)) continue;
     return false;
   }
@@ -298,6 +305,10 @@ describe('SPEC-2026-INTENT-GRADIENT /spec rename (#320)', () => {
     for (const [file, line] of before) assert.equal(oldNameIsAliasCommand(file, line), false, `${file}: ${line}`);
     assert.equal(oldNameIsAliasCommand('README.md', 'see core/commands/generate-project.md'), true);
     assert.equal(oldNameIsAliasCommand('core/commands/implement-project.md', 'run [/x](generate-project.md) first'), true);
+    assert.equal(oldNameIsAliasCommand('core/agents/x.md', 'see [generate-project.md](../commands/generate-project.md)'), true);
+    assert.equal(oldNameIsAliasCommand('README.md', 'see core/workflows/../commands/generate-project.md'), true);
+    assert.equal(oldNameIsAliasCommand('README.md', 'see x/subcommands/generate-project.md'), false);
+    assert.equal(oldNameIsAliasCommand('README.md', 'see core/commands/../workflows/generate-project.md'), false);
   });
 
   it('CT-IG-13: spec-workflow.md keeps the old triggers, adds spec:, and has the Phase 2 Tier Recommendation block', () => {
