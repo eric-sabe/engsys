@@ -251,6 +251,9 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
     assert.deepEqual(fm.amends, ['a, b', 'c']);
     assert.deepEqual(fm.supersedes, []);
     assert.deepEqual(fm.non_negotiable_anchors, ['NA-1: x, y']);
+    // Anchor items are never truncated by comment stripping, quoted or not (backward compatible).
+    const anchored = frontmatterOf(['non_negotiable_anchors:', '  - NA-1: never close issue #12 automatically', '  - "NA-2: quoted #kept" # note']);
+    assert.deepEqual(anchored.non_negotiable_anchors, ['NA-1: never close issue #12 automatically', 'NA-2: quoted #kept']);
 
     // Prototype keys from untrusted spec text are ignored, never assigned (a list under __proto__ would
     // otherwise replace the object's prototype).
@@ -265,31 +268,70 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
     assert.equal(sliceSpecText(text, 'Goal').section, '## Goal\nReal goal.');
   });
 
-  it('CT-IG-04: sliceSpecText equals sliceSpecHeading for every heading of every tracked docs/specs/*.md', () => {
+  it('CT-IG-04: for every tracked docs/specs/*.md, every heading slices exactly as an independent reference slicer does', () => {
+    // The reference is written here from the slicing rule alone (a heading's section runs to the next
+    // heading of the same or a higher level, fences ignored), so a change in spec-slice.mjs cannot
+    // move both sides at once. Only the first heading with a given slug or title is compared: the
+    // slicer returns the first match by design.
+    const refSlug = (t) => t.replace(/[`*_~]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     const specs = hermeticGit(REPO_ROOT, ['ls-files', '-z', '--', 'docs/specs/*.md']).split('\0').filter(Boolean);
     assert.ok(specs.includes('docs/specs/intent-gradient-universal-specs.md'), specs.join(', '));
     let compared = 0;
     for (const rel of specs) {
       const text = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
-      // Anchors: the parser still returns exactly the quoted `- "NA-..."` lines of the block list.
-      const rawAnchors = [...text.split('\n---')[0].matchAll(/^\s+-\s+"(.*)"\s*$/gm)].map((m) => m[1]);
+      const lines = text.split('\n');
+      const bodyStart = lines[0] === '---' ? lines.indexOf('---', 1) + 1 : 0;
+      assert.ok(bodyStart > 0, `${rel} has frontmatter`);
+      const rawAnchors = lines.slice(1, bodyStart - 1).filter((l) => /^\s+-\s+"NA-/.test(l)).map((l) => l.trim().slice(3, -1));
+      const specId = /^spec_id:\s*(\S+)/m.exec(lines.slice(1, bodyStart - 1).join('\n'))[1];
+
       const whole = sliceSpecText(text, '', { specPath: rel });
-      assert.deepEqual(whole.anchors, rawAnchors.filter((a) => /^NA-/.test(a)), `${rel} anchors`);
-      assert.deepEqual(whole, sliceSpecHeading(rel, null, { repoRoot: REPO_ROOT }), `${rel} (whole)`);
-      let inFence = false;
-      for (const line of text.split('\n')) {
-        if (/^```/.test(line.trim())) inFence = !inFence;
-        const h = !inFence && line.match(/^(#{1,3})\s+(.+?)\s*$/);
-        if (!h) continue;
-        assert.deepEqual(
-          sliceSpecText(text, h[2], { specPath: rel }),
-          sliceSpecHeading(`${rel}#${h[2]}`, null, { repoRoot: REPO_ROOT }),
-          `${rel}#${h[2]}`,
-        );
-        compared++;
+      assert.equal(whole.section, lines.slice(bodyStart).join('\n').trim(), `${rel} (whole body)`);
+      assert.deepEqual(whole.anchors, rawAnchors, `${rel} anchors`);
+      assert.deepEqual(whole, sliceSpecHeading(rel, null, { repoRoot: REPO_ROOT }), `${rel}: the file wrapper adds nothing`);
+
+      const heads = [];
+      let fence = false;
+      for (let i = bodyStart; i < lines.length; i++) {
+        if (lines[i].trim().startsWith('```')) {
+          fence = !fence;
+          continue;
+        }
+        const m = !fence && /^(#{1,6})\s+(.*\S)\s*$/.exec(lines[i]);
+        if (m) heads.push({ i, level: m[1].length, title: m[2].trim() });
       }
+      const seen = new Set();
+      heads.forEach((h, k) => {
+        const keys = [refSlug(h.title), h.title.toLowerCase()];
+        if (keys.some((key) => seen.has(key))) return;
+        for (const key of keys) seen.add(key);
+        const next = heads.slice(k + 1).find((n) => n.level <= h.level);
+        const section = lines.slice(h.i, next ? next.i : lines.length).join('\n').trim();
+        const got = sliceSpecText(text, h.title, { specPath: rel });
+        assert.equal(got.section, section, `${rel}#${h.title}`);
+        assert.equal(got.headingTitle, h.title, `${rel}#${h.title}`);
+        assert.equal(got.level, h.level, `${rel}#${h.title}`);
+        const prefix = rawAnchors.length ? `> **Non-Negotiable Anchors (${specId}):**\n${rawAnchors.map((a) => `> - ${a}`).join('\n')}\n\n` : '';
+        assert.equal(got.formatted, prefix + section, `${rel}#${h.title} formatted`);
+        compared++;
+      });
     }
-    assert.ok(compared > 50, `compared ${compared} sections`);
+    assert.ok(compared > 100, `compared ${compared} sections`);
+  });
+
+  it('parsing stays linear on long untrusted input (no catastrophic backtracking)', () => {
+    const n = 200_000;
+    const cases = [
+      ['unquoted value', () => parseSpecFrontmatter(`---\nspec_id: a${' '.repeat(n)}b\n---\n`).frontmatter.spec_id, `a${' '.repeat(n)}b`],
+      ['malformed inline list', () => parseSpecFrontmatter(`---\nowners: [a${' '.repeat(n)}b\n---\n`).frontmatter.owners.length, 1],
+      ['quoted list items', () => parseSpecFrontmatter(`---\nowners: [${Array(n / 10).fill('"a"').join(', ')}]\n---\n`).frontmatter.owners.length, n / 10],
+      ['heading line', () => sliceSpecText(`# a${' '.repeat(n)}b\n\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
+    ];
+    for (const [label, fn, expected] of cases) {
+      const t0 = Date.now();
+      assert.deepEqual(fn(), expected, label);
+      assert.ok(Date.now() - t0 < 2000, `${label}: ${Date.now() - t0} ms for ${n} characters`);
+    }
   });
 
   it('exports the slug and branch patterns used by the later scripts', () => {

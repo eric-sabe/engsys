@@ -132,12 +132,19 @@ function readQuoted(s) {
 // True when `rest` (what follows a closed quote or list) is empty or only a ` #comment`.
 const onlyComment = (rest) => /^\s*(?:#.*)?$/.test(rest);
 
+// Cut `v` at the first ` #` (whitespace, then `#`). A search, not `/\s+#.*$/`, which backtracks
+// quadratically on a long run of whitespace with no `#` (spec text from contained branches is untrusted).
+function cutComment(v) {
+  const i = v.search(/\s#/);
+  return (i < 0 ? v : v.slice(0, i)).trim();
+}
+
 // An unquoted scalar: a trailing ` #comment` (whitespace, then `#`) is stripped; a value that is only
 // a comment is empty.
 function unquotedScalar(raw) {
   const v = raw.trim();
   if (v.startsWith('#')) return '';
-  return v.replace(/\s+#.*$/, '').trim();
+  return cutComment(v);
 }
 
 // Parse one scalar value (a key's value or a block-list item). Returns { value, warning? }.
@@ -219,6 +226,11 @@ export function parseSpecFrontmatter(markdown) {
       if (itemMatch) {
         if (listKey === '\0ignored') continue;
         if (!Array.isArray(fm[listKey])) fm[listKey] = [];
+        // An unquoted anchor is kept whole: comment stripping never truncates a non-negotiable.
+        if (listKey === 'non_negotiable_anchors' && !/^["']/.test(itemMatch[1].trim())) {
+          fm[listKey].push(itemMatch[1].trim());
+          continue;
+        }
         const { value, warning } = parseScalar(itemMatch[1]);
         if (warning) warnings.push(`${listKey}: ${warning}`);
         fm[listKey].push(value);
@@ -249,7 +261,7 @@ export function parseSpecFrontmatter(markdown) {
         fm[key] = items;
       } else {
         warnings.push(`${key}: malformed inline list`);
-        const inner = val.replace(/\s+#.*$/, '').replace(/^\[|\]$/g, '').trim();
+        const inner = cutComment(val).replace(/^\[|\]$/g, '').trim();
         fm[key] = inner ? inner.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')) : [];
       }
       continue;
@@ -434,7 +446,7 @@ export function sliceSpecText(text, heading = '', { includeAnchors = true, specP
         continue;
       }
       if (inFence) continue;
-      const h = line.match(/^(#{1,6})\s+(.+?)\s*$/);
+      const h = line.match(/^(#{1,6})\s+(.+)$/) // not (.+?)\s*$: quadratic on long blank runs;
       if (!h) continue;
       const hLevel = h[1].length;
       const hText = h[2].trim();
@@ -614,10 +626,10 @@ function findSection(lines, title) {
   for (; i < lines.length; i++) {
     if (/^```/.test(lines[i].trim())) inFence = !inFence;
     if (inFence) continue;
-    const h = lines[i].match(/^(#{1,6})\s+(.+?)\s*$/);
+    const h = lines[i].match(/^(#{1,6})\s+(.+)$/);
     if (!h) continue;
     if (start !== -1 && h[1].length <= 2) return [start, i];
-    if (start === -1 && h[1].length === 2 && h[2] === title) start = i;
+    if (start === -1 && h[1].length === 2 && h[2].trim() === title) start = i;
   }
   return start === -1 ? null : [start, lines.length];
 }

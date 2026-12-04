@@ -407,7 +407,8 @@ to `G6`; `mm-preflight.sh` carries `M1`. The command prose prints the rest (`A1`
 ### 1. One frontmatter contract
 
 Values are scalars or inline `[a, b]` lists; block lists are allowed for every list key. An unquoted value
-has a trailing ` #comment` (whitespace, then `#`) stripped.
+has a trailing ` #comment` (whitespace, then `#`) stripped, except a `non_negotiable_anchors` item, which is
+kept whole so an anchor's text is never truncated.
 
 ```ts
 // core/lib/spec-slice.mjs
