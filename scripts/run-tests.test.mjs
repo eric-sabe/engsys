@@ -3,11 +3,38 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { cleanEnv, jobCount, runSuites } from "./run-tests.mjs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { hermeticGit } from "../core/lib/git-env.mjs";
+import { SUITES, cleanEnv, jobCount, runSuites } from "./run-tests.mjs";
 
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sandbox = () => mkdtempSync(join(tmpdir(), "run-tests-test-"));
 const quiet = { write: () => {} };
+
+// The test files that no SUITES command names. A file counts as registered only when it is a whole
+// whitespace-separated token of some command, so `foo.test.mjs` is not satisfied by `x/foo.test.mjs`.
+function unregistered(files, suites) {
+  const tokens = new Set(suites.flatMap(([cmd]) => cmd.split(/\s+/)));
+  return files.filter((f) => !tokens.has(f));
+}
+
+test("CT-IG-10: every tracked *.test.mjs / *.test.sh is registered in SUITES (no exemption list)", () => {
+  const files = hermeticGit(ROOT, ["ls-files", "-z", "--", "*.test.mjs", "*.test.sh"]).split("\0").filter(Boolean);
+  assert.ok(files.length > 0, "git ls-files found no test files");
+  for (const orphan of ["core/lib/harness-io.test.mjs", "core/lib/mm-config.test.mjs", "core/fleet/lib/plugin-list-from-files.test.mjs"]) {
+    assert.ok(files.includes(orphan), `${orphan} is tracked`);
+  }
+  assert.deepEqual(unregistered(files, SUITES), [], "add one SUITES line per unregistered test file in scripts/run-tests.mjs");
+});
+
+test("CT-IG-10 control: an unregistered name in the file list fails the check and names the file", () => {
+  const extra = "core/lib/not-registered-anywhere.test.mjs";
+  const files = ["core/lib/spec-slice.test.mjs", "core/lib/harness-io.test.mjs", extra];
+  assert.deepEqual(unregistered(files, SUITES), [extra]);
+  assert.throws(() => assert.deepEqual(unregistered(files, SUITES), []), (e) => e.message.includes(extra));
+  assert.deepEqual(unregistered(["lib/spec-slice.test.mjs"], SUITES), ["lib/spec-slice.test.mjs"], "a path suffix is not a match");
+});
 
 test("jobCount: min(cores - 1, 6), at least 1; ENGSYS_TEST_JOBS overrides; junk is refused", () => {
   assert.equal(jobCount({}, 12), 6);

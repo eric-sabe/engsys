@@ -11,6 +11,7 @@ import {
   parseTranscriptSummary,
   parseAgentsTsv,
   claudeConfigItem,
+  inspectSddAndContracts,
 } from './xray.mjs';
 import { hookTelemetryPath, recordHookTelemetry } from '../../lib/harness-io.mjs';
 
@@ -430,5 +431,23 @@ test('#212: xray says "login state unknown" (never "NOT logged in") for a logged
     assert.match(linux.detail, /NOT logged in/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// CT-IG-09 (SPEC-2026-INTENT-GRADIENT): xray's requiredModules lists exactly the new libs that exist. A
+// growing table: P2 adds issue-contract.mjs and P6 tripwire-paths.mjs, each to requiredModules in the
+// commit that adds the file (xray reports a listed but missing module as a failure).
+test('CT-IG-09: xray requiredModules lists exactly the intent-gradient libs present in core/lib', () => {
+  const libs = [
+    { phase: 'P2', file: 'issue-contract.mjs' },
+    { phase: 'P6', file: 'tripwire-paths.mjs' },
+  ];
+  const [item] = inspectSddAndContracts({ engsysDir: ENGSYS_DIR, pinDir: null }).items;
+  assert.equal(item.status, 'pass', item.detail);
+  const listed = new Set((item.detail.match(/\(([^)]*)\)\s*$/)?.[1] ?? '').split(', '));
+  assert.ok(listed.has('spec-slice.mjs') && listed.has('contract-check.mjs'), item.detail);
+  for (const { phase, file } of libs) {
+    const present = fs.existsSync(path.join(ENGSYS_DIR, 'core', 'lib', file));
+    assert.equal(listed.has(file), present, `${phase} ${file}: ${present ? 'present but not in requiredModules' : 'in requiredModules but absent'}`);
   }
 });

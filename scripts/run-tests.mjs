@@ -17,6 +17,8 @@
 // a minute or more alone) starts first, so the long ones are not left running by themselves at the end.
 //
 // Add a suite: one line in SUITES. Keep it one suite per line so concurrent edits merge cleanly.
+// Every tracked *.test.mjs / *.test.sh must appear in a SUITES command; run-tests.test.mjs fails on any
+// that does not (CT-IG-10), and there is no exemption list.
 // Usage: node scripts/run-tests.mjs [--list] [<substring>...]   (substrings filter by suite name)
 
 import { spawn } from "node:child_process";
@@ -27,7 +29,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const SUITES = [
+export const SUITES = [
   ["node lib/selftest.js"],
   ["node scripts/build-plugins.mjs --check"],
   ["node core/scripts/validate-lessons.mjs"],
@@ -42,6 +44,7 @@ const SUITES = [
   ["node --test core/fleet/notify.test.mjs"],
   ["node --test core/lib/ruleset-gates.test.mjs"],
   ["node --test core/fleet/lib/federation.test.mjs"],
+  ["node --test core/fleet/lib/plugin-list-from-files.test.mjs"],
   ["node --test core/fleet/lib/verify-wrappers.test.mjs"],
   ["node --test core/fleet/lib/federation-status.test.mjs"],
   ["node --test core/lib/operator-time.test.mjs"],
@@ -58,6 +61,8 @@ const SUITES = [
   ["node --test core/lib/claim.test.mjs"],
   ["node --test core/lib/spec-slice.test.mjs"],
   ["node --test core/lib/contract-check.test.mjs"],
+  ["node --test core/lib/harness-io.test.mjs"],
+  ["node --test core/lib/mm-config.test.mjs"],
   ["bash core/lib/fleet-gh.test.sh"],
   ["node --test core/.claude-plugin/fleet-gh-path.test.mjs"],
   ["node --test core/lib/lease/durable-lease.test.mjs"],
@@ -110,6 +115,7 @@ const SUITES = [
   ["node --test core/.claude-plugin/weather-check.test.mjs"],
   ["node --test core/fleet/lib/xray.test.mjs"],
   ["node --test tests/personas-and-skills.test.mjs"],
+  ["node --test tests/intent-gradient.test.mjs"],
   ["node --test tests/monster-skill-rules.test.mjs"],
   ["node --test tests/monster-skill-sentinel.test.mjs"],
   ["node --test tests/model-policy.test.mjs"],

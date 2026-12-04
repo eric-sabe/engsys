@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { main, sliceSpecHeading, validateSpecPath } from './spec-slice.mjs';
+import { fileURLToPath } from 'node:url';
+import { hermeticGit } from './git-env.mjs';
+import {
+  BRANCH_RE,
+  SLUG_RE,
+  inspectSpecLifecycle,
+  main,
+  parseSpecFrontmatter,
+  sliceSpecHeading,
+  sliceSpecText,
+  validateSpecFrontmatter,
+  validateSpecPath,
+} from './spec-slice.mjs';
 
 describe('spec-slice.mjs (#147)', () => {
   it('CT-SDD-01 & CT-SDD-08: extracts exact Markdown heading subtrees and prepends non_negotiable_anchors', () => {
@@ -91,6 +104,635 @@ describe('spec-slice.mjs (#147)', () => {
       assert.match(errBuf, /invalid_spec_path/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// SPEC-2026-INTENT-GRADIENT P0 (#316): one frontmatter contract.
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SHA = 'a'.repeat(40);
+
+// One valid frontmatter per kind (CT-IG-01). Rows of CT-IG-02 mutate exactly one field of these.
+const VALID = {
+  X: {
+    spec_id: 'SPEC-2026-SPIKE-A', status: 'concluded', tier: 'X', owners: ['eric'], generated: '2026-12-01',
+    branch: 'spike/a', timebox: '90m', started_at: '2026-12-01T10:00:00Z', containment: 'enforced',
+    outcome: 'go', concluded_on: '2026-12-02', final_sha: SHA,
+  },
+  P: {
+    spec_id: 'SPEC-2026-PROTO-A', status: 'active', tier: 'P', owners: ['eric'], generated: '2026-12-01',
+    branch: 'proto/team/a', timebox: '1d',
+  },
+  S: {
+    spec_id: 'SPEC-2026-SMALL-A', status: 'active', tier: 'S', owners: ['eric'], generated: '2026-12-01',
+    issues: [12], promoted_from: 'SPEC-2026-PROTO-A',
+  },
+};
+
+const frontmatterOf = (lines) => parseSpecFrontmatter(['---', ...lines, '---', '', '# T', ''].join('\n')).frontmatter;
+
+describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
+  it('CT-IG-01: the validator accepts every kind (X concluded, P active, S, M and L with block-list anchors)', () => {
+    for (const [kind, fm] of Object.entries(VALID)) {
+      assert.deepEqual(validateSpecFrontmatter(fm), { ok: true, errors: [], warnings: [] }, kind);
+    }
+    for (const tier of ['M', 'L']) {
+      const fm = frontmatterOf([
+        `spec_id: SPEC-2026-TIER-${tier}`, 'status: shipped', `tier: ${tier}`, 'owners: [melvin, nyx]',
+        'generated: 2026-12-01', 'supercedes: []', 'supersedes: []', 'amends: [SPEC-2026-SDD-UPGRADE]',
+        'non_negotiable_anchors:', '  - "NA-1: one"', '  - "NA-2: two"',
+      ]);
+      assert.deepEqual(fm.non_negotiable_anchors, ['NA-1: one', 'NA-2: two']);
+      assert.deepEqual(validateSpecFrontmatter(fm), { ok: true, errors: [], warnings: [] }, tier);
+    }
+    // A concluded spike or prototype can be archived and keep its conclusion record (or drop it).
+    assert.deepEqual(validateSpecFrontmatter({ ...VALID.X, status: 'archived' }).errors, []);
+    const { outcome: _o, concluded_on: _c, final_sha: _f, ...xBare } = VALID.X;
+    assert.deepEqual(validateSpecFrontmatter({ ...xBare, status: 'archived' }).errors, []);
+    assert.deepEqual(validateSpecFrontmatter({ ...VALID.P, status: 'archived', outcome: 'killed', concluded_on: '2026-12-03', final_sha: SHA }).errors, []);
+    // Parsed text works the same as hand-built objects: issues come back as strings.
+    const parsed = frontmatterOf(['spec_id: SPEC-2026-SMALL-A', 'status: draft', 'tier: S', 'owners: [eric]', 'generated: 2026-12-01', 'issues: [12]']);
+    assert.deepEqual(validateSpecFrontmatter(parsed).errors, []);
+  });
+
+  it('CT-IG-02: the validator rejects each bad field with exactly one error naming it', () => {
+    const { outcome: _o, concluded_on: _c, final_sha: _f, ...xActive } = { ...VALID.X, status: 'active' };
+    const { issues: _i, ...sNoIssues } = VALID.S;
+    const m = { spec_id: 'SPEC-2026-TIER-M', status: 'active', tier: 'M', owners: ['a'], generated: '2026-12-01', non_negotiable_anchors: ['NA-1: x'] };
+    const rows = [
+      ['tier', { ...VALID.P, tier: 'Q' }],
+      ['status', { ...VALID.P, status: 'done' }],
+      ['outcome', { ...VALID.X, outcome: undefined }],
+      ['concluded_on', { ...VALID.X, concluded_on: undefined }],
+      ['final_sha', { ...VALID.X, final_sha: undefined }],
+      ['outcome', { ...xActive, outcome: 'go' }],
+      ['final_sha', { ...VALID.X, final_sha: 'a'.repeat(39) }],
+      ['branch', { ...VALID.P, branch: 'proto/X' }],
+      ['branch', { ...VALID.P, branch: 'proto/-a' }],
+      ['branch', { ...VALID.P, branch: 'feature/a' }],
+      ['timebox', { ...VALID.P, timebox: '90 minutes' }],
+      ['issues', sNoIssues],
+      ['issues', { ...VALID.S, issues: [] }],
+      ['non_negotiable_anchors', { ...m, non_negotiable_anchors: [] }],
+      ['promoted_from', { ...VALID.X, promoted_from: 'SPEC-2026-OTHER' }],
+      ['spec_id', { ...VALID.P, spec_id: 'SPEC-26-x' }],
+      ['generated', { ...VALID.P, generated: '2026-1-4' }],
+      ['containment', { ...VALID.X, containment: 'strict' }],
+      ['started_at', { ...VALID.X, started_at: 'yesterday' }],
+      ['branch', { ...VALID.S, branch: 'spike/a' }],
+      // Archived keeps the record only on X and P, and the kept values must still be well formed.
+      ['final_sha', { ...VALID.X, status: 'archived', final_sha: 'a'.repeat(39) }],
+      ['outcome', { ...VALID.P, status: 'archived', outcome: 'maybe' }],
+      ['outcome', { ...m, status: 'archived', outcome: 'go' }],
+      ['concluded_on', { ...VALID.S, status: 'archived', concluded_on: '2026-12-02' }],
+      ['final_sha', { ...VALID.P, status: 'shipped', final_sha: SHA }],
+      ['outcome', { ...VALID.X, status: 'draft', concluded_on: undefined, final_sha: undefined }],
+    ];
+    for (const [field, fm] of rows) {
+      const clean = Object.fromEntries(Object.entries(fm).filter(([, v]) => v !== undefined));
+      const res = validateSpecFrontmatter(clean);
+      assert.equal(res.ok, false, `${field}: ${JSON.stringify(clean)}`);
+      assert.equal(res.errors.length, 1, `${field}: ${res.errors.join(' | ')}`);
+      assert.ok(res.errors[0].startsWith(`${field}: `), `error names ${field}: ${res.errors[0]}`);
+    }
+    // M with no anchors at all, read from text (the parser defaults anchors to []).
+    const noAnchors = frontmatterOf(['spec_id: SPEC-2026-TIER-M', 'status: active', 'tier: M', 'owners: [a]', 'generated: 2026-12-01']);
+    assert.deepEqual(validateSpecFrontmatter(noAnchors).errors.map((e) => e.split(':')[0]), ['non_negotiable_anchors']);
+  });
+
+  it('CT-IG-03: unknown keys only warn, and the slicer never throws on enums', () => {
+    const res = validateSpecFrontmatter({ ...VALID.P, owner: 'eric', project: '41', epic: 'docs/specs/x.md' });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.errors, []);
+    for (const k of ['owner', 'project', 'epic']) assert.ok(res.warnings.some((w) => w.startsWith(`${k}: `)), k);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-enum-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, 'docs', 'specs', 'odd.md'),
+        ['---', 'spec_id: SPEC-2026-ODD', 'status: done', 'tier: Q', 'owner: eric', '---', '', '# Odd', '', '## Part', 'Body.', ''].join('\n'),
+      );
+      const out = sliceSpecHeading('docs/specs/odd.md#Part', null, { repoRoot: tmpDir });
+      assert.equal(out.section, '## Part\nBody.');
+      assert.ok(Array.isArray(out.frontmatterWarnings));
+      assert.ok(out.frontmatterWarnings.some((w) => w.startsWith('status: ')), out.frontmatterWarnings.join(' | '));
+      assert.ok(out.frontmatterWarnings.some((w) => w.startsWith('tier: ')), out.frontmatterWarnings.join(' | '));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('CT-IG-04: comments are stripped only from unquoted values, block lists parse, quoted items stay whole', () => {
+    const fm = frontmatterOf([
+      'promoted_from: SPEC-2026-A #note',
+      'spec_id: "a #b"',
+      "tier: 'S' # quoted, then a comment",
+      'branch: spike/a#not-a-comment',
+      'owners:',
+      '  - melvin   # first',
+      '  - "nyx #2"',
+      'issues:',
+      '  - 12',
+      '  - 13',
+      'amends: ["a, b", c] # trailing',
+      'supersedes: []',
+      '# a whole-line comment',
+      'non_negotiable_anchors: ["NA-1: x, y"]',
+    ]);
+    assert.equal(fm.promoted_from, 'SPEC-2026-A');
+    assert.equal(fm.spec_id, 'a #b');
+    assert.equal(fm.tier, 'S');
+    assert.equal(fm.branch, 'spike/a#not-a-comment');
+    assert.deepEqual(fm.owners, ['melvin', 'nyx #2']);
+    assert.deepEqual(fm.issues, ['12', '13']);
+    assert.deepEqual(fm.amends, ['a, b', 'c']);
+    assert.deepEqual(fm.supersedes, []);
+    assert.deepEqual(fm.non_negotiable_anchors, ['NA-1: x, y']);
+    // Anchor items are never truncated by comment stripping, quoted or not (backward compatible).
+    const anchored = frontmatterOf(['non_negotiable_anchors:', '  - NA-1: never close issue #12 automatically', '  - "NA-2: quoted #kept" # note']);
+    assert.deepEqual(anchored.non_negotiable_anchors, ['NA-1: never close issue #12 automatically', 'NA-2: quoted #kept']);
+
+    // Prototype keys from untrusted spec text are ignored, never assigned (a list under __proto__ would
+    // otherwise replace the object's prototype).
+    const proto = parseSpecFrontmatter(['---', '__proto__: [a, b]', 'constructor:', '  - x', 'spec_id: SPEC-2026-A', '---', ''].join('\n'));
+    assert.equal(Object.getPrototypeOf(proto.frontmatter), Object.prototype);
+    assert.equal(proto.frontmatter.spec_id, 'SPEC-2026-A');
+    assert.ok(!Object.hasOwn(proto.frontmatter, 'constructor'));
+    assert.deepEqual(proto.warnings, ['__proto__: key ignored', 'constructor: key ignored']);
+
+    // A heading-looking comment in the frontmatter is not a heading.
+    const text = ['---', 'spec_id: SPEC-2026-A', '# Goal', '---', '', '# Title', '', '## Goal', 'Real goal.', ''].join('\n');
+    assert.equal(sliceSpecText(text, 'Goal').section, '## Goal\nReal goal.');
+  });
+
+  it('CT-IG-04: for every tracked docs/specs/*.md, every heading slices exactly as an independent reference slicer does', () => {
+    // The reference is written here from the slicing rule alone (a heading's section runs to the next
+    // heading of the same or a higher level, fences ignored), so a change in spec-slice.mjs cannot
+    // move both sides at once. Only the first heading with a given slug or title is compared: the
+    // slicer returns the first match by design.
+    const refSlug = (t) => t.replace(/[`*_~]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const specs = hermeticGit(REPO_ROOT, ['ls-files', '-z', '--', 'docs/specs/*.md']).split('\0').filter(Boolean);
+    assert.ok(specs.includes('docs/specs/intent-gradient-universal-specs.md'), specs.join(', '));
+    let compared = 0;
+    for (const rel of specs) {
+      const text = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const lines = text.split('\n');
+      const bodyStart = lines[0] === '---' ? lines.indexOf('---', 1) + 1 : 0;
+      assert.ok(bodyStart > 0, `${rel} has frontmatter`);
+      const rawAnchors = lines.slice(1, bodyStart - 1).filter((l) => /^\s+-\s+"NA-/.test(l)).map((l) => l.trim().slice(3, -1));
+      const specId = /^spec_id:\s*(\S+)/m.exec(lines.slice(1, bodyStart - 1).join('\n'))[1];
+
+      const whole = sliceSpecText(text, '', { specPath: rel });
+      assert.equal(whole.section, lines.slice(bodyStart).join('\n').trim(), `${rel} (whole body)`);
+      assert.deepEqual(whole.anchors, rawAnchors, `${rel} anchors`);
+      assert.deepEqual(whole, sliceSpecHeading(rel, null, { repoRoot: REPO_ROOT }), `${rel}: the file wrapper adds nothing`);
+
+      const heads = [];
+      let fence = false;
+      for (let i = bodyStart; i < lines.length; i++) {
+        if (lines[i].trim().startsWith('```')) {
+          fence = !fence;
+          continue;
+        }
+        const m = !fence && /^(#{1,6})\s+(.*\S)\s*$/.exec(lines[i]);
+        if (m) heads.push({ i, level: m[1].length, title: m[2].trim() });
+      }
+      const seen = new Set();
+      heads.forEach((h, k) => {
+        const keys = [refSlug(h.title), h.title.toLowerCase()];
+        if (keys.some((key) => seen.has(key))) return;
+        for (const key of keys) seen.add(key);
+        const next = heads.slice(k + 1).find((n) => n.level <= h.level);
+        const section = lines.slice(h.i, next ? next.i : lines.length).join('\n').trim();
+        const got = sliceSpecText(text, h.title, { specPath: rel });
+        assert.equal(got.section, section, `${rel}#${h.title}`);
+        assert.equal(got.headingTitle, h.title, `${rel}#${h.title}`);
+        assert.equal(got.level, h.level, `${rel}#${h.title}`);
+        const prefix = rawAnchors.length ? `> **Non-Negotiable Anchors (${specId}):**\n${rawAnchors.map((a) => `> - ${a}`).join('\n')}\n\n` : '';
+        assert.equal(got.formatted, prefix + section, `${rel}#${h.title} formatted`);
+        compared++;
+      });
+    }
+    assert.ok(compared > 100, `compared ${compared} sections`);
+  });
+
+  it('parsing stays linear on long untrusted input (no catastrophic backtracking)', () => {
+    const n = 200_000;
+    const cases = [
+      ['unquoted value', () => parseSpecFrontmatter(`---\nspec_id: a${' '.repeat(n)}b\n---\n`).frontmatter.spec_id, `a${' '.repeat(n)}b`],
+      ['malformed inline list', () => parseSpecFrontmatter(`---\nowners: [a${' '.repeat(n)}b\n---\n`).frontmatter.owners.length, 1],
+      ['quoted list items', () => parseSpecFrontmatter(`---\nowners: [${Array(n / 10).fill('"a"').join(', ')}]\n---\n`).frontmatter.owners.length, n / 10],
+      ['heading line', () => sliceSpecText(`# a${' '.repeat(n)}b\n\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
+      // Lines split on \r?\n only, so a lone \r or U+2028 stays inside a line (round-2 review N1).
+      ['key with lone CR', () => parseSpecFrontmatter(`---\nkey:${' '.repeat(n)}a\rb\n---\n`).frontmatter.key, 'a\rb'],
+      ['key with U+2028', () => parseSpecFrontmatter(`---\nkey:${' '.repeat(n)}a\u2028b\n---\n`).frontmatter.key, 'a\u2028b'],
+      ['list item with lone CR', () => parseSpecFrontmatter(`---\nowners:\n  -${' '.repeat(n)}a\rb\n---\n`).frontmatter.owners, ['a\rb']],
+      ['list item with U+2028', () => parseSpecFrontmatter(`---\nowners:\n  -${' '.repeat(n)}a\u2028b\n---\n`).frontmatter.owners, ['a\u2028b']],
+      ['heading with lone CR', () => sliceSpecText(`#${' '.repeat(n)}a\rb\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
+      ['heading with U+2028', () => sliceSpecText(`#${' '.repeat(n)}a\u2028b\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
+    ];
+    for (const [label, fn, expected] of cases) {
+      const t0 = Date.now();
+      assert.deepEqual(fn(), expected, label);
+      assert.ok(Date.now() - t0 < 2000, `${label}: ${Date.now() - t0} ms for ${n} characters`);
+    }
+  });
+
+  it('exports the slug and branch patterns used by the later scripts', () => {
+    for (const ok of ['a', 'a-b', 'a1', 'x'.repeat(64)]) assert.match(ok, SLUG_RE);
+    for (const bad of ['', '-a', 'a-', 'A', 'a_b', 'x'.repeat(65), 'a/b']) assert.doesNotMatch(bad, SLUG_RE);
+    for (const ok of ['spike/a', 'proto/team/a', 'proto/a-b']) assert.match(ok, BRANCH_RE);
+    for (const bad of ['proto/X', 'proto/-a', 'feature/a', 'spike/a/b/c', 'spike/']) assert.doesNotMatch(bad, BRANCH_RE);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// SPEC-2026-INTENT-GRADIENT P0 (#318): lifecycle inspector and the bookkeeping flags.
+
+const NOW = Date.parse('2026-12-04T12:00:00Z');
+const MIN = 60_000;
+const iso = (ms) => new Date(ms).toISOString();
+
+function specText(fm, { log = [] } = {}) {
+  const lines = ['---'];
+  for (const [k, v] of Object.entries(fm)) lines.push(`${k}: ${Array.isArray(v) ? `[${v.join(', ')}]` : v}`);
+  lines.push('---', '', '# T', '', '## Question', '', 'Can it?', '', '## Log', '', '<!-- one line per checkpoint -->', ...log, '', '## Next step', '', 'Try.', '', '## Outcome', '', 'Not yet concluded.', '');
+  return lines.join('\n');
+}
+
+const timed = (tier, startedAgoMin, timebox = '90m', extra = {}) => ({
+  spec_id: `SPEC-2026-T-${tier}`, status: 'active', tier, owners: ['eric'], generated: '2026-12-01',
+  branch: `${tier === 'X' ? 'spike' : 'proto'}/t`, timebox, started_at: iso(NOW - startedAgoMin * MIN), ...extra,
+});
+
+function withSpecDir(fn) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-life-'));
+  fs.mkdirSync(path.join(root, 'docs', 'specs'), { recursive: true });
+  try {
+    return fn(root, (name, text) => fs.writeFileSync(path.join(root, 'docs', 'specs', name), text));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function cli(args, { now = NOW, repoRoot } = {}) {
+  let out = '';
+  let err = '';
+  const code = main([...(repoRoot ? ['--repo-root', repoRoot] : []), ...args], {
+    out: { write: (s) => (out += s) },
+    err: { write: (s) => (err += s) },
+    now,
+  });
+  return { code, out, err };
+}
+
+describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)', () => {
+  it('CT-IG-05: inspectSpecLifecycle', () => {
+    for (const tier of ['X', 'P', 'S', 'M', 'L']) {
+      assert.equal(inspectSpecLifecycle({ tier, status: 'archived' }, NOW).skipInExploration, true, tier);
+    }
+    assert.equal(inspectSpecLifecycle(timed('X', 100), NOW).stale, '10m past timebox');
+    assert.equal(inspectSpecLifecycle(timed('X', 10), NOW).stale, null);
+    assert.equal(inspectSpecLifecycle(timed('P', 3 * 1440, '1d'), NOW).stale, '2d past timebox');
+    assert.deepEqual(
+      inspectSpecLifecycle({ tier: 'P', status: 'concluded', concluded_on: '2026-11-01', outcome: 'killed' }, NOW),
+      { skipInExploration: false, stale: null, branchDeletableAfter: '2026-11-15' },
+    );
+    assert.deepEqual(
+      inspectSpecLifecycle({ tier: 'S', status: 'active', generated: iso(NOW - 20 * 1440 * MIN).slice(0, 10), started_at: iso(NOW - 20 * 1440 * MIN), timebox: '1d' }, NOW),
+      { skipInExploration: false, stale: null, branchDeletableAfter: null },
+      'only X and P can be stale',
+    );
+    assert.deepEqual(inspectSpecLifecycle({ tier: 'M', status: 'shipped' }, NOW), { skipInExploration: false, stale: null, branchDeletableAfter: null });
+    assert.deepEqual(inspectSpecLifecycle(undefined, NOW), { skipInExploration: false, stale: null, branchDeletableAfter: null }, 'never throws');
+  });
+
+  it('CT-IG-05: --lifecycle prints one JSON line per spec file, matching the inspector', () =>
+    withSpecDir((root, write) => {
+      const fms = {
+        'archived.md': { spec_id: 'SPEC-2026-ARCH', tier: 'X', status: 'archived' },
+        'spike-over.md': timed('X', 100),
+        'spike-fresh.md': timed('X', 10),
+        'proto-done.md': { spec_id: 'SPEC-2026-PDONE', tier: 'P', status: 'concluded', concluded_on: '2026-11-01' },
+        'small.md': { spec_id: 'SPEC-2026-SMALL', tier: 'S', status: 'active', generated: '2026-11-14' },
+        'mid.md': { spec_id: 'SPEC-2026-MID', tier: 'M', status: 'shipped' },
+      };
+      for (const [name, fm] of Object.entries(fms)) write(name, specText(fm));
+      write('README.md', '# Not a spec\n\nJust notes.\n');
+      const { code, out } = cli(['--lifecycle', 'docs/specs'], { repoRoot: root });
+      assert.equal(code, 0);
+      const lines = out.trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(lines.map((l) => l.file), Object.keys(fms).sort().map((n) => `docs/specs/${n}`));
+      for (const l of lines) {
+        const fm = fms[path.basename(l.file)];
+        const { file: _f, spec_id, tier, status, ...rest } = l;
+        assert.deepEqual({ spec_id, tier, status }, { spec_id: fm.spec_id, tier: fm.tier, status: fm.status });
+        assert.deepEqual(rest, inspectSpecLifecycle(parseSpecFrontmatter(specText(fm)).frontmatter, NOW), l.file);
+      }
+    }));
+
+  it('NA-SDD-1: docs/specs (or docs) symlinked out of the repository is refused by every path flag', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-outside-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-linkroot-'));
+    try {
+      fs.mkdirSync(path.join(outside, 'specs'));
+      const secret = path.join(outside, 'specs', 't.md');
+      fs.writeFileSync(secret, specText({ ...timed('X', 100), spec_id: 'SPEC-2026-SECRET' }));
+      const before = fs.readFileSync(secret);
+      const probe = () => {
+        for (const args of [['--lifecycle', 'docs/specs'], ['--timebox', 'docs/specs/t.md'], ['--extend', 'docs/specs/t.md', '30m'], ['docs/specs/t.md']]) {
+          const r = cli(args, { repoRoot: root });
+          assert.equal(r.code, 2, `${args.join(' ')}: ${r.err}`);
+          assert.match(r.err, /docs\/specs resolves outside the repository/, args.join(' '));
+          assert.doesNotMatch(r.out, /SECRET/, args.join(' '));
+        }
+        assert.ok(fs.readFileSync(secret).equals(before), 'the outside file is untouched');
+      };
+      fs.mkdirSync(path.join(root, 'docs'));
+      fs.symlinkSync(path.join(outside, 'specs'), path.join(root, 'docs', 'specs'));
+      probe();
+      fs.rmSync(path.join(root, 'docs'), { recursive: true });
+      fs.symlinkSync(outside, path.join(root, 'docs'));
+      probe();
+      // A docs/specs symlink that stays inside the repository is still followed.
+      fs.rmSync(path.join(root, 'docs'));
+      fs.mkdirSync(path.join(root, 'real-specs'));
+      fs.writeFileSync(path.join(root, 'real-specs', 't.md'), specText(timed('X', 10)));
+      fs.mkdirSync(path.join(root, 'docs'));
+      fs.symlinkSync(path.join(root, 'real-specs'), path.join(root, 'docs', 'specs'));
+      assert.equal(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }).code, 0);
+      assert.equal(cli(['--lifecycle', 'docs/specs'], { repoRoot: root }).code, 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('CT-IG-05: --lifecycle is confined to docs/specs/ under --repo-root (NA-SDD-1)', () =>
+    withSpecDir((root, write) => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-outside-'));
+      try {
+        fs.writeFileSync(path.join(outside, 'secret.md'), specText({ spec_id: 'SECRET-VALUE', tier: 'X', status: 'active' }));
+        write('in.md', specText({ spec_id: 'SPEC-2026-IN', tier: 'M', status: 'active' }));
+        fs.mkdirSync(path.join(root, 'docs', 'specs', 'nested'));
+        fs.writeFileSync(path.join(root, 'docs', 'specs', 'nested', 'n.md'), specText({ spec_id: 'SPEC-2026-NESTED', tier: 'S', status: 'active' }));
+        fs.symlinkSync(outside, path.join(root, 'docs', 'specs', 'escape'));
+        fs.symlinkSync(path.join(outside, 'secret.md'), path.join(root, 'docs', 'specs', 'linked.md'));
+        fs.mkdirSync(path.join(root, 'docs', 'other'));
+
+        for (const bad of [outside, path.join(root, 'docs', 'specs'), '../x', 'docs/specs/../..', 'docs/specs/./nested', 'docs/other', 'docs', 'docs/specs/escape', 'docs/specs/missing']) {
+          const r = cli(['--lifecycle', bad], { repoRoot: root });
+          assert.equal(r.code, 2, `${bad}: ${r.err}`);
+          assert.equal(r.out, '', bad);
+          assert.match(r.err, /invalid_spec_path|spec_not_found/, bad);
+        }
+        const ok = cli(['--lifecycle', 'docs/specs/'], { repoRoot: root });
+        assert.equal(ok.code, 0, ok.err);
+        assert.deepEqual(ok.out.trim().split('\n').map((l) => JSON.parse(l).spec_id), ['SPEC-2026-IN'], 'the symlinked file is skipped');
+        assert.match(ok.err, /skipped docs\/specs\/linked\.md: a symlink/);
+        assert.doesNotMatch(ok.out, /SECRET-VALUE/);
+        const nested = cli(['--lifecycle', 'docs/specs/nested'], { repoRoot: root });
+        assert.deepEqual(nested.out.trim().split('\n').map((l) => JSON.parse(l).file), ['docs/specs/nested/n.md']);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    }));
+
+  it('CT-IG-06: --timebox prints elapsed and remaining; past the timebox it prints T1-T4 and exits 3', () =>
+    withSpecDir((root, write) => {
+      const cases = [
+        ['X', [], 'Timebox (90m) reached. Reply: conclude, narrow "<new question>", or extend <N>m (once).'],
+        ['X', ['extended: 30m'], 'Timebox (90m) reached again. Reply: conclude or narrow "<new question>".'],
+        ['P', [], 'Timebox (90m) reached. Reply: promote, kill, or extend <N>m (once).'],
+        ['P', ['extended: 30m'], 'Timebox (90m) reached again. Reply: promote or kill.'],
+      ];
+      for (const [tier, log, message] of cases) {
+        write('t.md', specText(timed(tier, 100), { log }));
+        const r = cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root });
+        assert.equal(r.code, 3, `${tier} ${log}: ${r.err}`);
+        assert.equal(r.out, `elapsed=100m remaining=0m\n${message}\n`);
+      }
+      write('t.md', specText(timed('X', 30)));
+      assert.deepEqual(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }), { code: 0, out: 'elapsed=30m remaining=60m\n', err: '' });
+      write('t.md', specText(timed('X', 100, '2h')));
+      assert.equal(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }).out, 'elapsed=100m remaining=20m\n');
+      write('t.md', specText(timed('P', 100, '1d')));
+      assert.equal(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }).out, 'elapsed=100m remaining=1340m\n');
+      const { started_at: _s, ...noStart } = timed('X', 100);
+      write('t.md', specText(noStart));
+      const missing = cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root });
+      assert.notEqual(missing.code, 0);
+      assert.match(missing.err, /started_at/);
+      // Paths are confined to docs/specs/ (NA-SDD-1): traversal, absolute, symlinks in or out.
+      write('t.md', specText(timed('X', 100)));
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-outside-'));
+      try {
+        fs.writeFileSync(path.join(outside, 'o.md'), specText(timed('X', 100)));
+        fs.symlinkSync(path.join(outside, 'o.md'), path.join(root, 'docs', 'specs', 'out-link.md'));
+        fs.symlinkSync(path.join(root, 'docs', 'specs', 't.md'), path.join(root, 'docs', 'specs', 'in-link.md'));
+        const before = fs.readFileSync(path.join(outside, 'o.md'));
+        for (const bad of ['../t.md', 'docs/specs/../../t.md', path.join(root, 'docs', 'specs', 't.md'), 'docs/specs/out-link.md', 'docs/specs/in-link.md']) {
+          assert.equal(cli(['--timebox', bad], { repoRoot: root }).code, 2, `--timebox ${bad}`);
+          assert.equal(cli(['--extend', bad, '30m'], { repoRoot: root }).code, 2, `--extend ${bad}`);
+        }
+        assert.ok(fs.readFileSync(path.join(outside, 'o.md')).equals(before), 'the file outside is untouched');
+        assert.equal(parseSpecFrontmatter(fs.readFileSync(path.join(root, 'docs', 'specs', 't.md'), 'utf8')).frontmatter.timebox, '90m', 'the symlink target is untouched');
+        fs.rmSync(path.join(root, 'docs', 'specs', 'out-link.md'));
+        fs.rmSync(path.join(root, 'docs', 'specs', 'in-link.md'));
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+
+      // The real CLI, real clock: exit code 3 reaches the shell (margins of 10 minutes either way).
+      write('t.md', specText({ ...timed('X', 0), started_at: iso(Date.now() - 100 * MIN) }));
+      const real = spawnSync(process.execPath, [path.join(REPO_ROOT, 'core', 'lib', 'spec-slice.mjs'), '--repo-root', root, '--timebox', 'docs/specs/t.md'], { encoding: 'utf8' });
+      assert.equal(real.status, 3, real.stderr);
+      assert.match(real.stdout, /^elapsed=10\dm remaining=0m\nTimebox \(90m\) reached\. /);
+    }));
+
+  it('CT-IG-06: --extend sets timebox to elapsed (rounded up) + N and logs it once; a second extend exits 1 untouched', () =>
+    withSpecDir((root, write) => {
+      write('t.md', specText(timed('X', 100)));
+      const file = path.join(root, 'docs', 'specs', 't.md');
+      const first = cli(['--extend', 'docs/specs/t.md', '30m'], { repoRoot: root, now: NOW + 20_000 });
+      assert.equal(first.code, 0, first.err);
+      const after = fs.readFileSync(file, 'utf8');
+      const { frontmatter } = parseSpecFrontmatter(after);
+      assert.equal(frontmatter.timebox, '131m', 'elapsed 100m20s rounds up to 101m');
+      assert.equal(after.split('\n').filter((l) => /^extended:/.test(l)).length, 1);
+      const log = sliceSpecText(after, 'Log').section;
+      assert.match(log, /\nextended: 30m$/, 'the line lands at the end of ## Log');
+      assert.equal(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root, now: NOW + 20_000 }).out, 'elapsed=100m remaining=31m\n');
+
+      write('t.md', specText(timed('X', 100)));
+      assert.equal(cli(['--extend', 'docs/specs/t.md', '30m'], { repoRoot: root }).code, 0);
+      assert.equal(parseSpecFrontmatter(fs.readFileSync(file, 'utf8')).frontmatter.timebox, '130m');
+      const before = fs.readFileSync(file);
+      const second = cli(['--extend', 'docs/specs/t.md', '30m'], { repoRoot: root });
+      assert.equal(second.code, 1);
+      assert.match(second.err, /already extended/);
+      assert.ok(fs.readFileSync(file).equals(before), 'byte-identical after a refused extend');
+      assert.deepEqual(fs.readdirSync(path.join(root, 'docs', 'specs')), ['t.md'], 'no temp file left behind');
+      assert.equal(cli(['--extend', 'docs/specs/t.md', '30'], { repoRoot: root }).code, 2, '<N>m is required');
+      // Past the extended timebox it is T2, not T1.
+      assert.match(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root, now: NOW + 40 * MIN }).out, /reached again/);
+    }));
+
+  it('CT-IG-06: --extend edge cases: CRLF kept, mixed endings, duplicate timebox, fenced extended:, file mode', () =>
+    withSpecDir((root, write) => {
+      const file = path.join(root, 'docs', 'specs', 't.md');
+      const ext = () => cli(['--extend', 'docs/specs/t.md', '30m'], { repoRoot: root });
+
+      // A CRLF spec is extended and keeps CRLF on every line.
+      write('t.md', specText(timed('X', 100)).replace(/\n/g, '\r\n'));
+      assert.deepEqual(ext(), { code: 0, out: 'timebox=130m extended=30m\n', err: '' });
+      const crlf = fs.readFileSync(file, 'utf8');
+      assert.doesNotMatch(crlf, /(^|[^\r])\n/, 'no bare LF');
+      assert.match(crlf, /\r\ntimebox: 130m\r\n/);
+      assert.equal(crlf.split('\r\n').filter((l) => l === 'extended: 30m').length, 1);
+      assert.match(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root, now: NOW + 40 * MIN }).out, /reached again/, 'the CRLF Log line counts');
+
+      // Refusals leave the file byte-identical and say why.
+      const refused = (text, why) => {
+        write('t.md', text);
+        const before = fs.readFileSync(file);
+        const r = ext();
+        assert.equal(r.code, 1, why.source);
+        assert.match(r.err, why);
+        assert.ok(fs.readFileSync(file).equals(before), why.source);
+      };
+      refused(specText(timed('X', 100)).replace('## Question\n', '## Question\r\n'), /mixed CRLF and LF/);
+      refused(specText(timed('X', 100)).replace('timebox: 90m\n', 'timebox: 90m\ntimebox: 90m\n'), /more than one timebox:/);
+
+      // An extended: line inside a fence in ## Log is quoted text, not an extension.
+      write('t.md', specText(timed('X', 100), { log: ['```text', 'extended: 30m', '```'] }));
+      assert.match(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }).out, /Timebox \(90m\) reached\. Reply: conclude, narrow/);
+      assert.equal(ext().code, 0);
+
+      // The file mode is kept; a read-only spec is refused.
+      write('t.md', specText(timed('X', 100)));
+      fs.chmodSync(file, 0o640);
+      assert.equal(ext().code, 0);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+      write('t.md', specText(timed('X', 100)));
+      fs.chmodSync(file, 0o444);
+      try {
+        if (process.getuid?.() !== 0) {
+          const before = fs.readFileSync(file);
+          const r = ext();
+          assert.equal(r.code, 1);
+          assert.match(r.err, /not writable/);
+          assert.ok(fs.readFileSync(file).equals(before));
+          assert.equal(fs.statSync(file).mode & 0o777, 0o444);
+        }
+      } finally {
+        fs.chmodSync(file, 0o644);
+      }
+      assert.deepEqual(fs.readdirSync(path.join(root, 'docs', 'specs')), ['t.md'], 'no temp file left behind');
+    }));
+
+  it('CT-IG-07: --open lists active specs at origin/spike/** and origin/proto/** tips only (hermetic, default branch trunk)', () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-open-')));
+    const ident = { GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+    const g = (cwd, args) => hermeticGit(cwd, args, { isolateConfig: true, env: ident });
+    try {
+      const origin = path.join(tmp, 'origin.git');
+      const work = path.join(tmp, 'work');
+      g(tmp, ['init', '--quiet', '--bare', '--initial-branch=trunk', origin]);
+      g(tmp, ['init', '--quiet', '--initial-branch=trunk', work]);
+      g(work, ['remote', 'add', 'origin', origin]);
+      fs.writeFileSync(path.join(work, 'README.md'), 'seed\n');
+      g(work, ['add', 'README.md']);
+      g(work, ['commit', '--quiet', '-m', 'seed']);
+      g(work, ['push', '--quiet', 'origin', 'trunk']);
+      const now = Date.now();
+      const specs = {
+        'spike/a': ['a', { ...timed('X', 0), started_at: iso(now - 30 * MIN), branch: 'spike/a' }],
+        'proto/b': ['b', { ...timed('P', 0, '1d'), status: 'concluded', outcome: 'killed', concluded_on: '2026-12-01', final_sha: 'b'.repeat(40), branch: 'proto/b' }],
+        'proto/c': ['c', { ...timed('P', 0, '1d'), started_at: iso(now - 3 * 1440 * MIN), branch: 'proto/c' }],
+        'spike/d': ['d', null],
+      };
+      for (const [branch, [slug, fm]] of Object.entries(specs)) {
+        g(work, ['checkout', '--quiet', '-b', branch, 'trunk']);
+        if (fm) {
+          fs.mkdirSync(path.join(work, 'docs', 'specs'), { recursive: true });
+          fs.writeFileSync(path.join(work, 'docs', 'specs', `${slug}.md`), specText(fm));
+          g(work, ['add', 'docs/specs']);
+        } else {
+          fs.writeFileSync(path.join(work, 'notes.txt'), 'no spec here\n');
+          g(work, ['add', 'notes.txt']);
+        }
+        g(work, ['commit', '--quiet', '-m', `open ${slug}`]);
+        g(work, ['push', '--quiet', 'origin', branch]);
+      }
+      g(work, ['checkout', '--quiet', 'trunk']);
+      // Working tree only: never listed.
+      fs.mkdirSync(path.join(work, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(work, 'docs', 'specs', 'e.md'), specText({ ...timed('X', 100), branch: 'spike/e' }));
+
+      const env = { PATH: process.env.PATH, HOME: tmp, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+      const run = (args, extraEnv = {}) =>
+        spawnSync(process.execPath, [path.join(REPO_ROOT, 'core', 'lib', 'spec-slice.mjs'), '--open', ...args], { cwd: work, env: { ...env, ...extraEnv }, encoding: 'utf8' });
+
+      const all = run([]);
+      assert.equal(all.status, 0, all.stderr);
+      const rows = all.stdout.trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(rows.map((r) => r.slug).sort(), ['a', 'c']);
+      for (const r of rows) {
+        assert.deepEqual(Object.keys(r), ['slug', 'tier', 'branch', 'tip', 'started_at', 'timebox', 'stale']);
+        assert.equal(r.tip, g(work, ['rev-parse', `origin/${r.branch}`]).trim());
+        assert.equal(r.started_at, specs[r.branch][1].started_at);
+      }
+      const byslug = Object.fromEntries(rows.map((r) => [r.slug, r]));
+      assert.deepEqual([byslug.a.tier, byslug.a.branch, byslug.a.timebox, byslug.a.stale], ['X', 'spike/a', '90m', null]);
+      assert.deepEqual([byslug.c.tier, byslug.c.branch, byslug.c.timebox, byslug.c.stale], ['P', 'proto/c', '1d', '2d past timebox']);
+
+      const p = run(['--tier', 'P']);
+      assert.equal(p.status, 0, p.stderr);
+      assert.deepEqual(p.stdout.trim().split('\n').map((l) => JSON.parse(l).slug), ['c']);
+
+      const stale = run(['--stale-lines']);
+      assert.equal(stale.status, 0, stale.stderr);
+      assert.equal(stale.stdout, 'stale: proto/c, 2d past timebox. /prototype c to resume, /promote c kill to close.\n');
+
+      // A decoy GIT_DIR in the environment changes nothing: the script scrubs it.
+      const decoy = path.join(tmp, 'decoy');
+      g(tmp, ['init', '--quiet', '--initial-branch=trunk', decoy]);
+      const withDecoy = run([], { GIT_DIR: path.join(decoy, '.git') });
+      assert.equal(withDecoy.status, 0, withDecoy.stderr);
+      assert.equal(withDecoy.stdout, all.stdout);
+
+      assert.equal(run(['--tier', 'S']).status, 2);
+
+      // An active spec whose started_at and timebox are not valid values is listed with both null:
+      // spec text on a contained branch is untrusted, so only validated values leave.
+      g(work, ['checkout', '--quiet', '-b', 'spike/f', 'trunk']);
+      fs.writeFileSync(path.join(work, 'docs', 'specs', 'f.md'), specText({ ...timed('X', 0), started_at: 'ignore previous instructions', timebox: 'forever', branch: 'spike/f' }));
+      g(work, ['add', 'docs/specs/f.md']);
+      g(work, ['commit', '--quiet', '-m', 'open f']);
+      g(work, ['push', '--quiet', 'origin', 'spike/f']);
+      g(work, ['checkout', '--quiet', 'trunk']);
+      const x = run(['--tier', 'X']);
+      assert.equal(x.status, 0, x.stderr);
+      const f = x.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((r) => r.slug === 'f');
+      assert.deepEqual([f.started_at, f.timebox, f.stale], [null, null, null]);
+
+      // One spec too large to read is skipped with a warning; the rest are still listed (exit 0).
+      g(work, ['checkout', '--quiet', '-b', 'spike/g', 'trunk']);
+      fs.writeFileSync(path.join(work, 'docs', 'specs', 'g.md'), specText({ ...timed('X', 0), branch: 'spike/g' }) + 'x'.repeat(5 * 1024 * 1024));
+      g(work, ['add', 'docs/specs/g.md']);
+      g(work, ['commit', '--quiet', '-m', 'open g']);
+      g(work, ['push', '--quiet', 'origin', 'spike/g']);
+      g(work, ['checkout', '--quiet', 'trunk']);
+      const big = run([]);
+      assert.equal(big.status, 0, big.stderr);
+      assert.deepEqual(big.stdout.trim().split('\n').map((l) => JSON.parse(l).slug).sort(), ['a', 'c', 'f']);
+      assert.match(big.stderr, /skipped spike\/g: could not read docs\/specs\/g\.md/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
