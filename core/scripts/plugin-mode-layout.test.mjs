@@ -13,9 +13,10 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const CORE_DIR = fileURLToPath(new URL('..', import.meta.url)); // core/scripts/.. = core/
@@ -112,29 +113,43 @@ describe('plugin-mode module resolution (engsys#140 C1)', () => {
 		}
 	});
 
-	// CT-IG-09 (SPEC-2026-INTENT-GRADIENT): what each phase adds is present in the plugin layout, and
-	// every script answers --help there. A growing table; a source not in core/ yet is skipped, P0 rows
-	// must exist. The copy-layout half of this case is in lib/selftest.js.
+	// CT-IG-09 (SPEC-2026-INTENT-GRADIENT): what each phase adds works in the plugin layout. A growing
+	// table; a source not in core/ yet is skipped. The copy-layout half of this case is in lib/selftest.js.
+	// Template presence alone is not checked here: the plugin root is core/ copied verbatim, so that
+	// could not fail. What can fail, and is checked: every template the copy installer ships lives
+	// under core/ (so plugin mode has it at the same path), and every `<engsys-root>/templates/...`
+	// reference in the shipped prose resolves in the plugin layout.
 	test('CT-IG-09: spec templates and each phase\'s scripts work from the plugin-cache-shaped layout', () => {
-		const rows = [
-			...['spec-spike.md.tmpl', 'spec-proto.md.tmpl', 'spec-small.md.tmpl', 'spec-mini.md.tmpl', 'spec-full.md.tmpl']
-				.map((f) => ({ phase: 'P0', rel: join('templates', f) })),
-			{ phase: 'P3', rel: join('scripts', 'start-gate.mjs'), script: true },
-			{ phase: 'P5', rel: join('scripts', 'land-spec.mjs'), script: true },
-			{ phase: 'P9', rel: join('scripts', 'git-prune-contained-branches.sh'), script: true },
-			{ phase: 'P10', rel: join('scripts', 'explore-start.mjs'), script: true },
-			{ phase: 'P10', rel: join('scripts', 'explore-checkpoint.mjs'), script: true },
-			{ phase: 'P10', rel: join('scripts', 'proto-ledger.mjs'), script: true },
+		const scripts = [
+			{ phase: 'P3', rel: join('scripts', 'start-gate.mjs') },
+			{ phase: 'P5', rel: join('scripts', 'land-spec.mjs') },
+			{ phase: 'P9', rel: join('scripts', 'git-prune-contained-branches.sh') },
+			{ phase: 'P10', rel: join('scripts', 'explore-start.mjs') },
+			{ phase: 'P10', rel: join('scripts', 'explore-checkpoint.mjs') },
+			{ phase: 'P10', rel: join('scripts', 'proto-ledger.mjs') },
 		];
 		const { base, pluginRoot } = makePluginRoot();
 		try {
-			const present = rows.filter((r) => existsSync(join(CORE_DIR, r.rel)));
-			for (const r of rows.filter((x) => x.phase === 'P0')) assert.ok(present.includes(r), `P0 source missing: core/${r.rel}`);
-			const specTemplates = readdirSync(join(pluginRoot, 'templates')).filter((f) => /^spec-.*\.md\.tmpl$/.test(f));
-			assert.deepEqual(specTemplates.sort(), rows.filter((r) => r.rel.startsWith('templates')).map((r) => r.rel.slice('templates/'.length)).sort());
-			for (const r of present) {
-				assert.ok(existsSync(join(pluginRoot, r.rel)), `plugin layout is missing ${r.rel}`);
-				if (!r.script) continue;
+			const { buildManifest } = createRequire(import.meta.url)('../../lib/manifest.js');
+			const templates = buildManifest(join(CORE_DIR, '..'), {}).templates;
+			for (const f of ['spec-spike.md.tmpl', 'spec-proto.md.tmpl', 'spec-small.md.tmpl', 'spec-mini.md.tmpl', 'spec-full.md.tmpl']) {
+				assert.ok(templates.some((t) => t.name === f), `the copy installer ships ${f}`);
+			}
+			for (const t of templates) {
+				const rel = relative(CORE_DIR, t.src);
+				assert.ok(!rel.startsWith('..') && !isAbsolute(rel), `${t.src} is outside core/, so plugin mode would not have it`);
+				assert.equal(rel, join('templates', t.name), `${t.name} sits at the same path in both layouts`);
+				assert.ok(existsSync(join(pluginRoot, rel)), `plugin layout is missing ${rel}`);
+			}
+			const cited = new Set();
+			for (const dir of ['agents', 'commands', 'workflows', 'skills']) {
+				for (const f of readdirSync(join(pluginRoot, dir), { recursive: true }).map(String).filter((x) => x.endsWith('.md'))) {
+					for (const m of readFileSync(join(pluginRoot, dir, f), 'utf8').matchAll(/<engsys-root>\/templates\/([A-Za-z0-9_.\/-]+[A-Za-z0-9_])/g)) cited.add(m[1]);
+				}
+			}
+			assert.ok(cited.has('spec-full.md.tmpl'), [...cited].join(', '));
+			for (const c of cited) assert.ok(existsSync(join(pluginRoot, 'templates', c)), `<engsys-root>/templates/${c} does not resolve in the plugin layout`);
+			for (const r of scripts.filter((x) => existsSync(join(CORE_DIR, x.rel)))) {
 				const result = run(r.rel.endsWith('.sh') ? 'bash' : 'node', [join(pluginRoot, r.rel), '--help'], { cwd: base });
 				assertNoModuleResolutionCrash(result, r.rel);
 				assert.equal(result.code, 0, `${r.rel} --help: ${result.stderr}`);
