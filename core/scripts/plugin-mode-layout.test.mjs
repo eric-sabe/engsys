@@ -13,7 +13,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,5 +111,36 @@ describe('plugin-mode module resolution (engsys#140 C1)', () => {
 			rmSync(base, { recursive: true, force: true });
 		}
 	});
-});
 
+	// CT-IG-09 (SPEC-2026-INTENT-GRADIENT): what each phase adds is present in the plugin layout, and
+	// every script answers --help there. A growing table; a source not in core/ yet is skipped, P0 rows
+	// must exist. The copy-layout half of this case is in lib/selftest.js.
+	test('CT-IG-09: spec templates and each phase\'s scripts work from the plugin-cache-shaped layout', () => {
+		const rows = [
+			...['spec-spike.md.tmpl', 'spec-proto.md.tmpl', 'spec-small.md.tmpl', 'spec-mini.md.tmpl', 'spec-full.md.tmpl']
+				.map((f) => ({ phase: 'P0', rel: join('templates', f) })),
+			{ phase: 'P3', rel: join('scripts', 'start-gate.mjs'), script: true },
+			{ phase: 'P5', rel: join('scripts', 'land-spec.mjs'), script: true },
+			{ phase: 'P9', rel: join('scripts', 'git-prune-contained-branches.sh'), script: true },
+			{ phase: 'P10', rel: join('scripts', 'explore-start.mjs'), script: true },
+			{ phase: 'P10', rel: join('scripts', 'explore-checkpoint.mjs'), script: true },
+			{ phase: 'P10', rel: join('scripts', 'proto-ledger.mjs'), script: true },
+		];
+		const { base, pluginRoot } = makePluginRoot();
+		try {
+			const present = rows.filter((r) => existsSync(join(CORE_DIR, r.rel)));
+			for (const r of rows.filter((x) => x.phase === 'P0')) assert.ok(present.includes(r), `P0 source missing: core/${r.rel}`);
+			const specTemplates = readdirSync(join(pluginRoot, 'templates')).filter((f) => /^spec-.*\.md\.tmpl$/.test(f));
+			assert.deepEqual(specTemplates.sort(), rows.filter((r) => r.rel.startsWith('templates')).map((r) => r.rel.slice('templates/'.length)).sort());
+			for (const r of present) {
+				assert.ok(existsSync(join(pluginRoot, r.rel)), `plugin layout is missing ${r.rel}`);
+				if (!r.script) continue;
+				const result = run(r.rel.endsWith('.sh') ? 'bash' : 'node', [join(pluginRoot, r.rel), '--help'], { cwd: base });
+				assertNoModuleResolutionCrash(result, r.rel);
+				assert.equal(result.code, 0, `${r.rel} --help: ${result.stderr}`);
+			}
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+});

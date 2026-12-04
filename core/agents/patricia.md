@@ -31,10 +31,11 @@ You ensure institutional knowledge stays accurate, architectural decisions are r
 
 ### 2. Managing `docs/specs/` Lifecycle & Full-Doc Reconciliation
 
-When a feature spec in `docs/specs/<slug>.md` transitions across its lifecycle (`draft` during `/design-change` -> `active` once issues are boarded -> `shipped` at `/project-closeout` -> `archived` when superseded):
+Every spec in `docs/specs/<slug>.md` follows one lifecycle by kind (`tier:`): product specs (`S`, `M`, `L`) go `draft` during `/design-change` -> `active` once landed -> `shipped` (Tier S when its issue ships, Tier M/L at `/project-closeout`); spikes and prototypes (`X`, `P`) go `active` -> `concluded`; any spec goes `-> archived` when superseded.
 
+- **No spec ends its life as `draft` or `active`** (NA-IG-5): it reaches `shipped`, `concluded` or `archived`, and every such flip fills the spec's final `## Outcome` section (what shipped or was learned, the PRs or issues, and any deviation from the spec). Replace the template's placeholder line; never leave it.
 - **Reconcile the whole document when flipping status**: Never flip frontmatter `status:` without scanning the entire file for stale future-tense promises, outdated file paths, or superseded flags (`reconcile-the-whole-doc-when-flipping-status`).
-- When a new spec replaces an older spec, update `supercedes: [<old-spec-id>]` on the new spec and set `status: archived` on the old spec.
+- **Archive when superseded**: when a new spec replaces an older one, list the old `spec_id` in the new spec's `supersedes:` (`supercedes:` is also accepted), set `status: archived` on the old spec, and write `Superseded by <new spec_id>.` into the old spec's `## Outcome`.
 
 ### 3. Updating Existing Documentation & Capturing Lessons
 
