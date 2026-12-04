@@ -70,8 +70,8 @@ export function validateSpecPath(specPath, repoRoot = process.cwd()) {
     throw makeSliceError('invalid_spec_path', `spec path escapes docs/specs/: ${raw}`);
   }
 
+  const realSpecsDir = fs.existsSync(specsDir) ? realSpecsDirInRepo(rootResolved, raw) : specsDir;
   if (fs.existsSync(targetAbs)) {
-    const realSpecsDir = fs.existsSync(specsDir) ? fs.realpathSync(specsDir) : specsDir;
     const realTarget = fs.realpathSync(targetAbs);
     if (!realTarget.startsWith(realSpecsDir + path.sep)) {
       throw makeSliceError('invalid_spec_path', `symlink escapes docs/specs/: ${raw}`);
@@ -79,6 +79,17 @@ export function validateSpecPath(specPath, repoRoot = process.cwd()) {
   }
 
   return targetAbs;
+}
+
+// realpath(<root>/docs/specs), which must itself sit inside realpath(<root>): a `docs/specs` (or `docs`)
+// committed as a symlink out of the repo, e.g. on a contained branch checked out as --repo-root, is refused.
+function realSpecsDirInRepo(rootResolved, raw) {
+  const realRoot = fs.realpathSync(rootResolved);
+  const real = fs.realpathSync(path.join(rootResolved, 'docs', 'specs'));
+  if (!real.startsWith(realRoot + path.sep)) {
+    throw makeSliceError('invalid_spec_path', `docs/specs resolves outside the repository: ${raw}`);
+  }
+  return real;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -132,6 +143,10 @@ function readQuoted(s) {
 // True when `rest` (what follows a closed quote or list) is empty or only a ` #comment`.
 const onlyComment = (rest) => /^\s*(?:#.*)?$/.test(rest);
 
+// LINE_REGEX_NOTE: lines are split on \r?\n only, so a line can still hold a lone \r or U+2028.
+// Without the `s` flag, `.` stops there, `$` fails, and `\s*`/`\s+` before the capture backtrack over
+// every split of a long whitespace run: quadratic. With `s`, the capture runs to the end of the line
+// and `$` matches at once. Line-parsing regexes ending in `(.*)$` or `(.+)$` carry the flag.
 // Cut `v` at the first ` #` (whitespace, then `#`). A search, not `/\s+#.*$/`, which backtracks
 // quadratically on a long run of whitespace with no `#` (spec text from contained branches is untrusted).
 function cutComment(v) {
@@ -222,7 +237,7 @@ export function parseSpecFrontmatter(markdown) {
   let listKey = null;
   for (const line of fmBlock.split(/\r?\n/)) {
     if (listKey) {
-      const itemMatch = line.match(/^\s*-\s+(.*)$/);
+      const itemMatch = line.match(/^\s*-\s+(.*)$/s);
       if (itemMatch) {
         if (listKey === '\0ignored') continue;
         if (!Array.isArray(fm[listKey])) fm[listKey] = [];
@@ -243,7 +258,7 @@ export function parseSpecFrontmatter(markdown) {
       }
     }
     if (/^\s*(?:#.*)?$/.test(line)) continue; // blank or comment line
-    const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/s);
     if (!kv) {
       if (/^\S/.test(line)) warnings.push(`frontmatter line not understood: ${line.slice(0, 80)}`);
       continue;
@@ -446,7 +461,7 @@ export function sliceSpecText(text, heading = '', { includeAnchors = true, specP
         continue;
       }
       if (inFence) continue;
-      const h = line.match(/^(#{1,6})\s+(.+)$/) // not (.+?)\s*$: quadratic on long blank runs;
+      const h = line.match(/^(#{1,6})\s+(.+)$/s) // see LINE_REGEX_NOTE;
       if (!h) continue;
       const hLevel = h[1].length;
       const hText = h[2].trim();
@@ -627,7 +642,7 @@ function findSection(lines, title) {
   for (; i < lines.length; i++) {
     if (/^```/.test(lines[i].trim())) inFence = !inFence;
     if (inFence) continue;
-    const h = lines[i].match(/^(#{1,6})\s+(.+)$/);
+    const h = lines[i].match(/^(#{1,6})\s+(.+)$/s); // see LINE_REGEX_NOTE
     if (!h) continue;
     if (start !== -1 && h[1].length <= 2) return [start, i];
     if (start === -1 && h[1].length === 2 && h[2].trim() === title) start = i;
@@ -829,14 +844,14 @@ function validateSpecDir(dir, repoRoot = process.cwd()) {
   }
   const specsDir = path.join(path.resolve(repoRoot), 'docs', 'specs');
   const abs = path.join(path.resolve(repoRoot), raw);
-  let realSpecs;
   let realDir;
   try {
-    realSpecs = fs.realpathSync(specsDir);
+    fs.realpathSync(specsDir);
     realDir = fs.realpathSync(abs);
   } catch (e) {
     throw makeSliceError('spec_not_found', `cannot read ${raw}: ${e.code || e.message}`);
   }
+  const realSpecs = realSpecsDirInRepo(path.resolve(repoRoot), raw);
   if (realDir !== realSpecs && !realDir.startsWith(realSpecs + path.sep)) {
     throw makeSliceError('invalid_spec_path', `symlink escapes docs/specs/: ${raw}`);
   }

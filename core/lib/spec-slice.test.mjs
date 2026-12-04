@@ -326,6 +326,13 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
       ['malformed inline list', () => parseSpecFrontmatter(`---\nowners: [a${' '.repeat(n)}b\n---\n`).frontmatter.owners.length, 1],
       ['quoted list items', () => parseSpecFrontmatter(`---\nowners: [${Array(n / 10).fill('"a"').join(', ')}]\n---\n`).frontmatter.owners.length, n / 10],
       ['heading line', () => sliceSpecText(`# a${' '.repeat(n)}b\n\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
+      // Lines split on \r?\n only, so a lone \r or U+2028 stays inside a line (round-2 review N1).
+      ['key with lone CR', () => parseSpecFrontmatter(`---\nkey:${' '.repeat(n)}a\rb\n---\n`).frontmatter.key, 'a\rb'],
+      ['key with U+2028', () => parseSpecFrontmatter(`---\nkey:${' '.repeat(n)}a\u2028b\n---\n`).frontmatter.key, 'a\u2028b'],
+      ['list item with lone CR', () => parseSpecFrontmatter(`---\nowners:\n  -${' '.repeat(n)}a\rb\n---\n`).frontmatter.owners, ['a\rb']],
+      ['list item with U+2028', () => parseSpecFrontmatter(`---\nowners:\n  -${' '.repeat(n)}a\u2028b\n---\n`).frontmatter.owners, ['a\u2028b']],
+      ['heading with lone CR', () => sliceSpecText(`#${' '.repeat(n)}a\rb\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
+      ['heading with U+2028', () => sliceSpecText(`#${' '.repeat(n)}a\u2028b\n## Goal\nx\n`, 'Goal').section, '## Goal\nx'],
     ];
     for (const [label, fn, expected] of cases) {
       const t0 = Date.now();
@@ -426,6 +433,43 @@ describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)
         assert.deepEqual(rest, inspectSpecLifecycle(parseSpecFrontmatter(specText(fm)).frontmatter, NOW), l.file);
       }
     }));
+
+  it('NA-SDD-1: docs/specs (or docs) symlinked out of the repository is refused by every path flag', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-outside-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-linkroot-'));
+    try {
+      fs.mkdirSync(path.join(outside, 'specs'));
+      const secret = path.join(outside, 'specs', 't.md');
+      fs.writeFileSync(secret, specText({ ...timed('X', 100), spec_id: 'SPEC-2026-SECRET' }));
+      const before = fs.readFileSync(secret);
+      const probe = () => {
+        for (const args of [['--lifecycle', 'docs/specs'], ['--timebox', 'docs/specs/t.md'], ['--extend', 'docs/specs/t.md', '30m'], ['docs/specs/t.md']]) {
+          const r = cli(args, { repoRoot: root });
+          assert.equal(r.code, 2, `${args.join(' ')}: ${r.err}`);
+          assert.match(r.err, /docs\/specs resolves outside the repository/, args.join(' '));
+          assert.doesNotMatch(r.out, /SECRET/, args.join(' '));
+        }
+        assert.ok(fs.readFileSync(secret).equals(before), 'the outside file is untouched');
+      };
+      fs.mkdirSync(path.join(root, 'docs'));
+      fs.symlinkSync(path.join(outside, 'specs'), path.join(root, 'docs', 'specs'));
+      probe();
+      fs.rmSync(path.join(root, 'docs'), { recursive: true });
+      fs.symlinkSync(outside, path.join(root, 'docs'));
+      probe();
+      // A docs/specs symlink that stays inside the repository is still followed.
+      fs.rmSync(path.join(root, 'docs'));
+      fs.mkdirSync(path.join(root, 'real-specs'));
+      fs.writeFileSync(path.join(root, 'real-specs', 't.md'), specText(timed('X', 10)));
+      fs.mkdirSync(path.join(root, 'docs'));
+      fs.symlinkSync(path.join(root, 'real-specs'), path.join(root, 'docs', 'specs'));
+      assert.equal(cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root }).code, 0);
+      assert.equal(cli(['--lifecycle', 'docs/specs'], { repoRoot: root }).code, 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
 
   it('CT-IG-05: --lifecycle is confined to docs/specs/ under --repo-root (NA-SDD-1)', () =>
     withSpecDir((root, write) => {
