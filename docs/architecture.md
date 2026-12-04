@@ -91,8 +91,9 @@ engsys/
       melvin.md  aaron.md  isabelle.md  bert.md  jody.md
       leith.md   marcelo.md  patricia.md  nyx.md  otto.md  gary.md
     commands/
-      generate-project.md  implement-project.md  implement-issue.md
-      design-change.md     file-issue.md         project-closeout.md   pre-push.md
+      spec.md              implement-project.md  implement-issue.md
+      design-change.md     generate-project.md   (deprecated aliases of spec.md)
+      file-issue.md        project-closeout.md   pre-push.md
       design-audit.md      design-audit-local.md design-critique.md
       prep-review.md       prep-review-publish.md prep-review-collect.md
       prep-review-finalize.md  naturalize.md
@@ -267,7 +268,7 @@ Eleven core specialists: a product/UX designer (`leith`), a planner (`jody`), a 
 
 ### Commands (core, stack-agnostic)
 
-`generate-project`, `design-change` (Adaptive SDD) → `implement-project` / `implement-issue` → `file-issue` →
+`spec` (Adaptive SDD; `design-change` and `generate-project` are deprecated aliases) → `implement-project` / `implement-issue` → `file-issue` →
 `project-closeout` → `pre-push`, plus `design-audit`/`-local`/`design-critique`,
 the `prep-review*` review-package flow, and `naturalize`; and for an always-on fleet,
 `merge-monster`, `maintenance-monster`, `resource-broker`, `fleet-prime` and `fleet-bootstrap`. Commands invoke agents

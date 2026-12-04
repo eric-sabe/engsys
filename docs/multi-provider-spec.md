@@ -461,7 +461,7 @@ changes owner — not volume, not brief length.
 
 ### 8.1 Jody emits DAG fields now (M1)
 
-`generate-project.md` § issue creation gains a structured block in every issue
+`spec-workflow.md` § issue creation gains a structured block in every issue
 body:
 
 ```yaml

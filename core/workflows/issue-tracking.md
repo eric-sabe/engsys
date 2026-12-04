@@ -59,7 +59,7 @@ no_external: false
 
 ### 4. Escalation Tripwire Check (`TW-1..TW-6`)
 
-Before filing a standalone issue, check the 6 Escalation Tripwires (`TW-1` Data/Schema, `TW-2` Public API/CLI/Wire, `TW-3` Auth/Security, `TW-4` Multi-PR `>1 PR`, `TW-5` AI/LLM/Agentic, `TW-6` Infra/CI/Deploy). If 1 or more tripwires fire (or `>3` files across subsystems are touched), escalate to [/design-change](../commands/design-change.md) (`generate-project.md` Tier M or Tier L) so the change gets a reviewed spec in `docs/specs/` before implementation.
+Before filing a standalone issue, check the 6 Escalation Tripwires (`TW-1` Data/Schema, `TW-2` Public API/CLI/Wire, `TW-3` Auth/Security, `TW-4` Multi-PR `>1 PR`, `TW-5` AI/LLM/Agentic, `TW-6` Infra/CI/Deploy). If 1 or more tripwires fire (or `>3` files across subsystems are touched), escalate to [/spec](../commands/spec.md) (`spec-workflow.md` Tier M or Tier L) so the change gets a reviewed spec in `docs/specs/` before implementation.
 
 ---
 

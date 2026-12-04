@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpecFrontmatter, sliceSpecHeading, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
+import { hermeticGit } from '../core/lib/git-env.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC = 'docs/specs/intent-gradient-universal-specs.md';
@@ -108,6 +109,7 @@ describe('SPEC-2026-INTENT-GRADIENT templates (#317)', () => {
 // P6: F1, F2, G2, G3, G5 and the G6 clause; P9: M1; P10: C1-C3, K5, K0-K3; P11: K4, P1-P8). At P11 it
 // covers every catalog ID.
 const OWNERS = {
+  A1: ['core/commands/design-change.md', 'core/commands/generate-project.md'],
   T1: 'core/lib/spec-slice.mjs',
   T2: 'core/lib/spec-slice.mjs',
   T3: 'core/lib/spec-slice.mjs',
@@ -163,12 +165,14 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
   });
 
   it('CT-IG-11: every literal fragment of each owned message appears verbatim in its owner', () => {
-    for (const [id, owner] of Object.entries(OWNERS)) {
+    for (const [id, owners] of Object.entries(OWNERS)) {
       assert.ok(catalog.has(id), `${id} is in the catalog`);
-      const source = fs.readFileSync(path.join(ROOT, owner), 'utf8');
       const frags = catalog.get(id).flatMap(fragments);
       assert.ok(frags.length > 0, `${id}: has literal text`);
-      for (const f of frags) assert.ok(source.includes(f), `${id}: ${owner} is missing ${JSON.stringify(f)}`);
+      for (const owner of [].concat(owners)) {
+        const source = fs.readFileSync(path.join(ROOT, owner), 'utf8');
+        for (const f of frags) assert.ok(source.includes(f), `${id}: ${owner} is missing ${JSON.stringify(f)}`);
+      }
     }
   });
 
@@ -176,5 +180,111 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
     const source = fs.readFileSync(path.join(ROOT, OWNERS.T1), 'utf8');
     const drifted = catalog.get('T1')[0].replace('reached', 'hit');
     assert.ok(fragments(drifted).some((f) => !source.includes(f)));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// CT-IG-12 / CT-IG-13: `/design-change` is renamed `/spec` (Product § 3), with two deprecated aliases.
+
+const COMMANDS = path.join(ROOT, 'core', 'commands');
+const WORKFLOW = 'core/workflows/spec-workflow.md';
+const ALIASES = ['design-change', 'generate-project'];
+const ALIAS_DESCRIPTION = 'Deprecated alias of /spec (removed in v2.5.0). Do not select for new work.';
+
+const descriptionOf = (text) => (text.match(/^---\n[\s\S]*?^description:\s*(.*)$/m)?.[1] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2');
+const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
+
+// Everything wrong with an alias command file, as a list of reasons (empty = conforms).
+function aliasProblems(name, text, a1) {
+  const problems = [];
+  const notice = a1.replace('<alias>', name);
+  if (lineCount(text) > 10) problems.push(`${lineCount(text)} lines > 10`);
+  if (descriptionOf(text) !== ALIAS_DESCRIPTION) problems.push(`description is ${JSON.stringify(descriptionOf(text))}`);
+  if (text.split(notice).length !== 2) problems.push('does not print A1 with its own name exactly once');
+  if (!/\bRead\b[^\n]*<engsys-root>\/workflows\/spec-workflow\.md/.test(text)) problems.push('does not Read <engsys-root>/workflows/spec-workflow.md');
+  if (/Skill\(/.test(text)) problems.push('invokes a skill');
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+  const rest = body.split(notice).join('');
+  if (/\/spec\b(?!-workflow)/.test(rest)) problems.push('mentions /spec outside A1 (an instruction to run it)');
+  if (ALIASES.some((a) => rest.includes(`/${a}`))) problems.push('names an alias command outside A1 (could loop)');
+  return problems;
+}
+
+describe('SPEC-2026-INTENT-GRADIENT /spec rename (#320)', () => {
+  const a1 = parseCatalog().get('A1')[0];
+
+  it('CT-IG-12: spec.md description is the Product § 1 /spec string, and it follows spec-workflow.md', () => {
+    const product = sliceSpecHeading(`${SPEC}#Four commands`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+    const expected = product.match(/^- `\/spec`: `([^`]+)`$/m)?.[1];
+    assert.ok(expected, 'Product § 1 lists the /spec description');
+    const text = fs.readFileSync(path.join(COMMANDS, 'spec.md'), 'utf8');
+    assert.equal(descriptionOf(text), expected);
+    assert.match(text, /\]\(<engsys-root>\/workflows\/spec-workflow\.md\)/);
+  });
+
+  for (const name of ALIASES) {
+    it(`CT-IG-12: ${name}.md is a deprecated alias: <= 10 lines, A1 once, Reads spec-workflow.md, never runs /spec or a skill`, () => {
+      assert.deepEqual(aliasProblems(name, fs.readFileSync(path.join(COMMANDS, `${name}.md`), 'utf8'), a1), []);
+    });
+  }
+
+  it('CT-IG-12 control: a bad alias is reported for each rule', () => {
+    const good = fs.readFileSync(path.join(COMMANDS, 'design-change.md'), 'utf8');
+    const bad = {
+      long: `${good}\n\n\n`,
+      description: good.replace(ALIAS_DESCRIPTION, 'Design a change'),
+      'wrong name in A1': good.replace('`/design-change` is now', '`/generate-project` is now'),
+      'no Read': good.replace('Then Read', 'Then open'),
+      skill: good.replace('Goal / Context', 'Skill(spec) Goal / Context'),
+      'runs /spec': good.replace('Goal / Context', 'Run /spec with the goal. Goal / Context'),
+      loop: good.replace('Goal / Context', 'Or run /generate-project. Goal / Context'),
+    };
+    for (const [label, text] of Object.entries(bad)) {
+      assert.notDeepEqual(aliasProblems('design-change', text, a1), [], label);
+    }
+  });
+
+  it('CT-IG-13: the workflow is renamed and nothing tracked outside docs/specs/** points at the old path', () => {
+    assert.ok(!fs.existsSync(path.join(ROOT, 'core/workflows/generate-project.md')), 'old workflow is gone');
+    assert.ok(fs.existsSync(path.join(ROOT, WORKFLOW)), 'spec-workflow.md exists');
+    // Historical specs are records and keep the old name; this file names it to forbid it.
+    const old = ['generate-project', 'md'].join('.');
+    let hits = '';
+    try {
+      hits = hermeticGit(ROOT, ['grep', '-n', '-I', '-F', old, '--', ':!docs/specs/**', ':!tests/intent-gradient.test.mjs']);
+    } catch (err) {
+      if (err.status !== 1) throw err; // 1 = no match
+    }
+    const bad = hits.split('\n').filter(Boolean).filter((hit) => {
+      const [file, , ...rest] = hit.split(':');
+      const line = rest.join(':');
+      if (line.includes(`workflows/${old}`) || line.includes(`${old} §`)) return true; // the path, or a section of it
+      if (file.startsWith('core/workflows/')) return true; // a bare name here means the sibling workflow
+      // A Markdown link to the old name must land on the alias command file.
+      return [...line.matchAll(/\]\(([^()\s]+)\)/g)].some((m) => {
+        if (!m[1].includes(old)) return false;
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1].replace(/#.*$/, '')));
+        return target !== `core/commands/${old}`;
+      });
+    });
+    assert.deepEqual(bad, []);
+  });
+
+  it('CT-IG-13: spec-workflow.md keeps the old triggers, adds spec:, and has the Phase 2 Tier Recommendation block', () => {
+    const text = fs.readFileSync(path.join(ROOT, WORKFLOW), 'utf8');
+    for (const trigger of ['design change: ', 'generate project: ', 'spec: ']) {
+      assert.match(text, new RegExp(`^${trigger}<goal>$`, 'm'), `trigger ${JSON.stringify(trigger)}`);
+    }
+    const phase2 = text.slice(text.indexOf('\n## Phase 2'), text.indexOf('\n## Phase 3'));
+    assert.ok(phase2.length > 0 && text.indexOf('\n## Phase 2') !== -1, 'Phase 2 exists');
+    assert.match(phase2, /^### Scope & Spec Tier Recommendation$/m);
+    assert.match(phase2, /Reply `tier S`, `tier M`, or `tier L`/);
+
+    const table = new Map([...text.matchAll(/^\| \*\*`(TW-\d)`\*\* \| \*\*([^*|]+)\*\*/gm)].map((m) => [m[1], m[2].trim()]));
+    assert.deepEqual([...table.keys()], ['TW-1', 'TW-2', 'TW-3', 'TW-4', 'TW-5', 'TW-6'], 'the TW table');
+    assert.match(table.get('TW-2'), /^Public API/);
+    assert.match(table.get('TW-3'), /^Auth/);
+    const block = new Map([...phase2.matchAll(/`\[[ x]\] (TW-\d) ([^`]+)`/g)].map((m) => [m[1], m[2].trim()]));
+    assert.deepEqual(block, table, 'the block labels are the TW table labels');
   });
 });

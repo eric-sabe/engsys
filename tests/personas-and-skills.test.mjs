@@ -522,6 +522,8 @@ describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15
     // SPEC-2026-INTENT-GRADIENT, AI section "Shape". Extends CT-PS-06.
     const budgets = {
       'core/workflows/spec-workflow.md': 342,
+      'core/commands/design-change.md': 10,
+      'core/commands/generate-project.md': 10,
       'core/commands/spike.md': 40,
       'core/commands/prototype.md': 40,
       'core/commands/promote.md': 40,
