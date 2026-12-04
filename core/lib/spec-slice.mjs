@@ -2,10 +2,14 @@
 // spec-slice.mjs — heading-addressable Markdown spec slicer with path-containment enforcement
 // and non-negotiable anchor propagation.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-1, CT-SDD-01, CT-SDD-02, CT-SDD-08, #147).
+// Spec contract, lifecycle and bookkeeping flags: docs/specs/intent-gradient-universal-specs.md
+// (Architecture § 1; --timebox, --extend, --open, --lifecycle; messages T1-T4 and S1).
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { scrubbedGitEnv } from './git-env.mjs';
 import { isMainEntry } from './is-main.mjs';
 
 export function slugifyHeading(text) {
@@ -518,24 +522,320 @@ export function sliceSpecHeading(
   return sliceSpecText(rawText, parsed.heading, { includeAnchors, specPath: parsed.specPath });
 }
 
-export function main(argv = process.argv.slice(2), { out = process.stdout, err = process.stderr } = {}) {
+// ---------------------------------------------------------------------------------------------
+// Lifecycle (Architecture § 1-2, Infrastructure § 4). Elapsed time is a script's job (NA-IG-6).
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+const RETENTION_DAYS = 14;
+
+/** Minutes in a `timebox:` value (`90m`, `2h`, `1d`), or null when it is not one. */
+export function timeboxMinutes(timebox) {
+  const m = /^(\d+)(m|h|d)$/.exec(String(timebox ?? ''));
+  if (!m) return null;
+  return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2]];
+}
+
+function startedMs(fm) {
+  const v = String(fm?.started_at ?? '');
+  if (!INSTANT_RE.test(v)) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** A human age for an overrun of `minutes`: `10m`, `5h`, `3d`. */
+function formatAge(minutes) {
+  if (minutes < 120) return `${minutes}m`;
+  if (minutes < 2880) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / 1440)}d`;
+}
+
+// Overrun in whole minutes for an X/P `active` spec whose timebox is reached, else null.
+function overrunMinutes(fm, nowMs) {
+  if (!fm || !['X', 'P'].includes(fm.tier) || fm.status !== 'active') return null;
+  const start = startedMs(fm);
+  const box = timeboxMinutes(fm.timebox);
+  if (start === null || box === null) return null;
+  const elapsed = Math.floor((nowMs - start) / MINUTE_MS);
+  return elapsed >= box ? elapsed - box : null;
+}
+
+/**
+ * What the exploration commands and retention need to know about a spec at `nowMs`. Pure.
+ *   skipInExploration    the spec is archived
+ *   stale                "<age> past timebox" for an X/P active spec at or past its timebox, else null
+ *   branchDeletableAfter concluded_on + 14 days (YYYY-MM-DD) for a concluded X/P spec, else null
+ */
+export function inspectSpecLifecycle(fm, nowMs = Date.now()) {
+  const f = fm && typeof fm === 'object' ? fm : {};
+  const over = overrunMinutes(f, nowMs);
+  let branchDeletableAfter = null;
+  if (['X', 'P'].includes(f.tier) && f.status === 'concluded' && isRealDate(String(f.concluded_on ?? ''))) {
+    branchDeletableAfter = new Date(Date.parse(`${f.concluded_on}T00:00:00Z`) + RETENTION_DAYS * DAY_MS).toISOString().slice(0, 10);
+  }
+  return {
+    skipInExploration: f.status === 'archived',
+    stale: over === null ? null : `${formatAge(over)} past timebox`,
+    branchDeletableAfter,
+  };
+}
+
+// Operator-facing messages this script prints (Product § 9). Every literal fragment here is checked
+// against the spec's catalog by tests/intent-gradient.test.mjs (CT-IG-11); change both together.
+const MESSAGES = {
+  T1: (t) => `Timebox (${t}) reached. Reply: conclude, narrow "<new question>", or extend <N>m (once).`,
+  T2: (t) => `Timebox (${t}) reached again. Reply: conclude or narrow "<new question>".`,
+  T3: (t) => `Timebox (${t}) reached. Reply: promote, kill, or extend <N>m (once).`,
+  T4: (t) => `Timebox (${t}) reached again. Reply: promote or kill.`,
+  S1: ({ branch, age, cmd, slug }) => `stale: ${branch}, ${age} past timebox. /${cmd} ${slug} to resume, /promote ${slug} kill to close.`,
+};
+
+// The [start, end) line range of the body's `## <title>` section (outside fences), or null.
+function findSection(lines, title) {
+  let inFence = false;
+  let start = -1;
+  let i = 0;
+  if (lines[0] === '---') {
+    const close = lines.indexOf('---', 1);
+    i = close === -1 ? 0 : close + 1;
+  }
+  for (; i < lines.length; i++) {
+    if (/^```/.test(lines[i].trim())) inFence = !inFence;
+    if (inFence) continue;
+    const h = lines[i].match(/^(#{1,6})\s+(.+?)\s*$/);
+    if (!h) continue;
+    if (start !== -1 && h[1].length <= 2) return [start, i];
+    if (start === -1 && h[1].length === 2 && h[2] === title) start = i;
+  }
+  return start === -1 ? null : [start, lines.length];
+}
+
+const EXTENDED_RE = /^\s*extended:\s*\d+(m|h|d)\s*$/;
+
+function logExtended(lines) {
+  const sec = findSection(lines, 'Log');
+  return !!sec && lines.slice(sec[0] + 1, sec[1]).some((l) => EXTENDED_RE.test(l));
+}
+
+function cliError(message, exitCode) {
+  const e = new Error(message);
+  e.exitCode = exitCode;
+  return e;
+}
+
+// Read a spec file for --timebox / --extend: a docs/specs/*.md path under repoRoot (NA-SDD-1), a
+// regular file (no symlink), with an X/P frontmatter carrying a valid started_at and timebox.
+function readTimedSpec(spec, repoRoot) {
+  const abs = validateSpecPath(spec, repoRoot);
+  let st;
+  try {
+    st = fs.lstatSync(abs);
+  } catch {
+    throw cliError(`spec_not_found: ${spec}`, 2);
+  }
+  if (!st.isFile()) throw cliError(`invalid_spec_path: not a regular file: ${spec}`, 2);
+  const text = fs.readFileSync(abs, 'utf8');
+  const { frontmatter: fm } = parseSpecFrontmatter(text);
+  if (!['X', 'P'].includes(fm.tier)) throw cliError(`${spec}: only a tier X or P spec has a timebox (tier: ${fm.tier || 'none'})`, 1);
+  const start = startedMs(fm);
+  if (start === null) throw cliError(`${spec}: started_at is missing or not an ISO instant; explore-start.mjs writes it`, 1);
+  const box = timeboxMinutes(fm.timebox);
+  if (box === null) throw cliError(`${spec}: timebox must be <number>m, <number>h or <number>d`, 1);
+  return { abs, text, fm, start, box };
+}
+
+function runTimebox(spec, { repoRoot, now, out }) {
+  const { text, fm, start, box } = readTimedSpec(spec, repoRoot);
+  const elapsed = Math.max(0, Math.floor((now - start) / MINUTE_MS));
+  out.write(`elapsed=${elapsed}m remaining=${Math.max(0, box - elapsed)}m\n`);
+  if (elapsed < box) return 0;
+  const again = logExtended(text.split('\n'));
+  const id = fm.tier === 'X' ? (again ? 'T2' : 'T1') : again ? 'T4' : 'T3';
+  out.write(`${MESSAGES[id](fm.timebox)}\n`);
+  return 3;
+}
+
+function runExtend(spec, amount, { repoRoot, now, out }) {
+  const m = /^([1-9]\d{0,5})m$/.exec(String(amount ?? ''));
+  if (!m) throw cliError('Usage: spec-slice.mjs --extend <docs/specs/slug.md> <N>m', 2);
+  const { abs, text, start } = readTimedSpec(spec, repoRoot);
+  const lines = text.split('\n');
+  if (logExtended(lines)) throw cliError(`${spec}: already extended once (an extended: line is in ## Log); conclude or narrow instead`, 1);
+  const sec = findSection(lines, 'Log');
+  if (!sec) throw cliError(`${spec}: no ## Log section to record the extension in`, 1);
+  const fmEnd = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+  const boxIdx = lines.findIndex((l, i) => i > 0 && i < fmEnd && /^timebox\s*:/.test(l));
+  if (fmEnd === -1 || boxIdx === -1) throw cliError(`${spec}: no timebox: line in the frontmatter`, 1);
+
+  const elapsed = Math.max(0, Math.ceil((now - start) / MINUTE_MS));
+  const timebox = `${elapsed + Number(m[1])}m`;
+  lines[boxIdx] = `timebox: ${timebox}`;
+  let last = sec[0];
+  for (let i = sec[0] + 1; i < sec[1]; i++) if (lines[i].trim()) last = i;
+  lines.splice(last + 1, 0, `extended: ${m[1]}m`);
+
+  // Temp file plus rename in the same directory, so a crash never leaves a half-written spec.
+  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(tmp, lines.join('\n'), { flag: 'wx' });
+  fs.renameSync(tmp, abs);
+  out.write(`timebox=${timebox} extended=${m[1]}m\n`);
+  return 0;
+}
+
+function git(repoRoot, args, opts = {}) {
+  return execFileSync('git', args, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...scrubbedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+    maxBuffer: 64 * 1024 * 1024,
+    ...opts,
+  });
+}
+
+/**
+ * The open (status `active`) spike and prototype specs, read from the remote tips of
+ * `origin/spike/**` and `origin/proto/**` after a fetch, never from the working tree (Product § 7).
+ * A branch with no `docs/specs/<slug>.md` regular file at its tip is skipped.
+ */
+export function listOpenSpecs(repoRoot, { tiers = ['X', 'P'], now = Date.now(), warn = () => {} } = {}) {
+  git(repoRoot, ['fetch', '--quiet', '--prune', '--no-tags', 'origin'], { timeout: 120_000 });
+  const refs = git(repoRoot, ['for-each-ref', '--format=%(objectname) %(refname)', '--', 'refs/remotes/origin/spike/', 'refs/remotes/origin/proto/']);
+  const open = [];
+  for (const line of refs.split('\n').filter(Boolean)) {
+    const sp = line.indexOf(' ');
+    const tip = line.slice(0, sp);
+    const branch = line.slice(sp + 1).slice('refs/remotes/origin/'.length);
+    if (!BRANCH_RE.test(branch) || !/^[0-9a-f]{40,64}$/.test(tip)) {
+      warn(`skipped ${JSON.stringify(branch)}: not a valid contained branch name`);
+      continue;
+    }
+    const slug = branch.split('/').at(-1);
+    const rel = `docs/specs/${slug}.md`;
+    const entry = git(repoRoot, ['ls-tree', '-z', tip, '--', rel]).replace(/\0$/, '');
+    if (!entry) continue; // no spec at the tip (e.g. a branch made by hand)
+    const em = /^(\d+) (\w+) ([0-9a-f]+)\t/.exec(entry);
+    if (!em || em[1] !== '100644' || em[2] !== 'blob') {
+      warn(`skipped ${branch}: ${rel} is not a regular file at ${tip}`);
+      continue;
+    }
+    const { frontmatter: fm } = parseSpecFrontmatter(git(repoRoot, ['cat-file', 'blob', em[3]]));
+    if (fm.status !== 'active' || !tiers.includes(fm.tier)) continue;
+    open.push({
+      slug,
+      tier: fm.tier,
+      branch,
+      tip,
+      started_at: fm.started_at || null,
+      timebox: fm.timebox || null,
+      stale: inspectSpecLifecycle(fm, now).stale,
+    });
+  }
+  return open;
+}
+
+function runOpen(values, { repoRoot, now, out, err }) {
+  const tiers = values.tier === undefined ? ['X', 'P'] : String(values.tier).split(',').map((t) => t.trim());
+  if (!tiers.length || tiers.some((t) => t !== 'X' && t !== 'P')) throw cliError('--tier takes X, P or X,P', 2);
+  let open;
+  try {
+    open = listOpenSpecs(repoRoot, { tiers, now, warn: (w) => err.write(`spec-slice: ${w}\n`) });
+  } catch (e) {
+    throw cliError(`spec-slice --open: git failed: ${String(e.stderr || e.message || e).trim()}`, 1);
+  }
+  for (const s of open) {
+    if (values['stale-lines']) {
+      if (s.stale) out.write(`${MESSAGES.S1({ branch: s.branch, age: s.stale.replace(/ past timebox$/, ''), cmd: s.tier === 'X' ? 'spike' : 'prototype', slug: s.slug })}\n`);
+    } else {
+      out.write(`${JSON.stringify(s)}\n`);
+    }
+  }
+  return 0;
+}
+
+function runLifecycle(dir, { now, out }) {
+  const abs = path.resolve(dir);
+  let names;
+  try {
+    names = fs.readdirSync(abs).filter((f) => f.endsWith('.md')).sort();
+  } catch (e) {
+    throw cliError(`spec-slice --lifecycle: cannot read ${dir}: ${e.code || e.message}`, 2);
+  }
+  for (const name of names) {
+    const file = path.join(abs, name);
+    if (!fs.lstatSync(file).isFile()) continue;
+    const { frontmatter: fm } = parseSpecFrontmatter(fs.readFileSync(file, 'utf8'));
+    if (!fm.spec_id) continue; // not a spec
+    out.write(`${JSON.stringify({ file: path.join(dir, name), spec_id: fm.spec_id, tier: fm.tier ?? null, status: fm.status ?? null, ...inspectSpecLifecycle(fm, now) })}\n`);
+  }
+  return 0;
+}
+
+const USAGE = [
+  'Usage: spec-slice.mjs [--repo-root <dir>] [--json] [--no-anchors] <docs/specs/file.md#Heading>...',
+  '       spec-slice.mjs [--repo-root <dir>] --timebox <docs/specs/slug.md>',
+  '       spec-slice.mjs [--repo-root <dir>] --extend <docs/specs/slug.md> <N>m',
+  '       spec-slice.mjs [--repo-root <dir>] --open [--tier X,P] [--stale-lines]',
+  '       spec-slice.mjs --lifecycle <dir>',
+].join('\n');
+
+export function main(argv = process.argv.slice(2), { out = process.stdout, err = process.stderr, now = Date.now() } = {}) {
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
       'repo-root': { type: 'string', default: process.cwd() },
       json: { type: 'boolean', default: false },
       'no-anchors': { type: 'boolean', default: false },
+      timebox: { type: 'string' },
+      extend: { type: 'string' },
+      open: { type: 'boolean', default: false },
+      tier: { type: 'string' },
+      'stale-lines': { type: 'boolean', default: false },
+      lifecycle: { type: 'string' },
+      help: { type: 'boolean', short: 'h', default: false },
     },
     allowPositionals: true,
     strict: false,
   });
 
+  if (values.help) {
+    out.write(`${USAGE}\n`);
+    return 0;
+  }
+  const repoRoot = path.resolve(String(values['repo-root'] || process.cwd()));
+
+  // Bookkeeping flags (flags, not positionals: positionals are spec refs). One per run.
+  const modes = ['timebox', 'extend', 'open', 'lifecycle'].filter((k) => values[k] !== undefined && values[k] !== false);
+  for (const k of ['timebox', 'extend', 'lifecycle', 'tier']) {
+    if (values[k] === true) modes.push(`${k} (missing value)`);
+  }
+  if (modes.length > 1 || modes.some((k) => k.endsWith('(missing value)')) || ((values.tier !== undefined || values['stale-lines']) && !values.open)) {
+    err.write(`${USAGE}\n`);
+    return 2;
+  }
+  if (modes.length === 1) {
+    const ctx = { repoRoot, now, out, err };
+    const extra = modes[0] === 'extend' ? 1 : 0;
+    if (positionals.length !== extra) {
+      err.write(`${USAGE}\n`);
+      return 2;
+    }
+    try {
+      if (modes[0] === 'timebox') return runTimebox(values.timebox, ctx);
+      if (modes[0] === 'extend') return runExtend(values.extend, positionals[0], ctx);
+      if (modes[0] === 'open') return runOpen(values, ctx);
+      return runLifecycle(values.lifecycle, ctx);
+    } catch (e) {
+      err.write(`${e?.message || e}\n`);
+      return typeof e?.exitCode === 'number' ? e.exitCode : 2;
+    }
+  }
+
   if (positionals.length === 0) {
-    err.write('Usage: spec-slice.mjs [--repo-root <dir>] [--json] <docs/specs/file.md#Heading>...\n');
+    err.write(`${USAGE}\n`);
     return 2;
   }
 
-  const repoRoot = path.resolve(String(values['repo-root'] || process.cwd()));
   const includeAnchors = !values['no-anchors'];
   const results = [];
 
@@ -557,5 +857,6 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 }
 
 if (isMainEntry(import.meta.url)) {
-  process.exit(main());
+  // exitCode, not exit(): let stdout drain into a pipe before the process ends.
+  process.exitCode = main();
 }

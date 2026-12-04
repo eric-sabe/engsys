@@ -100,3 +100,81 @@ describe('SPEC-2026-INTENT-GRADIENT templates (#317)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// CT-IG-11: the message catalog (Product § 9) does not drift from the code and prose that print it.
+
+// Catalog ID -> the file that owns its text. Grows each phase (P1: A1; P3: G1, G1b, G4, G6; P5: R1;
+// P6: F1, F2, G2, G3, G5 and the G6 clause; P9: M1; P10: C1-C3, K5, K0-K3; P11: K4, P1-P8). At P11 it
+// covers every catalog ID.
+const OWNERS = {
+  T1: 'core/lib/spec-slice.mjs',
+  T2: 'core/lib/spec-slice.mjs',
+  T3: 'core/lib/spec-slice.mjs',
+  T4: 'core/lib/spec-slice.mjs',
+  S1: 'core/lib/spec-slice.mjs',
+};
+
+// Split a Markdown table row on unescaped pipes; `\|` becomes `|` inside a cell.
+function cells(row) {
+  return row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+}
+
+// The code spans of a cell, in order: ``double`` spans (which may hold a backtick) and `single` spans.
+function codeSpans(cell) {
+  return [...cell.matchAll(/``\s?(.+?)\s?``|`([^`]+)`/g)].map((m) => m[1] ?? m[2]);
+}
+
+function parseCatalog() {
+  const section = sliceSpecHeading(`${SPEC}#Message catalog`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+  const catalog = new Map();
+  for (const line of section.split('\n')) {
+    if (!/^\|\s*`[A-Z]\d+b?`\s*\|/.test(line)) continue;
+    const [idCell, , text] = cells(line);
+    const id = codeSpans(idCell)[0];
+    assert.ok(!catalog.has(id), `duplicate catalog id ${id}`);
+    catalog.set(id, codeSpans(text));
+  }
+  return catalog;
+}
+
+// The literal fragments of a message between its <placeholders>.
+const fragments = (message) => message.split(/<[^<>]+>/).map((f) => f.trim()).filter((f) => f.length > 1);
+
+describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
+  const catalog = parseCatalog();
+
+  it('CT-IG-11: the catalog parses: every ID once, every row has text', () => {
+    for (const id of ['A1', 'C1', 'K0', 'K5', 'T1', 'T2', 'T3', 'T4', 'S1', 'P8', 'R1', 'F2', 'G1', 'G1b', 'G6', 'M1']) {
+      assert.ok(catalog.get(id)?.length, `catalog row ${id}`);
+    }
+    assert.equal(catalog.get('S1')[0], 'stale: <branch>, <age> past timebox. /<cmd> <slug> to resume, /promote <slug> kill to close.');
+    assert.equal(catalog.get('A1')[0], '`/<alias>` is now `/spec`; this alias goes away in v2.5.0.');
+    assert.ok(catalog.get('C1')[0].includes('<advisory|convention>'), 'escaped pipes are unescaped');
+  });
+
+  it('CT-IG-11: every report with a Next: line ends with it', () => {
+    for (const [id, spans] of catalog) {
+      const at = spans.findIndex((s) => s.includes('Next:'));
+      if (at === -1) continue;
+      assert.equal(at, spans.length - 1, `${id}: the Next: line is the last line`);
+      assert.equal(spans[at].split('Next:').length, 2, `${id}: exactly one Next:`);
+    }
+  });
+
+  it('CT-IG-11: every literal fragment of each owned message appears verbatim in its owner', () => {
+    for (const [id, owner] of Object.entries(OWNERS)) {
+      assert.ok(catalog.has(id), `${id} is in the catalog`);
+      const source = fs.readFileSync(path.join(ROOT, owner), 'utf8');
+      const frags = catalog.get(id).flatMap(fragments);
+      assert.ok(frags.length > 0, `${id}: has literal text`);
+      for (const f of frags) assert.ok(source.includes(f), `${id}: ${owner} is missing ${JSON.stringify(f)}`);
+    }
+  });
+
+  it('CT-IG-11 control: a changed word in the catalog text is caught', () => {
+    const source = fs.readFileSync(path.join(ROOT, OWNERS.T1), 'utf8');
+    const drifted = catalog.get('T1')[0].replace('reached', 'hit');
+    assert.ok(fragments(drifted).some((f) => !source.includes(f)));
+  });
+});
