@@ -12,7 +12,7 @@ are swappable. Keep the operation names below stable.
 
 Builds on the knowledge in the core `gh-cli` skill — read that for full `gh` flag coverage.
 Issue-body templates live in `<engsys-root>/templates/gh-issue-templates/` (`bug.md`,
-`feature.md`, `refactor.md`). When filing SDD-backed issues (via Jody or `/design-change`),
+`feature.md`, `refactor.md`). When filing SDD-backed issues (via Jody or `/spec`),
 always include the machine-readable `<!-- engsys:issue-meta -->` footer block (`spec`,
 `spec_sections`, `requirements`, `contracts`, `neg_assertions`, `phase`, `depends_on`,
 `touches`).

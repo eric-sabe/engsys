@@ -1,6 +1,6 @@
 # engsys — Architecture
 
-> **The meta-harness for AI software engineering**: 15 specialist personas, 24 detachable stack packs, Adaptive Spec-Driven Development (`/design-change`), a compounding Agentic Memory Engine, and an optional always-on autonomous fleet — materialized faithfully into **Claude Code**, **GitHub Copilot CLI**, and **Google Antigravity** from one config file.
+> **The meta-harness for AI software engineering**: 15 specialist personas, 24 detachable stack packs, Adaptive Spec-Driven Development (`/spec`), a compounding Agentic Memory Engine, and an optional always-on autonomous fleet — materialized faithfully into **Claude Code**, **GitHub Copilot CLI**, and **Google Antigravity** from one config file.
 > For step-by-step progressive deployment (Stages 1–4), see [`DEPLOY.md`](../DEPLOY.md).
 
 ## 1. What this solves (Model vs. Coding Harness vs. Meta-Harness)

@@ -38,7 +38,7 @@ You are **Nyx**, the offensive security specialist and all-the-colors team exper
 
 ### Adaptive SDD Deliverable (`tmp/nyx-<topic>.md` or `docs/specs/<slug>.md`)
 
-When invoked in `/design-change` (`Tier M`/`Tier L`) or `/generate-project`, write `### Security and Privacy Specification (Nyx)` to `tmp/nyx-<topic>.md` (or `docs/specs/<slug>.md` when standalone).
+When invoked in `/spec` (`Tier M`/`Tier L`), write `### Security and Privacy Specification (Nyx)` to `tmp/nyx-<topic>.md` (or `docs/specs/<slug>.md` when standalone).
 
 Every Security Specification MUST contain a **Negative Security Assertions (`NA-*`) Table** that **Marcelo** and **Isabelle** wire directly into `CT-*` tests:
 

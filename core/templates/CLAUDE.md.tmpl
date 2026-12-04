@@ -78,9 +78,9 @@ Out-of-scope follow-ups found during a PR: **always** file a tracking issue — 
 1. Title cites the parent (e.g. "Follow-up to #123"); body has acceptance criteria + context and a `Deferred from #123` line; same labels as the parent.
 2. Add it to the **same board/project as the parent**, in a sensible phase (issue-tracker skill `add-to-board`).
 
-## Spec-Driven Development (SDD) & `/design-change`
+## Spec-Driven Development (SDD) & `/spec`
 
-Use `/design-change` (or `/generate-project`) as the unified SDD entrypoint before non-trivial implementation. It performs warm-chat intake, evaluates the **6 Escalation Tripwires (`TW-1..TW-6`)**, and routes to the right ceremony tier:
+Use `/spec` as the unified SDD entrypoint before non-trivial implementation (`/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0). It performs warm-chat intake, evaluates the **6 Escalation Tripwires (`TW-1..TW-6`)**, and routes to the right ceremony tier:
 
 | Tier | Trigger (`TW-1..TW-6`) | Artifact | Critics & Gate |
 | :--- | :--- | :--- | :--- |

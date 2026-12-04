@@ -37,7 +37,7 @@ Before designing, ground yourself in *this* repository:
 
 ### Spec Deliverable (`tmp/leith-<topic>.md` or `docs/specs/<slug>.md`)
 
-- **In `/design-change` (`Tier M`/`Tier L`) or `/generate-project` subagent mode**: Write your `### Product and UX Specification` section to `tmp/leith-<topic>.md` so the orchestrator can merge it into `docs/specs/<slug>.md`.
+- **In `/spec` (`Tier M`/`Tier L`) subagent mode**: Write your `### Product and UX Specification` section to `tmp/leith-<topic>.md` so the orchestrator can merge it into `docs/specs/<slug>.md`.
 - **In standalone mode**: Write to `docs/specs/<slug>.md` using `<engsys-root>/templates/spec-full.md.tmpl` or `spec-mini.md.tmpl`.
 
 Every Leith specification MUST include:

@@ -13,7 +13,7 @@ Before deploying, keep the three layers of the stack distinct:
 |---|---|---|---|
 | **1. Model** *(The Brain)* | Stateless reasoning and code-generation engine | Claude Opus / Sonnet, GPT / Codex, Gemini, Grok, DeepSeek | Starts every session with amnesia; has no tools, repo memory, or engineering process. |
 | **2. Coding Harness** *(The Workbench)* | Interactive CLI or IDE agent runtime that gives a model tools, subagents, MCP servers, and lifecycle hooks | **Claude Code** (`claude`), **GitHub Copilot CLI** (`copilot`), **Google Antigravity** (CLI `agy`, config `antigravity`) | Gives you one generalist assistant, not an engineering organization; has no role boundaries, stack packs, or cross-PR memory. |
-| **3. Meta-Harness** *(The Engineering Org — **`engsys`**)* | Portable engineering operating system that sits **above** your coding harness and materializes into it | `engsys` (`engsys install`, `fleet`) | Materializes **15 specialist personas**, **24 stack packs**, **Adaptive SDD (`/design-change`)**, **Compounding Memory**, and **optional autonomous ops** into whichever harness you run. |
+| **3. Meta-Harness** *(The Engineering Org — **`engsys`**)* | Portable engineering operating system that sits **above** your coding harness and materializes into it | `engsys` (`engsys install`, `fleet`) | Materializes **15 specialist personas**, **24 stack packs**, **Adaptive SDD (`/spec`)**, **Compounding Memory**, and **optional autonomous ops** into whichever harness you run. |
 
 ---
 
@@ -51,7 +51,7 @@ Before deploying, keep the three layers of the stack distinct:
 
 ## Stage 1: Interactive Team (Single Repo, No Monsters)
 
-Use this stage when you have a project repository and want the **11 core specialist personas (plus up to 4 opt-in specialists)**, **stack packs**, **Adaptive SDD (`/design-change`)**, **`/implement-issue`**, **`/pre-push`**, and the **51-lesson memory library** inside your coding harness.
+Use this stage when you have a project repository and want the **11 core specialist personas (plus up to 4 opt-in specialists)**, **stack packs**, **Adaptive SDD (`/spec`)**, **`/implement-issue`**, **`/pre-push`**, and the **51-lesson memory library** inside your coding harness.
 
 ### Step 1.1 — Acquire the `engsys` CLI
 
@@ -164,8 +164,7 @@ engsys verify --into .
 
 - **Pass criteria:** Outputs `verify: OK — <N> managed files match`.
 - **You are done with Stage 1.** Day-to-day commands you can use immediately (prefix with `/engsys:` in Claude Code plugin mode):
-  - `/design-change` — Adaptive Spec-Driven Development (`Tier 0` skip, `Tier 1` inline micro-spec, `Tier 2` full spec in `docs/specs/<slug>.md`).
-  - `/generate-project` — Turn a larger goal into a spec, architecture/security review, and dependency-ordered issue board.
+  - `/spec` — Adaptive Spec-Driven Development, sized by 6 escalation tripwires: `Tier S` one issue with an `engsys:issue-meta` contract, `Tier M` mini-spec in `docs/specs/<slug>.md`, `Tier L` full spec with architecture/security review and a dependency-ordered issue board. `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
   - `/implement-issue <N>` or `/implement-project` — Isolated worktree implementation with automatic subagent memory injection.
   - `/pre-push` — Run stack-specific verification and contract checks before pushing.
   - `/project-closeout` — Verify everything merged, clean up worktrees, and harvest lessons.
