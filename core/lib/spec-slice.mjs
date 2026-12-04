@@ -766,20 +766,57 @@ function runOpen(values, { repoRoot, now, out, err }) {
   return 0;
 }
 
-function runLifecycle(dir, { now, out }) {
-  const abs = path.resolve(dir);
+/**
+ * Resolve a `--lifecycle` directory under the same rule as every spec path (NA-SDD-1): relative,
+ * no `.` or `..` segments, and its realpath equal to or inside `<repoRoot>/docs/specs`.
+ */
+function validateSpecDir(dir, repoRoot = process.cwd()) {
+  const raw = String(dir ?? '').trim().replace(/\/+$/, '');
+  if (!raw) throw makeSliceError('invalid_spec_path', 'spec directory must not be empty');
+  if (path.isAbsolute(raw) || raw.includes('\\')) {
+    throw makeSliceError('invalid_spec_path', `absolute or backslash path rejected: ${raw}`);
+  }
+  if (raw.split('/').some((seg) => seg === '..' || seg === '.' || seg === '')) {
+    throw makeSliceError('invalid_spec_path', `path traversal rejected: ${raw}`);
+  }
+  if (raw !== 'docs/specs' && !raw.startsWith('docs/specs/')) {
+    throw makeSliceError('invalid_spec_path', `spec directory must be docs/specs or inside it: ${raw}`);
+  }
+  const specsDir = path.join(path.resolve(repoRoot), 'docs', 'specs');
+  const abs = path.join(path.resolve(repoRoot), raw);
+  let realSpecs;
+  let realDir;
+  try {
+    realSpecs = fs.realpathSync(specsDir);
+    realDir = fs.realpathSync(abs);
+  } catch (e) {
+    throw makeSliceError('spec_not_found', `cannot read ${raw}: ${e.code || e.message}`);
+  }
+  if (realDir !== realSpecs && !realDir.startsWith(realSpecs + path.sep)) {
+    throw makeSliceError('invalid_spec_path', `symlink escapes docs/specs/: ${raw}`);
+  }
+  return { abs: realDir, rel: raw };
+}
+
+function runLifecycle(dir, { repoRoot, now, out, err }) {
+  const { abs, rel } = validateSpecDir(dir, repoRoot);
   let names;
   try {
     names = fs.readdirSync(abs).filter((f) => f.endsWith('.md')).sort();
   } catch (e) {
-    throw cliError(`spec-slice --lifecycle: cannot read ${dir}: ${e.code || e.message}`, 2);
+    throw cliError(`spec-slice --lifecycle: cannot read ${rel}: ${e.code || e.message}`, 2);
   }
   for (const name of names) {
     const file = path.join(abs, name);
-    if (!fs.lstatSync(file).isFile()) continue;
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink()) {
+      err.write(`spec-slice: skipped ${path.posix.join(rel, name)}: a symlink, not a spec file\n`);
+      continue;
+    }
+    if (!st.isFile()) continue;
     const { frontmatter: fm } = parseSpecFrontmatter(fs.readFileSync(file, 'utf8'));
     if (!fm.spec_id) continue; // not a spec
-    out.write(`${JSON.stringify({ file: path.join(dir, name), spec_id: fm.spec_id, tier: fm.tier ?? null, status: fm.status ?? null, ...inspectSpecLifecycle(fm, now) })}\n`);
+    out.write(`${JSON.stringify({ file: path.posix.join(rel, name), spec_id: fm.spec_id, tier: fm.tier ?? null, status: fm.status ?? null, ...inspectSpecLifecycle(fm, now) })}\n`);
   }
   return 0;
 }
@@ -789,7 +826,7 @@ const USAGE = [
   '       spec-slice.mjs [--repo-root <dir>] --timebox <docs/specs/slug.md>',
   '       spec-slice.mjs [--repo-root <dir>] --extend <docs/specs/slug.md> <N>m',
   '       spec-slice.mjs [--repo-root <dir>] --open [--tier X,P] [--stale-lines]',
-  '       spec-slice.mjs --lifecycle <dir>',
+  '       spec-slice.mjs [--repo-root <dir>] --lifecycle <docs/specs or a directory inside it>',
 ].join('\n');
 
 export function main(argv = process.argv.slice(2), { out = process.stdout, err = process.stderr, now = Date.now() } = {}) {

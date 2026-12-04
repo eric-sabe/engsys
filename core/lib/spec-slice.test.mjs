@@ -361,16 +361,45 @@ describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)
       };
       for (const [name, fm] of Object.entries(fms)) write(name, specText(fm));
       write('README.md', '# Not a spec\n\nJust notes.\n');
-      const dir = path.join(root, 'docs', 'specs');
-      const { code, out } = cli(['--lifecycle', dir]);
+      const { code, out } = cli(['--lifecycle', 'docs/specs'], { repoRoot: root });
       assert.equal(code, 0);
       const lines = out.trim().split('\n').map((l) => JSON.parse(l));
-      assert.deepEqual(lines.map((l) => path.basename(l.file)), Object.keys(fms).sort());
+      assert.deepEqual(lines.map((l) => l.file), Object.keys(fms).sort().map((n) => `docs/specs/${n}`));
       for (const l of lines) {
         const fm = fms[path.basename(l.file)];
         const { file: _f, spec_id, tier, status, ...rest } = l;
         assert.deepEqual({ spec_id, tier, status }, { spec_id: fm.spec_id, tier: fm.tier, status: fm.status });
         assert.deepEqual(rest, inspectSpecLifecycle(parseSpecFrontmatter(specText(fm)).frontmatter, NOW), l.file);
+      }
+    }));
+
+  it('CT-IG-05: --lifecycle is confined to docs/specs/ under --repo-root (NA-SDD-1)', () =>
+    withSpecDir((root, write) => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-outside-'));
+      try {
+        fs.writeFileSync(path.join(outside, 'secret.md'), specText({ spec_id: 'SECRET-VALUE', tier: 'X', status: 'active' }));
+        write('in.md', specText({ spec_id: 'SPEC-2026-IN', tier: 'M', status: 'active' }));
+        fs.mkdirSync(path.join(root, 'docs', 'specs', 'nested'));
+        fs.writeFileSync(path.join(root, 'docs', 'specs', 'nested', 'n.md'), specText({ spec_id: 'SPEC-2026-NESTED', tier: 'S', status: 'active' }));
+        fs.symlinkSync(outside, path.join(root, 'docs', 'specs', 'escape'));
+        fs.symlinkSync(path.join(outside, 'secret.md'), path.join(root, 'docs', 'specs', 'linked.md'));
+        fs.mkdirSync(path.join(root, 'docs', 'other'));
+
+        for (const bad of [outside, path.join(root, 'docs', 'specs'), '../x', 'docs/specs/../..', 'docs/specs/./nested', 'docs/other', 'docs', 'docs/specs/escape', 'docs/specs/missing']) {
+          const r = cli(['--lifecycle', bad], { repoRoot: root });
+          assert.equal(r.code, 2, `${bad}: ${r.err}`);
+          assert.equal(r.out, '', bad);
+          assert.match(r.err, /invalid_spec_path|spec_not_found/, bad);
+        }
+        const ok = cli(['--lifecycle', 'docs/specs/'], { repoRoot: root });
+        assert.equal(ok.code, 0, ok.err);
+        assert.deepEqual(ok.out.trim().split('\n').map((l) => JSON.parse(l).spec_id), ['SPEC-2026-IN'], 'the symlinked file is skipped');
+        assert.match(ok.err, /skipped docs\/specs\/linked\.md: a symlink/);
+        assert.doesNotMatch(ok.out, /SECRET-VALUE/);
+        const nested = cli(['--lifecycle', 'docs/specs/nested'], { repoRoot: root });
+        assert.deepEqual(nested.out.trim().split('\n').map((l) => JSON.parse(l).file), ['docs/specs/nested/n.md']);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
       }
     }));
 
@@ -399,7 +428,25 @@ describe('spec lifecycle and bookkeeping flags (SPEC-2026-INTENT-GRADIENT, #318)
       const missing = cli(['--timebox', 'docs/specs/t.md'], { repoRoot: root });
       assert.notEqual(missing.code, 0);
       assert.match(missing.err, /started_at/);
-      assert.equal(cli(['--timebox', '../t.md'], { repoRoot: root }).code, 2, 'the path is confined to docs/specs/');
+      // Paths are confined to docs/specs/ (NA-SDD-1): traversal, absolute, symlinks in or out.
+      write('t.md', specText(timed('X', 100)));
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-outside-'));
+      try {
+        fs.writeFileSync(path.join(outside, 'o.md'), specText(timed('X', 100)));
+        fs.symlinkSync(path.join(outside, 'o.md'), path.join(root, 'docs', 'specs', 'out-link.md'));
+        fs.symlinkSync(path.join(root, 'docs', 'specs', 't.md'), path.join(root, 'docs', 'specs', 'in-link.md'));
+        const before = fs.readFileSync(path.join(outside, 'o.md'));
+        for (const bad of ['../t.md', 'docs/specs/../../t.md', path.join(root, 'docs', 'specs', 't.md'), 'docs/specs/out-link.md', 'docs/specs/in-link.md']) {
+          assert.equal(cli(['--timebox', bad], { repoRoot: root }).code, 2, `--timebox ${bad}`);
+          assert.equal(cli(['--extend', bad, '30m'], { repoRoot: root }).code, 2, `--extend ${bad}`);
+        }
+        assert.ok(fs.readFileSync(path.join(outside, 'o.md')).equals(before), 'the file outside is untouched');
+        assert.equal(parseSpecFrontmatter(fs.readFileSync(path.join(root, 'docs', 'specs', 't.md'), 'utf8')).frontmatter.timebox, '90m', 'the symlink target is untouched');
+        fs.rmSync(path.join(root, 'docs', 'specs', 'out-link.md'));
+        fs.rmSync(path.join(root, 'docs', 'specs', 'in-link.md'));
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
 
       // The real CLI, real clock: exit code 3 reaches the shell (margins of 10 minutes either way).
       write('t.md', specText({ ...timed('X', 0), started_at: iso(Date.now() - 100 * MIN) }));
