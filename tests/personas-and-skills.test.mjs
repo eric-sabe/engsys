@@ -81,6 +81,17 @@ function trackedIndex(files) {
 }
 
 // `a/{b,c}/d{e,f}` -> the four alternatives; every one must exist. Braces do not nest here.
+// Expansion is a product of the group sizes, so a target with more than MAX_BRACE_ALTERNATIVES
+// alternatives is not expanded at all (expandBracesCapped returns null and the link is dead).
+const MAX_BRACE_ALTERNATIVES = 64;
+function expandBracesCapped(target) {
+  let total = 1;
+  for (const m of target.matchAll(/\{([^{}]*)\}/g)) {
+    total *= m[1].split(',').length;
+    if (total > MAX_BRACE_ALTERNATIVES) return null;
+  }
+  return expandBraces(target);
+}
 function expandBraces(target) {
   const open = target.indexOf('{');
   const close = open === -1 ? -1 : target.indexOf('}', open);
@@ -152,7 +163,8 @@ function deadLinks(file, text, index, exemptions = LINK_EXEMPTIONS) {
       }
       const rel = path.posix.normalize(path.posix.join(base, target));
       const escapes = base === 'core' && !(rel === 'core' || rel.startsWith('core/'));
-      const ok = !escapes && expandBraces(rel).every((alt) => resolvesTracked(alt, index));
+      const alternatives = escapes ? null : expandBracesCapped(rel);
+      const ok = alternatives !== null && alternatives.every((alt) => resolvesTracked(alt, index));
       if (!ok) dead.push({ file, line: i + 1, target: raw });
     };
     if (!inFence) {
@@ -514,6 +526,7 @@ describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15
       ['`<engsys-root>/skills/merge-monster/scripts/mm-agent-{reg,nope}.sh`', true],
       ['`<engsys-root>/skills/merge-monster/scripts/mm-agent-{reg,watch}.sh`', false],
       ['`<engsys-root>/agents/*.nope`', true],
+      [`\`<engsys-root>/agents/${'{a,b}'.repeat(30)}x.md\``, true],
       ['`<engsys-root>/agents/*.md`', false],
       ['`<engsys-root>/../README.md`', true],
       ['[x](../../../../README.md)', true],
@@ -528,7 +541,7 @@ describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15
 
   test('CT-IG-14 control: a 200k-character line is scanned in linear time', () => {
     // A quadratic pattern takes tens of seconds here; the linear scan takes milliseconds.
-    for (const filler of [',', '.', '[', '](', '<engsys-root>/']) {
+    for (const filler of [',', '.', '[', '](', '<engsys-root>/', '{a,b}']) {
       const line = `<engsys-root>/${filler.repeat(200000 / filler.length)}a`;
       const started = process.hrtime.bigint();
       deadLinks('tests/fixtures/x.md', line, index);
