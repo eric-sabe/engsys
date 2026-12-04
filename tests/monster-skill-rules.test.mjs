@@ -18,6 +18,9 @@ const FIXTURE = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/monst
 const SKILLS = ['merge-monster', 'maintenance-monster'];
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+// A rule moved from SKILL.md into references/ sits one directory deeper, so its relative link targets
+// change (`../x/SKILL.md` becomes `../../x/SKILL.md`). The moved check compares the rule text, not those.
+const dropLinkTargets = (s) => s.replace(/\]\([^()\s]*\)/g, ']');
 const skillText = (skill) => read(`core/skills/${skill}/SKILL.md`);
 
 describe('monster SKILL.md carries every rule (no rule lives only in references/)', () => {
@@ -50,14 +53,14 @@ describe('monster SKILL.md carries every rule (no rule lives only in references/
       const baseline = ruleUnits(read(spec.baseline));
       assert.ok(baseline.length > 100, 'the unit extractor found the baseline rules');
       const body = normalize(skillText(skill));
-      const ref = normalize(read(`core/skills/${skill}/${spec.reference}`));
+      const ref = dropLinkTargets(normalize(read(`core/skills/${skill}/${spec.reference}`)));
       const moved = new Map(spec.moved_to_references_ok.map((e) => [e.unit, e]));
       const superseded = new Map(spec.superseded_ok.map((e) => [e.unit, e]));
       const unaccounted = baseline.filter((u) => !body.includes(u) && !moved.has(u) && !superseded.has(u));
       assert.deepEqual(unaccounted, [], `${skill}: v1.16.0 rules missing from SKILL.md with no reviewed entry`);
       for (const [u, e] of moved) {
         assert.ok(e.reason && e.reason.length > 20, `moved entry needs a reason: ${u}`);
-        assert.ok(ref.includes(u), `${skill}: rule listed as moved is no longer in ${spec.reference}: ${u}`);
+        assert.ok(ref.includes(dropLinkTargets(u)), `${skill}: rule listed as moved is no longer in ${spec.reference}: ${u}`);
       }
       for (const [u, e] of superseded) assert.ok(e.reason && e.reason.length > 20, `superseded entry needs a reason: ${u}`);
       // No stale entries: every listed unit is a baseline unit that is actually absent from SKILL.md.

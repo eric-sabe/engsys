@@ -113,10 +113,11 @@ Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.0.0
    - **Opt-In (`agents.extra`):** **Sandy** (Marketing/SEO), **Jos** (Monetization/ASO), **DeAndre** (Tutor & Plain-Language Session Explainer), and **Steve** (Morale Scapegoat).
    - Every persona carries least-privilege `tools:` allowlists, explicit `skills:` bindings, and a machine-checked `## Handback Protocol` (`HANDBACK: COMPLETE` / `HANDBACK: INCOMPLETE`).
 3. **Adaptive Spec-Driven Development (`/design-change`)**:
-   - Risk-adaptive spec classification ([`core/lib/sdd-validator.mjs`](core/lib/sdd-validator.mjs), [`core/scripts/sdd-check.mjs`](core/scripts/sdd-check.mjs)):
-     - **Tier 0 (Trivial):** Skip spec ceremony for typos and isolated 1-file fixes.
-     - **Tier 1 (Standard):** Inline micro-spec in the issue/PR with explicit `touches` and verification commands.
-     - **Tier 2 (Architectural / High-Risk):** Full spec in `docs/specs/<slug>.md` ([`core/templates/spec.md.tmpl`](core/templates/spec.md.tmpl)) triggered by 6 Escalation Tripwires (Data Model, Public Contract, Security/Trust Boundary, Concurrency/Leases, Performance/Scale, Cross-Boundary UX), sliced via [`core/scripts/spec-slice.mjs`](core/scripts/spec-slice.mjs) and verified at `/pre-push` via [`core/scripts/contract-check.mjs`](core/scripts/contract-check.mjs).
+   - Right-sized by 6 Escalation Tripwires (`TW-1` Data Model/Schema, `TW-2` Public API/CLI, `TW-3` Auth/Security, `TW-4` Multi-PR Scope, `TW-5` AI/LLM Pipeline, `TW-6` Infra/CI/Deploy), evaluated after exploring the repo:
+     - **Tier S (0 tripwires):** One self-contained issue carrying an `<!-- engsys:issue-meta -->` contract block (`touches`, `spec_refs`, `verify`).
+     - **Tier M (1–2 tripwires):** Mini-spec in `docs/specs/<slug>.md` ([`core/templates/spec-mini.md.tmpl`](core/templates/spec-mini.md.tmpl)) reviewed by Melvin + Nyx, plus ordered issues.
+     - **Tier L (3+ tripwires or multi-phase):** Full multi-persona spec ([`core/templates/spec-full.md.tmpl`](core/templates/spec-full.md.tmpl)), a phased tracker board, and phased issues.
+   - Issues cite spec sections that [`core/lib/spec-slice.mjs`](core/lib/spec-slice.mjs) extracts for the implementer; [`core/lib/contract-check.mjs`](core/lib/contract-check.mjs) checks the diff against each issue's `touches` and `spec_refs` before push.
 4. **51 Curated Cross-Project Lessons**:
    - Seeded into `docs/agent-lessons/library/` (or read in place in plugin mode) with structured YAML frontmatter (`applies_to.{stacks,paths,agents,roles}`, `security: true` floor, `triggers`).
 
@@ -260,10 +261,10 @@ core/
   fleet/              fleet kit (bin/fleet, sync, verify, launch, supervise, pin, notify, federation, msg, relay)
                       + health/ (Fleet Health Desk: registry, adapters, hysteresis engine, incidents, board, cli)
                       + identity/ (GitHub App bot token minting & scoped gh shim)
-  lib/                harness-io.mjs (tri-harness hook adapter), sdd-validator.mjs, untrusted.mjs, git-env.mjs,
+  lib/                harness-io.mjs (tri-harness hook adapter), spec-slice.mjs, contract-check.mjs, untrusted.mjs, git-env.mjs,
                       monster.sh, claim.mjs, lease/ (GitHub-ref CAS baton), memory/ (SQLite FTS5 index-db & ref-store)
   scripts/            memory-brief.mjs, memory-sync.mjs, harvest-findings.mjs, validate-lessons.mjs,
-                      sdd-check.mjs, spec-slice.mjs, contract-check.mjs, worker-run.mjs, worker-package.mjs
+                      worker-run.mjs, worker-package.mjs
   lessons-library/    51 curated, frontmatter-validated cross-project lessons
   workflows/          long-form procedures & multi-provider worker briefs
   templates/          CLAUDE.md, GEMINI.md, copilot-instructions.md, spec.md.tmpl, settings, hooks, repo-gates

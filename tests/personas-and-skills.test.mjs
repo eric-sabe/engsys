@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { hermeticGit } from '../core/lib/git-env.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -45,6 +46,123 @@ function parseFrontmatter(content) {
     }
   }
   return { frontmatter: fm, body: match[2] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// CT-IG-14 link resolution (SPEC-2026-INTENT-GRADIENT Implementation Notes). CT-PS-05 is only a
+// name denylist; this resolves every link against the files git tracks, so an ignored local copy
+// (a worktree, a build output) can never make a dead link look alive.
+
+// The prompt and doc files a model or a reader follows links from.
+const LINK_SCAN_PATHSPECS = [
+  'core/commands', 'core/workflows', 'core/agents', 'core/skills', 'stacks',
+  'core/templates/CLAUDE.md.tmpl', 'README.md',
+];
+
+// Links in `.tmpl` files that resolve only in an installed project, never in this repo. Each entry
+// is one file + target pair; nothing else is exempt.
+const LINK_EXEMPTIONS = [
+  // CLAUDE.md.tmpl renders to the installed project's CLAUDE.md, which sits beside these.
+  { file: 'core/templates/CLAUDE.md.tmpl', target: '.mcp.json' },
+  { file: 'core/templates/CLAUDE.md.tmpl', target: '.claude/commands/' },
+  { file: 'core/templates/CLAUDE.md.tmpl', target: '.claude/settings.json' },
+];
+
+function trackedFiles() {
+  return hermeticGit(ROOT, ['ls-files', '-z']).split('\0').filter(Boolean);
+}
+
+function trackedIndex(files) {
+  const dirs = new Set();
+  for (const f of files) {
+    for (let d = path.posix.dirname(f); d !== '.'; d = path.posix.dirname(d)) dirs.add(d);
+  }
+  return { files: new Set(files), dirs };
+}
+
+// `a/{b,c}/d{e,f}` -> the four alternatives; every one must exist. Braces do not nest here.
+function expandBraces(target) {
+  const open = target.indexOf('{');
+  const close = open === -1 ? -1 : target.indexOf('}', open);
+  if (close === -1) return [target];
+  const head = target.slice(0, open);
+  const tail = target.slice(close + 1);
+  return target.slice(open + 1, close).split(',').flatMap((alt) => expandBraces(head + alt + tail));
+}
+
+// `*` matches within one path segment; matched by plain indexOf so no regex can backtrack.
+function globMatches(pattern, name) {
+  const parts = pattern.split('*');
+  if (!name.startsWith(parts[0]) || !name.endsWith(parts.at(-1))) return false;
+  let at = parts[0].length;
+  for (const mid of parts.slice(1, -1)) {
+    const found = name.indexOf(mid, at);
+    if (found === -1) return false;
+    at = found + mid.length;
+  }
+  return at <= name.length - parts.at(-1).length;
+}
+
+// Whether a repo-relative POSIX path (possibly with one `*` segment at the end) is tracked.
+function resolvesTracked(rel, index) {
+  if (rel === '' || rel.startsWith('../') || rel === '..' || path.posix.isAbsolute(rel)) return false;
+  const clean = rel.replace(/\/+$/, '');
+  if (!clean.includes('*')) return index.files.has(clean) || index.dirs.has(clean);
+  const dir = path.posix.dirname(clean);
+  const base = path.posix.basename(clean);
+  if (dir.includes('*')) return false;
+  for (const f of index.files) {
+    if (path.posix.dirname(f) === dir && globMatches(base, path.posix.basename(f))) return true;
+  }
+  return false;
+}
+
+// Every dead link in `text` (tracked at repo-relative `file`): [{ file, line, target }].
+// Rules: Markdown inline links and `[ref]: target` definitions outside code fences, and every
+// `<engsys-root>/<path>` anywhere (it is an instruction to read or run that path). URLs and pure
+// `#anchor`s are skipped, `#anchor` is stripped, `<engsys-root>/` maps to `core/`, a target
+// containing `<` is a placeholder and skipped, a brace group needs every alternative, and a target
+// that escapes the repo (or `core/`, for `<engsys-root>/`) is dead.
+function deadLinks(file, text, index, exemptions = LINK_EXEMPTIONS) {
+  const dead = [];
+  const fileDir = path.posix.dirname(file);
+  const exempt = (target) => exemptions.some((e) => e.file === file && e.target === target);
+  let inFence = false;
+  text.split('\n').forEach((line, i) => {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      return;
+    }
+    const check = (raw, base) => {
+      if (exempt(raw)) return;
+      let target = raw.replace(/#.*$/, '');
+      if (target === '' || target.includes('<')) return;
+      try {
+        target = decodeURI(target);
+      } catch {
+        // a malformed escape is checked as written
+      }
+      const rel = path.posix.normalize(path.posix.join(base, target));
+      const escapes = base === 'core' && !(rel === 'core' || rel.startsWith('core/'));
+      const ok = !escapes && expandBraces(rel).every((alt) => resolvesTracked(alt, index));
+      if (!ok) dead.push({ file, line: i + 1, target: raw });
+    };
+    if (!inFence) {
+      const links = [...line.matchAll(/\]\(([^()\s]+)/g)].map((m) => m[1]);
+      const def = line.match(/^\s{0,3}\[[^\[\]\n]+\]:\s+(\S+)/);
+      if (def) links.push(def[1]);
+      for (const raw of links) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('#')) continue;
+        check(raw, fileDir);
+      }
+    }
+    for (const m of line.matchAll(/<engsys-root>\/([A-Za-z0-9_.{},*\/-]*)/g)) {
+      if (line[m.index + m[0].length] === '<') continue; // `<engsys-root>/agents/<name>.md`
+      const raw = m[1].replace(/[.,]+$/, '');
+      if (raw) check(raw, 'core');
+    }
+  });
+  return dead;
 }
 
 function collectAllSkillNames() {
@@ -346,6 +464,80 @@ describe('Personas & Skills Contract Suite (CT-PS-01..CT-PS-09)', () => {
     }
     assert.ok(!skillNames.includes('gh-cli'), 'gh-cli must be omitted when issue_tracker is linear without github pack');
     assert.ok(skillNames.includes('issue-tracker-linear'), 'issue-tracker-linear must be present');
+  });
+});
+
+describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15)', () => {
+  const tracked = trackedFiles();
+  const index = trackedIndex(tracked);
+  const FIXTURE = 'tests/fixtures/link-check/broken-link.md';
+
+  test('CT-IG-14: every relative link and <engsys-root>/ path in tracked prompts and docs resolves', () => {
+    const scan = hermeticGit(ROOT, ['ls-files', '-z', '--', ...LINK_SCAN_PATHSPECS])
+      .split('\0')
+      .filter(Boolean)
+      .filter((f) => (f.startsWith('stacks/') ? f.endsWith('/SKILL.md') : /\.md(\.tmpl)?$/.test(f)));
+    assert.ok(scan.length > 100, `the scan found only ${scan.length} files`);
+    for (const must of ['README.md', 'core/templates/CLAUDE.md.tmpl', 'core/agents/marcelo.md']) {
+      assert.ok(scan.includes(must), `${must} is in the scan`);
+    }
+    const dead = scan.flatMap((f) => deadLinks(f, fs.readFileSync(path.join(ROOT, f), 'utf8'), index));
+    assert.deepEqual(dead.map((d) => `${d.file}:${d.line} ${d.target}`), [], 'dead links');
+  });
+
+  test('CT-IG-14: every exemption still names a link that exists (no stale exemptions)', () => {
+    for (const e of LINK_EXEMPTIONS) {
+      assert.ok(e.file.endsWith('.tmpl'), `${e.file}: only .tmpl links may be exempt`);
+      const text = fs.readFileSync(path.join(ROOT, e.file), 'utf8');
+      assert.ok(text.includes(`](${e.target})`), `${e.file} still links ${e.target}`);
+      assert.equal(deadLinks(e.file, text, index, []).filter((d) => d.target === e.target).length > 0, true,
+        `${e.file} -> ${e.target} is dead without its exemption`);
+    }
+  });
+
+  test('CT-IG-14 control: the fixture with one broken link is reported, and only that link', () => {
+    assert.ok(tracked.includes(FIXTURE), `${FIXTURE} is tracked`);
+    const dead = deadLinks(FIXTURE, fs.readFileSync(path.join(ROOT, FIXTURE), 'utf8'), index);
+    assert.deepEqual(dead, [{ file: FIXTURE, line: 12, target: '../../../core/workflows/no-such-workflow.md' }]);
+  });
+
+  test('CT-IG-14 control: brace groups, globs and escapes fail closed', () => {
+    const cases = [
+      ['`<engsys-root>/skills/merge-monster/scripts/mm-agent-{reg,nope}.sh`', true],
+      ['`<engsys-root>/skills/merge-monster/scripts/mm-agent-{reg,watch}.sh`', false],
+      ['`<engsys-root>/agents/*.nope`', true],
+      ['`<engsys-root>/agents/*.md`', false],
+      ['`<engsys-root>/../README.md`', true],
+      ['[x](../../../../README.md)', true],
+      ['[x](../../README.md#anchor)', false],
+      ['```\n[x](./inside-a-fence.md)\n```', false],
+      ['[x](./not-tracked.md)', true],
+    ];
+    for (const [text, isDead] of cases) {
+      assert.equal(deadLinks('tests/fixtures/x.md', text, index).length > 0, isDead, text);
+    }
+  });
+
+  test('CT-IG-15: line budgets for the intent-gradient prompts (a file not present yet is skipped)', async (t) => {
+    // SPEC-2026-INTENT-GRADIENT, AI section "Shape". Extends CT-PS-06.
+    const budgets = {
+      'core/workflows/spec-workflow.md': 342,
+      'core/commands/spike.md': 40,
+      'core/commands/prototype.md': 40,
+      'core/commands/promote.md': 40,
+      'core/workflows/explore-workflow.md': 160,
+    };
+    for (const [file, max] of Object.entries(budgets)) {
+      await t.test(`${file} <= ${max} lines`, (st) => {
+        const abs = path.join(ROOT, file);
+        if (!fs.existsSync(abs)) {
+          st.skip(`${file} does not exist yet`);
+          return;
+        }
+        const lines = fs.readFileSync(abs, 'utf8').replace(/\n$/, '').split('\n').length;
+        assert.ok(lines <= max, `${file} exceeds its budget: ${lines} > ${max}`);
+      });
+    }
   });
 });
 

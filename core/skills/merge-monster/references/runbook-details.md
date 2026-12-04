@@ -634,7 +634,7 @@ wants one of those merged, it goes through a `merge` gate (§ Operator gates);
 a chat "go ahead" is not enough.
 
 **If a maintenance watchdog owns Dependabot in this repo** (`dependabot.auto_merge`
-empty/absent, and a [maintenance-monster](../maintenance-monster/SKILL.md)
+empty/absent, and a [maintenance-monster](../../maintenance-monster/SKILL.md)
 session is the sole Dependabot owner): do
 **not** touch raw Dependabot PRs. They arrive already triaged and labeled
 `mm:ready` by the watchdog, and you pilot them through ready → CI → merge like
@@ -879,7 +879,7 @@ haven't written down:
   with `--reason rotation`, and stops the keepalive in one call), and stop.
   Never leave the baton for the next session — its token dies with you; an unreleased baton blocks your own relaunch until the lease expires.
   No operator involved: the fleet supervisor (see the
-  [agent-sessions](../agent-sessions/SKILL.md) skill) relaunches you within
+  [agent-sessions](../../agent-sessions/SKILL.md) skill) relaunches you within
   minutes, and startup reconcile recovers everything from durable state.
   The operator only appears when a relaunch fails or a stale-but-alive
   session needs a probe.
