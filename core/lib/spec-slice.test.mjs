@@ -147,6 +147,11 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
       assert.deepEqual(fm.non_negotiable_anchors, ['NA-1: one', 'NA-2: two']);
       assert.deepEqual(validateSpecFrontmatter(fm), { ok: true, errors: [], warnings: [] }, tier);
     }
+    // A concluded spike or prototype can be archived and keep its conclusion record (or drop it).
+    assert.deepEqual(validateSpecFrontmatter({ ...VALID.X, status: 'archived' }).errors, []);
+    const { outcome: _o, concluded_on: _c, final_sha: _f, ...xBare } = VALID.X;
+    assert.deepEqual(validateSpecFrontmatter({ ...xBare, status: 'archived' }).errors, []);
+    assert.deepEqual(validateSpecFrontmatter({ ...VALID.P, status: 'archived', outcome: 'killed', concluded_on: '2026-12-03', final_sha: SHA }).errors, []);
     // Parsed text works the same as hand-built objects: issues come back as strings.
     const parsed = frontmatterOf(['spec_id: SPEC-2026-SMALL-A', 'status: draft', 'tier: S', 'owners: [eric]', 'generated: 2026-12-01', 'issues: [12]']);
     assert.deepEqual(validateSpecFrontmatter(parsed).errors, []);
@@ -177,6 +182,13 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
       ['containment', { ...VALID.X, containment: 'strict' }],
       ['started_at', { ...VALID.X, started_at: 'yesterday' }],
       ['branch', { ...VALID.S, branch: 'spike/a' }],
+      // Archived keeps the record only on X and P, and the kept values must still be well formed.
+      ['final_sha', { ...VALID.X, status: 'archived', final_sha: 'a'.repeat(39) }],
+      ['outcome', { ...VALID.P, status: 'archived', outcome: 'maybe' }],
+      ['outcome', { ...m, status: 'archived', outcome: 'go' }],
+      ['concluded_on', { ...VALID.S, status: 'archived', concluded_on: '2026-12-02' }],
+      ['final_sha', { ...VALID.P, status: 'shipped', final_sha: SHA }],
+      ['outcome', { ...VALID.X, status: 'draft', concluded_on: undefined, final_sha: undefined }],
     ];
     for (const [field, fm] of rows) {
       const clean = Object.fromEntries(Object.entries(fm).filter(([, v]) => v !== undefined));

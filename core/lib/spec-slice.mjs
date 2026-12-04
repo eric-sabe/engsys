@@ -358,9 +358,12 @@ export function validateSpecFrontmatter(fm) {
     if (k === 'containment' && !SPEC_CONTAINMENT.includes(v)) err(k, `must be one of ${SPEC_CONTAINMENT.join(', ')}`);
   }
 
-  // outcome, concluded_on, final_sha: required iff concluded
+  // outcome, concluded_on, final_sha: required iff concluded. On tier X or P they are also kept (allowed,
+  // not required) once the spec is archived, so archiving a concluded spike or prototype never deletes
+  // its conclusion record. Rejected for every other status.
   if (status) {
     const concluded = status === 'concluded';
+    const keepsRecord = status === 'archived' && exploration;
     const checks = [
       ['outcome', (v) => SPEC_OUTCOMES.includes(v), `must be one of ${SPEC_OUTCOMES.join(', ')}`],
       ['concluded_on', isRealDate, 'must be a YYYY-MM-DD date'],
@@ -368,8 +371,10 @@ export function validateSpecFrontmatter(fm) {
     ];
     for (const [k, ok, reason] of checks) {
       if (concluded && !present(fm, k)) err(k, 'required when status is concluded');
-      else if (!concluded && present(fm, k)) err(k, 'allowed only when status is concluded');
-      else if (concluded && !ok(scalar(k) ?? '')) err(k, reason);
+      else if (!concluded && !keepsRecord && present(fm, k)) {
+        // While tier is invalid, whether an archived spec may keep the record is unknown: skip.
+        if (!(status === 'archived' && !tier)) err(k, 'allowed only when status is concluded (or archived, on tier X or P)');
+      } else if (present(fm, k) && !ok(scalar(k) ?? '')) err(k, reason);
     }
   }
 

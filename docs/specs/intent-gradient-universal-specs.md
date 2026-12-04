@@ -426,9 +426,9 @@ interface SpecFrontmatter {
   timebox?: string;       // /^\d+(m|h|d)$/, wall clock from started_at
   started_at?: string;    // ISO instant; written by explore-start.mjs, never by the model
   containment?: 'enforced' | 'advisory' | 'convention';   // written by explore-start.mjs
-  outcome?: 'go' | 'no-go' | 'inconclusive' | 'promoted' | 'killed';   // required iff concluded
-  concluded_on?: string;  // YYYY-MM-DD, required iff concluded
-  final_sha?: string;     // 40 hex, last code commit (parent of the conclusion commit), required iff concluded
+  outcome?: 'go' | 'no-go' | 'inconclusive' | 'promoted' | 'killed';   // required iff concluded; kept when archived
+  concluded_on?: string;  // YYYY-MM-DD, required iff concluded; kept when archived
+  final_sha?: string;     // 40 hex, last code commit (parent of the conclusion commit), required iff concluded; kept when archived
 }
 export function validateSpecFrontmatter(fm): { ok: boolean; errors: string[]; warnings: string[] };
 export function sliceSpecText(text: string, heading: string, opts?): SliceResult;
@@ -440,6 +440,10 @@ export function inspectSpecLifecycle(fm, nowMs): {
 ```
 
 - **Unknown keys are warnings**, so existing specs with `owner`, `project` or `epic` stay valid.
+- **The conclusion record survives archiving.** On `tier: X|P`, `outcome`, `concluded_on` and `final_sha`
+  are required when `status: concluded`, permitted (not required) when `status: archived`, and rejected for
+  any other status, so archiving a concluded spike or prototype never deletes the `final_sha` that
+  retention and evidence citations use.
 - **"Filled Outcome" has one definition,** exported as `isOutcomeFilled(text)`: the `## Outcome` section
   has at least one non-blank line that is not the template's placeholder line. `spec_not_shipped` and
   `land-spec.mjs --from` both use it.
