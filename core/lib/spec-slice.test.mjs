@@ -240,6 +240,14 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
     assert.deepEqual(fm.supersedes, []);
     assert.deepEqual(fm.non_negotiable_anchors, ['NA-1: x, y']);
 
+    // Prototype keys from untrusted spec text are ignored, never assigned (a list under __proto__ would
+    // otherwise replace the object's prototype).
+    const proto = parseSpecFrontmatter(['---', '__proto__: [a, b]', 'constructor:', '  - x', 'spec_id: SPEC-2026-A', '---', ''].join('\n'));
+    assert.equal(Object.getPrototypeOf(proto.frontmatter), Object.prototype);
+    assert.equal(proto.frontmatter.spec_id, 'SPEC-2026-A');
+    assert.ok(!Object.hasOwn(proto.frontmatter, 'constructor'));
+    assert.deepEqual(proto.warnings, ['__proto__: key ignored', 'constructor: key ignored']);
+
     // A heading-looking comment in the frontmatter is not a heading.
     const text = ['---', 'spec_id: SPEC-2026-A', '# Goal', '---', '', '# Title', '', '## Goal', 'Real goal.', ''].join('\n');
     assert.equal(sliceSpecText(text, 'Goal').section, '## Goal\nReal goal.');

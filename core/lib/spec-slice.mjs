@@ -100,7 +100,8 @@ const KNOWN_KEYS = new Set([
   'promoted_from', 'non_negotiable_anchors', 'branch', 'timebox', 'started_at', 'containment',
   'outcome', 'concluded_on', 'final_sha',
 ]);
-const LIST_KEYS = ['owners', 'issues', 'supercedes', 'supersedes', 'amends', 'non_negotiable_anchors'];
+// Keys that would reach Object.prototype machinery if assigned on a plain object.
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const EXPLORATION_ONLY_KEYS = ['branch', 'timebox', 'started_at', 'containment'];
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -216,6 +217,7 @@ export function parseSpecFrontmatter(markdown) {
     if (listKey) {
       const itemMatch = line.match(/^\s*-\s+(.*)$/);
       if (itemMatch) {
+        if (listKey === '\0ignored') continue;
         if (!Array.isArray(fm[listKey])) fm[listKey] = [];
         const { value, warning } = parseScalar(itemMatch[1]);
         if (warning) warnings.push(`${listKey}: ${warning}`);
@@ -235,6 +237,11 @@ export function parseSpecFrontmatter(markdown) {
       continue;
     }
     const [, key, rawVal] = kv;
+    if (UNSAFE_KEYS.has(key)) {
+      warnings.push(`${key}: key ignored`);
+      listKey = '\0ignored'; // swallow a block list that may follow
+      continue;
+    }
     const val = rawVal.trim();
     if (val.startsWith('[')) {
       const items = parseInlineList(val);
