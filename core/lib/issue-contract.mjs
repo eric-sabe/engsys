@@ -16,8 +16,11 @@
 //
 // Public API:
 //   fetchIssue({ number, repo?, cwd?, env?, gh? })  -> the document written to tmp/issue-<n>.json
+//   resolveIssueContract(doc, config?)              -> { meta, metaSource, bugSpec, ignored, source } (pure)
 //   loadOperatorConfig({ repo, root, env, api })    -> the operator source (below)
-//   authorTrust(author, config, membership)         -> { trusted, reason?, detail? }
+//   authorTrust(author, config, membership)         -> rule 1: { trusted, reason?, detail? }
+//   textTrust(text, config, membership)             -> rules 1, 2 and 4 for one body or comment
+//   leadingMetaBlock(text), parseMetaBlock(block), countToken(text, token)
 //   ISSUE_NUMBER_RE, REPO_RE, APP_SLUG_RE, NEVER_TRUSTED_BOTS
 //
 // Operator source, in this order (Architecture § 7):
@@ -41,6 +44,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { parseIssueMeta } from './contract-check.mjs';
 import { ghApiClient, operatorSource, LOGIN_RE } from './gate-check.mjs';
 import { scrubbedGitEnv } from './git-env.mjs';
 import { isMainEntry } from './is-main.mjs';
@@ -306,6 +310,171 @@ export function authorTrust(author, config, membership = {}) {
     return no(`bot ${slug} is neither an enabled fleet App nor in trusted_apps`);
   }
   return no(`actor type ${JSON.stringify(String(author.type ?? 'unknown').slice(0, 40))} is never trusted`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The trust rule (rules 2 to 4), contract comments and resolveIssueContract (#324)
+// ---------------------------------------------------------------------------------------------
+
+/** The issue-meta marker token. Each text may hold it exactly once (rule 3). */
+export const META_TOKEN = 'engsys:issue-meta';
+/** A meta block longer than this, or with a line longer than MAX_META_LINE, is malformed (keeps parsing linear). */
+export const MAX_META_BLOCK = 16384;
+export const MAX_META_LINE = 1000;
+const FORBIDDEN_KEY_RE = /^[ \t]*(?:__proto__|constructor|prototype)[ \t]*:/m;
+
+/** Occurrences of `token` in `text`, case-insensitive (a plain substring scan, linear). */
+export function countToken(text, token) {
+  const t = typeof text === 'string' ? text.toLowerCase() : '';
+  let n = 0;
+  for (let i = t.indexOf(token); i !== -1; i = t.indexOf(token, i + token.length)) n++;
+  return n;
+}
+
+/**
+ * The meta block at the very start of `text` (only whitespace before it), from `<!--` through the first `-->`.
+ * → null when the text does not start with the marker; { ok: false, detail } when it starts with the marker but the
+ * block is not complete; { ok: true, block } otherwise. Sticky regexps from one fixed start: linear.
+ */
+export function leadingMetaBlock(text) {
+  const s = typeof text === 'string' ? text : '';
+  const start = s.length - s.trimStart().length;
+  const head = /<!--\s*engsys:issue-meta\b/iy;
+  head.lastIndex = start;
+  if (!head.test(s)) return null;
+  const open = /<!--\s*engsys:issue-meta[ \t]*\r?\n/y; // the opening line parseIssueMeta accepts, exact case
+  open.lastIndex = start;
+  if (!open.test(s)) return { ok: false, detail: 'the opening line is not the lowercase marker followed by a line break' };
+  const end = s.indexOf('-->', open.lastIndex);
+  if (end === -1) return { ok: false, detail: 'the block has no closing -->' };
+  const block = s.slice(start, end + 3);
+  if (block.length > MAX_META_BLOCK) return { ok: false, detail: `the block is longer than ${MAX_META_BLOCK} characters` };
+  for (let i = 0, j; i < block.length; i = j + 1) {
+    j = block.indexOf('\n', i);
+    if (j === -1) j = block.length;
+    if (j - i > MAX_META_LINE) return { ok: false, detail: `a line of the block is longer than ${MAX_META_LINE} characters` };
+  }
+  return { ok: true, block };
+}
+
+/** Parse one complete block with contract-check's parseIssueMeta. → { meta } | { error }. Prototype keys are malformed. */
+export function parseMetaBlock(block) {
+  if (FORBIDDEN_KEY_RE.test(block)) return { error: 'a key named __proto__, constructor or prototype' };
+  const p = parseIssueMeta(block);
+  if (!p.present || !p.valid || !p.meta || typeof p.meta !== 'object') return { error: p.error ?? 'the block does not parse' };
+  if (Object.getPrototypeOf(p.meta) !== Object.prototype) return { error: 'the block changed its own prototype' };
+  return { meta: { ...p.meta } };
+}
+
+/**
+ * Rules 1, 2 and 4 for one text: its author and every editor in its full edit history pass the author check, and
+ * nothing about it is unreadable. → { trusted: true } | { trusted: false, reason, detail }.
+ */
+export function textTrust(t, config, membership = {}) {
+  const unread = (detail) => ({ trusted: false, reason: 'unreadable', detail });
+  if (!config || config.status !== 'ok') return unread(`operator source unreadable${config?.detail ? `: ${config.detail}` : ''}`);
+  if (!t || typeof t !== 'object') return unread('no text');
+  if (t.unreadable) return unread(String(t.unreadable));
+  const a = authorTrust(t.author, config, membership);
+  if (!a.trusted) return a;
+  const e = t.edits;
+  if (!e || typeof e !== 'object' || !Number.isSafeInteger(e.totalCount) || e.totalCount < 0 || !Array.isArray(e.nodes)) return unread('no usable edit history');
+  if (e.totalCount > EDIT_PAGE || e.nodes.length !== e.totalCount) return unread(`the edit history has ${e.totalCount} entries; more than one page (${EDIT_PAGE}) is never trusted`);
+  if (e.totalCount === 0 && t.lastEditedAt) return unread('the text was edited, but no edit history was returned');
+  for (const n of e.nodes) {
+    const r = authorTrust(n?.editor ?? null, config, membership);
+    if (!r.trusted) return r.reason === 'unreadable' ? r : { trusted: false, reason: 'untrusted_editor', detail: `edited by ${n?.editor?.login ?? 'a deleted account'}: ${r.detail}` };
+  }
+  return { trusted: true };
+}
+
+/**
+ * One text judged for a contract: trust first, then schema. → { marker: false } when it holds no marker; otherwise
+ * { marker: true, ok: true, meta, bugSpec } or { marker: true, ok: false, reason, detail }.
+ */
+function judgeText(t, config, membership) {
+  const body = typeof t?.body === 'string' ? t.body : '';
+  const markers = countToken(body, META_TOKEN);
+  if (markers === 0) return { marker: false };
+  const trust = textTrust(t, config, membership);
+  if (!trust.trusted) return { marker: true, ok: false, reason: trust.reason, detail: trust.detail };
+  if (markers > 1) return { marker: true, ok: false, reason: 'ambiguous_markers', detail: `the marker occurs ${markers} times` };
+  const lead = leadingMetaBlock(body);
+  if (!lead) return { marker: true, ok: false, reason: 'not_leading', detail: 'the meta block is not the first non-blank content' };
+  if (!lead.ok) return { marker: true, ok: false, reason: 'malformed_block', detail: lead.detail };
+  const parsed = parseMetaBlock(lead.block);
+  if (parsed.error) return { marker: true, ok: false, reason: 'malformed_block', detail: parsed.error };
+  // P6 parses the bug-spec block that follows the meta block here, from this same text, so meta and bug spec
+  // always come from one source.
+  return { marker: true, ok: true, meta: parsed.meta, bugSpec: null };
+}
+
+const describeText = (t) => ({ where: String(t?.where ?? 'text'), login: t?.author?.login ?? null, url: t?.url ?? null });
+
+/**
+ * Decide which text, if any, may set the issue's meta (and, from P6, its bug spec). `issue` is the document `fetch`
+ * writes; `config` defaults to its operator source. Pure: no I/O.
+ *
+ * A text is trusted only when its author and every editor pass the author check and nothing about it was
+ * unreadable (rules 1, 2, 4). A trusted comment whose first non-blank content is a complete meta block is a
+ * contract comment; the latest by server createdAt supersedes the body for meta and bug spec together. Else a
+ * trusted body whose first non-blank content is the meta block. Trust is decided before schema: an untrusted
+ * block is ignored whatever it says, never read as legacy.
+ *
+ * Fail closed: an incomplete comment list, or an unreadable comment holding a marker that is at least as new as
+ * the chosen source, gives meta null, because the unread text could be the contract that supersedes it.
+ *
+ * → { meta, metaSource: 'body'|'comment'|null, bugSpec: null, ignored: [{ where, reason, detail, login, url }],
+ *     source: { where, login, url, createdAt } | null }
+ */
+export function resolveIssueContract(issue, config = issue?.operatorSource) {
+  const ignored = [];
+  const res = { meta: null, metaSource: null, bugSpec: null, ignored, source: null };
+  const membership = issue?.membership && typeof issue.membership === 'object' ? issue.membership : {};
+  const body = issue?.issue;
+  if (!body || typeof body !== 'object' || typeof body.body !== 'string') {
+    ignored.push({ where: 'issue', reason: 'unreadable', detail: String(body?.unreadable ?? 'no issue document'), login: null, url: null });
+    return res;
+  }
+  const comments = Array.isArray(issue.comments) ? issue.comments : [];
+  const complete = issue.commentsComplete === true;
+  if (!complete) ignored.push({ where: 'comments', reason: 'unreadable', detail: 'the comment list was not read in full', login: null, url: null });
+
+  const bodyJ = judgeText({ ...body, where: 'body' }, config, membership);
+  if (bodyJ.marker && !bodyJ.ok) ignored.push({ ...describeText({ ...body, where: 'body' }), reason: bodyJ.reason, detail: bodyJ.detail });
+
+  const at = (c) => Date.parse(c?.createdAt ?? '');
+  const contracts = [];
+  const unverified = [];
+  comments.forEach((c, index) => {
+    const j = judgeText(c, config, membership);
+    if (!j.marker) return;
+    if (j.ok && !Number.isFinite(at(c))) {
+      ignored.push({ ...describeText(c), reason: 'unreadable', detail: 'the comment has no usable createdAt' });
+      unverified.push(c);
+      return;
+    }
+    if (j.ok) { contracts.push({ c, index, meta: j.meta, bugSpec: j.bugSpec }); return; }
+    ignored.push({ ...describeText(c), reason: j.reason, detail: j.detail });
+    if (j.reason === 'unreadable') unverified.push(c);
+  });
+  if (!complete) return res;
+
+  const rank = (x) => [at(x.c), Number.isSafeInteger(x.c.databaseId) ? x.c.databaseId : -1, x.index];
+  const later = (a, b) => { const ra = rank(a); const rb = rank(b); for (let i = 0; i < 3; i++) if (ra[i] !== rb[i]) return ra[i] > rb[i]; return false; };
+  const latest = contracts.reduce((best, x) => (best === null || later(x, best) ? x : best), null);
+  const chosen = latest ? { where: latest.c.where, t: latest.c, time: at(latest.c) } : bodyJ.ok ? { where: 'body', t: body, time: -Infinity } : null;
+  if (!chosen) return res;
+  const blocker = unverified.find((u) => !(at(u) < chosen.time));
+  if (blocker) {
+    ignored.push({ ...describeText({ ...chosen.t, where: chosen.where }), reason: 'unreadable', detail: `${blocker.where ?? 'a comment'} holds a marker, is at least as new and could not be verified, so it may supersede this text` });
+    return res;
+  }
+  res.meta = latest ? latest.meta : bodyJ.meta;
+  res.bugSpec = latest ? latest.bugSpec : bodyJ.bugSpec;
+  res.metaSource = latest ? 'comment' : 'body';
+  res.source = { where: chosen.where, login: chosen.t.author?.login ?? null, url: chosen.t.url ?? null, createdAt: chosen.t.createdAt ?? null };
+  return res;
 }
 
 // ---------------------------------------------------------------------------------------------
