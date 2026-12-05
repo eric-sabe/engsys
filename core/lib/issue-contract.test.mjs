@@ -1106,3 +1106,74 @@ describe('no_external is restrict-only (review H1 / C1, #324)', () => {
     assert.match(remedyFor({ reason: 'unreadable', detail: 'team acme/ops could not be read: HTTP 403 reading team acme/ops (the token needs org Members: read)' }), /org Members: read/);
   });
 });
+
+describe('fetch fail-closed paths the general review found unpinned (W2, #323)', () => {
+  const opIssue = (extra = {}) => ({ issue: issueNode({ author: user('solo', 42), body: meta() }), ...extra });
+
+  test('more than 50 pages of comments: the list is incomplete and meta is null (M01)', async () => {
+    const sb = sandbox();
+    try {
+      const graphql = opIssue();
+      for (let p = 0; p < 51; p++) graphql[p === 0 ? 'comments:first' : `comments:c${p}`] = { totalCount: 5100, pageInfo: { hasNextPage: true, endCursor: `c${p + 1}` }, nodes: [] };
+      sb.fixture({ graphql, rest: OK_USER });
+      const { doc: d, config } = await sb.fetch();
+      assert.equal(d.commentsComplete, false);
+      assert.match(d.unreadable.find((u) => u.where === 'comments').detail, /more than 50 pages of comments/);
+      assert.equal(sb.log().filter((a) => a[1] === 'graphql').length, 1 + 50, 'stops at the cap');
+      const r = resolveIssueContract(d, config);
+      assert.deepEqual([r.meta, r.restrict.noExternal], [null, true]);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('an unusable cursor or a missing hasNextPage makes the list unreadable (M02, M03)', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: opIssue({ 'comments:first': { totalCount: 150, pageInfo: { hasNextPage: true, endCursor: 'bad cursor; x' }, nodes: [] } }), rest: OK_USER });
+      let { doc: d } = await sb.fetch();
+      assert.deepEqual([d.commentsComplete, d.unreadable.find((u) => u.where === 'comments')?.detail], [false, 'comments page 1: unusable cursor']);
+      sb.fixture({ graphql: opIssue({ 'comments:first': { totalCount: 0, pageInfo: { endCursor: null }, nodes: [] } }), rest: OK_USER });
+      ({ doc: d } = await sb.fetch());
+      assert.deepEqual([d.commentsComplete, d.unreadable.find((u) => u.where === 'comments')?.detail], [false, 'comments page 1: unusable response']);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('tmp/issue-<n>.json is written 0600 (M05)', () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: { ...opIssue(), ...pages([]) }, rest: OK_USER });
+      assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
+      assert.equal(fs.statSync(path.join(sb.repo, 'tmp', 'issue-12.json')).mode & 0o777, 0o600);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('a gh user named ghost is never the default operator (M06)', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: { ...opIssue(), ...pages([]) }, rest: { '/user': rest(200, { login: 'ghost', id: 10137, type: 'User' }) } });
+      const { config } = await sb.fetch();
+      assert.equal(config.status, 'operator_source_unreadable');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('a comment whose body was not returned is recorded as unreadable (M10)', async () => {
+    const sb = sandbox();
+    try {
+      const c = comment(1, { author: user('solo', 42) });
+      delete c.body;
+      sb.fixture({ graphql: { ...opIssue(), ...pages([c]) }, rest: OK_USER });
+      const { doc: d } = await sb.fetch();
+      assert.equal(d.comments[0].unreadable, 'the body was not returned');
+      assert.ok(d.unreadable.some((u) => u.where === 'comment:1001' && u.detail === 'the body was not returned'));
+    } finally {
+      sb.done();
+    }
+  });
+});
