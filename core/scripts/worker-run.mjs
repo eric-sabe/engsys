@@ -862,8 +862,10 @@ if (readOnly) {
 								`contract-check failed: ${cc.errors.join('; ')}`,
 								cc.status === 'missing_issue_meta'
 									? 'An operator posts the contract (meta block first) as a comment on the issue, then rebuild the package with worker-package.'
-									: cc.status === 'issue_json_missing' || cc.status === 'invalid_issue_json'
-										? 'Run start-gate.mjs <n> --repo <owner/name> from the main checkout (or rebuild the package with worker-package), then re-run the worker.'
+									: cc.status === 'issue_json_missing'
+										? 'No contract to check against: run start-gate.mjs <n> --repo <owner/name>, rebuild the package with worker-package (it freezes the contract), and dispatch the new package.'
+										: cc.status === 'invalid_issue_json'
+											? 'The contract on hand is malformed or for another issue: run start-gate.mjs <n> --repo <owner/name> from the main checkout, rebuild the package with worker-package, and dispatch it.'
 										: 'Fix undeclared touches, missing CT-* test cases or an unshipped Tier S spec, or add ### Co-commit justification.',
 							);
 						}

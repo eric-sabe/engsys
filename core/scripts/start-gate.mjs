@@ -230,11 +230,21 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   // 5. the contract check, on the file just written, against that commit
   const cc = await run(process.execPath, [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', base, '--issue-json', rel], { cwd: root, env });
   const rc = cc.code;
-  if (rc === 0) return 0;
+  if (rc === 0) {
+    // Silent, except for contract-check's bug_spec_deferred: a trusted bug with no spec_refs passes only until P6
+    // adds the bug-spec rule, and the session starting the work should hear that (review round 2, Nyx F5).
+    let warnings = [];
+    try { warnings = JSON.parse(cc.stdout).warnings ?? []; } catch { warnings = []; }
+    if (Array.isArray(warnings) && warnings.includes('bug_spec_deferred')) {
+      err.write(`start-gate: warning: bug_spec_deferred (#${n} is a trusted bug with no spec_refs; no spec is required until the bug-spec rule lands in P6, so write down the root cause and the regression test in the issue before you start)\n`);
+    }
+    return 0;
+  }
 
   if (rc === 5) {
     // Which cited specs are missing from the default branch, and is a spec PR open for each?
-    const paths = [...new Set((doc?.contract?.meta?.spec_refs ?? []).filter((r) => typeof r === 'string').map((r) => r.split('#')[0].trim()))].filter((p) => specSlug(p));
+    // Repeated slashes collapsed, as contract-check reads the path, so `docs/specs//x.md` is named (review round 2 G2-N4).
+    const paths = [...new Set((doc?.contract?.meta?.spec_refs ?? []).filter((r) => typeof r === 'string').map((r) => r.split('#')[0].trim().replace(/\/{2,}/g, '/')))].filter((p) => specSlug(p));
     const missing = [];
     for (const p of paths) if ((await git(root, ['cat-file', '-e', `${base}:${p}`], env)).code !== 0) missing.push(p);
     if (missing.length === 0) {

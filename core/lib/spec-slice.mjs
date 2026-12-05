@@ -599,23 +599,36 @@ const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 /**
  * Is the `## Outcome` section of a spec filled? The one definition (Architecture § 2), word for word: the
  * section has at least one non-blank line that is not the template's placeholder line ("Not yet shipped." or
- * "Not yet concluded.", case and trailing period aside). Any other line, a comment or a heading included, is
- * content. The section is the first `## Outcome` heading outside a fenced code block, so a fenced example of
- * an Outcome never stands in for the real one; it ends at the next level-2 heading. `spec_not_shipped`
- * (contract-check) and `land-spec.mjs --from` both use it. Accepts a whole spec or only its body. Pure.
+ * "Not yet concluded.", case and trailing period aside).
+ *
+ * Where the section is: the first `## Outcome` heading that is real Markdown structure, so one inside a fenced
+ * code block or inside an HTML comment (`<!-- ... -->`, which renders as nothing) is an example or a commented-out
+ * draft and never stands in for the real one (review G#7 and round 2 G2-N3). The section ends at the next
+ * level-2 heading.
+ *
+ * What counts inside it: § 2's wording, unchanged. Any non-blank line other than the placeholder is content, so a
+ * section whose only content is an HTML comment (`<!-- fill me -->`) counts as filled. That is the spec's call; a
+ * stricter reading would need § 2 amended. `spec_not_shipped` (contract-check) and `land-spec.mjs --from` both use
+ * this function. Accepts a whole spec or only its body. Pure.
  */
 export function isOutcomeFilled(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   let fence = null; // the opening marker while inside a fenced block
+  let comment = false; // inside an HTML comment that opened on an earlier line
   let start = -1;
   for (let i = 0; i < lines.length && start === -1; i++) {
-    const f = FENCE_RE.exec(lines[i]);
+    const l = lines[i];
+    const f = FENCE_RE.exec(l);
     if (fence) {
       if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (comment) {
+      if (l.includes('-->')) comment = l.lastIndexOf('<!--') > l.lastIndexOf('-->');
     } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
       fence = f[1];
-    } else if (/^##[ \t]+Outcome[ \t]*$/.test(lines[i])) {
+    } else if (/^##[ \t]+Outcome[ \t]*$/.test(l)) {
       start = i;
+    } else if (l.includes('<!--')) {
+      comment = l.lastIndexOf('<!--') > l.lastIndexOf('-->'); // an open comment carries over to the next lines
     }
   }
   if (start === -1) return false;
@@ -623,7 +636,7 @@ export function isOutcomeFilled(text) {
     if (/^##(?!#)[ \t]/.test(raw)) break; // the next level-2 heading ends the section
     const line = raw.trim();
     if (!line || OUTCOME_PLACEHOLDER_RE.test(line)) continue;
-    return true; // a non-blank line that is not the placeholder (a fence opening included: its block is content)
+    return true; // a non-blank line that is not the placeholder (a fence or comment opening included)
   }
   return false;
 }

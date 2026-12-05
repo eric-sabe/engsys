@@ -723,7 +723,8 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
 
   it('shipped with an empty or placeholder Outcome is spec_not_shipped', () => {
     const fencedExample = (o) => TIER_S('shipped', o).replace('Do the thing.', 'Do the thing. Example:\n\n```md\n## Outcome\n\nShipped in #1.\n```');
-    for (const [outcome, text] of [['', null], ['Not yet shipped.', null], ['not yet shipped', null], ['Not yet concluded.', null], ['fenced example, placeholder Outcome', fencedExample('Not yet shipped.')]]) {
+    const commentedDraft = (o) => TIER_S('shipped', o).replace('Do the thing.', 'Do the thing.\n\n<!--\n## Outcome\n\nShipped in #1.\n-->');
+    for (const [outcome, text] of [['', null], ['Not yet shipped.', null], ['not yet shipped', null], ['Not yet concluded.', null], ['fenced example, placeholder Outcome', fencedExample('Not yet shipped.')], ['commented-out draft, placeholder Outcome', commentedDraft('Not yet shipped.')]]) {
       const sb = tierS();
       try {
         sb.edit(SPEC_PATH, text ?? TIER_S('shipped', outcome));
@@ -898,6 +899,17 @@ describe('isOutcomeFilled: the one emptiness test for an Outcome section', () =>
     assert.equal(isOutcomeFilled('```\n~~~\n## Outcome\nx\n```\n## Outcome\n\nNot yet shipped.\n'), false);
     // A fenced block inside the real Outcome is content.
     assert.equal(isOutcomeFilled('## Outcome\n\n```text\nlog\n```\n'), true);
+  });
+  it('a commented-out Outcome is not the Outcome section; a comment inside the real one is content, as § 2 words it (round 2 G2-N3)', () => {
+    for (const draft of ['<!--\n## Outcome\n\nShipped in #1.\n-->', '<!-- draft:\n## Outcome\nShipped.\n-->', 'Text <!-- a\n## Outcome\nShipped.\n-->']) {
+      assert.equal(isOutcomeFilled(`# T\n\n${draft}\n\n## Outcome\n\nNot yet shipped.\n`), false, draft);
+      assert.equal(isOutcomeFilled(`# T\n\n${draft}\n\n## Outcome\n\nShipped in #328.\n`), true, draft);
+    }
+    // A one-line comment closes on its own line: the heading after it is real.
+    assert.equal(isOutcomeFilled('<!-- note -->\n## Outcome\n\nShipped.\n'), true);
+    assert.equal(isOutcomeFilled('<!-- a --> x <!-- b\n## Outcome\nShipped.\n-->\n## Outcome\n\nNot yet shipped.\n'), false, 'the last opener on a line decides');
+    // § 2's wording: a non-blank line that is not the placeholder is content, a comment included.
+    assert.equal(isOutcomeFilled('## Outcome\n\n<!-- fill me -->\n'), true);
   });
   it('any real line is filled, and only the Outcome section counts', () => {
     assert.equal(isOutcomeFilled(doc('\nShipped in #328.\n')), true);

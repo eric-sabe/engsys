@@ -257,6 +257,9 @@ issue_json() { # same arguments → tmp/issue-1.json in the main checkout, as st
   mkdir -p "$T/repo/tmp"
   issue_doc "$@" > "$T/repo/tmp/issue-1.json"
 }
+expect() { # $1=pattern $2=label: one more check on the last run's output
+  N=$((N+1)); if grep -q -- "$1" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  $2"; else FAIL=$((FAIL+1)); echo "  FAIL $2"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+}
 # 13d-1. Tier S spec cited, the worker ships code but not the spec: spec_not_shipped, 2 under enforcement
 clear_env; mkpkg c13d1 implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]')"
 export WORKER_TEST_MUTATE=1
@@ -270,12 +273,14 @@ export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "missing tmp/issue-<n>.json fails closed under enforcement" --package "$PKG" --expect-package-hash "$PH"
 N=$((N+1)); if grep -q "issue_json_missing" <<<"$OUT" && ! grep -q "issue_json_required" <<<"$OUT" && grep -q "start-gate.mjs 1 --repo acme/widget" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the failure names start-gate.mjs"; else FAIL=$((FAIL+1)); echo "  FAIL message does not name start-gate.mjs"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+expect "No contract to check against: run start-gate.mjs <n> --repo <owner/name>, rebuild the package" "issue_json_missing has its own remedy (round 2 G2-N4)"
 # 13d-3. A malformed issue JSON (no contract object) also fails closed
 clear_env; mkpkg c13d3 implement 0 0 0 tier-s '{}'
 export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "unreadable issue JSON fails closed under enforcement" --package "$PKG" --expect-package-hash "$PH"
 N=$((N+1)); if grep -q "invalid_issue_json" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  invalid_issue_json is reported"; else FAIL=$((FAIL+1)); echo "  FAIL invalid_issue_json not reported"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+expect "The contract on hand is malformed or for another issue" "invalid_issue_json has its own remedy"
 # 13d-4. A schema 1 issue with its JSON present passes (legacy_meta is a warning, not a failure)
 clear_env; mkpkg c13d4 implement 0 0 0 legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
 export WORKER_TEST_MUTATE=1
@@ -290,9 +295,6 @@ msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "a worker's tier rewrite of the cited spec does not dodge spec_not_shipped" --package "$PKG" --expect-package-hash "$PH"
 N=$((N+1)); if grep -q "spec_not_shipped: docs/specs/tier-s.md" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the tier is read from the package head, not the worker's tree"; else FAIL=$((FAIL+1)); echo "  FAIL spec_not_shipped not reported after a tier rewrite"; echo "$OUT" | sed 's/^/       /' | head -8; fi
 rm -f "$T/repo/tmp/issue-1.json"
-expect() { # $1=pattern $2=label: one more check on the last run's output
-  N=$((N+1)); if grep -q -- "$1" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  $2"; else FAIL=$((FAIL+1)); echo "  FAIL $2"; echo "$OUT" | sed 's/^/       /' | head -8; fi
-}
 # 13d-6. Review F4: the first porcelain line is a modified tracked file (" M README.md"); its path is read whole,
 #        so a declared README.md passes (it used to become "EADME.md", an undeclared touch).
 clear_env; mkpkg c13d6 implement 0 0 0 legacy "$(issue_doc 1 '["README.md"]' '[]')"
