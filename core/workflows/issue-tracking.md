@@ -44,7 +44,7 @@ rm tmp/issue-body-<slug>.md
 - **Dependencies** — what must be done first.
 - **Effort** — S / M / L.
 - **Owner** — which agent persona.
-- **Machine-readable contract (`<!-- engsys:issue-meta -->`)** — every issue ends with an `<!-- engsys:issue-meta -->` block declaring `depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, and `no_external`:
+- **Machine-readable contract (`<!-- engsys:issue-meta -->`)** — every issue body starts with an `<!-- engsys:issue-meta -->` block (the first non-blank content; a block anywhere else, or written or edited by a non-operator, is ignored) declaring `depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, and `no_external`:
 
 ```markdown
 <!-- engsys:issue-meta

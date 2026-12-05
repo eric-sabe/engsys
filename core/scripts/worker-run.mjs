@@ -629,26 +629,41 @@ if (readOnly) {
 	}
 	if (outcome === 'IMPLEMENTED' && changed.length) {
 		const contractCheckPath = join(SCRIPT_DIR, '..', 'lib', 'contract-check.mjs');
-		if (existsSync(contractCheckPath)) {
+		// A contract that existed but was ignored or unreadable (manifest
+		// issue_contract: no meta source, ignored blocks) leaves no meta line in
+		// the package. That is missing_issue_meta, never a reason to skip the check
+		// (SPEC-2026-INTENT-GRADIENT Architecture § 7), even where contract-check.mjs
+		// is absent. worker-package refuses to build such a package; this covers one
+		// built some other way.
+		const blocked = Object.entries(manifest.issue_contract || {})
+			.filter(([, c]) => c && !c.metaSource && Array.isArray(c.ignored) && c.ignored.length)
+			.map(([n, c]) => `missing_issue_meta: issue #${n}'s contract could not be trusted or read (${c.ignored.map((x) => `${x.where}: ${x.reason}`).join('; ')})`);
+		const haveChecker = existsSync(contractCheckPath);
+		if (haveChecker || blocked.length) {
 			try {
-				const { verifyContract } = await import(pathToFileURL(contractCheckPath).href);
+				const verifyContract = haveChecker ? (await import(pathToFileURL(contractCheckPath).href)).verifyContract : null;
 				const issueBodies = contractFiles
 					.filter((r) => /^contract\/issue-\d+\.md$/.test(r))
 					.map((r) => readPkg(r))
 					.filter((b) => /<!--\s*engsys:issue-meta\b/.test(b));
-				if (issueBodies.length) {
+				if ((verifyContract && issueBodies.length) || blocked.length) {
 					const changedPaths = changed.map((l) => l.slice(3).replace(/^"/, '').replace(/"$/, ''));
-					const cc = verifyContract({
-						repoRoot: worktree,
-						issueBodies,
-						changedFiles: changedPaths,
-					});
+					const checked = verifyContract && issueBodies.length
+						? verifyContract({
+								repoRoot: worktree,
+								issueBodies,
+								changedFiles: changedPaths,
+							})
+						: { ok: true, status: 'ok', errors: [] };
+					const cc = blocked.length ? { ...checked, ok: false, status: 'missing_issue_meta', errors: [...blocked, ...checked.errors] } : checked;
 					if (!cc.ok) {
 						console.error(`worker-run: contract-check warnings/errors: ${cc.errors.join('; ')}`);
 						if (process.env.ENGSYS_ENFORCE_CONTRACT_CHECK === '1') {
 							unavailableLogged(
 								`contract-check failed: ${cc.errors.join('; ')}`,
-								'Fix undeclared touches or missing CT-* test cases, or add ### Co-commit justification.',
+								cc.status === 'missing_issue_meta'
+									? 'An operator posts the contract (meta block first) as a comment on the issue, then rebuild the package with worker-package.'
+									: 'Fix undeclared touches or missing CT-* test cases, or add ### Co-commit justification.',
 							);
 						}
 					} else {

@@ -41,7 +41,7 @@ bodies may use `--body "..."`.
 
 ```bash
 # 1. Write the body to tmp/issue-body-<slug>.md (see <engsys-root>/templates/gh-issue-templates/
-#    and append <!-- engsys:issue-meta --> when filing SDD-backed work items).
+#    and put <!-- engsys:issue-meta --> first in the body when filing SDD-backed work items).
 # 2. Create. --type/--label carries the contract "type/label". Prints the issue URL.
 gh issue create \
   --repo <owner>/<repo> \
