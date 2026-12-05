@@ -25,4 +25,4 @@ Goal / Context: $ARGUMENTS
    - **Tier L (Full Spec + Project Board, `spec-full.md.tmpl`)**: `>= 3` tripwires or `TW-4` multi-phase epic → run the full multi-persona design loop (`Leith` + `Melvin` + `Otto`/`Aaron` as triggered → `Nyx` + `Gary` → reconcile → `Marcelo` → `Jody` + fresh Sanity Check) and stand up the phased tracker board.
 4. **Executable Contract Invariants**:
    - Every spec in `docs/specs/<slug>.md` carries YAML frontmatter with `spec_id`, `status: draft`, `tier: M|L`, `owners`, `supercedes`, and `non_negotiable_anchors`.
-   - Every created issue ends with a valid `<!-- engsys:issue-meta -->` block (`depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, `no_external`) verified by `node <engsys-root>/lib/contract-check.mjs` and sliced via `node <engsys-root>/lib/spec-slice.mjs`.
+   - Every created issue starts with a valid `<!-- engsys:issue-meta -->` block (first in the body, written by an operator) (`depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, `no_external`) verified by `node <engsys-root>/lib/contract-check.mjs` and sliced via `node <engsys-root>/lib/spec-slice.mjs`.
