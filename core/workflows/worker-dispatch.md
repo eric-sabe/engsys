@@ -43,6 +43,14 @@ task context or the fleet config. Never read it from the worktree at call
 time: a session can repoint the clone's `origin`. An `origin` that names
 another repository is refused.
 
+**Start gate first.** Before an implement run, run the start gate for every
+issue in the package, from the main checkout:
+`node .claude/scripts/start-gate.mjs <n> --repo <owner/name>` (stop on any
+non-zero exit and relay its message). worker-package freezes the resolved
+contract into the package; a package without it falls back to the start
+gate's `tmp/issue-<n>.json` in the main checkout. With
+`ENGSYS_ENFORCE_CONTRACT_CHECK=1` and neither present, worker-run exits 2.
+
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of
    the wrong premise, and nothing looks wrong.

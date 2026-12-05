@@ -624,8 +624,10 @@ When several apply, the lowest exit code above 1 wins.
 - **Start gate.** Before the worktree is created and before Isabelle is dispatched, `/implement-issue`
   (and `agent-implementation-workflow.md` Phase 0) runs `start-gate.mjs <n> --repo <owner/name>` (§ 4),
   which runs `issue-contract.mjs fetch <n> --repo <owner/name>` and then calls `contract-check.mjs --phase
-  start --spec-source git --base origin/<default> --issue-json tmp/issue-<n>.json` on the file it has just
-  written. The repository comes from the task context or the fleet config, never from `origin`.
+  start --spec-source git --base <sha> --issue-json tmp/issue-<n>.json` on the file it has just written.
+  `<sha>` is the commit of exactly `refs/remotes/origin/<default>` after `git fetch --no-tags`, the default
+  branch read from the GitHub API, replace refs off; `--base` takes only a full SHA or `refs/...` name.
+  The repository comes from the task context or the fleet config, never from `origin`.
   `--phase start` checks spec presence, bug-spec presence and escalation only. The start gate prints each
   `warnings` entry from the file on stderr (so a single-operator repo sees `operator_source_default`) and
   is advisory: the merge gate is the authority (§ 8).
@@ -743,7 +745,8 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   are out of scope. On a Linear tracker (`contract-check.mjs --tracker linear`, passed by
   `start-gate.mjs` from the project's tracker config; default `github`) `requiredSpec` returns
   `spec_refs` for every track, so a bug with
-  no spec gets exit 7 and `G4` ("Run /spec #<n>"), never `G2`.
+  no spec gets exit 7 and `G4` ("Run /spec #<n>"), never `G2`. Deferred to P6 with the bug branch: until
+  then `start-gate.mjs` passes no `--tracker` and contract-check has no such flag.
 
 ### 8. Merge Monster preflight
 

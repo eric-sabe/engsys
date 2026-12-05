@@ -17,7 +17,7 @@ node <engsys-root>/scripts/start-gate.mjs $ARGUMENTS --repo <owner/name>
 
 It fetches `origin`, writes `tmp/issue-$ARGUMENTS.json` (the issue with its resolved trust, via `issue-contract.mjs fetch`) and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** — 5 (spec not on the default branch, `G1`/`G1b`), 7 (no spec, `G4`), 9 (no trusted meta, `G6`), 1 (the fetch or any other failure), 2 (bad arguments): relay the script's stderr to the operator verbatim, create no worktree, claim nothing, and do not dispatch Isabelle. Exit 0 and silence means go (warnings, such as `operator_source_default`, are printed on stderr; relay them too). Do not rewrite the script's message and do not retry around it. Only after exit 0 continue below.
 
-The file is reused, not refetched: once the worktree exists, copy it in (`mkdir -p tmp && cp <main-checkout>/tmp/issue-$ARGUMENTS.json tmp/`) so the Phase 3 contract check, Isabelle and `worker-run` all read `tmp/issue-$ARGUMENTS.json` as it is.
+The file is reused, not refetched: the worktree step below copies it into the worktree, so the pre-push contract check reads `tmp/issue-$ARGUMENTS.json` as it is. (`worker-run` reads the main checkout's copy, or the one frozen into its package, never the worktree's.)
 
 **Before invoking Isabelle**, read the issue (skill `get-issue`) and evaluate against the project's model-escalation criteria in `CLAUDE.md`. Isabelle defaults to **Sonnet**; pass `model: "opus"` on the Agent call if those criteria are met.
 
@@ -29,6 +29,8 @@ Isabelle should:
    ```bash
    git worktree add ../worktrees/issue-$ARGUMENTS-<slug> -b agent/${FLEET_ID:+$FLEET_ID/}$ARGUMENTS-<slug> origin/main
    cd ../worktrees/issue-$ARGUMENTS-<slug>
+   # the start gate's file, as it is (the step 4 contract check reads it); never hand-write it
+   mkdir -p tmp && cp ../../tmp/issue-$ARGUMENTS.json tmp/
    # bring over any local env the build needs (project-specific); fall back to the template
    cp ../../.env .env 2>/dev/null || cp .env.example .env 2>/dev/null || true
    # install deps + any codegen the project requires (see CLAUDE.md)

@@ -27,21 +27,21 @@ Still require a separate explicit human instruction before merging PRs, pushing 
 
 ## Phase 0: Scope the Batch
 
-Before creating the worktree (the start gate below is the first step; nothing else runs until it exits 0):
+Before creating the worktree. The start gate is the first step; nothing else runs until it exits 0:
 
+- **First, run the start gate for every issue you were asked to start (the phase's issues, or the ones named), before any claim, worktree or branch.** The bullets after it only read state. From the main checkout:
+
+  ```bash
+  node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
+  ```
+
+  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Phase 3 reuses this `tmp/issue-<number>.json`: Phase 1 copies it into the worktree's `tmp/`. (`worker-run` reads the main checkout's copy, or the one frozen into its package, never the worktree's.)
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.
 - Fetch the current issue/project state from the tracker via the skill's `get-issue` / `query-board` operations, not stale local notes.
 - Identify the implementation batch:
   - phased project: one phase = one PR
   - unphased project: all selected issues = one PR
   - single issue: one issue = one PR
-- **Run the start gate for every issue in the batch, before any claim, worktree or branch.** From the main checkout:
-
-  ```bash
-  node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
-  ```
-
-  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Phase 3 and `worker-run` reuse this `tmp/issue-<number>.json`: copy it into the worktree's `tmp/` once the worktree exists.
 - Assign every issue in the batch to yourself via the skill's `update-issue` operation.
 - Build a commit plan: each issue gets its own implementation commit referencing that issue number.
 
@@ -82,6 +82,8 @@ git fetch origin && git checkout main && git pull --ff-only origin main
 git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> origin/main
 
 cd ../worktrees/<phase-or-project-slug>
+# the start gate's files, as they are (Phase 3's contract check reads them); never hand-write them
+mkdir -p tmp && cp ../../tmp/issue-<n>.json tmp/   # one per issue in the batch
 # install deps + run any codegen the project requires (see CLAUDE.md)
 ```
 

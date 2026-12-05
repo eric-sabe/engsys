@@ -500,6 +500,28 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.ok(text.indexOf('start-gate.mjs') < text.indexOf('git worktree add'), 'the gate precedes the first worktree step');
   });
 
+  it('review G#3: every worktree step whose branch later runs contract-check copies the start gate file in', () => {
+    for (const [file, from, to] of [
+      ['core/commands/implement-issue.md', 'git worktree add', '3. **Implement**'],
+      ['core/workflows/agent-implementation-workflow.md', '## Phase 1', '## Phase 2'],
+      ['core/workflows/implement-project-workflow.md', '3. Create the worktree', '4. Set the board'],
+    ]) {
+      const text = read(file);
+      const step = text.slice(text.indexOf(from), text.indexOf(to));
+      assert.ok(step.length > 0, `${file}: the worktree step`);
+      assert.match(step, /mkdir -p tmp && cp \.\.\/\.\.\/tmp\/issue-(\$ARGUMENTS|<n>|<num>)\.json tmp\//, `${file}: the worktree step copies tmp/issue-<n>.json`);
+    }
+  });
+
+  it('review G#5/G#9: worker-dispatch.md runs the start gate before an implement run; Phase 0 lists the start gate first', () => {
+    const dispatch = read('core/workflows/worker-dispatch.md');
+    const impl = dispatch.slice(dispatch.indexOf('## Dispatching an implement run'), dispatch.indexOf('## Dispatching the objective review'));
+    assert.match(impl, /start-gate\.mjs <n> --repo <owner\/name>/);
+    const p0 = phase(read('core/workflows/agent-implementation-workflow.md'), '## Phase 0', '## Phase 1');
+    const firstBullet = p0.split('\n').find((l) => l.startsWith('- '));
+    assert.match(firstBullet, /start gate/, `the first Phase 0 bullet is the start gate: ${firstBullet}`);
+  });
+
   it('CT-IG-29: the Tier S flip is stated: shipped plus a filled Outcome in the single implementation commit', () => {
     for (const file of ['core/commands/implement-issue.md', 'core/workflows/agent-implementation-workflow.md']) {
       const text = read(file);
