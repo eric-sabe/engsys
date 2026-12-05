@@ -205,8 +205,47 @@ function lexicalSpecPath(specPath) {
   return raw;
 }
 
+/** A full commit SHA (SHA-1 or SHA-256). */
+const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** git reads that must never follow `refs/replace/*` (a replace ref would swap the object a SHA names). */
+const NO_REPLACE = Object.freeze({ GIT_NO_REPLACE_OBJECTS: '1' });
+
+/**
+ * Why `ref` is not acceptable as a base, or null when it is. A base is a full commit SHA or a fully qualified
+ * `refs/...` name, never a short name: `origin/main` resolves through git's DWIM order, so a tag, a local branch,
+ * a `$GIT_DIR/origin/main` file or `refs/origin/main` named the same would stand in for the remote-tracking ref.
+ * Checked before any git call. Pure.
+ */
+export function baseRefProblem(ref) {
+  const r = String(ref ?? '');
+  if (!r) return 'it is empty';
+  if (r.startsWith('-')) return 'it starts with "-"';
+  if (/[\s\u0000-\u001f\u007f]/.test(r)) return 'it contains whitespace or a control character';
+  if (r.includes('..')) return 'it contains ".."';
+  if (r.includes(':')) return 'it contains ":"';
+  if (FULL_SHA_RE.test(r)) return null;
+  if (/^refs\/[A-Za-z0-9._/-]+$/.test(r) && !r.includes('//') && !/[/.]$/.test(r) && !/(^|\/)\./.test(r) && !/\.lock(\/|$)/.test(r)) return null;
+  return 'it is not a full commit SHA or a fully qualified refs/... name (pass refs/remotes/origin/<default>, not origin/<default>)';
+}
+
+/** Resolve an accepted base (or `HEAD`) to the tree it names, ignoring replace refs. Throws spec_source_error. */
+function resolveTree(root, ref) {
+  try {
+    let commitish = ref;
+    // A full ref name is looked up exactly (show-ref --verify does no DWIM), never through rev-parse's search order.
+    if (ref.startsWith('refs/')) commitish = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
+    const tree = hermeticGit(root, ['rev-parse', '--verify', '--quiet', `${commitish}^{tree}`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
+    if (!FULL_SHA_RE.test(tree)) throw new Error(`no tree for ${ref}`);
+    return tree;
+  } catch (e) {
+    throw coded('spec_source_error', `cannot read ${ref} in ${root}: ${String(e?.stderr || e?.message || e).trim().split('\n')[0]}`);
+  }
+}
+
 /**
  * Read a spec's text from a SpecSource: `{kind:'fs',root}`, `{kind:'git',root,ref}` or `{kind:'snapshot',files}`.
+ * A git `ref` is a full commit SHA, a fully qualified `refs/...` name or `HEAD`; it is resolved once to a tree SHA
+ * with replace refs off, and the blob is read by its own SHA.
  * Throws an error whose `code` is `invalid_spec_path`, `spec_not_on_base` or `spec_source_error`.
  */
 export function readSpec(source, specPath) {
@@ -218,20 +257,21 @@ export function readSpec(source, specPath) {
   }
   if (source.kind === 'git') {
     const { root, ref } = source;
-    if (typeof ref !== 'string' || !ref || ref.startsWith('-')) throw coded('spec_source_error', `invalid base ref: ${JSON.stringify(ref)}`);
+    const problem = ref === 'HEAD' ? null : baseRefProblem(ref);
+    if (typeof ref !== 'string' || problem) throw coded('spec_source_error', `invalid base ref ${JSON.stringify(ref)}: ${problem ?? 'not a string'}`);
+    const tree = resolveTree(root, ref);
     let entry;
     try {
-      hermeticGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`], { stdio: ['ignore', 'pipe', 'pipe'] });
-      entry = hermeticGit(root, ['ls-tree', '-z', ref, '--', p], { stdio: ['ignore', 'pipe', 'pipe'] });
+      entry = hermeticGit(root, ['ls-tree', '-z', tree, '--', p], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
     } catch (e) {
       throw coded('spec_source_error', `cannot read ${ref} in ${root}: ${String(e?.stderr || e?.message || e).trim().split('\n')[0]}`);
     }
     const rec = entry.split('\0').filter(Boolean).find((r) => r.slice(r.indexOf('\t') + 1) === p);
     if (!rec) throw coded('spec_not_on_base', `spec is not at ${ref}: ${p}`);
-    const mode = rec.split(' ')[0];
-    if (mode !== '100644') throw coded('invalid_spec_path', `${p} at ${ref} has mode ${mode}, not a regular file (100644)`);
+    const [mode, type, blob] = rec.slice(0, rec.indexOf('\t')).split(' ');
+    if (mode !== '100644' || type !== 'blob') throw coded('invalid_spec_path', `${p} at ${ref} has mode ${mode}, not a regular file (100644)`);
     try {
-      const text = hermeticGit(root, ['show', `${ref}:${p}`], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_SPEC_BYTES * 2 });
+      const text = hermeticGit(root, ['cat-file', 'blob', blob], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_SPEC_BYTES * 2, env: NO_REPLACE });
       if (Buffer.byteLength(text) > MAX_SPEC_BYTES) throw coded('spec_source_error', `${p} at ${ref} is larger than ${MAX_SPEC_BYTES} bytes`);
       return text;
     } catch (e) {
@@ -282,7 +322,7 @@ export function verifyContract({
   issueBodies = [],
   issueContracts = [],
   changedFiles = null,
-  baseRef = 'origin/main',
+  baseRef = 'refs/remotes/origin/main',
   prBody = '',
   checkTestIds = true,
   phase = 'pr',
@@ -378,9 +418,13 @@ export function verifyContract({
   let coCommitAllowed = false;
   if (!start) {
     files = changedFiles;
-    if (!Array.isArray(files)) {
+    if (!Array.isArray(files) && baseRefProblem(baseRef)) {
+      // Never hand git an option-like or short ref: `--output=<path>` would write a file, a short name can be shadowed.
+      errors.push(`invalid base ref ${JSON.stringify(String(baseRef).slice(0, 120))}: ${baseRefProblem(baseRef)}`);
+      files = [];
+    } else if (!Array.isArray(files)) {
       try {
-        const raw = hermeticGit(repoRoot, ['diff', '--name-only', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const raw = hermeticGit(repoRoot, ['diff', '--name-only', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
         files = raw
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -525,7 +569,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       'issue-json': { type: 'string', multiple: true, default: [] },
       'pr-body-file': { type: 'string', default: '' },
       'changed-files': { type: 'string', default: '' },
-      base: { type: 'string', default: 'origin/main' },
+      base: { type: 'string', default: 'refs/remotes/origin/main' },
       'head-ref': { type: 'string', default: 'HEAD' },
       phase: { type: 'string', default: 'pr' },
       'spec-source': { type: 'string', default: '' },
@@ -537,6 +581,17 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 
   const repoRoot = path.resolve(String(values['repo-root'] || values.root || process.cwd()));
   const phase = String(values.phase);
+  // --base reaches `git diff` and the git spec source: a full SHA or refs/... name only, checked before any git call.
+  const baseProblem = baseRefProblem(values.base);
+  if (baseProblem) {
+    const res = {
+      ok: false, status: 'contract_error', exitCode: 1, phase, undeclaredTouches: [], implicitTouches: [], missingCaseIds: [],
+      resolvedSpecSlices: [], errors: [`--base ${JSON.stringify(String(values.base).slice(0, 120))} refused: ${baseProblem}`], warnings: [],
+    };
+    out.write(JSON.stringify(res, null, 2) + '\n');
+    err.write(`contract-check: ${res.errors[0]}\n`);
+    return 1;
+  }
   if (phase !== 'start' && phase !== 'pr') return usageFail(err, `--phase must be start or pr, got ${JSON.stringify(phase)}`);
   const kind = String(values['spec-source'] || (values['spec-snapshot'] ? 'snapshot' : 'fs'));
   if (!['fs', 'git', 'snapshot'].includes(kind)) return usageFail(err, `--spec-source must be fs or git, got ${JSON.stringify(kind)}`);
@@ -553,7 +608,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       return usageFail(err, `--spec-snapshot unreadable: ${e?.message || e}`);
     }
   } else if (kind === 'git') {
-    specSource = { kind: 'git', root: repoRoot, ref: String(values.base || 'origin/main') };
+    specSource = { kind: 'git', root: repoRoot, ref: String(values.base) };
   } else {
     specSource = { kind: 'fs', root: repoRoot };
   }
@@ -594,7 +649,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     issueBodies,
     issueContracts,
     changedFiles,
-    baseRef: String(values.base || 'origin/main'),
+    baseRef: String(values.base),
     prBody,
     checkTestIds: !values['no-test-id-check'],
     phase,

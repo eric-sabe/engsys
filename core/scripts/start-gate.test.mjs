@@ -123,13 +123,89 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
     });
   });
 
-  test('CT-IG-28: the default branch is asked of origin, not read from a missing origin/HEAD', () => {
+  test('CT-IG-28: the default branch is asked of the GitHub API, not read from origin/HEAD (missing, or pointing elsewhere)', () => {
     withSandbox((sb) => {
       sb.fixture();
       gitC(sb.repo, ['remote', 'set-head', 'origin', '-d']);
       assert.throws(() => gitC(sb.repo, ['symbolic-ref', 'refs/remotes/origin/HEAD']), 'origin/HEAD is gone');
       const r = sb.gate(ARGS());
       assert.equal(r.code, 0, r.stderr);
+      assert.ok(sb.log().some((a) => a[0] === 'api' && a.at(-1) === '/repos/acme/widget'), 'GET /repos/acme/widget');
+    });
+    withSandbox({ spec: false }, (sb) => {
+      // origin/HEAD names a branch that carries the spec; the API says the default branch is trunk, which does not.
+      const other = path.join(sb.dir, 'other');
+      hermeticGit(sb.dir, ['clone', '-q', '-b', 'trunk', sb.bare, other], G);
+      gitC(other, ['checkout', '-q', '-b', 'decoy']);
+      fs.mkdirSync(path.join(other, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'docs', 'specs', 'demo.md'), SPEC);
+      gitC(other, ['add', '-A']);
+      gitC(other, ['commit', '-q', '-m', 'spec on a decoy branch']);
+      gitC(other, ['push', '-q', 'origin', 'decoy']);
+      gitC(sb.repo, ['fetch', '-q', 'origin']);
+      gitC(sb.repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/decoy']);
+      hermeticGit(sb.bare, ['symbolic-ref', 'HEAD', 'refs/heads/decoy'], G); // the remote's own HEAD too
+      sb.fixture();
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 5, r.stderr);
+    });
+  });
+
+  test('CT-IG-28 (review F1): an unreadable or unusable default branch from the API is exit 1, never a pass', () => {
+    withSandbox((sb) => {
+      for (const [answer, re] of [[{ status: 404, json: { message: 'Not Found' } }, /HTTP 404/], [{ status: 200, json: { default_branch: '-x' } }, /unusable default branch name/],
+        [{ status: 200, json: { default_branch: 'a..b' } }, /unusable/], [{ status: 200, json: {} }, /unusable/]]) {
+        sb.fixture({ rest: { '/repos/acme/widget': answer } });
+        const r = sb.gate(ARGS());
+        assert.equal(r.code, 1, `${JSON.stringify(answer)}: ${r.stderr}`);
+        assert.match(r.stderr, /start-gate: cannot resolve the default branch of acme\/widget: /);
+        assert.match(r.stderr, re);
+      }
+    });
+  });
+
+  test('CT-IG-28 (review F1): a tag, local branch, $GIT_DIR file or replace ref named origin/<default> cannot make an unmerged spec pass', () => {
+    const plants = {
+      'tag origin/trunk': (repo, sha) => gitC(repo, ['tag', 'origin/trunk', sha]),
+      'branch origin/trunk': (repo, sha) => gitC(repo, ['branch', 'origin/trunk', sha]),
+      '$GIT_DIR/origin/trunk': (repo, sha) => { fs.mkdirSync(path.join(repo, '.git', 'origin'), { recursive: true }); fs.writeFileSync(path.join(repo, '.git', 'origin', 'trunk'), `${sha}\n`); },
+      'replace ref': (repo, sha) => gitC(repo, ['replace', '-f', gitC(repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim(), sha]),
+    };
+    for (const [label, plant] of Object.entries(plants)) {
+      withSandbox({ spec: false }, (sb) => {
+        sb.fixture();
+        gitC(sb.repo, ['checkout', '-q', '-b', 'side']);
+        fs.mkdirSync(path.join(sb.repo, 'docs', 'specs'), { recursive: true });
+        fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'demo.md'), SPEC);
+        gitC(sb.repo, ['add', '-A']);
+        gitC(sb.repo, ['commit', '-q', '-m', 'local spec, never pushed']);
+        const sha = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+        gitC(sb.repo, ['checkout', '-q', 'trunk']);
+        plant(sb.repo, sha);
+        const r = sb.gate(ARGS());
+        assert.equal(r.code, 5, `${label}: ${r.stderr}`);
+        assert.match(r.stderr, /#12 cites docs\/specs\/demo\.md, which is not on /, label);
+      });
+    }
+  });
+
+  test('CT-IG-28 (review F1): a tag named origin/<default> pushed to origin by a collaborator is not fetched and changes nothing', () => {
+    withSandbox({ spec: false }, (sb) => {
+      sb.fixture();
+      assert.equal(sb.gate(ARGS()).code, 5);
+      const other = path.join(sb.dir, 'collab');
+      hermeticGit(sb.dir, ['clone', '-q', '-b', 'trunk', sb.bare, other], G);
+      gitC(other, ['checkout', '-q', '-b', 'spec/demo']);
+      fs.mkdirSync(path.join(other, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'docs', 'specs', 'demo.md'), SPEC);
+      gitC(other, ['add', '-A']);
+      gitC(other, ['commit', '-q', '-m', 'spec PR, not merged']);
+      gitC(other, ['push', '-q', 'origin', 'spec/demo']);
+      gitC(other, ['tag', 'origin/trunk']);
+      gitC(other, ['push', '-q', 'origin', 'refs/tags/origin/trunk']);
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 5, r.stderr);
+      assert.equal(gitC(sb.repo, ['tag', '-l']).trim(), '', 'the gate fetched no tag');
     });
   });
 
@@ -300,7 +376,7 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
         const r = sb.gate(ARGS());
         assert.equal(r.stdout, '', `want ${want}`);
         assert.ok(r.stderr.length > 0);
-        const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'origin/trunk', '--issue-json', path.join(sb.repo, 'tmp', 'issue-12.json')], { cwd: sb.repo, env: sb.env, encoding: 'utf8' });
+        const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'refs/remotes/origin/trunk', '--issue-json', path.join(sb.repo, 'tmp', 'issue-12.json')], { cwd: sb.repo, env: sb.env, encoding: 'utf8' });
         assert.equal(cc.status, want);
         assert.equal(r.code, cc.status);
       }

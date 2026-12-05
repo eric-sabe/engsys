@@ -10,10 +10,12 @@
 //   node start-gate.mjs <n> --repo <owner/name>
 //     1. validates <n> (digits only) and --repo (owner/name), and refuses anything else (exit 2) before any
 //        git or gh call. --repo comes from the caller's task context or the fleet config, never from `origin`;
-//     2. git fetch origin, and resolves the default branch of origin itself;
+//     2. git fetch --no-tags origin (a tag fetched from origin must never stand in for a branch);
 //     3. issue-contract.mjs fetch <n> --repo <owner/name>   (writes tmp/issue-<n>.json; its `warnings` are
 //        printed on stderr, for example `operator_source_default`);
-//     4. contract-check.mjs --phase start --spec-source git --base origin/<default> --issue-json tmp/issue-<n>.json
+//     4. the default branch from the GitHub API (GET /repos/<owner/name>, `default_branch`), never from origin/HEAD,
+//        resolved to a commit SHA from exactly refs/remotes/origin/<default> with replace refs off;
+//     5. contract-check.mjs --phase start --spec-source git --base <that SHA> --issue-json tmp/issue-<n>.json
 //
 //   Exit 0 and silence when the issue passes. On contract-check exit 5 it looks up an open spec PR (head
 //   `spec/<slug>` or `spec/<fleet>/<slug>`, the slug taken from the issue's spec_refs path) and prints `G1`
@@ -23,24 +25,28 @@
 // The gate is advisory (Architecture § 8): it only tells the session what to do next. The merge gate fetches
 // and resolves its own copy of the issue and is the authority.
 //
-// NA-IG-10: every git, gh and node spawn is execFile with an argument array and scrubbedGitEnv(); the issue
-// number, repo, branch and slug are validated before they reach argv, and nothing reaches a shell string.
+// NA-IG-10: every git, gh and node spawn is execFile with an argument array and scrubbedGitEnv() plus
+// GIT_NO_REPLACE_OBJECTS=1; the issue number, repo, branch and slug are validated before they reach argv, and
+// nothing reaches a shell string.
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { ghApiClient } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { ISSUE_NUMBER_RE, REPO_RE, resolveGh, warningRemedy } from '../lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, ghRunner, resolveGh, warningRemedy } from '../lib/issue-contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ISSUE_CONTRACT = path.join(HERE, '..', 'lib', 'issue-contract.mjs');
 const CONTRACT_CHECK = path.join(HERE, '..', 'lib', 'contract-check.mjs');
 
-/** A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`. */
-const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}$/;
+/** A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`, no trailing `/` or `.`. */
+const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*[/.]$)[A-Za-z0-9._/-]{1,200}$/;
+/** A full commit SHA. */
+const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A spec path as cited in `spec_refs`, and the slug it yields (the file name without `.md`). */
 const SPEC_PATH_RE = /^docs\/specs\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*([A-Za-z0-9][A-Za-z0-9._-]*)\.md$/;
 /** The fleet segment of `spec/<fleet>/<slug>`. */
@@ -72,9 +78,12 @@ export const MESSAGES = Object.freeze({
 // ---------------------------------------------------------------------------------------------
 
 /** Run `file args` and resolve { code, stdout, stderr } whatever happens; never rejects. */
+/** The environment of every child: repo-location variables scrubbed, and `refs/replace/*` never honoured. */
+const childEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' });
+
 function run(file, args, { cwd, env, timeout = 120000 }) {
   return new Promise((resolve) => {
-    execFile(file, args, { cwd, env: scrubbedGitEnv(env), encoding: 'utf8', timeout, maxBuffer: MAX_BUFFER }, (e, stdout, stderr) => {
+    execFile(file, args, { cwd, env: childEnv(env), encoding: 'utf8', timeout, maxBuffer: MAX_BUFFER }, (e, stdout, stderr) => {
       resolve({ code: e ? (Number.isInteger(e.code) ? e.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? e?.message ?? '') });
     });
   });
@@ -82,16 +91,34 @@ function run(file, args, { cwd, env, timeout = 120000 }) {
 
 const git = (cwd, args, env) => run('git', ['-C', cwd, ...args], { cwd, env, timeout: 120000 });
 
-/** The default branch of `origin`: asked of the remote, else the local origin/HEAD. → name or null. */
-async function defaultBranch(root, env) {
-  const remote = await git(root, ['ls-remote', '--symref', 'origin', 'HEAD'], env);
-  if (remote.code === 0) {
-    const m = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote.stdout);
-    if (m && BRANCH_RE.test(m[1])) return m[1];
+/**
+ * The repository's default branch, from the GitHub API (GET /repos/<repo>), the way issue-contract reads it: never
+ * from origin/HEAD or any other ref of the clone. → { branch } | { error }.
+ */
+async function defaultBranch({ repo, env }) {
+  const api = ghApiClient({ gh: ghRunner({ bin: resolveGh(env), env: childEnv(env) }) });
+  let branch;
+  try {
+    const { status, json } = await api.request('GET', `/repos/${repo}`);
+    if (status !== 200) return { error: `GET /repos/${repo} gave HTTP ${status}` };
+    branch = json?.default_branch;
+  } catch (e) {
+    return { error: oneLine(e?.message || e) };
   }
-  const local = await git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], env);
-  const m = local.code === 0 ? /^origin\/(\S+)$/.exec(local.stdout.trim()) : null;
-  return m && BRANCH_RE.test(m[1]) ? m[1] : null;
+  if (typeof branch !== 'string' || !BRANCH_RE.test(branch)) return { error: `unusable default branch name ${JSON.stringify(oneLine(branch, 80))}` };
+  return { branch };
+}
+
+/**
+ * The commit of exactly refs/remotes/origin/<branch> (show-ref --verify does no DWIM, so a tag, a local branch or a
+ * `$GIT_DIR/origin/<branch>` file of the same short name never stands in for it). → SHA or null.
+ */
+async function remoteTrackingSha(root, branch, env) {
+  const ref = await git(root, ['show-ref', '--verify', '--hash', `refs/remotes/origin/${branch}`], env);
+  const sha = ref.code === 0 ? ref.stdout.trim() : '';
+  if (!SHA_RE.test(sha)) return null;
+  const commit = await git(root, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`], env);
+  return commit.code === 0 && commit.stdout.trim() === sha ? sha : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -156,11 +183,9 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (top.code !== 0 || !top.stdout.trim()) { err.write(`start-gate: ${cwd} is not inside a git checkout\n`); return 1; }
   const root = top.stdout.trim();
 
-  // 2. fetch
-  const fetched = await git(root, ['fetch', '--quiet', 'origin'], env);
+  // 2. fetch, without following tags
+  const fetched = await git(root, ['fetch', '--no-tags', '--quiet', 'origin'], env);
   if (fetched.code !== 0) { err.write(`start-gate: git fetch failed: ${oneLine(fetched.stderr)}\n`); return 1; }
-  const def = await defaultBranch(root, env);
-  if (!def) { err.write('start-gate: cannot resolve the default branch of origin\n'); return 1; }
 
   // 3. the issue contract
   const fetchedIssue = await run(process.execPath, [ISSUE_CONTRACT, 'fetch', n, '--repo', repo], { cwd: root, env });
@@ -179,8 +204,15 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
     if (typeof w === 'string') err.write(`start-gate: warning: ${oneLine(w, 120)} (${warningRemedy(w)})\n`);
   }
 
-  // 4. the contract check, on the file just written
-  const cc = await run(process.execPath, [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', `origin/${def}`, '--issue-json', rel], { cwd: root, env });
+  // 4. the default branch (asked of GitHub, after issue-contract has refused a --repo that is not this clone's
+  //    origin) and the commit its remote-tracking ref holds after the fetch
+  const { branch: def, error: defError } = await defaultBranch({ repo, env });
+  if (!def) { err.write(`start-gate: cannot resolve the default branch of ${repo}: ${defError}\n`); return 1; }
+  const base = await remoteTrackingSha(root, def, env);
+  if (!base) { err.write(`start-gate: refs/remotes/origin/${def} was not fetched; check the clone's origin remote and its fetch refspec\n`); return 1; }
+
+  // 5. the contract check, on the file just written, against that commit
+  const cc = await run(process.execPath, [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', base, '--issue-json', rel], { cwd: root, env });
   const rc = cc.code;
   if (rc === 0) return 0;
 
@@ -188,7 +220,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
     // Which cited specs are missing from the default branch, and is a spec PR open for each?
     const paths = [...new Set((doc?.contract?.meta?.spec_refs ?? []).filter((r) => typeof r === 'string').map((r) => r.split('#')[0].trim()))].filter((p) => specSlug(p));
     const missing = [];
-    for (const p of paths) if ((await git(root, ['cat-file', '-e', `origin/${def}:${p}`], env)).code !== 0) missing.push(p);
+    for (const p of paths) if ((await git(root, ['cat-file', '-e', `${base}:${p}`], env)).code !== 0) missing.push(p);
     if (missing.length === 0) {
       err.write(`start-gate: contract-check reported a spec missing from origin/${def}, but could not tell which\n${cc.stderr.trim()}\n`);
       return rc;

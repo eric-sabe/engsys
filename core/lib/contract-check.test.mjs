@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
-import { main, parseIssueMeta, requiredSpec, verifyContract } from './contract-check.mjs';
+import { baseRefProblem, main, parseIssueMeta, requiredSpec, verifyContract } from './contract-check.mjs';
 import { isOutcomeFilled } from './spec-slice.mjs';
 
 const sink = () => ({ chunks: [], write(c) { this.chunks.push(String(c)); } });
@@ -225,7 +225,7 @@ function run(repo, flags, issues, { env = {} } = {}) {
   const saved = {};
   for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
   try {
-    const code = main(['--repo-root', repo, '--spec-source', 'git', '--base', 'origin/trunk', ...flags, ...files], { out: o, err: e });
+    const code = main(['--repo-root', repo, '--spec-source', 'git', '--base', 'refs/remotes/origin/trunk', ...flags, ...files], { out: o, err: e });
     return { code, res: JSON.parse(o.chunks.join('')), stderr: e.chunks.join('') };
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -310,12 +310,12 @@ describe('CT-IG-23: --phase start exits 0, 5, 7, 9 with precedence', () => {
     const sb = sandbox();
     try {
       const o = sink();
-      const code = main(['--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'origin/trunk', '--issue-json', path.join(FIXTURES, 'issue-no-contract.json')], { out: o, err: sink() });
+      const code = main(['--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'refs/remotes/origin/trunk', '--issue-json', path.join(FIXTURES, 'issue-no-contract.json')], { out: o, err: sink() });
       assert.equal(code, 1);
       assert.equal(JSON.parse(o.chunks.join('')).status, 'invalid_issue_json');
       const r = run(sb.repo, ['--phase', 'start'], [contract(m2())].map((d) => ({ ...d, contract: { ...d.contract, ignored: 'x' } })));
       assert.equal(r.code, 1);
-      const bad = run(sb.repo, ['--phase', 'start', '--base', 'origin/nope'], [contract(m2())]);
+      const bad = run(sb.repo, ['--phase', 'start', '--base', 'refs/remotes/origin/nope'], [contract(m2())]);
       assert.equal(bad.code, 1, 'an unreadable base is a failure, never a pass');
     } finally {
       sb.done();
@@ -384,6 +384,85 @@ describe('CT-IG-25: specs are read from git objects, with path safety', () => {
       assert.equal(r.code, 5);
     } finally {
       sb.done();
+    }
+  });
+});
+
+describe('P3 review A (F1, S11): the base is a full SHA or refs/... name, read without DWIM or replace refs', () => {
+  it('baseRefProblem accepts a full SHA or a fully qualified ref and refuses everything else', () => {
+    for (const ok of ['a'.repeat(40), 'b'.repeat(64), 'refs/remotes/origin/trunk', 'refs/heads/feature/x-1', 'refs/tags/v1.2']) assert.equal(baseRefProblem(ok), null, ok);
+    for (const bad of ['', 'origin/trunk', 'trunk', 'HEAD', 'HEAD@{0}', 'a'.repeat(39), 'A'.repeat(40), '-n', '--output=/tmp/x', 'refs/remotes/origin/trunk:docs',
+      'refs/heads/a..b', 'refs/heads/a b', 'refs/heads/a\tb', 'refs/heads/x\n', 'refs/heads/', 'refs//heads/x', 'refs/heads/x.lock', 'refs/heads/.x', 'refs/heads/x^{tree}', 'refs/heads/x~1', undefined, null]) {
+      assert.notEqual(baseRefProblem(bad), null, JSON.stringify(bad));
+    }
+  });
+
+  it('the CLI refuses a short, option-like or odd --base with exit 1 contract_error before any git call', () => {
+    const sb = sandbox();
+    try {
+      const out = path.join(sb.dir, 'written-by-git.txt');
+      const issue = path.join(sb.dir, 'i.json');
+      fs.writeFileSync(issue, JSON.stringify(contract(m2())));
+      for (const base of ['origin/trunk', '-n', `--output=${out}`, 'refs/remotes/origin/trunk:docs', 'HEAD@{0}', 'refs/heads/a..b']) {
+        for (const extra of [['--phase', 'pr'], ['--phase', 'start', '--spec-source', 'git']]) {
+          const o = sink();
+          const e = sink();
+          const code = main(['--repo-root', sb.repo, ...extra, `--base=${base}`, '--issue-json', issue], { out: o, err: e });
+          assert.equal(code, 1, `${base} ${extra.join(' ')}`);
+          const res = JSON.parse(o.chunks.join(''));
+          assert.equal(res.status, 'contract_error', base);
+          assert.match(e.chunks.join(''), /--base .* refused: /, base);
+        }
+      }
+      assert.ok(!fs.existsSync(out), 'git diff never saw --output=');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('verifyContract never hands an option-like base to git diff (S11)', () => {
+    const sb = sandbox();
+    try {
+      const out = path.join(sb.dir, 'written-by-git.txt');
+      const res = verifyContract({ repoRoot: sb.repo, issueContracts: [contract(m2()).contract], baseRef: `--output=${out}`, checkTestIds: false, specSource: { kind: 'git', root: sb.repo, ref: 'refs/remotes/origin/trunk' } });
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 'contract_error');
+      assert.match(res.errors.join('\n'), /invalid base ref/);
+      assert.ok(!fs.existsSync(out), 'git diff never ran with --output=');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a tag, a local branch, a $GIT_DIR file or a replace ref named like the base does not stand in for it; a full SHA works', () => {
+    const plants = {
+      'tag origin/trunk': (repo, sha) => gitC(repo, ['tag', 'origin/trunk', sha]),
+      'branch origin/trunk': (repo, sha) => gitC(repo, ['branch', 'origin/trunk', sha]),
+      '$GIT_DIR/origin/trunk': (repo, sha) => { fs.mkdirSync(path.join(repo, '.git', 'origin'), { recursive: true }); fs.writeFileSync(path.join(repo, '.git', 'origin', 'trunk'), `${sha}\n`); },
+      'refs/refs/remotes/origin/trunk': (repo, sha) => gitC(repo, ['update-ref', 'refs/refs/remotes/origin/trunk', sha]),
+      'replace ref': (repo, sha) => gitC(repo, ['replace', '-f', gitC(repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim(), sha]),
+    };
+    for (const [label, plant] of Object.entries(plants)) {
+      const sb = sandbox();
+      try {
+        // A local commit, never pushed, that adds docs/specs/local.md.
+        gitC(sb.repo, ['checkout', '-q', '-b', 'side']);
+        fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'local.md'), SPEC([]));
+        gitC(sb.repo, ['add', '-A']);
+        gitC(sb.repo, ['commit', '-q', '-m', 'local spec']);
+        const sha = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+        gitC(sb.repo, ['checkout', '-q', 'trunk']);
+        plant(sb.repo, sha);
+        const local = contract(m2({ spec_refs: ['docs/specs/local.md#Testing Strategy'] }));
+        const r = run(sb.repo, ['--phase', 'start'], [local]);
+        assert.equal(r.code, 5, `${label}: ${r.stderr}`);
+        assert.equal(r.res.status, 'spec_not_on_base', label);
+        const base = gitC(sb.repo, ['show-ref', '--verify', '--hash', 'refs/remotes/origin/trunk']).trim();
+        assert.equal(run(sb.repo, ['--phase', 'start', '--base', base], [local]).code, 5, `${label}: the SHA of origin/trunk`);
+        assert.equal(run(sb.repo, ['--phase', 'start', '--base', base], [contract(m2())]).code, 0, `${label}: a spec that is on the base, by SHA`);
+      } finally {
+        sb.done();
+      }
     }
   });
 });
@@ -579,7 +658,7 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
       sb.commit();
       const flags = ['--phase', 'pr', '--no-test-id-check'];
       assert.equal(run(sb.repo, flags, [issue()]).res.status, 'spec_not_shipped');
-      assert.equal(run(sb.repo, [...flags, '--head-ref', 'shipped-head'], [issue()]).code, 0);
+      assert.equal(run(sb.repo, [...flags, '--head-ref', 'refs/heads/shipped-head'], [issue()]).code, 0);
     } finally {
       sb.done();
     }
