@@ -32,11 +32,16 @@ or a refusal with premise evidence worth more than compliant wrong work.
 
 ```bash
 node .claude/scripts/worker-package.mjs --role implement --provider codex \
-     --worktree <path> --issues 244,250 \
+     --repo <owner/name> --worktree <path> --issues 244,250 \
      --hypothesis "the cause is X (unverified)" \
      --spec "docs/specs/foo.md#Section"
 node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
 ```
+
+`--repo` is required. Pass the repository you were started for, from your own
+task context or the fleet config. Never read it from the worktree at call
+time: a session can repoint the clone's `origin`. An `origin` that names
+another repository is refused.
 
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of
@@ -65,7 +70,7 @@ node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
 
 ```bash
 node .claude/scripts/worker-package.mjs --role review --provider <reviewer> \
-     --worktree <path> --issues 244,250 --base origin/main
+     --repo <owner/name> --worktree <path> --issues 244,250 --base origin/main
 node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
 ```
 

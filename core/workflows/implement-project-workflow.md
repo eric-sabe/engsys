@@ -117,7 +117,7 @@ This is the merge gate the `/implement-project` command enforces. Once the phase
 **With a worker layer installed** (`.claude/scripts/providers.json` exists), the gate is **cross-family** — see [worker-dispatch.md](worker-dispatch.md):
 
 1. Determine the **author family** from the phase commits' `Worker:` trailers (no trailer = the orchestrator's own family, anthropic).
-2. Build a review package (`worker-package.mjs --role review`) and walk the `review_fallback_chain` **minus the author's family**. A different provider family is a stronger form of "no stake" than a fresh instance of the same model — same-family reviewers share blind spots, and that miss is documented (campos27 S8: the same-family reviewer read the sweep as safely scoped; the other family found the gap).
+2. Build a review package (`worker-package.mjs --role review --repo <owner/name>`, the repository from your task context, never read from the clone) and walk the `review_fallback_chain` **minus the author's family**. A different provider family is a stronger form of "no stake" than a fresh instance of the same model — same-family reviewers share blind spots, and that miss is documented (campos27 S8: the same-family reviewer read the sweep as safely scoped; the other family found the gap).
 3. Worker exit `2` (did not run) → log loudly, next provider in the chain. Exit `2` is never findings and never a pass.
 4. Chain exhausted → **stop and report**. Same-family review runs only with explicit operator sign-off, recorded as an exception on the PR.
 5. Phases whose issues carry `risk: high` (engsys:issue-meta): **two** families must return CLEAN before merge.

@@ -7,7 +7,9 @@
 // identities may have edited it. `authorAssociation` is recorded and never grants trust.
 //
 // CLI:
-//   node issue-contract.mjs fetch <n> [--repo owner/name]
+//   node issue-contract.mjs fetch <n> --repo owner/name
+//     --repo is required and comes from the caller's own task context, never from the clone; inside a clone
+//     whose origin names another repository the fetch is refused (exit 2).
 //     Under the fleet `gh` identity ($FLEET_GH, else the identity shim when GH_APP_ENV_FILE is set, else `gh`),
 //     reads the issue body, every comment (all pages), each author's login, databaseId and __typename, the full
 //     userContentEdits history and the operator team membership, and writes <repo root>/tmp/issue-<n>.json.
@@ -181,6 +183,18 @@ export async function readCommittedConfig({ repo, api }) {
     files[key] = { source: where, text: bytes.toString('utf8') };
   }
   return { ref: `${repo}@${branch}`, files };
+}
+
+/** Thrown when --repo and the clone's origin disagree; the CLI maps it to exit 2. */
+export class RepoMismatchError extends Error {}
+
+/** The clone's origin as owner/name ('' when set but unparseable), or null outside a clone or with no origin. */
+async function originOf(cwd, env) {
+  let top;
+  try { top = await git(cwd, ['rev-parse', '--show-toplevel'], env); } catch { return null; }
+  let url;
+  try { url = await git(top, ['remote', 'get-url', '--', 'origin'], env); } catch { return null; }
+  return slugFromRemote(url);
 }
 
 /** owner/name from a remote URL, or ''. */
@@ -526,20 +540,22 @@ function plainlyFalse(raw) {
   const items = v.startsWith('[') ? v.slice(1, v.includes(']') ? v.indexOf(']') : v.length).split(',') : [v.split(/[,}]/)[0]];
   return items.every((x) => PLAINLY_FALSE.has(x.trim().replace(/^-\s*/, '').replace(/^["']+|["']+$/g, '').trim().toLowerCase()));
 }
-/** The text of the line starting at `i`, at most VALUE_WINDOW characters, and where that line ends. */
-function lineAt(f, i, stop) {
-  const nl = f.indexOf('\n', i);
-  const end = nl === -1 || nl > stop ? stop : nl;
-  return { text: f.slice(i, Math.min(end, i + VALUE_WINDOW)), end };
+/** The text from `i` to the end of its line, at most VALUE_WINDOW characters; never searches past the window. */
+function valueAt(r, i, stop) {
+  const w = r.slice(i, Math.min(stop, i + VALUE_WINDOW));
+  const nl = w.indexOf('\n');
+  return nl === -1 ? w : w.slice(0, nl);
 }
 
 /**
  * Does any meta-like block in `text` set `no_external` to anything but a plainly false value? Restrict-only, so it
  * over-detects and never under-detects: every block whoever wrote it, wherever it sits and whether or not it parses,
  * each region from a marker (any case, after folding) to the next `-->` (past it when the marker's own region is
- * blank, as with a one-line marker) or the end of the text; the key in any case with `_`, `-` or a space; a value
- * given on the key's line, or as a list on the next non-blank line. Values other than false, no, off, 0 or empty
- * restrict. Regions do not overlap and a value is read through a fixed window, so the scan is linear.
+ * blank, as with a one-line marker) or the end of the text; the key in any case with `_`, `-` or a space. The value
+ * is read after any run of spaces on the key's line or, when that line is empty, as a list (`- x` or `[x]`) on the
+ * next line that is neither blank nor a `#` comment. Values other than false, no, off, 0 or empty restrict.
+ * Linear: regions do not overlap, a value is read through a fixed window, and a later key inside an already skipped
+ * stretch of blank and comment lines reuses where that stretch ended.
  */
 export function blockAssertsNoExternal(text) {
   if (typeof text !== 'string') return false;
@@ -552,15 +568,27 @@ export function blockAssertsNoExternal(text) {
     const region = f.slice(from, end === -1 ? f.length : end);
     const stop = region.length;
     const key = new RegExp(KEY_SCAN_RE.source, KEY_SCAN_RE.flags);
+    let skippedTo = -1; // the end of the last blank-and-comment stretch the list lookahead walked
     for (let k = key.exec(region); k; k = key.exec(region)) {
-      const at = k.index + k[0].length;
-      const line = lineAt(region, at, stop);
-      let value = line.text;
-      if (!value.trim() && line.end < stop) {
-        // The list form: `no_external:` then `- true` (or `[true]`) on the next non-blank line.
-        let i = line.end + 1;
-        while (i < stop && /\s/.test(region[i])) i += 1;
-        if (i < stop && (region[i] === '-' || region[i] === '[')) value = lineAt(region, i, stop).text;
+      let i = k.index + k[0].length;
+      while (i < stop && (region[i] === ' ' || region[i] === '\r')) i += 1;
+      let value = '';
+      if (i < stop && region[i] !== '\n') {
+        value = valueAt(region, i, stop);
+      } else {
+        // The list form: `no_external:` then `- true` (or `[true]`) on the next line that is not blank or a comment.
+        let j = i < skippedTo ? skippedTo : i;
+        for (;;) {
+          while (j < stop && /\s/.test(region[j])) j += 1;
+          if (j < stop && region[j] === '#') {
+            const nl = region.indexOf('\n', j);
+            j = nl === -1 ? stop : nl;
+            continue;
+          }
+          break;
+        }
+        skippedTo = j;
+        if (j < stop && (region[j] === '-' || region[j] === '[')) value = valueAt(region, j, stop);
       }
       if (!plainlyFalse(value)) return true;
     }
@@ -792,13 +820,15 @@ async function readMembership(api, team, login) {
 export async function fetchIssue({ number, repo, cwd = process.cwd(), env = process.env, gh, importer } = {}) {
   const n = String(number ?? '');
   if (!ISSUE_NUMBER_RE.test(n)) throw new TypeError(`issue number must be digits, got ${JSON.stringify(n)}`);
-  let root = cwd;
-  try { root = await git(cwd, ['rev-parse', '--show-toplevel'], env); } catch { root = cwd; }
-  let slug = repo;
-  if (slug === undefined || slug === null || slug === '') {
-    try { slug = slugFromRemote(await git(root, ['remote', 'get-url', '--', 'origin'], env)); } catch { slug = ''; }
+  // The repository is always the caller's: never inferred from the clone, whose remotes a session can rewrite.
+  if (repo === undefined || repo === null || repo === '') throw new TypeError('the repository must be given explicitly (--repo owner/name); it is never inferred from the clone');
+  const slug = String(repo);
+  if (!REPO_RE.test(slug) || /\/\.\.?$/.test(slug)) throw new TypeError(`--repo must be owner/name, got ${JSON.stringify(slug.slice(0, 120))}`);
+  // A consistency guard, not a source: inside a clone whose origin names another repository, refuse.
+  const origin = await originOf(cwd, env);
+  if (origin !== null && origin.toLowerCase() !== slug.toLowerCase()) {
+    throw new RepoMismatchError(`--repo ${slug} is not this checkout's origin (${origin || 'an origin that names no owner/name'}); refusing to decide trust for one repository inside a clone of another`);
   }
-  if (!REPO_RE.test(String(slug)) || /\/\.\.?$/.test(slug)) throw new TypeError(`--repo must be owner/name, got ${JSON.stringify(slug)}`);
   const [owner, name] = slug.split('/');
   const api = ghApiClient({ gh: gh ?? ghRunner({ bin: resolveGh(env), env }) });
   const operatorConfig = await loadOperatorConfig({ repo: slug, env, api, ...(importer ? { importer } : {}) });
@@ -904,10 +934,12 @@ export function writeIssueDoc(root, doc) {
 // ---------------------------------------------------------------------------------------------
 
 const USAGE = `usage:
-  issue-contract.mjs fetch <n> [--repo owner/name]
-      Read issue <n> (body, every comment, authors, edit history, operator team membership) under the fleet
-      gh identity and write tmp/issue-<n>.json at the repo root. Exit 0 written, 1 issue unreadable or write
-      failed, 2 bad arguments.
+  issue-contract.mjs fetch <n> --repo owner/name
+      Read issue <n> of owner/name (body, every comment, authors, edit history, operator team membership)
+      under the fleet gh identity and write tmp/issue-<n>.json at the repo root. --repo is required: the
+      caller passes the repository it was started for; it is never inferred from the clone, and inside a
+      clone whose origin names another repository the fetch is refused. Exit 0 written, 1 issue unreadable
+      or write failed, 2 bad arguments.
   issue-contract.mjs --help
 `;
 
@@ -924,7 +956,8 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   const [cmd, n, ...rest] = positionals;
   if (cmd !== 'fetch' || rest.length) { err.write(USAGE); return 2; }
   if (!ISSUE_NUMBER_RE.test(String(n ?? ''))) { err.write(`issue-contract: the issue number must be digits, got ${JSON.stringify(String(n ?? '').slice(0, 40))}\n`); return 2; }
-  if (values.repo !== undefined && (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo))) { err.write(`issue-contract: --repo must be owner/name, got ${JSON.stringify(values.repo.slice(0, 120))}\n`); return 2; }
+  if (values.repo === undefined || values.repo === '') { err.write(`issue-contract: --repo owner/name is required; the repository is never inferred from the clone\n${USAGE}`); return 2; }
+  if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`issue-contract: --repo must be owner/name, got ${JSON.stringify(values.repo.slice(0, 120))}\n`); return 2; }
   let doc;
   try {
     ({ doc } = await fetchIssue({ number: n, repo: values.repo, cwd, env, gh }));

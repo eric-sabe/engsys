@@ -674,10 +674,14 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   from `.claude/engsys-operators.yml` with the same keys. **Repo-local config (`.claude/merge-monster.yml`,
   `.claude/engsys-operators.yml`) is read through the GitHub API at the repository's default branch**,
   never from the clone: the default branch name from `GET /repos/{owner}/{repo}`, each file from the
-  contents API at that ref (argv-only `gh api`, a validated slug and branch name, fixed paths, the same
-  scrubbed environment as the issue fetch). No local git ref, object or working-tree file takes part in
-  the trust decision: an uncommitted, untracked, branch-local or locally committed copy, a moved
-  remote-tracking ref or `origin/HEAD`, a replace ref or a rewritten `.git` file has no effect. A 404 means
+  contents API at that ref (argv-only `gh api`, a validated slug and branch name, fixed paths). The git
+  calls run with the git variables (`GIT_*`) scrubbed; `gh` authentication and host selection (`GH_*`,
+  `PATH`, the token and its scope) are host-level and trusted. The repository is always given explicitly by
+  the caller (`--repo`) and is never inferred from the clone's remotes; when a clone is present and its
+  `origin` names a different repository, the fetch is refused. No local git ref, object or working-tree
+  file takes part in the trust decision: an uncommitted, untracked, branch-local or locally committed
+  copy, a moved remote-tracking ref or `origin/HEAD`, a replace ref or a rewritten `.git` file has no
+  effect. A 404 means
   "file absent"; any other failure, a non-file answer (directory, symlink, submodule) or a file over 64 KiB
   gives `operator_source_unreadable`. Host-level sources (`$ENGSYS_MM_CONFIG`, the fleet-config-dir copy)
   are read as files, since a PR cannot change them. A fleet
@@ -870,6 +874,9 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 - A pushed secret is exposed at once; scanning detects it and cannot prevent it.
 - A user with write access who deletes the latest contract comment reverts the issue to an older trusted
   one.
+- A session that can rewrite its own command line (pass a different `--repo`) is outside what an
+  in-session check can stop; Merge Monster's preflight, which takes the repository from the pull request
+  itself, is the authority.
 
 ## AI / LLM / Agentic Pipeline Specification
 

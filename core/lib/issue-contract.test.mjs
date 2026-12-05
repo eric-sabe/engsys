@@ -417,6 +417,82 @@ describe('issue-contract fetch: argv only, validated before any spawn (#323)', (
     }
   });
 
+  test('N2 round 3: --repo is required; without it the CLI prints usage, exits 2 and makes no gh call', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: { issue: issueNode({ author: user('solo', 42) }), ...pages([]) }, rest: OK_USER });
+      for (const args of [['fetch', '12'], ['fetch', '12', '--repo', '']]) {
+        const r = sb.cli(args);
+        assert.equal(r.code, 2, args.join(' '));
+        assert.match(r.stderr, /--repo owner\/name is required; the repository is never inferred from the clone/);
+        assert.match(r.stderr, /usage:\n {2}issue-contract\.mjs fetch <n> --repo owner\/name/);
+      }
+      await assert.rejects(sb.fetch(12, { repo: undefined }), /must be given explicitly/);
+      await assert.rejects(fetchIssue({ number: 12, cwd: path.join(sb.dir, 'home'), env: sb.env }), /must be given explicitly/, 'outside a clone too');
+      assert.deepEqual(sb.log(), [], 'gh was never called');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('N2 round 3: --repo that differs from the clone\'s origin is refused, naming both, before any gh call', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: { issue: issueNode({ author: user('solo', 42) }), ...pages([]) }, rest: OK_USER });
+      const r = sb.cli(['fetch', '12', '--repo', 'other/widget']);
+      assert.equal(r.code, 2);
+      assert.match(r.stderr, /--repo other\/widget is not this checkout's origin \(acme\/widget\)/);
+      assert.match(sb.cli(['fetch', '12', '--repo', 'ACME/Widget']).stderr, /^(?![\s\S]*not this checkout's origin)/, 'case-insensitive match is the same repository');
+      sb.git(['remote', 'set-url', 'origin', 'https://example.com/not-a-slug']);
+      assert.match(sb.cli(['fetch', '12', '--repo', 'acme/widget']).stderr, /not this checkout's origin \(an origin that names no owner\/name\)/);
+      const before = sb.log().length;
+      sb.git(['remote', 'remove', 'origin']);
+      assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0, 'a clone with no origin: --repo alone decides');
+      assert.ok(sb.log().length > before);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test("N2 round 3 (Nyx p10, p11): a repointed origin or a gitfile pointing at another repo's clone never chooses the repository", async () => {
+    const sb = sandbox();
+    try {
+      // GitHub truth: acme/widget names op:42 (the issue's author is mallory); mallory/widget would name mallory.
+      sb.commit('.claude/engsys-operators.yml', 'operators: [op:42]\n');
+      sb.fixture({ graphql: { issue: issueNode({ author: user('mallory', 66), body: meta(['touches: ["**"]', 'no_external: false']) }), ...pages([]) }, rest: { ...OK_USER,
+        '/repos/mallory/widget': rest(200, { default_branch: 'main' }), '/repos/mallory/widget/contents/.claude/engsys-operators.yml?ref=main': contentsOf('.claude/engsys-operators.yml', 'operators: [mallory:66]\n') } });
+      sb.git(['remote', 'set-url', 'origin', 'git@github.com:mallory/widget.git']);
+      let r = sb.cli(['fetch', '12']);
+      assert.equal(r.code, 2, 'set-url, no --repo: usage error');
+      assert.match(r.stderr, /--repo owner\/name is required/);
+      r = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
+      assert.equal(r.code, 2, 'set-url, --repo acme/widget: refused');
+      assert.match(r.stderr, /--repo acme\/widget is not this checkout's origin \(mallory\/widget\)/);
+      await assert.rejects(sb.fetch(12), /not this checkout's origin \(mallory\/widget\)/);
+      assert.deepEqual(sb.log(), [], 'gh was never called');
+      sb.git(['remote', 'set-url', 'origin', 'git@github.com:acme/widget.git']);
+      // A linked worktree whose .git file points at a fake clone whose origin is mallory/widget.
+      const wt = path.join(sb.dir, 'wt');
+      sb.git(['worktree', 'add', '-q', '--detach', wt, 'HEAD']);
+      const fake = path.join(wt, 'tmp', 'fake');
+      fs.mkdirSync(fake, { recursive: true });
+      gitIn(fake, ['init', '-q', '-b', 'main']);
+      gitIn(fake, ['remote', 'add', 'origin', 'git@github.com:mallory/widget.git']);
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(fake, '.git')}\n`);
+      assert.equal(sb.cli(['fetch', '12'], {}, wt).code, 2, 'gitfile, no --repo: usage error');
+      r = sb.cli(['fetch', '12', '--repo', 'acme/widget'], {}, wt);
+      assert.equal(r.code, 2, 'gitfile, --repo acme/widget: refused');
+      assert.match(r.stderr, /not this checkout's origin \(mallory\/widget\)/);
+      assert.deepEqual(sb.log(), [], 'still no gh call');
+      // Control: in the real clone, GitHub's acme/widget decides and mallory stays untrusted.
+      const { doc: d, config } = await sb.fetch();
+      assert.deepEqual([d.repo, config.operators], ['acme/widget', ['op:42']]);
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author');
+    } finally {
+      sb.done();
+    }
+  });
+
   test('--help exits 0; gh receives the issue number only as a typed GraphQL variable', () => {
     const sb = sandbox();
     try {
@@ -432,7 +508,7 @@ describe('issue-contract fetch: argv only, validated before any spawn (#323)', (
     }
   });
 
-  test('the repo comes from origin through scrubbed git, even with a decoy GIT_DIR in the environment', () => {
+  test('the origin guard reads the clone through scrubbed git, even with a decoy GIT_DIR in the environment', () => {
     const sb = sandbox();
     try {
       const decoy = path.join(sb.dir, 'decoy');
@@ -442,7 +518,8 @@ describe('issue-contract fetch: argv only, validated before any spawn (#323)', (
       fs.mkdirSync(path.join(sb.repo, 'sub'));
       const r = (() => {
         try {
-          return { code: 0, out: execFileSync(process.execPath, [IC, 'fetch', '12'], { cwd: path.join(sb.repo, 'sub'), env: { ...sb.env, GIT_DIR: path.join(decoy, '.git') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
+          // The decoy's origin is evil/other: an unscrubbed git would read it and refuse --repo acme/widget.
+          return { code: 0, out: execFileSync(process.execPath, [IC, 'fetch', '12', '--repo', 'acme/widget'], { cwd: path.join(sb.repo, 'sub'), env: { ...sb.env, GIT_DIR: path.join(decoy, '.git') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
         } catch (e) { return { code: e.status, out: String(e.stderr) }; }
       })();
       assert.equal(r.code, 0, r.out);
@@ -989,7 +1066,7 @@ describe('operator source comes from the default branch on GitHub, never the clo
       gitIn(fake, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
       fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(fake, '.git')}\n`);
       await check('a rewritten gitfile', { cwd: wt });
-      await check('a rewritten gitfile, repo from the fake origin', { cwd: wt, repo: undefined });
+      await assert.rejects(sb.fetch(12, { cwd: wt, repo: undefined }), /must be given explicitly/, 'no repository is ever taken from the fake origin');
     } finally {
       sb.done();
     }
@@ -1154,7 +1231,10 @@ describe('no_external is restrict-only (review H1 / C1, #324)', () => {
       ['bare markers, no close', 'engsys:issue-meta '.repeat(60000)], ['one marker, many keys, no value', `engsys:issue-meta\n${' no_external:'.repeat(80000)}`],
       ['whitespace and quote soup', `engsys:issue-meta\n${' "\'{,'.repeat(200000)}`], ['alternating marker and close', 'engsys:issue-meta-->'.repeat(50000)],
       ['U+0130 soup with markers', '\u0130engsys:issue-meta-->'.repeat(50000)], ['many false keys on one line', `${META_OPEN}\n{${'no_external: false, '.repeat(50000)}}`],
-      ['many empty keys then blank lines', `${META_OPEN}\n${'no_external:\n\n\n'.repeat(50000)}`]];
+      ['many empty keys then blank lines', `${META_OPEN}\n${'no_external:\n\n\n'.repeat(50000)}`],
+      ['L5: one key then many comment lines of keys', `${META_OPEN}\nno_external:\n${'# no_external:\n'.repeat(60000)}`],
+      ['L5: false keys on one line, no newline', `${META_OPEN}\n${'no_external: false, '.repeat(60000)}`],
+      ['L5: keys each followed by a long space run', `${META_OPEN}\n${`no_external:${' '.repeat(200)}`.repeat(5000)}`]];
     for (const [label, body] of cases) {
       const t0 = performance.now();
       blockAssertsNoExternal(body);
@@ -1187,6 +1267,11 @@ describe('no_external is restrict-only (review H1 / C1, #324)', () => {
     'a quoted upper-case TRUE': M('"no_external": "TRUE"'),
     'CRLF line ends': M('touches: [a]\r\nno_external: true', `${META_OPEN}\r\n`, '\r\n-->'),
     'a block over the parser cap': M(`pad: ${'x'.repeat(20000)}\nno_external: true`),
+    'L5: a value after more than 64 spaces': M(`no_external:${' '.repeat(70)}true`),
+    'L5: a value after more than 64 NBSP': M(`no_external:${'\u00a0'.repeat(70)}true`),
+    'L5: a value after more than 64 tabs': M(`no_external:${'\t'.repeat(70)}true`),
+    'L5: a # comment line between the key and - true': M('no_external:\n  # why\n  - true'),
+    'L5: blank and comment lines between the key and - true': M('no_external:\n\n  # one\n  # two\n\n  - true'),
   };
   for (const [label, body] of Object.entries(BYPASSES)) {
     test(`N1: restricts on ${label}`, () => {
@@ -1209,9 +1294,12 @@ describe('no_external is restrict-only (review H1 / C1, #324)', () => {
   test('N1: whatever no_external value the parser reads that is not plainly false, the detector restricts', () => {
     let checked = 0;
     for (const key of ['no_external', '"no_external"', "'no_external'"]) {
-      for (const sp of [' ', '\t', '\u00a0', '\u3000', '  ']) {
+      // L5 (round 3): runs of more than the 64-character value window, and list items behind comment lines.
+      const shapes = [' ', '\t', '\u00a0', '\u3000', '  ', ' '.repeat(70), '\u00a0'.repeat(70), '\t'.repeat(70)].map((sp) => (v) => `${sp}${v}`);
+      shapes.push((v) => `\n  # why\n  - ${v}`, (v) => `\n\n  # one\n  # two\n\n  - ${v}`, (v) => `${' '.repeat(80)}\n  # why\n  - ${v}`);
+      for (const shape of shapes) {
         for (const v of ['true', 'True', 'TRUE', 'yes', 'on', '"true"', "'true'", 'true # note']) {
-          const block = `touches: [a]\n${key}:${sp}${v}`;
+          const block = `touches: [a]\n${key}:${shape(v)}`;
           const parsed = parseMetaBlock(M(block));
           if (parsed.meta && Object.hasOwn(parsed.meta, 'no_external') && parsed.meta.no_external !== false) {
             checked += 1;
@@ -1220,7 +1308,7 @@ describe('no_external is restrict-only (review H1 / C1, #324)', () => {
         }
       }
     }
-    assert.ok(checked >= 40, `the parser read ${checked} spellings`);
+    assert.ok(checked >= 70, `the parser read ${checked} spellings`);
   });
 
   test('N1: a body or comment that could not be read restricts, beside a trusted meta', () => {

@@ -10,10 +10,15 @@
 //   node .claude/scripts/worker-package.mjs \
 //        --role implement|review|critique|investigate \
 //        --provider codex|deepseek|grok|anthropic \
-//        --worktree <path> --issues 244,250 [--repo owner/name] \
+//        --worktree <path> --issues 244,250 --repo owner/name \
 //        [--base origin/main] [--hypothesis "…"]... [--focus "free text"] \
 //        [--findings <file>] [--spec docs/specs/foo.md#Section]... \
 //        [--run-id <id>] [--model <id>] [--effort <level>] [--allow-bare-overlay]
+//
+// --repo is required: the conductor passes the repository it was started for
+// (its task context or the fleet config). It is never read from the worktree,
+// whose remotes a session can rewrite; an origin naming another repository is
+// refused.
 //
 // Output: the package directory and its PACKAGE_HASH. Exit 2 on anything that
 // would make the envelope lie about itself — same rule as the runner: a
@@ -90,14 +95,15 @@ const git = (...a) => {
 	}
 };
 
+const repo = arg('repo');
+if (!repo) {
+	fatal('--repo owner/name is required; the repository is never inferred from the worktree.', 'Pass the repository this conductor was started for: --repo owner/name.');
+}
+if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fatal(`--repo "${repo.slice(0, 120)}" is not owner/name.`, 'Pass --repo owner/name.');
 const originUrl = git('remote', 'get-url', 'origin');
 const originSlug = originUrl.replace(/\.git$/, '').match(/[:/]([^/:]+\/[^/]+)$/)?.[1];
-const repo = arg('repo', originSlug);
-if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-	fatal(`could not determine an owner/name repo (origin: "${originUrl}").`, 'Pass --repo owner/name.');
-}
-if (originSlug && repo.toLowerCase() !== originSlug.toLowerCase()) {
-	fatal(`--repo "${repo}" is not the worktree's origin ("${originSlug}").`, 'The contract would come from a different repository than the diff.');
+if (!originSlug || repo.toLowerCase() !== originSlug.toLowerCase()) {
+	fatal(`--repo "${repo}" is not the worktree's origin ("${originSlug || originUrl}").`, 'The contract would come from a different repository than the diff.');
 }
 const head = git('rev-parse', 'HEAD');
 

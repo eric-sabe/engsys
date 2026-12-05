@@ -7,7 +7,7 @@ under the engsys worker contract — see § Worker providers for routing and
 - Default well-specified implementer (`gpt-6.1-sol`) and strong independent
   reviewer (`gpt-6-astra`). **Never let Codex review Codex-authored work** when
   another family is available — author family ≠ reviewer family.
-- Dispatch: `node .claude/scripts/worker-package.mjs …` then
+- Dispatch: `node .claude/scripts/worker-package.mjs --repo <owner/name> …` then
   `node .claude/scripts/worker-run.mjs --package …`. Workers never push,
   commit, or open PRs; the conductor commits per issue with a
   `Worker: codex/<model>` trailer.
