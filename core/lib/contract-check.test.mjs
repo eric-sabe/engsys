@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
 import { main, parseIssueMeta, requiredSpec, verifyContract } from './contract-check.mjs';
+import { isOutcomeFilled } from './spec-slice.mjs';
 
 const sink = () => ({ chunks: [], write(c) { this.chunks.push(String(c)); } });
 
@@ -411,5 +412,193 @@ describe('CT-IG-27: --phase start checks presence only; contract-check stays a s
     assert.ok(!/\bgh\s+(api|issue|pr)\b/.test(src));
     assert.ok(!/from\s+['"](node:)?(https?|net|tls|dns|http2|dgram)['"]/.test(src), 'no network import');
     assert.ok(!/import[^;]*issue-contract|ghRunner/.test(src), 'does not import the fetcher');
+  });
+});
+
+describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it', () => {
+  const TIER_S = (status, outcome) => [
+    '---', 'spec_id: SPEC-2026-TIER-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'issues: [328]', '---',
+    '', '# Tier S', '', '## Goal', '', 'Do the thing.', '', '## Outcome', '', outcome, '',
+  ].join('\n');
+  const SPEC_PATH = 'docs/specs/tier-s.md';
+  const OTHER_PATH = 'docs/specs/other.md';
+  const issue = (over = {}) => contract(m2({ touches: ['core/**'], spec_refs: [`${SPEC_PATH}#Goal`], ...over }));
+
+  /** A sandbox whose origin/trunk carries an `active` Tier S spec and another spec; HEAD is a `work` branch. */
+  function tierS({ base = TIER_S('active', 'Not yet shipped.') } = {}) {
+    const sb = sandbox();
+    fs.writeFileSync(path.join(sb.repo, SPEC_PATH), base);
+    fs.writeFileSync(path.join(sb.repo, OTHER_PATH), TIER_S('active', 'Not yet shipped.').replace('TIER-S', 'OTHER'));
+    gitC(sb.repo, ['add', '-A']);
+    gitC(sb.repo, ['commit', '-q', '-m', 'tier s spec']);
+    gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+    gitC(sb.repo, ['fetch', '-q', 'origin']);
+    gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+    return {
+      ...sb,
+      edit(file, text) {
+        fs.mkdirSync(path.dirname(path.join(sb.repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(sb.repo, file), text);
+      },
+      commit() {
+        gitC(sb.repo, ['add', '-A']);
+        gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+      },
+    };
+  }
+  const pr = (sb, over) => run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [issue(over)]);
+
+  it('shipped with a filled Outcome plus declared code is ok, and the spec path is an implicit touch', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Shipped in #328; the gate now rejects an unshipped Tier S spec.'));
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.res.status, 'ok');
+      assert.deepEqual(r.res.implicitTouches, [SPEC_PATH]);
+      assert.deepEqual(r.res.undeclaredTouches, []);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the spec left active is exit 1 spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 1);
+      assert.equal(r.res.status, 'spec_not_shipped');
+      assert.match(r.res.errors.join('\n'), /tier-s\.md/);
+      assert.deepEqual(r.res.implicitTouches, [SPEC_PATH]);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('shipped with an empty or placeholder Outcome is spec_not_shipped', () => {
+    for (const outcome of ['', 'Not yet shipped.', '<!-- fill me -->', '### Result']) {
+      const sb = tierS();
+      try {
+        sb.edit(SPEC_PATH, TIER_S('shipped', outcome));
+        sb.edit('core/feature.mjs', '// code\n');
+        sb.commit();
+        const r = pr(sb);
+        assert.equal(r.code, 1, `outcome ${JSON.stringify(outcome)}`);
+        assert.equal(r.res.status, 'spec_not_shipped');
+        assert.match(r.res.errors.join('\n'), /Outcome/);
+      } finally {
+        sb.done();
+      }
+    }
+  });
+
+  it('a different spec edited is undeclared_touches, and that wins over spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      sb.edit(OTHER_PATH, TIER_S('shipped', 'Done.').replace('TIER-S', 'OTHER'));
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 1);
+      assert.equal(r.res.status, 'undeclared_touches');
+      assert.deepEqual(r.res.undeclaredTouches, [OTHER_PATH]);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a shipped spec whose frontmatter is invalid still fails', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.').replace('issues: [328]\n', ''));
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.res.status, 'spec_not_shipped');
+      assert.match(r.res.errors.join('\n'), /issues/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a diff cannot dodge the rule by changing the tier, and a non-S spec is not held to it', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.').replace('tier: S', 'tier: M'));
+      sb.commit();
+      assert.equal(pr(sb).res.status, 'spec_not_shipped', 'the base version decides the tier');
+    } finally {
+      sb.done();
+    }
+    const m = tierS({ base: TIER_S('active', 'Not yet shipped.').replace('tier: S', 'tier: M').replace('issues: [328]\n', 'non_negotiable_anchors:\n  - NA-X-1: anchor\n') });
+    try {
+      m.edit('core/feature.mjs', '// code\n');
+      m.commit();
+      const r = pr(m);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.implicitTouches, [SPEC_PATH], 'implicit touches apply to every schema 2 spec');
+    } finally {
+      m.done();
+    }
+  });
+
+  it('a schema 1 issue has no implicit touches and no spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('active', 'Not yet shipped.') + '\nmore\n');
+      sb.commit();
+      const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract({ schema: '1', touches: ['core/**'], spec_refs: [`${SPEC_PATH}#Goal`] })]);
+      assert.equal(r.res.status, 'undeclared_touches');
+      assert.deepEqual(r.res.implicitTouches, []);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the start phase does not run spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      const r = run(sb.repo, ['--phase', 'start'], [issue()]);
+      assert.equal(r.code, 0, r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('--head-ref reads the PR version from another ref', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.'));
+      sb.commit();
+      gitC(sb.repo, ['branch', 'shipped-head']);
+      gitC(sb.repo, ['checkout', '-q', '-b', 'later']);
+      sb.edit(SPEC_PATH, TIER_S('active', 'Not yet shipped.').replace('Do the thing.', 'Do the other thing.'));
+      sb.commit();
+      const flags = ['--phase', 'pr', '--no-test-id-check'];
+      assert.equal(run(sb.repo, flags, [issue()]).res.status, 'spec_not_shipped');
+      assert.equal(run(sb.repo, [...flags, '--head-ref', 'shipped-head'], [issue()]).code, 0);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('isOutcomeFilled: the one emptiness test for an Outcome section', () => {
+  const doc = (outcome) => `# T\n\n## Goal\n\nx\n\n## Outcome\n${outcome}`;
+  it('placeholders, comments, bare headings and an absent section are empty', () => {
+    for (const o of ['', '\n', '\nNot yet shipped.\n', '\nNot yet concluded\n', '\n  not yet shipped.  \n', '\n<!-- todo -->\n', '\n<what shipped>\n', '\n### Notes\n']) {
+      assert.equal(isOutcomeFilled(doc(o)), false, JSON.stringify(o));
+    }
+    assert.equal(isOutcomeFilled('# T\n\n## Goal\n\nx\n'), false);
+    assert.equal(isOutcomeFilled(undefined), false);
+  });
+  it('any real line is filled, and only the Outcome section counts', () => {
+    assert.equal(isOutcomeFilled(doc('\nShipped in #328.\n')), true);
+    assert.equal(isOutcomeFilled(doc('\n### Result\n\n- it works\n')), true);
+    assert.equal(isOutcomeFilled('## Outcome\n\nNot yet shipped.\n\n## Appendix\n\nSome text.\n'), false);
+    assert.equal(isOutcomeFilled(doc('\nNot yet shipped.\nPlus a real line.\n')), true);
   });
 });

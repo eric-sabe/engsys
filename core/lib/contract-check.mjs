@@ -9,7 +9,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isMainEntry } from './is-main.mjs';
-import { parseSpecRef, sliceSpecText, validateSpecPath } from './spec-slice.mjs';
+import {
+  isOutcomeFilled,
+  parseSpecFrontmatter,
+  parseSpecRef,
+  sliceSpecText,
+  validateSpecFrontmatter,
+  validateSpecPath,
+} from './spec-slice.mjs';
 
 /**
  * Parse `<!-- engsys:issue-meta ... -->` from an issue body.
@@ -265,7 +272,9 @@ export function readIssueContract(doc) {
  *
  * Inputs: `issueBodies` (bodies, `schema: 1` trust-blind) and/or `issueContracts` (the `contract` objects of
  * `tmp/issue-<n>.json`; `meta: null` is `missing_issue_meta`). `phase: 'start'` checks spec presence only.
- * `specSource` defaults to the working tree under `repoRoot`. `exitCode` is the CLI exit: the lowest code above 1
+ * `specSource` defaults to the working tree under `repoRoot`; it is the base. `headSource` is where the PR's own
+ * version of a spec is read for `spec_not_shipped`: by default `HEAD` of `repoRoot` for a git base, else the working tree.
+ * `exitCode` is the CLI exit: the lowest code above 1
  * among the failures that apply, else 1 for any other failure, else 0.
  */
 export function verifyContract({
@@ -278,6 +287,7 @@ export function verifyContract({
   checkTestIds = true,
   phase = 'pr',
   specSource = null,
+  headSource = null,
 } = {}) {
   const errors = [];
   const warnings = [];
@@ -295,6 +305,7 @@ export function verifyContract({
       exitCode: ok ? 0 : own ? own[1] : 1,
       phase,
       undeclaredTouches: [],
+      implicitTouches: [],
       missingCaseIds: [],
       resolvedSpecSlices: [],
       errors,
@@ -332,6 +343,7 @@ export function verifyContract({
 
   // What each issue needs.
   const strictRefs = new Set(); // refs a schema-2 issue requires
+  const implicitTouches = []; // exact spec paths cited by schema-2 issues (Architecture § 6)
   const allRefs = new Set();
   for (const { label, meta } of metas) {
     const req = requiredSpec(meta);
@@ -340,7 +352,15 @@ export function verifyContract({
       if (String(meta.schema ?? '1') === '1' && !warnings.includes('legacy_meta')) warnings.push('legacy_meta');
     } else if (req === 'spec_refs') {
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
-      for (const r of refs) strictRefs.add(r);
+      for (const r of refs) {
+        strictRefs.add(r);
+        try {
+          const sp = lexicalSpecPath(parseSpecRef(r).specPath);
+          if (!implicitTouches.includes(sp)) implicitTouches.push(sp);
+        } catch {
+          // a bad path is reported as invalid_spec_path when the ref is resolved below
+        }
+      }
     }
     if (!start) for (const r of refs) allRefs.add(r);
     else if (req === 'spec_refs') for (const r of refs) allRefs.add(r);
@@ -366,7 +386,10 @@ export function verifyContract({
       }
     }
     if (allTouches.length > 0) {
-      for (const f of files) if (!matchesTouchesGlobs(f, allTouches)) undeclaredTouches.push(f);
+      for (const f of files) {
+        const norm = String(f).replace(/\\/g, '/').replace(/^\.\//, '');
+        if (!matchesTouchesGlobs(f, allTouches) && !implicitTouches.includes(norm)) undeclaredTouches.push(f);
+      }
     }
     coCommitAllowed = hasCoCommitJustification(prBody);
     if (undeclaredTouches.length > 0 && !coCommitAllowed) {
@@ -404,6 +427,40 @@ export function verifyContract({
     }
   }
 
+  let specNotShipped = false;
+  if (!start) {
+    const head = headSource ?? (source.kind === 'git' ? { kind: 'git', root: source.root, ref: 'HEAD' } : { kind: 'fs', root: repoRoot });
+    const changed = new Set(files.map((f) => String(f).replace(/\\/g, '/').replace(/^\.\//, '')));
+    for (const sp of implicitTouches) {
+      let tier;
+      try {
+        // The tier comes from the base version, so a diff cannot dodge the rule by editing `tier:` itself.
+        tier = parseSpecFrontmatter(readSpec(source, sp)).frontmatter.tier;
+      } catch {
+        continue; // absent or unreadable: reported by the ref loop above
+      }
+      if (tier !== 'S') continue;
+      let why = null;
+      if (!changed.has(sp)) {
+        why = 'the diff does not change it';
+      } else {
+        try {
+          const { frontmatter, body } = parseSpecFrontmatter(readSpec(head, sp));
+          const v = validateSpecFrontmatter(frontmatter);
+          if (!v.ok) why = `its frontmatter is invalid (${v.errors[0]})`;
+          else if (frontmatter.status !== 'shipped') why = `its status is ${JSON.stringify(frontmatter.status)}, not "shipped"`;
+          else if (!isOutcomeFilled(body)) why = 'its ## Outcome section is empty or still the template placeholder';
+        } catch (e) {
+          why = `its head version cannot be read (${e?.message || e})`;
+        }
+      }
+      if (why) {
+        specNotShipped = true;
+        errors.push(`spec_not_shipped: ${sp} is tier S, so this PR must set it to status: shipped with a filled ## Outcome; ${why}.`);
+      }
+    }
+  }
+
   const missingCaseIds = [];
   if (!start && checkTestIds && requiredCaseIds.size > 0) {
     const testFiles = collectRepoTestFiles(repoRoot);
@@ -430,12 +487,15 @@ export function verifyContract({
       ? 'undeclared_touches'
       : invalidPath
         ? 'invalid_spec_path'
-        : missingCaseIds.length > 0
-          ? 'missing_test_case_ids'
-          : 'contract_error';
+        : specNotShipped
+          ? 'spec_not_shipped'
+          : missingCaseIds.length > 0
+            ? 'missing_test_case_ids'
+            : 'contract_error';
 
   return result(status, {
     undeclaredTouches,
+    implicitTouches: start ? [] : implicitTouches,
     missingCaseIds,
     resolvedSpecSlices: resolvedSpecSlices.map((s) => ({
       specPath: s.specPath,
@@ -461,6 +521,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       'pr-body-file': { type: 'string', default: '' },
       'changed-files': { type: 'string', default: '' },
       base: { type: 'string', default: 'origin/main' },
+      'head-ref': { type: 'string', default: 'HEAD' },
       phase: { type: 'string', default: 'pr' },
       'spec-source': { type: 'string', default: '' },
       'spec-snapshot': { type: 'string', default: '' },
@@ -504,7 +565,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     }
     if (parsed.error) {
       const res = {
-        ok: false, status: 'invalid_issue_json', exitCode: 1, phase, undeclaredTouches: [], missingCaseIds: [],
+        ok: false, status: 'invalid_issue_json', exitCode: 1, phase, undeclaredTouches: [], implicitTouches: [], missingCaseIds: [],
         resolvedSpecSlices: [], errors: [`--issue-json ${f}: ${parsed.error}`], warnings: [],
       };
       out.write(JSON.stringify(res, null, 2) + '\n');
@@ -533,6 +594,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     checkTestIds: !values['no-test-id-check'],
     phase,
     specSource,
+    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: String(values['head-ref'] || 'HEAD') } : null,
   });
 
   out.write(JSON.stringify(res, null, 2) + '\n');

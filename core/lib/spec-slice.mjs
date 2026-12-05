@@ -590,6 +590,30 @@ function formatAge(minutes) {
   return `${Math.floor(minutes / 1440)}d`;
 }
 
+// The placeholder line each `core/templates/spec-*.md.tmpl` leaves under `## Outcome`.
+const OUTCOME_PLACEHOLDER_RE = /^not yet (?:shipped|concluded)\.?$/i;
+
+/**
+ * Is the `## Outcome` section of a spec filled? The one definition (Architecture § 2): the section has at
+ * least one non-blank line that is not the template's placeholder line. HTML comments, bare headings and
+ * `<angle placeholder>` lines do not count as content. `spec_not_shipped` (contract-check) and
+ * `land-spec.mjs --from` both use it. Accepts a whole spec or only its body. Pure; never throws.
+ */
+export function isOutcomeFilled(text) {
+  const lines = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
+  const start = lines.findIndex((l) => /^##[ \t]+Outcome[ \t]*$/.test(l));
+  if (start === -1) return false;
+  for (const raw of lines.slice(start + 1)) {
+    if (/^##(?!#)[ \t]/.test(raw)) break; // next level-2 heading ends the section
+    const line = raw.trim();
+    if (!line || /^#{1,6}(\s|$)/.test(line)) continue;
+    if (/^<[^<>]*>$/.test(line)) continue;
+    if (OUTCOME_PLACEHOLDER_RE.test(line)) continue;
+    return true;
+  }
+  return false;
+}
+
 // Overrun in whole minutes for an X/P `active` spec whose timebox is reached, else null.
 function overrunMinutes(fm, nowMs) {
   if (!fm || !['X', 'P'].includes(fm.tier) || fm.status !== 'active') return null;
