@@ -26,7 +26,7 @@
 // this way, and deleting them invites re-learning each lesson at review cost.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -187,6 +187,28 @@ if (packageHash !== manifest.package_hash) {
 	unavailable('manifest.package_hash does not match the files it lists.', 'Rebuild the package.');
 }
 const hash8 = packageHash.slice(0, 8);
+
+// The package lives where the worker can write (<worktree>/tmp/worker-package), so its self-consistency above proves
+// nothing against a worker that rewrote a file AND re-hashed the manifest for a retry (review round 2, N2/W1). The
+// conductor passes back the full hash worker-package printed; it is not read from the package. Required for an
+// implement run under enforcement; checked whenever given.
+const ENFORCE = process.env.ENGSYS_ENFORCE_CONTRACT_CHECK === '1';
+const expectHash = arg('expect-package-hash');
+if (expectHash !== null && !/^[0-9a-f]{64}$/.test(expectHash)) {
+	unavailable('--expect-package-hash must be the full 64-hex package hash worker-package printed.', 'Pass the EXPECT_PACKAGE_HASH value from worker-package\'s output.');
+}
+if (expectHash !== null && expectHash !== packageHash) {
+	unavailable(
+		`the package hash ${hash8} is not the one the conductor recorded at build (${expectHash.slice(0, 8)}): the package was rewritten after it was built.`,
+		'Treat it as tampering: delete the package, rebuild it with worker-package, and dispatch the new one.',
+	);
+}
+if (expectHash === null && ENFORCE && role === 'implement') {
+	unavailable(
+		'an enforced implement run needs --expect-package-hash <hash>: without it the package can vouch only for itself.',
+		'Pass the EXPECT_PACKAGE_HASH value worker-package printed when it built this package.',
+	);
+}
 
 const issues = (manifest.issues || []).map(Number);
 const contractFiles = fileEntries.map(([r]) => r).filter((r) => r.startsWith('contract/'));
@@ -349,9 +371,14 @@ function mainCheckout() {
 }
 const mainRoot = mainCheckout();
 
-/** Every tmp/issue-<n>.json under the worktree and the main checkout → Map(abs path → sha256). */
+/**
+ * The tmp/issue-<n>.json files the tamper check watches → Map(abs path → sha256): every one in a linked worktree,
+ * but in the main checkout only this package's own issues. The main checkout is where any session runs the start
+ * gate, so another issue's gate there during the run is not the worker's doing (review round 2, G2-N2).
+ */
 function issueJsonHashes() {
 	const out = new Map();
+	const own = new Set(issues.map((n) => `issue-${n}.json`));
 	for (const root of new Set([worktree, mainRoot].filter(Boolean))) {
 		let names = [];
 		try {
@@ -359,7 +386,8 @@ function issueJsonHashes() {
 		} catch {
 			continue;
 		}
-		for (const name of names.filter((x) => /^issue-\d+\.json$/.test(x)).sort()) {
+		const mine = (x) => (root === mainRoot ? own.has(x) : /^issue-\d+\.json$/.test(x));
+		for (const name of names.filter(mine).sort()) {
 			const abs = join(root, 'tmp', name);
 			try {
 				out.set(abs, sha256(readFileSync(abs)));
@@ -393,10 +421,14 @@ const issueJsonErrors = [];
 if (checker) {
 	for (const { n } of bodyIssues) {
 		const pkgRel = `contract/issue-${n}.contract.json`;
-		const found = manifest.files[pkgRel] ? join(packageDir, pkgRel) : mainRoot ? join(mainRoot, 'tmp', `issue-${n}.json`) : null;
+		// Under enforcement the package's frozen contract only (worker-package always writes it): a tmp/issue-<n>.json
+		// can be written after the post-run hash by a process the worker left behind (review round 2, N2/W2).
+		const found = manifest.files[pkgRel] ? join(packageDir, pkgRel) : !ENFORCE && mainRoot ? join(mainRoot, 'tmp', `issue-${n}.json`) : null;
 		const rerun = `re-run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` (or rebuild the package with worker-package)`;
 		if (!found || !existsSync(found)) {
-			issueJsonErrors.push(`issue_json_missing: tmp/issue-${n}.json not found in the main checkout${mainRoot ? ` (${mainRoot})` : ''} and the package carries no ${pkgRel}; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
+			issueJsonErrors.push(ENFORCE
+				? `issue_json_missing: the package carries no ${pkgRel}, and under enforcement nothing else is read; rebuild the package with worker-package (it freezes the contract), after \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\``
+				: `issue_json_missing: tmp/issue-${n}.json not found in the main checkout${mainRoot ? ` (${mainRoot})` : ''} and the package carries no ${pkgRel}; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
 			continue;
 		}
 		try {
@@ -523,6 +555,38 @@ console.log(`worker-run: role=${role} provider=${provider} model=${model} effort
 console.log(`worker-run: worktree=${worktree} head=${head.slice(0, 7)}${manifest.base ? ` base=${manifest.base}` : ''} issues=${issues.join(',')}`);
 writeFileSync(join(packageDir, 'frame.txt'), frame);
 
+/**
+ * Every file under this package and the worktree's other packages → Map(abs path → sha256), minus this run's own
+ * outputs. A worker that rewrites a package (its own, for a retry, or another one) is tampering (review round 2, N2).
+ */
+const packageAreaRoots = [...new Set([packageDir, join(worktree, 'tmp', 'worker-package')])];
+const runOutputs = new Set([transcriptPath, lastMessagePath, join(packageDir, 'frame.txt')]);
+function packageAreaHashes() {
+	const out = new Map();
+	const walk = (dir) => {
+		let ents = [];
+		try {
+			ents = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of ents) {
+			const abs = join(dir, e.name);
+			if (e.isDirectory()) walk(abs);
+			else if (!runOutputs.has(abs) && !out.has(abs)) {
+				try {
+					out.set(abs, lstatSync(abs).isSymbolicLink() ? '<symlink>' : sha256(readFileSync(abs)));
+				} catch {
+					out.set(abs, '<unreadable>');
+				}
+			}
+		}
+	};
+	for (const r of packageAreaRoots) walk(r);
+	return out;
+}
+const packageAreaBefore = packageAreaHashes();
+
 // ---------------------------------------------------------------------------
 // Run the adapter.
 // ---------------------------------------------------------------------------
@@ -553,6 +617,23 @@ function logRun(exit, extra = {}) {
 function unavailableLogged(what, remedy) {
 	logRun(2, { reason: what.slice(0, 160) });
 	unavailable(what, remedy);
+}
+
+// A file of a package that existed before the run and is now changed or gone, or a new file in this package, is
+// the worker writing its own envelope. A new package directory elsewhere is not (worker-package builds them, and
+// --expect-package-hash anchors each one).
+{
+	const after = packageAreaHashes();
+	const touched = [
+		...[...packageAreaBefore].filter(([p, h]) => after.get(p) !== h).map(([p]) => p),
+		...[...after.keys()].filter((p) => !packageAreaBefore.has(p) && p.startsWith(packageDir + '/')),
+	].sort();
+	if (touched.length) {
+		unavailableLogged(
+			`the ${role} worker changed a work package during the run: ${touched.slice(0, 5).join(', ')}${touched.length > 5 ? ` and ${touched.length - 5} more` : ''}.`,
+			'A package is the conductor\'s, never the worker\'s. Delete it, rebuild it with worker-package, and dispatch the new one with --expect-package-hash.',
+		);
+	}
 }
 
 if (!run.ok) {

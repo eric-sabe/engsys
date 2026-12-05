@@ -153,6 +153,9 @@ echo "worker-package builder:"
 OUT="$(wp 244 --role implement --provider test --run-id t1 2>&1)" || { echo "$OUT"; exit 1; }
 P=tmp/worker-package/t1
 grep -q 'PACKAGE_HASH=' <<<"$OUT" && say ok "prints the package hash" || say no "prints the package hash"
+EPH="$(sed -n 's/^worker-package: EXPECT_PACKAGE_HASH=\([0-9a-f]\{64\}\)$/\1/p' <<<"$OUT")"
+[ -n "$EPH" ] && [ "$EPH" = "$(node -e "console.log(JSON.parse(require('fs').readFileSync('tmp/worker-package/t1/manifest.json','utf8')).package_hash)")" ] && grep -q -- "--expect-package-hash $EPH" <<<"$OUT" \
+  && say ok "prints the full hash for --expect-package-hash (round 2 N2)" || say no "EXPECT_PACKAGE_HASH missing or not the manifest's"
 grep -q 'Declared churn (binding)' "$P/contract/issue-244.md" && say ok "touches → binding churn list" || say no "touches → binding churn list"
 S="$(ls "$P"/contract/spec-* 2>/dev/null | head -1)"
 [ -n "$S" ] && grep -q 'drawer must show the receipt' "$S" && ! grep -q 'Not this' "$S" \

@@ -35,7 +35,8 @@ node .claude/scripts/worker-package.mjs --role implement --provider codex \
      --repo <owner/name> --worktree <path> --issues 244,250 \
      --hypothesis "the cause is X (unverified)" \
      --spec "docs/specs/foo.md#Section"
-node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
+node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
+     --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```
 
 `--repo` is required. Pass the repository you were started for, from your own
@@ -47,9 +48,24 @@ another repository is refused.
 issue in the package, from the main checkout:
 `node .claude/scripts/start-gate.mjs <n> --repo <owner/name>` (stop on any
 non-zero exit and relay its message). worker-package freezes the resolved
-contract into the package; a package without it falls back to the start
-gate's `tmp/issue-<n>.json` in the main checkout. With
-`ENGSYS_ENFORCE_CONTRACT_CHECK=1` and neither present, worker-run exits 2.
+contract into the package. With `ENGSYS_ENFORCE_CONTRACT_CHECK=1` worker-run
+reads only that frozen copy (no package contract: exit 2,
+`issue_json_missing`); without enforcement a package that lacks it falls back
+to the start gate's `tmp/issue-<n>.json` in the main checkout, and the result
+is only reported.
+
+**Keep the package hash yourself.** The package lives in the worktree, where
+the worker can write. worker-package prints `EXPECT_PACKAGE_HASH=<64 hex>`;
+keep that value in your own context (never re-read it from the package) and
+pass it as `--expect-package-hash`. worker-run refuses a package whose hash
+differs (exit 2), and an enforced implement run without the flag does not run.
+Any write to a work package during a run is tampering (exit 2): delete that
+package and build a new one; never re-run it.
+
+**The boundary is the provider sandbox.** A worker that can write the git
+common directory (hooks, objects, `refs/remotes/*`) or the conductor's own
+files defeats every check worker-run makes; keep the worker's writable roots
+to its worktree.
 
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of
@@ -123,6 +139,7 @@ When a review returns FINDINGS:
 | exit 2, "NOT READY" | binary/auth/env missing | fix or next provider; `engsys verify` prints the doctor matrix |
 | exit 2, no receipt / wrong hash | message didn't land as behavior | retry ONCE with a smaller package, then next provider |
 | exit 2, tree drift on a read-only role | reviewer mutated the tree | reset to the frozen commit, re-run |
+| exit 2, "changed a work package", "wrote the issue contract" or a package hash mismatch | the worker (or something it left running) wrote its envelope | delete the package, rebuild it with worker-package, dispatch the new one with its new `--expect-package-hash`; never re-run the old one |
 | exit 2, alias trap (deepseek) | wrong model answered | fix the model id in providers config — do not accept the Flash run |
 | exit 1, STATUS: REFUSED with evidence | the premise was wrong | fix the premise; this run saved a round, treat it as a win |
 | repeated idle / timeout (anthropic lane) | channel failed open | fall back; never wait out a silent worker |

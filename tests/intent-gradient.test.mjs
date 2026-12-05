@@ -528,6 +528,8 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     const dispatch = read('core/workflows/worker-dispatch.md');
     const impl = dispatch.slice(dispatch.indexOf('## Dispatching an implement run'), dispatch.indexOf('## Dispatching the objective review'));
     assert.match(impl, /start-gate\.mjs <n> --repo <owner\/name>/);
+    // Round 2 N2: the conductor passes back the hash it kept; the package cannot vouch for itself.
+    assert.match(impl, /worker-run\.mjs --package [^\n]*\\\n\s*--expect-package-hash <EXPECT_PACKAGE_HASH>/);
     const p0 = phase(read('core/workflows/agent-implementation-workflow.md'), '## Phase 0', '## Phase 1');
     const firstBullet = p0.split('\n').find((l) => l.startsWith('- '));
     assert.match(firstBullet, /start gate/, `the first Phase 0 bullet is the start gate: ${firstBullet}`);

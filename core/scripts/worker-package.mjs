@@ -480,4 +480,6 @@ writeFileSync(join(pkgDir, 'manifest.json'), JSON.stringify(manifest, null, 2) +
 console.log(`worker-package: built ${pkgDir}`);
 console.log(`worker-package: role=${role} provider=${provider}${model ? ` model=${model}` : ''} issues=${ordered.join(',')}${fixRound ? ' fix_round' : ''}`);
 console.log(`worker-package: PACKAGE_HASH=${packageHash.slice(0, 8)} (${Object.keys(fileHashes).length} files)`);
-console.log(`\nNext: node .claude/scripts/worker-run.mjs --package ${join('tmp', 'worker-package', runId)}`);
+// The full hash, for the conductor to keep and pass back to worker-run: the package itself is worker-writable.
+console.log(`worker-package: EXPECT_PACKAGE_HASH=${packageHash}`);
+console.log(`\nNext: node .claude/scripts/worker-run.mjs --package ${join('tmp', 'worker-package', runId)} --expect-package-hash ${packageHash}`);
