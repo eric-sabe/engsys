@@ -4,12 +4,12 @@
 // override), resolves `spec_refs` via `spec-slice.mjs`, and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
-import { execFileSync } from 'node:child_process';
+import { hermeticGit } from './git-env.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isMainEntry } from './is-main.mjs';
-import { sliceSpecHeading } from './spec-slice.mjs';
+import { parseSpecRef, sliceSpecText, validateSpecPath } from './spec-slice.mjs';
 
 /**
  * Parse `<!-- engsys:issue-meta ... -->` from an issue body.
@@ -167,122 +167,245 @@ function collectRepoTestFiles(dir, out = []) {
   return out;
 }
 
+const MAX_SPEC_BYTES = 4 * 1024 * 1024;
+
+/**
+ * What spec an issue needs (Architecture § 6). `none_legacy` is a trusted `schema: 1` issue.
+ * In this phase a `schema: 2` bug without refs still answers `none_legacy`; P6 adds the `bug_spec` branch.
+ */
+export function requiredSpec(meta) {
+  if (String(meta?.schema ?? '1') === '1') return 'none_legacy';
+  if (meta?.track === 'bug' && !(meta.spec_refs?.length)) return 'none_legacy'; // P6: 'bug_spec'
+  return 'spec_refs';
+}
+
+/** Exit code of each status that is not a plain failure (Architecture § 6). Everything else is 1. */
+export const STATUS_EXIT = Object.freeze({ spec_not_on_base: 5, spec_missing: 7, missing_issue_meta: 9 });
+
+function coded(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+/** Lexical checks on a spec path that need no file system: `docs/specs/**.md`, no `..`, no absolute or backslash path. */
+function lexicalSpecPath(specPath) {
+  const raw = String(specPath ?? '').trim();
+  if (!raw) throw coded('invalid_spec_path', 'spec path must not be empty');
+  if (raw.startsWith('/') || raw.includes('\\') || raw.includes('\0')) throw coded('invalid_spec_path', `absolute or backslash path rejected: ${raw}`);
+  if (raw.split('/').some((s) => s === '..' || s === '.' || s === '')) throw coded('invalid_spec_path', `path traversal rejected: ${raw}`);
+  if (!raw.startsWith('docs/specs/') || !raw.endsWith('.md')) throw coded('invalid_spec_path', `spec path must reside under docs/specs/*.md: ${raw}`);
+  return raw;
+}
+
+/**
+ * Read a spec's text from a SpecSource: `{kind:'fs',root}`, `{kind:'git',root,ref}` or `{kind:'snapshot',files}`.
+ * Throws an error whose `code` is `invalid_spec_path`, `spec_not_on_base` or `spec_source_error`.
+ */
+export function readSpec(source, specPath) {
+  const p = lexicalSpecPath(specPath);
+  if (source.kind === 'snapshot') {
+    const files = source.files ?? {};
+    if (!Object.hasOwn(files, p) || typeof files[p] !== 'string') throw coded('spec_not_on_base', `spec is not in the snapshot: ${p}`);
+    return files[p];
+  }
+  if (source.kind === 'git') {
+    const { root, ref } = source;
+    if (typeof ref !== 'string' || !ref || ref.startsWith('-')) throw coded('spec_source_error', `invalid base ref: ${JSON.stringify(ref)}`);
+    let entry;
+    try {
+      hermeticGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+      entry = hermeticGit(root, ['ls-tree', '-z', ref, '--', p], { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      throw coded('spec_source_error', `cannot read ${ref} in ${root}: ${String(e?.stderr || e?.message || e).trim().split('\n')[0]}`);
+    }
+    const rec = entry.split('\0').filter(Boolean).find((r) => r.slice(r.indexOf('\t') + 1) === p);
+    if (!rec) throw coded('spec_not_on_base', `spec is not at ${ref}: ${p}`);
+    const mode = rec.split(' ')[0];
+    if (mode !== '100644') throw coded('invalid_spec_path', `${p} at ${ref} has mode ${mode}, not a regular file (100644)`);
+    try {
+      const text = hermeticGit(root, ['show', `${ref}:${p}`], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_SPEC_BYTES * 2 });
+      if (Buffer.byteLength(text) > MAX_SPEC_BYTES) throw coded('spec_source_error', `${p} at ${ref} is larger than ${MAX_SPEC_BYTES} bytes`);
+      return text;
+    } catch (e) {
+      if (e?.code === 'spec_source_error') throw e;
+      throw coded('spec_source_error', `cannot read ${ref}:${p}: ${String(e?.message || e).split('\n')[0]}`);
+    }
+  }
+  // fs: the working tree, with the symlink-escape checks of spec-slice.
+  const abs = validateSpecPath(p, source.root);
+  if (!fs.existsSync(abs)) throw coded('spec_not_on_base', `spec file does not exist: ${p}`);
+  return fs.readFileSync(abs, 'utf8');
+}
+
+/**
+ * Check one `--issue-json` document's `contract` object. → { contract } | { error }.
+ * contract-check never resolves trust itself; a file without a well-formed `contract` is unusable.
+ */
+export function readIssueContract(doc) {
+  const c = doc?.contract;
+  const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!plain(c)) return { error: 'no `contract` object (run issue-contract.mjs fetch)' };
+  if (c.meta !== null && !plain(c.meta)) return { error: '`contract.meta` must be an object or null' };
+  if (!Array.isArray(c.ignored)) return { error: '`contract.ignored` must be an array' };
+  if (!plain(c.restrict)) return { error: '`contract.restrict` must be an object' };
+  if (c.metaSource !== null && c.metaSource !== 'body' && c.metaSource !== 'comment') return { error: '`contract.metaSource` must be body, comment or null' };
+  if (c.meta) {
+    for (const k of ['spec_refs', 'touches']) {
+      if (c.meta[k] !== undefined && (!Array.isArray(c.meta[k]) || c.meta[k].some((x) => typeof x !== 'string'))) {
+        return { error: `\`contract.meta.${k}\` must be an array of strings` };
+      }
+    }
+  }
+  return { contract: c };
+}
+
 /**
  * Verify issue metadata contracts (`touches`, `spec_refs`, and `CT-*` test obligations) against a worktree/PR.
+ *
+ * Inputs: `issueBodies` (bodies, `schema: 1` trust-blind) and/or `issueContracts` (the `contract` objects of
+ * `tmp/issue-<n>.json`; `meta: null` is `missing_issue_meta`). `phase: 'start'` checks spec presence only.
+ * `specSource` defaults to the working tree under `repoRoot`. `exitCode` is the CLI exit: the lowest code above 1
+ * among the failures that apply, else 1 for any other failure, else 0.
  */
 export function verifyContract({
   repoRoot = process.cwd(),
   issueBodies = [],
+  issueContracts = [],
   changedFiles = null,
   baseRef = 'origin/main',
   prBody = '',
-  tier = null,
   checkTestIds = true,
+  phase = 'pr',
+  specSource = null,
 } = {}) {
   const errors = [];
   const warnings = [];
+  const codes = new Map(); // status -> exit code, for the failures that carry their own
   const metas = [];
+  const source = specSource ?? { kind: 'fs', root: repoRoot };
+  const start = phase === 'start';
 
-  for (const [idx, body] of issueBodies.entries()) {
-    const parsed = parseIssueMeta(body);
-    if (!parsed.present) continue;
-    if (!parsed.valid) {
-      errors.push(`Issue[${idx + 1}]: ${parsed.error}`);
-      return {
-        ok: false,
-        status: 'malformed_issue_meta',
-        undeclaredTouches: [],
-        missingCaseIds: [],
-        resolvedSpecSlices: [],
-        errors,
-        warnings,
-      };
-    }
-    metas.push(parsed.meta);
-  }
-
-  if (metas.length === 0) {
-    if (String(tier || '').toUpperCase() === 'S') {
-      warnings.push('No <!-- engsys:issue-meta --> block found; bypassed under --tier S.');
-      return {
-        ok: true,
-        status: 'tier_s_bypass',
-        undeclaredTouches: [],
-        missingCaseIds: [],
-        resolvedSpecSlices: [],
-        errors: [],
-        warnings,
-      };
-    }
-    errors.push('Missing <!-- engsys:issue-meta --> block on non-Tier-S work item.');
+  const result = (status, extra = {}) => {
+    const ok = errors.length === 0;
+    const own = [...codes.entries()].sort((a, b) => a[1] - b[1])[0];
     return {
-      ok: false,
-      status: 'missing_issue_meta',
+      ok,
+      status: ok ? 'ok' : own ? own[0] : status,
+      exitCode: ok ? 0 : own ? own[1] : 1,
+      phase,
       undeclaredTouches: [],
       missingCaseIds: [],
       resolvedSpecSlices: [],
       errors,
       warnings,
+      ...extra,
     };
+  };
+  const fail = (status, message) => {
+    errors.push(message);
+    if (STATUS_EXIT[status]) codes.set(status, STATUS_EXIT[status]);
+  };
+
+  let bodiesWithMeta = 0;
+  for (const [idx, body] of issueBodies.entries()) {
+    const parsed = parseIssueMeta(body);
+    if (!parsed.present) continue;
+    if (!parsed.valid) {
+      errors.push(`Issue[${idx + 1}]: ${parsed.error}`);
+      return result('malformed_issue_meta');
+    }
+    bodiesWithMeta += 1;
+    metas.push({ label: `Issue[${idx + 1}]`, meta: parsed.meta });
   }
-
-  const allTouches = [...new Set(metas.flatMap((m) => (Array.isArray(m.touches) ? m.touches : [])))];
-  const allSpecRefs = [...new Set(metas.flatMap((m) => (Array.isArray(m.spec_refs) ? m.spec_refs : [])))];
-
-  let files = changedFiles;
-  if (!Array.isArray(files)) {
-    try {
-      const raw = execFileSync('git', ['-C', repoRoot, 'diff', '--name-only', `${baseRef}...HEAD`], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      files = raw
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } catch (e) {
-      errors.push(`could not diff ${baseRef}...HEAD in ${repoRoot}: ${e?.message || e}`);
-      files = [];
+  for (const [idx, c] of issueContracts.entries()) {
+    if (c.meta === null) {
+      const why = (c.ignored ?? []).map((x) => x?.reason).filter(Boolean);
+      fail('missing_issue_meta', `Issue-json[${idx + 1}]: no trusted <!-- engsys:issue-meta --> block${why.length ? ` (ignored: ${why.join(', ')})` : ''}.`);
+    } else {
+      metas.push({ label: `Issue-json[${idx + 1}]`, meta: c.meta });
     }
   }
+  if (bodiesWithMeta === 0 && issueContracts.length === 0) {
+    fail('missing_issue_meta', 'Missing <!-- engsys:issue-meta --> block on work item.');
+  }
 
-  const undeclaredTouches = [];
-  if (allTouches.length > 0) {
-    for (const f of files) {
-      if (!matchesTouchesGlobs(f, allTouches)) {
-        undeclaredTouches.push(f);
+  // What each issue needs.
+  const strictRefs = new Set(); // refs a schema-2 issue requires
+  const allRefs = new Set();
+  for (const { label, meta } of metas) {
+    const req = requiredSpec(meta);
+    const refs = Array.isArray(meta.spec_refs) ? meta.spec_refs : [];
+    if (req === 'none_legacy') {
+      if (String(meta.schema ?? '1') === '1' && !warnings.includes('legacy_meta')) warnings.push('legacy_meta');
+    } else if (req === 'spec_refs') {
+      if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
+      for (const r of refs) strictRefs.add(r);
+    }
+    if (!start) for (const r of refs) allRefs.add(r);
+    else if (req === 'spec_refs') for (const r of refs) allRefs.add(r);
+  }
+
+  const allTouches = [...new Set(metas.flatMap(({ meta }) => (Array.isArray(meta.touches) ? meta.touches : [])))];
+
+  let files = [];
+  let undeclaredTouches = [];
+  let coCommitAllowed = false;
+  if (!start) {
+    files = changedFiles;
+    if (!Array.isArray(files)) {
+      try {
+        const raw = hermeticGit(repoRoot, ['diff', '--name-only', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'] });
+        files = raw
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      } catch (e) {
+        errors.push(`could not diff ${baseRef}...HEAD in ${repoRoot}: ${e?.message || e}`);
+        files = [];
       }
     }
-  }
-
-  const coCommitAllowed = hasCoCommitJustification(prBody);
-  if (undeclaredTouches.length > 0 && !coCommitAllowed) {
-    errors.push(
-      `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')} (add a ### Co-commit justification section in the PR body if intentional)`,
-    );
-  } else if (undeclaredTouches.length > 0 && coCommitAllowed) {
-    warnings.push(
-      `Undeclared file touches permitted via ### Co-commit justification: ${undeclaredTouches.join(', ')}`,
-    );
+    if (allTouches.length > 0) {
+      for (const f of files) if (!matchesTouchesGlobs(f, allTouches)) undeclaredTouches.push(f);
+    }
+    coCommitAllowed = hasCoCommitJustification(prBody);
+    if (undeclaredTouches.length > 0 && !coCommitAllowed) {
+      errors.push(
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')} (add a ### Co-commit justification section in the PR body if intentional)`,
+      );
+    } else if (undeclaredTouches.length > 0 && coCommitAllowed) {
+      warnings.push(
+        `Undeclared file touches permitted via ### Co-commit justification: ${undeclaredTouches.join(', ')}`,
+      );
+    }
   }
 
   const resolvedSpecSlices = [];
   const requiredCaseIds = new Set();
+  let invalidPath = false;
 
-  for (const ref of allSpecRefs) {
+  for (const ref of allRefs) {
     try {
-      const sliced = sliceSpecHeading(ref, null, { repoRoot });
+      const { specPath, heading } = parseSpecRef(ref);
+      const text = readSpec(source, specPath);
+      if (start) continue; // presence only
+      const sliced = sliceSpecText(text, heading, { specPath });
       resolvedSpecSlices.push(sliced);
-      for (const cid of extractTestingStrategyCaseIds(sliced.section)) {
-        requiredCaseIds.add(cid);
-      }
+      for (const cid of extractTestingStrategyCaseIds(sliced.section)) requiredCaseIds.add(cid);
     } catch (e) {
-      errors.push(`spec_ref "${ref}" failed validation: ${e?.message || e}`);
+      if (e?.code === 'spec_not_on_base' && strictRefs.has(ref)) {
+        fail('spec_not_on_base', `spec_ref "${ref}": ${e.message}`);
+      } else if (e?.code === 'invalid_spec_path') {
+        invalidPath = true;
+        errors.push(`spec_ref "${ref}" failed validation: ${e.message}`);
+      } else {
+        errors.push(`spec_ref "${ref}" failed validation: ${e?.message || e}`);
+      }
     }
   }
 
   const missingCaseIds = [];
-  if (checkTestIds && requiredCaseIds.size > 0) {
+  if (!start && checkTestIds && requiredCaseIds.size > 0) {
     const testFiles = collectRepoTestFiles(repoRoot);
     const combinedTestCorpus = testFiles
       .map((tf) => {
@@ -295,29 +418,23 @@ export function verifyContract({
       .join('\n');
 
     for (const cid of requiredCaseIds) {
-      if (!combinedTestCorpus.includes(cid)) {
-        missingCaseIds.push(cid);
-      }
+      if (!combinedTestCorpus.includes(cid)) missingCaseIds.push(cid);
     }
     if (missingCaseIds.length > 0) {
-      errors.push(
-        `Missing Testing Strategy Case IDs in test suite: ${missingCaseIds.join(', ')}`,
-      );
+      errors.push(`Missing Testing Strategy Case IDs in test suite: ${missingCaseIds.join(', ')}`);
     }
   }
 
-  const ok = errors.length === 0;
-  const status = ok
-    ? 'ok'
-    : undeclaredTouches.length > 0 && !coCommitAllowed
+  const status =
+    undeclaredTouches.length > 0 && !coCommitAllowed
       ? 'undeclared_touches'
-      : missingCaseIds.length > 0
-        ? 'missing_test_case_ids'
-        : 'contract_error';
+      : invalidPath
+        ? 'invalid_spec_path'
+        : missingCaseIds.length > 0
+          ? 'missing_test_case_ids'
+          : 'contract_error';
 
-  return {
-    ok,
-    status,
+  return result(status, {
     undeclaredTouches,
     missingCaseIds,
     resolvedSpecSlices: resolvedSpecSlices.map((s) => ({
@@ -325,9 +442,12 @@ export function verifyContract({
       heading: s.heading,
       headingTitle: s.headingTitle,
     })),
-    errors,
-    warnings,
-  };
+  });
+}
+
+function usageFail(err, message) {
+  err.write(`contract-check: ${message}\n`);
+  return 2;
 }
 
 export function main(argv = process.argv.slice(2), { out = process.stdout, err = process.stderr } = {}) {
@@ -337,17 +457,62 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       'repo-root': { type: 'string', default: '' },
       root: { type: 'string', default: '' },
       'issue-file': { type: 'string', multiple: true, default: [] },
+      'issue-json': { type: 'string', multiple: true, default: [] },
       'pr-body-file': { type: 'string', default: '' },
       'changed-files': { type: 'string', default: '' },
       base: { type: 'string', default: 'origin/main' },
-      tier: { type: 'string', default: '' },
+      phase: { type: 'string', default: 'pr' },
+      'spec-source': { type: 'string', default: '' },
+      'spec-snapshot': { type: 'string', default: '' },
       'no-test-id-check': { type: 'boolean', default: false },
     },
     strict: false,
   });
 
   const repoRoot = path.resolve(String(values['repo-root'] || values.root || process.cwd()));
+  const phase = String(values.phase);
+  if (phase !== 'start' && phase !== 'pr') return usageFail(err, `--phase must be start or pr, got ${JSON.stringify(phase)}`);
+  const kind = String(values['spec-source'] || (values['spec-snapshot'] ? 'snapshot' : 'fs'));
+  if (!['fs', 'git', 'snapshot'].includes(kind)) return usageFail(err, `--spec-source must be fs or git, got ${JSON.stringify(kind)}`);
+
+  let specSource;
+  if (kind === 'snapshot' || values['spec-snapshot']) {
+    if (!values['spec-snapshot']) return usageFail(err, '--spec-source snapshot needs --spec-snapshot <json>');
+    try {
+      const snap = JSON.parse(fs.readFileSync(path.resolve(String(values['spec-snapshot'])), 'utf8'));
+      const files = snap && typeof snap.files === 'object' && !Array.isArray(snap.files) ? snap.files : snap;
+      if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('not an object of path -> text');
+      specSource = { kind: 'snapshot', files };
+    } catch (e) {
+      return usageFail(err, `--spec-snapshot unreadable: ${e?.message || e}`);
+    }
+  } else if (kind === 'git') {
+    specSource = { kind: 'git', root: repoRoot, ref: String(values.base || 'origin/main') };
+  } else {
+    specSource = { kind: 'fs', root: repoRoot };
+  }
+
   const issueBodies = (values['issue-file'] || []).map((f) => fs.readFileSync(path.resolve(f), 'utf8'));
+  const issueContracts = [];
+  for (const f of values['issue-json'] || []) {
+    let parsed;
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.resolve(f), 'utf8'));
+      parsed = readIssueContract(doc);
+    } catch (e) {
+      parsed = { error: `unreadable: ${e?.message || e}` };
+    }
+    if (parsed.error) {
+      const res = {
+        ok: false, status: 'invalid_issue_json', exitCode: 1, phase, undeclaredTouches: [], missingCaseIds: [],
+        resolvedSpecSlices: [], errors: [`--issue-json ${f}: ${parsed.error}`], warnings: [],
+      };
+      out.write(JSON.stringify(res, null, 2) + '\n');
+      err.write(`contract-check: ${res.errors[0]}\n`);
+      return 1;
+    }
+    issueContracts.push(parsed.contract);
+  }
   const prBody = values['pr-body-file']
     ? fs.readFileSync(path.resolve(String(values['pr-body-file'])), 'utf8')
     : '';
@@ -361,19 +526,21 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   const res = verifyContract({
     repoRoot,
     issueBodies,
+    issueContracts,
     changedFiles,
     baseRef: String(values.base || 'origin/main'),
     prBody,
-    tier: values.tier ? String(values.tier) : null,
     checkTestIds: !values['no-test-id-check'],
+    phase,
+    specSource,
   });
 
   out.write(JSON.stringify(res, null, 2) + '\n');
+  for (const w of res.warnings) err.write(`contract-check: warning: ${w}\n`);
   if (!res.ok) {
     for (const e of res.errors) err.write(`contract-check: ${e}\n`);
-    return 1;
   }
-  return 0;
+  return res.exitCode;
 }
 
 if (isMainEntry(import.meta.url)) {

@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { parseIssueMeta, verifyContract } from './contract-check.mjs';
+import { hermeticGit } from './git-env.mjs';
+import { main, parseIssueMeta, requiredSpec, verifyContract } from './contract-check.mjs';
+
+const sink = () => ({ chunks: [], write(c) { this.chunks.push(String(c)); } });
 
 describe('contract-check.mjs (#147)', () => {
   it('CT-SDD-03 & CT-SDD-04: flags undeclared file touches unless ### Co-commit justification is present', () => {
@@ -49,7 +53,10 @@ describe('contract-check.mjs (#147)', () => {
         prBody: '## Summary\n\n### Co-commit justification\nShared type export needed by prisma skill.\n',
       });
       assert.equal(passRes.ok, true);
-      assert.equal(passRes.warnings.length, 1);
+      assert.ok(
+        passRes.warnings.some((w) => w.startsWith('Undeclared file touches permitted via ### Co-commit justification')),
+        'the co-commit warning is among the warnings (legacy_meta may accompany it)',
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -114,14 +121,23 @@ describe('contract-check.mjs (#147)', () => {
     }
   });
 
-  it('CT-SDD-06 & CT-SDD-07: supports --tier S bypass on missing meta and fails closed on malformed engsys:issue-meta', () => {
-    const bypassRes = verifyContract({
+  it('CT-SDD-06 & CT-SDD-07: there is no --tier S bypass: missing meta is exit 9, and malformed meta fails closed', () => {
+    const missingRes = verifyContract({
       issueBodies: ['Simple Tier S bugfix without meta comment.'],
       changedFiles: ['core/lib/foo.mjs'],
-      tier: 'S',
     });
-    assert.equal(bypassRes.ok, true);
-    assert.equal(bypassRes.status, 'tier_s_bypass');
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.status, 'missing_issue_meta');
+    assert.equal(missingRes.exitCode, 9);
+
+    const bodyFile = path.join(os.tmpdir(), `cc-nometa-${process.pid}.md`);
+    fs.writeFileSync(bodyFile, 'No meta here.');
+    try {
+      const code = main(['--issue-file', bodyFile, '--tier', 'S', '--changed-files', 'a.mjs'], { out: sink(), err: sink() });
+      assert.equal(code, 9, '--tier S is ignored');
+    } finally {
+      fs.rmSync(bodyFile, { force: true });
+    }
 
     const malformedBody = '<!-- engsys:issue-meta\ntouches: ["unclosed\n-->';
     const parsed = parseIssueMeta(malformedBody);
@@ -133,6 +149,7 @@ describe('contract-check.mjs (#147)', () => {
     });
     assert.equal(malformedRes.ok, false);
     assert.equal(malformedRes.status, 'malformed_issue_meta');
+    assert.equal(malformedRes.exitCode, 1);
   });
 
   it('parses multi-line YAML block lists and spaced keys from jody.md / bert.md templates', () => {
@@ -161,3 +178,238 @@ describe('contract-check.mjs (#147)', () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------------------------
+// #326: requiredSpec, the git spec source, --phase start and exit codes 5/7/9
+// ---------------------------------------------------------------------------------------------
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURES = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'contract-check');
+const G = { isolateConfig: true };
+const gitC = (cwd, args) => hermeticGit(cwd, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], G);
+
+const SPEC = (cts) => ['# Feat', '', '## Testing Strategy', '| Case ID | Scenario |', '| --- | --- |', ...cts.map((c) => `| \`${c}\` | x |`), ''].join('\n');
+
+/** A bare origin whose default branch is `trunk`, and a clone with `docs/specs/feat.md` on origin/trunk. */
+function sandbox() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-326-')));
+  const bare = path.join(dir, 'origin.git');
+  const repo = path.join(dir, 'clone');
+  hermeticGit(dir, ['init', '-q', '--bare', '-b', 'trunk', bare], G);
+  hermeticGit(dir, ['clone', '-q', bare, repo], G);
+  gitC(repo, ['checkout', '-q', '-b', 'trunk']);
+  fs.mkdirSync(path.join(repo, 'docs', 'specs'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs', 'specs', 'feat.md'), SPEC(['CT-BASE-01']));
+  // A symlink and a gitlink at the base.
+  fs.symlinkSync('feat.md', path.join(repo, 'docs', 'specs', 'link.md'));
+  gitC(repo, ['add', '-A']);
+  gitC(repo, ['update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},docs/specs/sub.md`]);
+  gitC(repo, ['commit', '-q', '-m', 'base']);
+  gitC(repo, ['push', '-q', 'origin', 'trunk']);
+  gitC(repo, ['fetch', '-q', 'origin']);
+  return { dir, repo, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+const contract = (meta, extra = {}) => ({ contract: { meta, metaSource: meta ? 'body' : null, bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] }, ...extra } });
+const m2 = (over = {}) => ({ schema: '2', track: 'feature', touches: ['core/**'], spec_refs: ['docs/specs/feat.md#Testing Strategy'], ...over });
+
+function run(repo, flags, issues, { env = {} } = {}) {
+  const files = issues.map((doc, i) => {
+    const f = path.join(repo, `issue-${i}.json`);
+    fs.writeFileSync(f, JSON.stringify(doc));
+    return ['--issue-json', f];
+  }).flat();
+  const o = sink();
+  const e = sink();
+  const saved = {};
+  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  try {
+    const code = main(['--repo-root', repo, '--spec-source', 'git', '--base', 'origin/trunk', ...flags, ...files], { out: o, err: e });
+    return { code, res: JSON.parse(o.chunks.join('')), stderr: e.chunks.join('') };
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+describe('#326 requiredSpec', () => {
+  it('schema 1 (or no schema) is none_legacy; schema 2 needs spec_refs; a schema 2 bug without refs is still none_legacy in P3', () => {
+    assert.equal(requiredSpec({}), 'none_legacy');
+    assert.equal(requiredSpec({ schema: 1 }), 'none_legacy');
+    assert.equal(requiredSpec({ schema: '2', track: 'feature', spec_refs: [] }), 'spec_refs');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug', spec_refs: ['docs/specs/a.md#x'] }), 'spec_refs');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug' }), 'none_legacy');
+  });
+});
+
+describe('CT-IG-23: --phase start exits 0, 5, 7, 9 with precedence', () => {
+  const start = ['--phase', 'start'];
+  it('each row of the table', () => {
+    const sb = sandbox();
+    try {
+      let r = run(sb.repo, start, [contract({ schema: '1', touches: ['core/**'] })]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(r.res.warnings.includes('legacy_meta'));
+
+      r = run(sb.repo, start, [contract(m2())]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(!r.res.warnings.includes('legacy_meta'));
+
+      // The spec exists only in the working tree.
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'local.md'), SPEC(['CT-L-01']));
+      r = run(sb.repo, start, [contract(m2({ spec_refs: ['docs/specs/local.md#Testing Strategy'] }))]);
+      assert.equal(r.code, 5);
+      assert.equal(r.res.status, 'spec_not_on_base');
+
+      r = run(sb.repo, start, [contract(m2({ spec_refs: [] }))]);
+      assert.deepEqual([r.code, r.res.status], [7, 'spec_missing']);
+
+      r = run(sb.repo, start, [contract(null, { ignored: [{ where: 'body', reason: 'untrusted_author' }] })]);
+      assert.equal(r.code, 9);
+      assert.equal(r.res.status, 'missing_issue_meta');
+
+      r = run(sb.repo, start, [contract(m2({ track: 'bug', spec_refs: [] }))]);
+      assert.equal(r.code, 0, 'none_legacy until P6 (CT-IG-40 rewrites this row)');
+
+      // --tier S is ignored: no meta is still 9.
+      r = run(sb.repo, [...start, '--tier', 'S'], [contract(null)]);
+      assert.equal(r.code, 9);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('pairs (5,7), (7,9), (5,9) give 5, 7, 5', () => {
+    const sb = sandbox();
+    try {
+      const five = contract(m2({ spec_refs: ['docs/specs/absent.md#X'] }));
+      const seven = contract(m2({ spec_refs: [] }));
+      const nine = contract(null);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [five, seven]).code, 5);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [seven, nine]).code, 7);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [nine, five]).code, 5);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [nine, seven, five]).code, 5);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a decoy GIT_DIR in the environment does not redirect the git reads', () => {
+    const sb = sandbox();
+    try {
+      const decoy = path.join(sb.dir, 'decoy');
+      hermeticGit(sb.dir, ['init', '-q', decoy], G);
+      const r = run(sb.repo, ['--phase', 'start'], [contract(m2())], { env: { GIT_DIR: path.join(decoy, '.git') } });
+      assert.equal(r.code, 0, r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a file with no well-formed contract is exit 1 invalid_issue_json; a missing base ref is exit 1', () => {
+    const sb = sandbox();
+    try {
+      const o = sink();
+      const code = main(['--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'origin/trunk', '--issue-json', path.join(FIXTURES, 'issue-no-contract.json')], { out: o, err: sink() });
+      assert.equal(code, 1);
+      assert.equal(JSON.parse(o.chunks.join('')).status, 'invalid_issue_json');
+      const r = run(sb.repo, ['--phase', 'start'], [contract(m2())].map((d) => ({ ...d, contract: { ...d.contract, ignored: 'x' } })));
+      assert.equal(r.code, 1);
+      const bad = run(sb.repo, ['--phase', 'start', '--base', 'origin/nope'], [contract(m2())]);
+      assert.equal(bad.code, 1, 'an unreadable base is a failure, never a pass');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('--spec-snapshot reads specs from a JSON of path -> text', () => {
+    const sb = sandbox();
+    try {
+      const snap = path.join(sb.dir, 'snap.json');
+      fs.writeFileSync(snap, JSON.stringify({ 'docs/specs/feat.md': SPEC([]) }));
+      const o = sink();
+      const issue = path.join(sb.dir, 'i.json');
+      fs.writeFileSync(issue, JSON.stringify(contract(m2())));
+      assert.equal(main(['--phase', 'start', '--repo-root', sb.repo, '--spec-snapshot', snap, '--issue-json', issue], { out: o, err: sink() }), 0);
+      fs.writeFileSync(snap, JSON.stringify({}));
+      assert.equal(main(['--phase', 'start', '--repo-root', sb.repo, '--spec-snapshot', snap, '--issue-json', issue], { out: sink(), err: sink() }), 5);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('CT-IG-25: specs are read from git objects, with path safety', () => {
+  it('a symlink (120000), a gitlink (160000) and a `..` ref are exit 1 invalid_spec_path', () => {
+    const sb = sandbox();
+    try {
+      for (const ref of ['docs/specs/link.md#Testing Strategy', 'docs/specs/sub.md#Testing Strategy', 'docs/specs/../x.md#Y']) {
+        for (const phase of ['start', 'pr']) {
+          const r = run(sb.repo, ['--phase', phase, '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ spec_refs: [ref] }))]);
+          assert.equal(r.code, 1, `${ref} ${phase}`);
+          assert.equal(r.res.status, 'invalid_spec_path', `${ref} ${phase}`);
+        }
+      }
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a working-tree spec that differs from the base blob is sliced from the base blob', () => {
+    const sb = sandbox();
+    try {
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'feat.md'), SPEC(['CT-WORKTREE-99']));
+      const args = ['--phase', 'pr', '--changed-files', 'core/x.test.mjs'];
+      let r = run(sb.repo, args, [contract(m2())]);
+      assert.equal(r.code, 0, `${r.stderr}: base blob demands CT-BASE-01 only`);
+      // The same working tree through the fs source demands CT-WORKTREE-99.
+      const fsRun = verifyContract({ repoRoot: sb.repo, issueContracts: [contract(m2()).contract], changedFiles: ['core/x.test.mjs'] });
+      assert.deepEqual(fsRun.missingCaseIds, ['CT-WORKTREE-99']);
+      // And the base blob's own id is enforced.
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// nothing\n');
+      r = run(sb.repo, args, [contract(m2())]);
+      assert.equal(r.code, 1);
+      assert.deepEqual(r.res.missingCaseIds, ['CT-BASE-01']);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('at --phase pr a schema 2 issue whose spec is absent from the base is exit 5', () => {
+    const sb = sandbox();
+    try {
+      const r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ spec_refs: ['docs/specs/absent.md#X'] }))]);
+      assert.equal(r.code, 5);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('CT-IG-27: --phase start checks presence only; contract-check stays a static analyzer', () => {
+  it('undeclared touches and missing CT ids do not fail the start phase', () => {
+    const sb = sandbox();
+    try {
+      const m = contract(m2({ touches: ['core/lib/**'] }));
+      const r = run(sb.repo, ['--phase', 'start', '--changed-files', 'elsewhere/a.mjs,b.mjs'], [m]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.undeclaredTouches, []);
+      const pr = run(sb.repo, ['--phase', 'pr', '--changed-files', 'elsewhere/a.mjs'], [m]);
+      assert.equal(pr.code, 1, 'the same inputs fail at --phase pr');
+      assert.equal(pr.res.status, 'undeclared_touches');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a static scan of contract-check.mjs finds no gh, fetch( or network import', () => {
+    const src = fs.readFileSync(path.join(HERE, 'contract-check.mjs'), 'utf8')
+      .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+    assert.ok(!/\bfetch\s*\(/.test(src), 'no fetch(');
+    assert.ok(!/['"`]gh['"`]/.test(src), 'no gh');
+    assert.ok(!/\bgh\s+(api|issue|pr)\b/.test(src));
+    assert.ok(!/from\s+['"](node:)?(https?|net|tls|dns|http2|dgram)['"]/.test(src), 'no network import');
+    assert.ok(!/import[^;]*issue-contract|ghRunner/.test(src), 'does not import the fetcher');
+  });
+});

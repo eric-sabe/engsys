@@ -553,6 +553,23 @@ describe('issue-contract fetch: argv only, validated before any spawn (#323)', (
     }
   });
 
+  test('fetch writes the trust decision as a top-level `contract` object (#326), beside the untouched recorded doc', () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: { issue: issueNode({ author: user('solo', 42) }), ...pages([]) }, rest: OK_USER });
+      const r = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
+      assert.equal(r.code, 0, r.stderr);
+      const doc = sb.doc();
+      assert.deepEqual(Object.keys(doc.contract).sort(), ['bugSpec', 'ignored', 'metaSource', 'meta', 'restrict'].sort());
+      assert.equal(doc.contract.metaSource, 'body');
+      assert.deepEqual(doc.contract.meta.touches, ['src/a/**']);
+      assert.ok(Array.isArray(doc.warnings), 'warnings stay beside contract');
+      assert.equal(doc.issue.body.includes('engsys:issue-meta'), true, 'the recorded doc is unchanged');
+    } finally {
+      sb.done();
+    }
+  });
+
   test('mayCarryContract finds the tokens in any case and nothing else', () => {
     assert.equal(mayCarryContract(meta()), true);
     assert.equal(mayCarryContract('ENGSYS:ISSUE-META'), true);
