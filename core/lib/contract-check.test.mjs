@@ -471,6 +471,91 @@ describe('P3 review A (F1, S11): the base is a full SHA or refs/... name, read w
   });
 });
 
+describe('P3 review round 2 H (N1): no assumed `main`; the base is --base or the one start-gate recorded', () => {
+  const withBase = (doc, sha, branch = 'trunk') => ({ ...doc, base: { default_branch: branch, sha } });
+  const cli = (repo, args) => {
+    const o = sink();
+    const e = sink();
+    const code = main(['--repo-root', repo, ...args], { out: o, err: e });
+    const text = o.chunks.join('');
+    return { code, res: text ? JSON.parse(text) : null, stderr: e.chunks.join('') };
+  };
+  const write = (dir, name, doc) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, JSON.stringify(doc));
+    return f;
+  };
+
+  it('a collaborator-pushed `main` is never the base: with no --base the recorded default-branch commit is read', () => {
+    const sb = sandbox();
+    try {
+      // origin's default branch is trunk; someone pushes a `main` whose copy of the spec demands another CT id.
+      gitC(sb.repo, ['checkout', '-q', '-b', 'main']);
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'feat.md'), SPEC(['CT-MAIN-99']));
+      gitC(sb.repo, ['commit', '-q', '-am', 'a branch named main']);
+      gitC(sb.repo, ['push', '-q', 'origin', 'main']);
+      gitC(sb.repo, ['checkout', '-q', 'trunk']);
+      gitC(sb.repo, ['fetch', '-q', 'origin']);
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      const f = write(sb.dir, 'i.json', withBase(contract(m2()), trunk));
+      const r = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--changed-files', 'core/x.test.mjs', '--issue-json', f]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.missingCaseIds, [], 'read at the recorded trunk commit, not at origin/main');
+      // An explicit --base still wins.
+      const m = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--base', 'refs/remotes/origin/main', '--changed-files', 'core/x.test.mjs', '--issue-json', f]);
+      assert.deepEqual(m.res.missingCaseIds, ['CT-MAIN-99']);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('with no --base and no recorded base, a git read or a diff is a usage error (exit 2), never an assumed branch', () => {
+    const sb = sandbox();
+    try {
+      const f = write(sb.dir, 'i.json', contract(m2()));
+      for (const args of [['--phase', 'start', '--spec-source', 'git'], ['--phase', 'pr', '--spec-source', 'git', '--changed-files', 'core/a.mjs'], ['--phase', 'pr']]) {
+        const r = cli(sb.repo, [...args, '--issue-json', f]);
+        assert.equal(r.code, 2, args.join(' '));
+        assert.match(r.stderr, /no base: pass --base/);
+        assert.equal(r.res, null, 'no verdict');
+      }
+      // Without a git read or a diff no base is needed: the mm-preflight shape (fs, --changed-files) still runs.
+      const body = path.join(sb.dir, 'body.md');
+      fs.writeFileSync(body, '<!-- engsys:issue-meta\nschema: 1\ntouches:\n  - core/**\n-->\n');
+      const pre = cli(sb.repo, ['--issue-file', body, '--changed-files', 'core/a.mjs', '--no-test-id-check']);
+      assert.equal(pre.code, 0, pre.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the recorded base also drives the pr-phase diff; a malformed record or two different records fail', () => {
+    const sb = sandbox();
+    try {
+      const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.mkdirSync(path.join(sb.repo, 'elsewhere'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'elsewhere', 'a.mjs'), 'x\n');
+      gitC(sb.repo, ['add', 'elsewhere']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+      const r = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--no-test-id-check', '--issue-json', write(sb.dir, 'i.json', withBase(contract(m2()), trunk))]);
+      assert.equal(r.res.status, 'undeclared_touches', r.stderr);
+      assert.deepEqual(r.res.undeclaredTouches, ['elsewhere/a.mjs'], 'diffed against the recorded commit');
+      for (const bad of [{ default_branch: 'trunk', sha: 'trunk' }, { sha: trunk }, { default_branch: 'trunk', sha: trunk.slice(0, 12) }, 'trunk']) {
+        const b = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'b.json', { ...contract(m2()), base: bad })]);
+        assert.deepEqual([b.code, b.res.status], [1, 'invalid_issue_json'], JSON.stringify(bad));
+      }
+      const two = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'x.json', withBase(contract(m2()), trunk)), '--issue-json', write(sb.dir, 'y.json', withBase(contract(m2()), 'f'.repeat(40)))]);
+      assert.deepEqual([two.code, two.res.status], [1, 'contract_error']);
+      assert.match(two.stderr, /record 2 different bases/);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
 describe('P3 review E (F7): the CLI refuses what it does not understand', () => {
   it('an unknown flag, a positional, --spec-source other than fs|git, and --spec-snapshot beside --spec-source are usage errors (exit 2)', () => {
     const sb = sandbox();
@@ -697,7 +782,7 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
         // The documented argv: after contract-check.mjs, up to a closing backtick or a shell comment; [optional] groups dropped.
         const cmd = line.slice(line.indexOf('contract-check.mjs') + 'contract-check.mjs'.length).split(/`|\s#\s/)[0].replace(/\[[^\]]*\]/g, ' ');
         const argv = (issueFile, repo) => {
-          const toks = cmd.trim().split(/\s+/).map((t) => (/^tmp\/issue-(<n>|<num>|\$ARGUMENTS)\.json$/.test(t) ? issueFile : t.replace(/origin\/main$/, 'origin/trunk')));
+          const toks = cmd.trim().split(/\s+/).map((t) => (/^tmp\/issue-(<n>|<num>|\$ARGUMENTS)\.json$/.test(t) ? issueFile : t));
           const i = toks.indexOf('--repo-root');
           if (i !== -1) toks[i + 1] = repo; else toks.push('--repo-root', repo);
           return toks;
@@ -712,7 +797,9 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
             sb.edit('core/feature.mjs', '// code\n');
             sb.commit();
             const f = path.join(sb.dir, 'issue.json');
-            fs.writeFileSync(f, JSON.stringify(issue()));
+            // As start-gate writes it: the contract plus the default branch's commit it resolved (review round 2 N1).
+            const sha = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+            fs.writeFileSync(f, JSON.stringify({ ...issue(), base: { default_branch: 'trunk', sha } }));
             const o = sink();
             const code = main(argv(f, sb.repo), { out: o, err: sink() });
             const res = JSON.parse(o.chunks.join(''));

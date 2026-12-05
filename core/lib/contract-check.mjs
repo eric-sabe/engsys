@@ -330,7 +330,7 @@ export function verifyContract({
   issueBodies = [],
   issueContracts = [],
   changedFiles = null,
-  baseRef = 'refs/remotes/origin/main',
+  baseRef = null,
   prBody = '',
   checkTestIds = true,
   phase = 'pr',
@@ -584,7 +584,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         'issue-json': { type: 'string', multiple: true, default: [] },
         'pr-body-file': { type: 'string', default: '' },
         'changed-files': { type: 'string', default: '' },
-        base: { type: 'string', default: 'refs/remotes/origin/main' },
+        base: { type: 'string' },
         phase: { type: 'string', default: 'pr' },
         'spec-source': { type: 'string', default: '' },
         'spec-snapshot': { type: 'string', default: '' },
@@ -601,17 +601,6 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 
   const repoRoot = path.resolve(String(values['repo-root'] || values.root || process.cwd()));
   const phase = String(values.phase);
-  // --base reaches `git diff` and the git spec source: a full SHA or refs/... name only, checked before any git call.
-  const baseProblem = baseRefProblem(values.base);
-  if (baseProblem) {
-    const res = {
-      ok: false, status: 'contract_error', exitCode: 1, phase, undeclaredTouches: [], implicitTouches: [], missingCaseIds: [],
-      resolvedSpecSlices: [], errors: [`--base ${JSON.stringify(String(values.base).slice(0, 120))} refused: ${baseProblem}`], warnings: [],
-    };
-    out.write(JSON.stringify(res, null, 2) + '\n');
-    err.write(`contract-check: ${res.errors[0]}\n`);
-    return 1;
-  }
   if (phase !== 'start' && phase !== 'pr') return usageFail(err, `--phase must be start or pr, got ${JSON.stringify(phase)}`);
   if (values['spec-source'] && !['fs', 'git'].includes(values['spec-source'])) return usageFail(err, `--spec-source must be fs or git, got ${JSON.stringify(values['spec-source'])}`);
   if (values['spec-source'] && values['spec-snapshot']) return usageFail(err, `--spec-snapshot and --spec-source ${values['spec-source']} name two spec sources; pass one`);
@@ -627,19 +616,24 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     } catch (e) {
       return usageFail(err, `--spec-snapshot unreadable: ${e?.message || e}`);
     }
-  } else if (kind === 'git') {
-    specSource = { kind: 'git', root: repoRoot, ref: String(values.base) };
-  } else {
+  } else if (kind === 'fs') {
     specSource = { kind: 'fs', root: repoRoot };
   }
 
   const issueBodies = (values['issue-file'] || []).map((f) => fs.readFileSync(path.resolve(f), 'utf8'));
   const issueContracts = [];
+  const recordedBases = new Set();
   for (const f of values['issue-json'] || []) {
     let parsed;
     try {
       const doc = JSON.parse(fs.readFileSync(path.resolve(f), 'utf8'));
       parsed = readIssueContract(doc);
+      // The base start-gate resolved (the default branch's commit), recorded beside the contract.
+      if (!parsed.error && doc.base !== undefined) {
+        const b = doc.base;
+        if (!b || typeof b !== 'object' || typeof b.default_branch !== 'string' || !FULL_SHA_RE.test(String(b.sha ?? ''))) parsed = { error: '`base` must be { default_branch, sha } with a full commit SHA (re-run start-gate.mjs)' };
+        else recordedBases.add(b.sha);
+      }
     } catch (e) {
       parsed = { error: `unreadable: ${e?.message || e}` };
     }
@@ -654,6 +648,31 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     }
     issueContracts.push(parsed.contract);
   }
+  // The base: --base, else the one start-gate recorded in the --issue-json files. Never an assumed branch name: the
+  // default branch is not always `main` (review round 2, N1). Needed only to read specs from git or to diff.
+  const contractError = (message) => {
+    const res = {
+      ok: false, status: 'contract_error', exitCode: 1, phase, undeclaredTouches: [], implicitTouches: [], missingCaseIds: [],
+      resolvedSpecSlices: [], errors: [message], warnings: [],
+    };
+    out.write(JSON.stringify(res, null, 2) + '\n');
+    err.write(`contract-check: ${message}\n`);
+    return 1;
+  };
+  let base = values.base;
+  if (base !== undefined) {
+    // A full SHA or refs/... name only, checked before any git call.
+    const baseProblem = baseRefProblem(base);
+    if (baseProblem) return contractError(`--base ${JSON.stringify(String(base).slice(0, 120))} refused: ${baseProblem}`);
+  } else if (recordedBases.size > 1) {
+    return contractError(`the --issue-json files record ${recordedBases.size} different bases; re-run start-gate.mjs for each, or pass --base`);
+  } else {
+    base = [...recordedBases][0];
+  }
+  const needBase = kind === 'git' || (phase === 'pr' && !values['changed-files']);
+  if (needBase && !base) return usageFail(err, 'no base: pass --base <full SHA or refs/remotes/origin/<default>>, or an --issue-json that start-gate.mjs wrote (it records the default branch\'s commit)');
+  if (kind === 'git') specSource = { kind: 'git', root: repoRoot, ref: base };
+
   const prBody = values['pr-body-file']
     ? fs.readFileSync(path.resolve(String(values['pr-body-file'])), 'utf8')
     : '';
@@ -669,7 +688,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     issueBodies,
     issueContracts,
     changedFiles,
-    baseRef: String(values.base),
+    baseRef: base ?? null,
     prBody,
     checkTestIds: !values['no-test-id-check'],
     phase,

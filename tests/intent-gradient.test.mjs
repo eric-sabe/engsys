@@ -454,9 +454,14 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       for (const line of calls) {
         assert.match(line, new RegExp(`--issue-json tmp/issue-${n}\\.json`), `${file}: ${line.trim().slice(0, 100)}`);
         assert.doesNotMatch(line, /--issue-file/, `${file} must not call --issue-file`);
-        // Review G#1/F3: the base side (tier, CT-* ids) is read from git, at a fully qualified ref, never the working tree.
-        assert.match(line, /--spec-source git --base refs\/remotes\/origin\//, `${file} reads the base from git: ${line.trim().slice(0, 140)}`);
+        // Review G#1/F3: the base side (tier, CT-* ids) is read from git, never the working tree.
+        assert.match(line, /--spec-source git\b/, `${file} reads the base from git: ${line.trim().slice(0, 140)}`);
+        // Review round 2 N1: no caller names a branch; the base is the commit the start gate recorded.
+        assert.doesNotMatch(line, /--base[ =]|origin\/main|refs\/remotes\//, `${file} names no base: ${line.trim().slice(0, 140)}`);
       }
+      // ...and the start gate runs again, in the same section, before the check (review round 2 N2/W2).
+      const gate = section.search(/start-gate\.mjs (<n>|<num>|\$ARGUMENTS) --repo <owner\/name>/);
+      assert.ok(gate !== -1 && gate < section.indexOf('contract-check.mjs --issue-json'), `${file}: start-gate.mjs runs before contract-check in ${from}`);
     }
   });
 
@@ -506,7 +511,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.ok(text.indexOf('start-gate.mjs') < text.indexOf('git worktree add'), 'the gate precedes the first worktree step');
   });
 
-  it('review G#3: every worktree step whose branch later runs contract-check copies the start gate file in', () => {
+  it('review G#3, round 2 N2: no worktree step carries a copy of the start gate file over (the pre-push step re-runs the gate)', () => {
     for (const [file, from, to] of [
       ['core/commands/implement-issue.md', 'git worktree add', '3. **Implement**'],
       ['core/workflows/agent-implementation-workflow.md', '## Phase 1', '## Phase 2'],
@@ -515,7 +520,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       const text = read(file);
       const step = text.slice(text.indexOf(from), text.indexOf(to));
       assert.ok(step.length > 0, `${file}: the worktree step`);
-      assert.match(step, /mkdir -p tmp && cp \.\.\/\.\.\/tmp\/issue-(\$ARGUMENTS|<n>|<num>)\.json tmp\//, `${file}: the worktree step copies tmp/issue-<n>.json`);
+      assert.doesNotMatch(step, /cp [^\n]*tmp\/issue-/, `${file}: the worktree step copies no tmp/issue-<n>.json`);
     }
   });
 

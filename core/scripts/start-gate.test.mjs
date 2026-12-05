@@ -154,13 +154,47 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
   test('CT-IG-28 (review F1): an unreadable or unusable default branch from the API is exit 1, never a pass', () => {
     withSandbox((sb) => {
       for (const [answer, re] of [[{ status: 404, json: { message: 'Not Found' } }, /HTTP 404/], [{ status: 200, json: { default_branch: '-x' } }, /unusable default branch name/],
-        [{ status: 200, json: { default_branch: 'a..b' } }, /unusable/], [{ status: 200, json: {} }, /unusable/]]) {
+        [{ status: 200, json: { default_branch: 'a..b' } }, /unusable/], [{ status: 200, json: {} }, /unusable/],
+        // Round 2 N3: HEAD names the clone's own origin/HEAD symref, never a branch.
+        [{ status: 200, json: { default_branch: 'HEAD' } }, /unusable/], [{ status: 200, json: { default_branch: 'x/HEAD' } }, /unusable/], [{ status: 200, json: { default_branch: 'HEAD/x' } }, /unusable/]]) {
         sb.fixture({ rest: { '/repos/acme/widget': answer } });
         const r = sb.gate(ARGS());
         assert.equal(r.code, 1, `${JSON.stringify(answer)}: ${r.stderr}`);
         assert.match(r.stderr, /start-gate: cannot resolve the default branch of acme\/widget: /);
         assert.match(r.stderr, re);
       }
+    });
+  });
+
+  test('CT-IG-28 (review round 2 N1): the gate records the default branch and its commit in tmp/issue-<n>.json', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      assert.equal(sb.gate(ARGS()).code, 0);
+      const doc = JSON.parse(fs.readFileSync(path.join(sb.repo, 'tmp', 'issue-12.json'), 'utf8'));
+      assert.deepEqual(doc.base, { default_branch: 'trunk', sha: gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim() });
+      assert.ok(doc.contract && doc.number === 12, 'the rest of the file is issue-contract\'s');
+      // contract-check on that file needs no --base.
+      const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--issue-json', path.join(sb.repo, 'tmp', 'issue-12.json')], { cwd: sb.repo, env: sb.env, encoding: 'utf8' });
+      assert.equal(cc.status, 0, cc.stderr);
+    });
+  });
+
+  test('CT-IG-28 (review round 2 N3): a symbolic refs/remotes/origin/<default> is refused (exit 1), not followed', () => {
+    withSandbox({ spec: false }, (sb) => {
+      sb.fixture();
+      const other = path.join(sb.dir, 'other');
+      hermeticGit(sb.dir, ['clone', '-q', '-b', 'trunk', sb.bare, other], G);
+      gitC(other, ['checkout', '-q', '-b', 'spec/demo']);
+      fs.mkdirSync(path.join(other, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'docs', 'specs', 'demo.md'), SPEC);
+      gitC(other, ['add', '-A']);
+      gitC(other, ['commit', '-q', '-m', 'spec PR, not merged']);
+      gitC(other, ['push', '-q', 'origin', 'spec/demo']);
+      gitC(sb.repo, ['fetch', '-q', 'origin']);
+      gitC(sb.repo, ['symbolic-ref', 'refs/remotes/origin/trunk', 'refs/remotes/origin/spec/demo']);
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /refs\/remotes\/origin\/trunk was not fetched, or is a symbolic ref/);
     });
   });
 

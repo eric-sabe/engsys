@@ -37,14 +37,17 @@ import { parseArgs } from 'node:util';
 import { ghApiClient } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { ISSUE_NUMBER_RE, REPO_RE, ghRunner, resolveGh, warningRemedy } from '../lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, ghRunner, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ISSUE_CONTRACT = path.join(HERE, '..', 'lib', 'issue-contract.mjs');
 const CONTRACT_CHECK = path.join(HERE, '..', 'lib', 'contract-check.mjs');
 
-/** A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`, no trailing `/` or `.`. */
-const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*[/.]$)[A-Za-z0-9._/-]{1,200}$/;
+/**
+ * A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`, no trailing `/` or `.`, and
+ * no `HEAD` segment (refs/remotes/origin/HEAD is the clone's own symref, which F1's fix stopped reading; review N3).
+ */
+const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*[/.]$)(?!(?:.*\/)?HEAD(?:\/|$))[A-Za-z0-9._/-]{1,200}$/;
 /** A full commit SHA. */
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A spec path as cited in `spec_refs`, and the slug it yields (the file name without `.md`). */
@@ -114,6 +117,8 @@ async function defaultBranch({ repo, env }) {
  * `$GIT_DIR/origin/<branch>` file of the same short name never stands in for it). → SHA or null.
  */
 async function remoteTrackingSha(root, branch, env) {
+  // A symbolic ref there would point the base at whatever the clone names (review N3): only a plain ref counts.
+  if ((await git(root, ['symbolic-ref', '-q', `refs/remotes/origin/${branch}`], env)).code === 0) return null;
   const ref = await git(root, ['show-ref', '--verify', '--hash', `refs/remotes/origin/${branch}`], env);
   const sha = ref.code === 0 ? ref.stdout.trim() : '';
   if (!SHA_RE.test(sha)) return null;
@@ -209,7 +214,18 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   const { branch: def, error: defError } = await defaultBranch({ repo, env });
   if (!def) { err.write(`start-gate: cannot resolve the default branch of ${repo}: ${defError}\n`); return 1; }
   const base = await remoteTrackingSha(root, def, env);
-  if (!base) { err.write(`start-gate: refs/remotes/origin/${def} was not fetched; check the clone's origin remote and its fetch refspec\n`); return 1; }
+  if (!base) { err.write(`start-gate: refs/remotes/origin/${def} was not fetched, or is a symbolic ref; check the clone's origin remote and its fetch refspec\n`); return 1; }
+
+  // Record the base beside the contract, so a later contract-check on this file uses the default branch this gate
+  // resolved, never a branch name a caller typed (review round 2, N1). Written atomically, like the fetch.
+  if (doc && typeof doc === 'object' && doc.number === Number(n)) {
+    try {
+      writeIssueDoc(root, { ...doc, base: { default_branch: def, sha: base } });
+    } catch (e) {
+      err.write(`start-gate: cannot record the base in ${rel}: ${oneLine(e?.message || e)}\n`);
+      return 1;
+    }
+  }
 
   // 5. the contract check, on the file just written, against that commit
   const cc = await run(process.execPath, [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', base, '--issue-json', rel], { cwd: root, env });
