@@ -556,6 +556,46 @@ describe('P3 review round 2 H (N1): no assumed `main`; the base is --base or the
   });
 });
 
+describe('P3 review round 2 J (G2-N1): a schema 1 issue behaves exactly as before under the git base', () => {
+  it('a schema 1 ref to a spec its own branch adds resolves from the PR side (and demands its CT ids, as before); schema 2 is still exit 5', () => {
+    const sb = sandbox();
+    try {
+      const base = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'new.md'), ['# New', '', '## Goal', '', '| Case ID | Scenario |', '| --- | --- |', '| `CT-NEW-01` | x |', ''].join('\n'));
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'new.test.mjs'), '// CT-NEW-01\n');
+      gitC(sb.repo, ['add', 'docs/specs/new.md', 'core/new.test.mjs']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'a legacy issue adds its own spec']);
+      const doc = (meta) => {
+        const f = path.join(sb.dir, `i-${meta.schema}.json`);
+        fs.writeFileSync(f, JSON.stringify({ ...contract(meta), base: { default_branch: 'trunk', sha: base } }));
+        return f;
+      };
+      const legacy = { schema: '1', touches: ['core/**', 'docs/specs/**'], spec_refs: ['docs/specs/new.md#Goal'] };
+      // The callers' form: --spec-source git, the recorded base, no --base.
+      const callers = (f) => {
+        const o = sink();
+        const code = main(['--repo-root', sb.repo, '--phase', 'pr', '--spec-source', 'git', '--issue-json', f], { out: o, err: sink() });
+        return { code, res: JSON.parse(o.chunks.join('')) };
+      };
+      let r = callers(doc(legacy));
+      assert.equal(r.code, 0, r.res.errors.join('; '));
+      assert.deepEqual(r.res.warnings, ['legacy_meta']);
+      assert.deepEqual(r.res.resolvedSpecSlices.map((x) => x.specPath), ['docs/specs/new.md']);
+      // Its CT ids come from the PR side too, as before P3: a dropped test is still missing.
+      fs.writeFileSync(path.join(sb.repo, 'core', 'new.test.mjs'), '// nothing\n');
+      r = callers(doc(legacy));
+      assert.deepEqual([r.code, r.res.missingCaseIds], [1, ['CT-NEW-01']]);
+      // A schema 2 issue citing the same branch-added spec is still spec_not_on_base.
+      r = callers(doc(m2({ touches: ['core/**', 'docs/specs/**'], spec_refs: ['docs/specs/new.md#Goal'] })));
+      assert.deepEqual([r.code, r.res.status], [5, 'spec_not_on_base']);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
 describe('P3 review E (F7): the CLI refuses what it does not understand', () => {
   it('an unknown flag, a positional, --spec-source other than fs|git, and --spec-snapshot beside --spec-source are usage errors (exit 2)', () => {
     const sb = sandbox();

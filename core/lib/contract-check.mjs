@@ -465,11 +465,17 @@ export function verifyContract({
   const resolvedSpecSlices = [];
   const requiredCaseIds = new Set();
   let invalidPath = false;
+  // The PR's own side: HEAD for a git base, else the working tree.
+  const head = headSource ?? (source.kind === 'git' ? { kind: 'git', root: source.root, ref: 'HEAD' } : { kind: 'fs', root: repoRoot });
 
   for (const ref of allRefs) {
     try {
       const { specPath, heading } = parseSpecRef(ref);
-      const text = readSpec(source, specPath);
+      // A schema 2 ref is read at the base (its tier and CT-* ids must not come from the PR's own edit). A schema 1
+      // ref is resolved from the PR's side, as before P3 (Architecture § 6 "Versioning": a trusted schema 1 issue
+      // behaves exactly as before), so a legacy issue citing a spec its own branch adds still passes (review round 2,
+      // G2-N1).
+      const text = readSpec(start || strictRefs.has(ref) ? source : head, specPath);
       if (start) continue; // presence only
       const sliced = sliceSpecText(text, heading, { specPath });
       resolvedSpecSlices.push(sliced);
@@ -488,7 +494,6 @@ export function verifyContract({
 
   let specNotShipped = false;
   if (!start) {
-    const head = headSource ?? (source.kind === 'git' ? { kind: 'git', root: source.root, ref: 'HEAD' } : { kind: 'fs', root: repoRoot });
     const changed = new Set(files.map((f) => String(f).replace(/\\/g, '/').replace(/^\.\//, '')));
     for (const sp of implicitTouches) {
       let tier;
