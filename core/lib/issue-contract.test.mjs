@@ -789,6 +789,25 @@ describe('local review follow-ups (#323, #324)', () => {
     }
   });
 
+  test('team mode: the member who deleted a revision has their membership read, so an operator-only history stays trusted', () => {
+    const sb = sandbox();
+    try {
+      sb.file('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
+      const e = { totalCount: 1, nodes: [{ editedAt: iso(9), deletedAt: iso(10), editor: user('alice', 1), deletedBy: user('olga', 2) }] };
+      sb.fixture({ graphql: { issue: issueNode({ edits: e }), ...pages([]) }, rest: {
+        '/orgs/acme/teams/ops': rest(200, { slug: 'ops' }),
+        '/orgs/acme/teams/ops/memberships/alice': rest(200, { state: 'active' }),
+        '/orgs/acme/teams/ops/memberships/olga': rest(200, { state: 'active' }),
+      } });
+      assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
+      const d = sb.doc();
+      assert.equal(d.membership.olga, 'active');
+      assert.equal(resolveIssueContract(d).metaSource, 'body');
+    } finally {
+      sb.done();
+    }
+  });
+
   test('merge configs: a team in one and a list in another, or different trusted_apps, fail closed; the same ids in another spelling agree', async () => {
     const sb = sandbox();
     const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };

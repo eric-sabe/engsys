@@ -645,7 +645,7 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
       const logins = new Set();
       for (const t of [doc.issue, ...doc.comments]) {
         if (typeof t.body === 'string' && !mayCarryContract(t.body)) continue; // a text not returned may carry one
-        for (const a of [t.author, ...(t.edits?.nodes ?? []).map((e) => e.editor)]) {
+        for (const a of [t.author, ...(t.edits?.nodes ?? []).flatMap((e) => [e.editor, e.deletedBy])]) {
           if (a?.type === 'User' && typeof a.login === 'string' && LOGIN_RE.test(a.login)) logins.add(a.login.toLowerCase());
         }
       }
