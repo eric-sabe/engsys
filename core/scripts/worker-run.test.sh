@@ -240,7 +240,7 @@ clear_env; rm -f "$T/repo/tmp/issue-1.json"; mkpkg c13d2 implement 0 0 0 tier-s
 export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "missing tmp/issue-<n>.json fails closed under enforcement" --package "$PKG"
-N=$((N+1)); if grep -q "issue_json_required" <<<"$OUT" && grep -q "start-gate.mjs 1 --repo acme/widget" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the failure names start-gate.mjs"; else FAIL=$((FAIL+1)); echo "  FAIL message does not name start-gate.mjs"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+N=$((N+1)); if grep -q "issue_json_missing" <<<"$OUT" && ! grep -q "issue_json_required" <<<"$OUT" && grep -q "start-gate.mjs 1 --repo acme/widget" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the failure names start-gate.mjs"; else FAIL=$((FAIL+1)); echo "  FAIL message does not name start-gate.mjs"; echo "$OUT" | sed 's/^/       /' | head -8; fi
 # 13d-3. A malformed issue JSON (no contract object) also fails closed
 clear_env; mkpkg c13d3 implement 0 0 0 tier-s
 mkdir -p "$T/repo/tmp"; echo '{}' > "$T/repo/tmp/issue-1.json"

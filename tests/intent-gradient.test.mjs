@@ -469,7 +469,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.match(src, /verifyContract\(\{[^}]*issueContracts/s);
     assert.doesNotMatch(src, /verifyContract\(\{[^}]*issueBodies/s, 'no body-only call');
     assert.match(src, /start-gate\.mjs \$\{n\} --repo/);
-    assert.match(src, /issue_json_required/);
+    assert.match(src, /issue_json_missing/, 'an absent file has its own status (review G#8), not issue_json_required');
   });
 
   it('CT-IG-29: /implement-issue runs start-gate.mjs before the first worktree step and stops on any non-zero exit', () => {

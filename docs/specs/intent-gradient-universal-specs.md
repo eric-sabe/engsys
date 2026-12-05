@@ -361,7 +361,7 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `F1` | `/file-issue`, bug | `#<n> filed with bug spec (regression test <CT id>). Next: /implement-issue <n>.` |
 | `F2` | `/file-issue`, not a bug | `#<n> filed. Next: /spec #<n>.` |
 | `G1` | Start gate exit 5, spec PR open | `Spec PR #<p> for #<n> is open, not merged. Merge it to approve the spec.` |
-| `G1b` | Start gate exit 5, no open spec PR | `#<n> cites <path>, which is not on main and has no open PR. Re-run /spec #<n> or close the issue.` |
+| `G1b` | Start gate exit 5, no open spec PR | `#<n> cites <path>, which is not on <default> and has no open PR. Re-run /spec #<n> or close the issue.` |
 | `G2` | Start gate exit 6 | `#<n> is a bug with no bug spec. Run /file-issue #<n> to analyse it, then re-run /implement-issue <n>.` |
 | `G3` | Exit 6, a block was ignored | `A bug-spec block on #<n> was ignored: <reason>.` (printed before `G2`) |
 | `G4` | Start gate exit 7 | `#<n> has no spec. Run /spec #<n>.` |

@@ -394,7 +394,7 @@ if (checker) {
 		const found = manifest.files[pkgRel] ? join(packageDir, pkgRel) : mainRoot ? join(mainRoot, 'tmp', `issue-${n}.json`) : null;
 		const rerun = `re-run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` (or rebuild the package with worker-package)`;
 		if (!found || !existsSync(found)) {
-			issueJsonErrors.push(`issue_json_required: tmp/issue-${n}.json not found in the main checkout${mainRoot ? ` (${mainRoot})` : ''} and the package carries no ${pkgRel}; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
+			issueJsonErrors.push(`issue_json_missing: tmp/issue-${n}.json not found in the main checkout${mainRoot ? ` (${mainRoot})` : ''} and the package carries no ${pkgRel}; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
 			continue;
 		}
 		try {
@@ -750,7 +750,7 @@ if (readOnly) {
 					const changedPaths = changed.map((l) => l.slice(3).replace(/^"/, '').replace(/"$/, ''));
 					const checked = verifyContract && bodyIssues.length
 						? issueJsonErrors.length
-							? { ok: false, status: 'issue_json_required', errors: issueJsonErrors }
+							? { ok: false, status: issueJsonErrors.every((e) => e.startsWith('issue_json_missing')) ? 'issue_json_missing' : 'invalid_issue_json', errors: issueJsonErrors }
 							: verifyContract({
 									repoRoot: worktree,
 									issueContracts,
@@ -771,8 +771,8 @@ if (readOnly) {
 								`contract-check failed: ${cc.errors.join('; ')}`,
 								cc.status === 'missing_issue_meta'
 									? 'An operator posts the contract (meta block first) as a comment on the issue, then rebuild the package with worker-package.'
-									: cc.status === 'issue_json_required'
-										? 'Run start-gate.mjs <n> --repo <owner/name> to write tmp/issue-<n>.json, then re-run the worker.'
+									: cc.status === 'issue_json_missing' || cc.status === 'invalid_issue_json'
+										? 'Run start-gate.mjs <n> --repo <owner/name> from the main checkout (or rebuild the package with worker-package), then re-run the worker.'
 										: 'Fix undeclared touches, missing CT-* test cases or an unshipped Tier S spec, or add ### Co-commit justification.',
 							);
 						}

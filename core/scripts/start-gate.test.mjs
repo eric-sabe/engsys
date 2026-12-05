@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MESSAGES, isSpecHead, specSlug } from './start-gate.mjs';
 
@@ -236,17 +236,37 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
       sb.fixture({ prs: [{ number: 8, headRefName: 'spec/demo', isCrossRepository: true }, { number: 4, headRefName: 'spec/demo-two', isCrossRepository: false }] });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 5);
-      assert.equal(r.stderr, '#12 cites docs/specs/demo.md, which is not on main and has no open PR. Re-run /spec #12 or close the issue.\n');
+      assert.equal(r.stderr, '#12 cites docs/specs/demo.md, which is not on trunk and has no open PR. Re-run /spec #12 or close the issue.\n', 'G1b names the actual default branch');
     });
   });
 
-  test('CT-IG-28: a failed PR lookup is said, then G1b; the exit code is still contract-check\'s', () => {
+  test('CT-IG-28 (review R2-S3): a failed PR lookup prints the lookup error only, never G1b; the exit code is still contract-check\'s', () => {
     withSandbox({ spec: false }, (sb) => {
       sb.fixture({ prError: 'gh: HTTP 502' });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 5);
-      assert.match(r.stderr, /could not look up the spec PR for docs\/specs\/demo\.md: gh: HTTP 502\n/);
-      assert.ok(r.stderr.endsWith('Re-run /spec #12 or close the issue.\n'));
+      assert.equal(r.stderr, 'start-gate: docs/specs/demo.md is not on trunk, and the spec PR lookup failed: gh: HTTP 502\n');
+      assert.doesNotMatch(r.stderr, /has no open PR|Re-run \/spec/, 'nothing was checked, so G1b is not printed');
+    });
+  });
+
+  test('CT-IG-28 (review G#8): contract-check\'s usage exit 2 is start-gate\'s exit 1, never its own "bad arguments" 2', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      // A copy of the installed layout whose contract-check exits 2 as a usage error, as a flag drift would.
+      const lay = path.join(sb.dir, 'layout');
+      fs.cpSync(path.join(HERE, '..', 'lib'), path.join(lay, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(lay, 'scripts'));
+      fs.copyFileSync(GATE, path.join(lay, 'scripts', 'start-gate.mjs'));
+      fs.writeFileSync(path.join(lay, 'lib', 'contract-check.mjs'), [
+        `export * from ${JSON.stringify(pathToFileURL(CHECK).href)};`,
+        "import { isMainEntry } from './is-main.mjs';",
+        "if (isMainEntry(import.meta.url)) { process.stderr.write('contract-check: Unknown option \\'--spec-source\\'\\n'); process.exit(2); }",
+      ].join('\n'));
+      const r = spawnSync(process.execPath, [path.join(lay, 'scripts', 'start-gate.mjs'), ...ARGS()], { cwd: sb.repo, env: sb.env, encoding: 'utf8', timeout: 60000 });
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, /contract-check: Unknown option/);
+      assert.match(r.stderr, /start-gate: contract-check refused the arguments start-gate passed it \(its exit 2\)/);
     });
   });
 
@@ -426,7 +446,8 @@ describe('start-gate pure helpers and the message text (#327)', () => {
 
   test('the messages are the Product § 9 catalog text', () => {
     assert.equal(MESSAGES.G1(12, 9), 'Spec PR #9 for #12 is open, not merged. Merge it to approve the spec.');
-    assert.equal(MESSAGES.G1b(12, 'docs/specs/a.md'), '#12 cites docs/specs/a.md, which is not on main and has no open PR. Re-run /spec #12 or close the issue.');
+    assert.equal(MESSAGES.G1b(12, 'docs/specs/a.md', 'main'), '#12 cites docs/specs/a.md, which is not on main and has no open PR. Re-run /spec #12 or close the issue.');
+    assert.equal(MESSAGES.G1b(12, 'docs/specs/a.md', 'trunk'), '#12 cites docs/specs/a.md, which is not on trunk and has no open PR. Re-run /spec #12 or close the issue.');
     assert.equal(MESSAGES.G4(12), '#12 has no spec. Run /spec #12.');
     assert.equal(MESSAGES.G6(12), '#12 has no trusted engsys meta. Run /spec #12.');
   });

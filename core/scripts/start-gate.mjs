@@ -68,7 +68,7 @@ const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/
 /** The `G` messages (Product § 9). The text is the catalog's; CT-IG-11 keeps the two from drifting. */
 export const MESSAGES = Object.freeze({
   G1: (n, pr) => `Spec PR #${pr} for #${n} is open, not merged. Merge it to approve the spec.`,
-  G1b: (n, specPath) => `#${n} cites ${specPath}, which is not on main and has no open PR. Re-run /spec #${n} or close the issue.`,
+  G1b: (n, specPath, def) => `#${n} cites ${specPath}, which is not on ${def} and has no open PR. Re-run /spec #${n} or close the issue.`,
   G4: (n) => `#${n} has no spec. Run /spec #${n}.`,
   G6: (n) => `#${n} has no trusted engsys meta. Run /spec #${n}.`,
 });
@@ -227,14 +227,21 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
     }
     for (const p of missing) {
       const { pr, error } = await findSpecPr({ repo, slug: specSlug(p), cwd: root, env });
-      if (error) err.write(`start-gate: could not look up the spec PR for ${p}: ${error}\n`);
-      err.write(`${pr ? MESSAGES.G1(n, pr) : MESSAGES.G1b(n, p)}\n`);
+      // A failed lookup checked nothing, so it says only that: G1b ("has no open PR") would be a guess.
+      if (error) err.write(`start-gate: ${p} is not on ${def}, and the spec PR lookup failed: ${error}\n`);
+      else err.write(`${pr ? MESSAGES.G1(n, pr) : MESSAGES.G1b(n, p, def)}\n`);
     }
     return rc;
   }
   if (rc === 7) { err.write(`${MESSAGES.G4(n)}\n`); return rc; }
   if (rc === 9) { err.write(`${MESSAGES.G6(n)}\n`); return rc; }
 
+  // contract-check's own usage exit 2 would read as start-gate's "bad arguments": it is start-gate's failure to
+  // call it correctly, so it is 1, with contract-check's words and a sentence that says so.
+  if (rc === 2) {
+    err.write(`${cc.stderr.trim()}\nstart-gate: contract-check refused the arguments start-gate passed it (its exit 2); this is a start-gate bug, not a bad argument of yours\n`);
+    return 1;
+  }
   // Any other failure has no catalog message in this phase: show contract-check's own words.
   err.write(`${cc.stderr.trim() || `start-gate: contract-check exited ${rc}`}\n`);
   return rc;

@@ -564,24 +564,32 @@ function usageFail(err, message) {
 }
 
 export function main(argv = process.argv.slice(2), { out = process.stdout, err = process.stderr } = {}) {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      'repo-root': { type: 'string', default: '' },
-      root: { type: 'string', default: '' },
-      'issue-file': { type: 'string', multiple: true, default: [] },
-      'issue-json': { type: 'string', multiple: true, default: [] },
-      'pr-body-file': { type: 'string', default: '' },
-      'changed-files': { type: 'string', default: '' },
-      base: { type: 'string', default: 'refs/remotes/origin/main' },
-      'head-ref': { type: 'string', default: 'HEAD' },
-      phase: { type: 'string', default: 'pr' },
-      'spec-source': { type: 'string', default: '' },
-      'spec-snapshot': { type: 'string', default: '' },
-      'no-test-id-check': { type: 'boolean', default: false },
-    },
-    strict: false,
-  });
+  let values;
+  try {
+    // Strict: a mistyped flag (`--spec-sorce git`) must be a usage error, never a silent fall-back to the defaults.
+    ({ values } = parseArgs({
+      args: argv,
+      options: {
+        'repo-root': { type: 'string', default: '' },
+        root: { type: 'string', default: '' },
+        'issue-file': { type: 'string', multiple: true, default: [] },
+        'issue-json': { type: 'string', multiple: true, default: [] },
+        'pr-body-file': { type: 'string', default: '' },
+        'changed-files': { type: 'string', default: '' },
+        base: { type: 'string', default: 'refs/remotes/origin/main' },
+        phase: { type: 'string', default: 'pr' },
+        'spec-source': { type: 'string', default: '' },
+        'spec-snapshot': { type: 'string', default: '' },
+        'no-test-id-check': { type: 'boolean', default: false },
+        // Removed (Architecture § 6): still accepted so an old caller's `--tier S` is ignored (CT-IG-23), never a bypass.
+        tier: { type: 'string' },
+      },
+      strict: true,
+      allowPositionals: false,
+    }));
+  } catch (e) {
+    return usageFail(err, String(e?.message || e).split('\n')[0]);
+  }
 
   const repoRoot = path.resolve(String(values['repo-root'] || values.root || process.cwd()));
   const phase = String(values.phase);
@@ -597,12 +605,12 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     return 1;
   }
   if (phase !== 'start' && phase !== 'pr') return usageFail(err, `--phase must be start or pr, got ${JSON.stringify(phase)}`);
-  const kind = String(values['spec-source'] || (values['spec-snapshot'] ? 'snapshot' : 'fs'));
-  if (!['fs', 'git', 'snapshot'].includes(kind)) return usageFail(err, `--spec-source must be fs or git, got ${JSON.stringify(kind)}`);
+  if (values['spec-source'] && !['fs', 'git'].includes(values['spec-source'])) return usageFail(err, `--spec-source must be fs or git, got ${JSON.stringify(values['spec-source'])}`);
+  if (values['spec-source'] && values['spec-snapshot']) return usageFail(err, `--spec-snapshot and --spec-source ${values['spec-source']} name two spec sources; pass one`);
+  const kind = values['spec-snapshot'] ? 'snapshot' : values['spec-source'] || 'fs';
 
   let specSource;
-  if (kind === 'snapshot' || values['spec-snapshot']) {
-    if (!values['spec-snapshot']) return usageFail(err, '--spec-source snapshot needs --spec-snapshot <json>');
+  if (kind === 'snapshot') {
     try {
       const snap = JSON.parse(fs.readFileSync(path.resolve(String(values['spec-snapshot'])), 'utf8'));
       const files = snap && typeof snap.files === 'object' && !Array.isArray(snap.files) ? snap.files : snap;
@@ -658,7 +666,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     checkTestIds: !values['no-test-id-check'],
     phase,
     specSource,
-    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: String(values['head-ref'] || 'HEAD') } : null,
+    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: 'HEAD' } : null,
   });
 
   out.write(JSON.stringify(res, null, 2) + '\n');

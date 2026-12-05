@@ -467,6 +467,40 @@ describe('P3 review A (F1, S11): the base is a full SHA or refs/... name, read w
   });
 });
 
+describe('P3 review E (F7): the CLI refuses what it does not understand', () => {
+  it('an unknown flag, a positional, --spec-source other than fs|git, and --spec-snapshot beside --spec-source are usage errors (exit 2)', () => {
+    const sb = sandbox();
+    try {
+      const issue = path.join(sb.dir, 'i.json');
+      fs.writeFileSync(issue, JSON.stringify(contract(m2())));
+      const snap = path.join(sb.dir, 'snap.json');
+      fs.writeFileSync(snap, JSON.stringify({ 'docs/specs/feat.md': SPEC([]) }));
+      for (const [args, re] of [
+        [['--spec-sorce', 'git'], /spec-sorce/],
+        [['--head-ref', 'HEAD'], /head-ref/],
+        [['stray-positional'], /positional|stray/i],
+        [['--spec-source', 'snapshot'], /--spec-source must be fs or git/],
+        [['--spec-source', 'GIT'], /--spec-source must be fs or git/],
+        [['--spec-source', 'git', '--spec-snapshot', snap], /two spec sources/],
+        [['--spec-source', 'fs', '--spec-snapshot', snap], /two spec sources/],
+      ]) {
+        const e = sink();
+        const o = sink();
+        const code = main(['--repo-root', sb.repo, '--phase', 'start', '--base', 'refs/remotes/origin/trunk', '--issue-json', issue, ...args], { out: o, err: e });
+        assert.equal(code, 2, `${args.join(' ')}: ${e.chunks.join('')}`);
+        assert.match(e.chunks.join(''), re, args.join(' '));
+        assert.equal(o.chunks.join(''), '', 'no verdict is printed for a usage error');
+      }
+      // Controls: the same call with fs, with git, and with the snapshot alone runs.
+      for (const extra of [['--spec-source', 'fs'], ['--spec-source', 'git'], ['--spec-snapshot', snap]]) {
+        assert.equal(main(['--repo-root', sb.repo, '--phase', 'start', '--base', 'refs/remotes/origin/trunk', '--issue-json', issue, ...extra], { out: sink(), err: sink() }), 0, extra.join(' '));
+      }
+    } finally {
+      sb.done();
+    }
+  });
+});
+
 describe('CT-IG-27: --phase start checks presence only; contract-check stays a static analyzer', () => {
   it('undeclared touches and missing CT ids do not fail the start phase', () => {
     const sb = sandbox();
@@ -686,7 +720,7 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
     }
   });
 
-  it('--head-ref reads the PR version from another ref', () => {
+  it('the head side is the checked-out HEAD: there is no --head-ref to read the PR version from another ref (review R3-S3)', () => {
     const sb = tierS();
     try {
       sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.'));
@@ -697,7 +731,9 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
       sb.commit();
       const flags = ['--phase', 'pr', '--no-test-id-check'];
       assert.equal(run(sb.repo, flags, [issue()]).res.status, 'spec_not_shipped');
-      assert.equal(run(sb.repo, [...flags, '--head-ref', 'refs/heads/shipped-head'], [issue()]).code, 0);
+      const e = sink();
+      assert.equal(main(['--repo-root', sb.repo, ...flags, '--head-ref', 'refs/heads/shipped-head'], { out: sink(), err: e }), 2, 'an unknown flag');
+      assert.match(e.chunks.join(''), /head-ref/);
     } finally {
       sb.done();
     }
