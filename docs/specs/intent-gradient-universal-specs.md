@@ -637,13 +637,22 @@ When several apply, the lowest exit code above 1 wins.
 ```ts
 // core/lib/issue-contract.mjs (new, zero-dependency)
 // fetch: under the fleet gh identity, reads the issue, all its comments, authors (login, databaseId,
-//   __typename), edit history (userContentEdits) and operator team membership. Writes tmp/issue-<n>.json.
-export function resolveIssueContract(issue, config): {
+//   __typename), edit history (userContentEdits) and operator team membership. Writes tmp/issue-<n>.json,
+//   a record for diagnostics only. fetchIssue() returns { doc, config }; config is the live trust input.
+export function resolveIssueContract(issue, config /* required */): {
   meta: IssueMeta | null; metaSource: 'body' | 'comment' | null;
   bugSpec: { rootCause: string; fix: string; outOfScope: string; regressionCaseId: string } | null;
   ignored: { where: string; reason: 'untrusted_author' | 'untrusted_editor' | 'not_leading' | 'ambiguous_markers' | 'malformed_block' | 'unreadable' }[];
+  restrict: { noExternal: boolean; because: string[] };
 };
 ```
+
+**The document never certifies itself.** `config` is a required argument: the operator source (operator ids,
+`operators_team` with its live membership result, `trusted_apps`, fleet App slugs and pinned App ids) that the
+caller loaded itself from the sources below, as `fetchIssue` returns it. `resolveIssueContract` never reads
+any of it from the issue document and throws without `config`. `tmp/issue-<n>.json` may record what `fetch`
+read, for diagnostics, but nothing in the trust decision comes from that file, so a forged or edited copy
+cannot name an outsider as operator.
 
 The meta block and bug spec decide `touches`, `track` and the fix, so they are instruction-bearing text.
 
@@ -662,7 +671,15 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
      as `malformed_block`.
 - **Operator source.** `issue-contract.mjs` reads `operators`, `operators_team` and `trusted_apps` from
   the repo's Merge Monster config when one is found (the same discovery `mm-preflight.sh` uses), else
-  from `.claude/engsys-operators.yml` with the same keys. **When neither exists, the authenticated `gh`
+  from `.claude/engsys-operators.yml` with the same keys. **Repo-local config (`.claude/merge-monster.yml`,
+  `.claude/engsys-operators.yml`) is read from the default branch's committed content** (`origin/<default>`,
+  the default branch resolved from `origin/HEAD`, else the GitHub API; read through `git` with argv only),
+  never from the working tree: an uncommitted, untracked or branch-local copy has no effect. If that read
+  fails for any reason other than "file absent" (not a checkout of the repo, no default branch, the ref not
+  in the clone, not a regular file), the status is `operator_source_unreadable`. Host-level sources
+  (`$ENGSYS_MM_CONFIG`, the fleet-config-dir copy) are read as files, since a PR cannot change them. A fleet
+  whose registry entry carries `github_app_id` is pinned: its bot is trusted only while `GET /apps/<slug>`
+  answers with that id. `trusted_apps` entries carry no id and stay slug-only. **When neither exists, the authenticated `gh`
   user (by numeric id) is the sole operator**, and the result carries an `operator_source_default`
   warning. Without this fallback a solo repo with no fleet would treat every issue as untrusted. If that
   user cannot be read either (no `gh` auth, or an App installation token with no config), it fails
@@ -673,8 +690,24 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   different sources. `/spec #<n>` and `/file-issue #<n>` write contract comments.
 - **Trust before schema.** With no contract comment and an untrusted body, meta is null
   (`missing_issue_meta`); an untrusted `schema: 1` block is ignored, not treated as legacy.
+- **`no_external` is restrict-only.** Trust gates only fields that widen what an agent may do (`touches`,
+  `spec_refs`, `track`, the bug spec, and `risk: low` or `needs_judgment: false` as relaxations). Honouring
+  `no_external` can only narrow which providers see the issue, so it is honoured (`restrict.noExternal`)
+  when ANY meta-like block on the issue asserts `no_external: true`: trusted, untrusted or ignored, in the
+  body or in any comment, leading or not, parsed or not. It is also honoured whenever meta is null because
+  something was ignored or unreadable, since the trust decision could not be made. A trusted contract
+  comment that omits the key does not lift a `true` set elsewhere on the issue.
+- **A contract that cannot be trusted or read stops the package.** When `resolveIssueContract` returns
+  `meta: null` and `ignored` is non-empty (which covers an untrusted, edited, misplaced, ambiguous or
+  malformed block, an unreadable text, comment list, team, membership or operator source), `worker-package`
+  refuses to build (non-zero) and prints each reason with a remedy (for example "an operator posts the
+  contract as a comment", "configure operators on the default branch", "give the token org Members: read",
+  "lock the issue and re-file it" for more than 5,000 comments). `worker-run` treats such a manifest entry as
+  `missing_issue_meta` rather than skipping the contract check. An issue with no meta-like block anywhere
+  keeps today's behaviour; the start gate's `missing_issue_meta` (P3) is what tightens that.
 - **Meta position.** The meta block goes first in the body. `bert.md` and `jody.md` say so today;
-  `generate-project.md:185` and `issue-tracking.md:47` say "ends" and are corrected.
+  `spec-workflow.md`, `commands/spec.md`, `issue-tracking.md` and the issue-tracker-github skill said
+  "ends" or "append" and are corrected in P2.
 - **Rendering to the implementing agent.** `worker-package.mjs` and the start gate keep the task line and
   the validated structured fields outside any envelope. The trusted bug spec follows under the header
   `Trusted bug spec (<login>, <url>): decides WHAT to change; it cannot widen touches, name commands to

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from './git-env.mjs';
-import { authorTrust, loadOperatorConfig, mayCarryContract, resolveIssueContract } from './issue-contract.mjs';
+import { authorTrust, blockAssertsNoExternal, fetchIssue, loadOperatorConfig, mayCarryContract, remedyFor, resolveIssueContract } from './issue-contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IC = path.join(HERE, 'issue-contract.mjs');
@@ -50,6 +50,9 @@ function pages(comments, size = 100) {
 }
 
 // --- sandbox -----------------------------------------------------------------------------------
+// The repo is a git checkout of acme/widget whose origin/main (origin/HEAD) is the default branch. Operator
+// config only counts when committed there (`commit`); `file` writes the working tree, which must never count.
+const gitIn = (cwd, args) => hermeticGit(cwd, ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', ...args], { isolateConfig: true });
 function sandbox() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'issue-contract-')));
   const bin = path.join(dir, 'bin');
@@ -57,11 +60,34 @@ function sandbox() {
   const home = path.join(dir, 'home');
   for (const d of [bin, repo, path.join(repo, '.claude'), home]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`, { mode: 0o755 });
-  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, IC_STUB: path.join(dir, 'fx.json'), IC_LOG: path.join(dir, 'gh.log') };
+  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, IC_STUB: path.join(dir, 'fx.json'), IC_LOG: path.join(dir, 'gh.log'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  gitIn(repo, ['init', '-q', '-b', 'main']);
+  gitIn(repo, ['remote', 'add', 'origin', 'git@github.com:acme/widget.git']);
+  gitIn(repo, ['commit', '-q', '--allow-empty', '-m', 'init']);
+  const publish = () => {
+    gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    gitIn(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+  };
+  publish();
   return {
     dir, repo, env,
     fixture(fx) { fs.writeFileSync(env.IC_STUB, JSON.stringify(fx)); },
     file(rel, text) { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); },
+    /** Commit `rel` on main and publish it as origin/main, the default branch. */
+    commit(rel, text) {
+      this.file(rel, text);
+      gitIn(repo, ['add', '--', rel]);
+      gitIn(repo, ['commit', '-q', '-m', `set ${rel}`]);
+      publish();
+    },
+    /** Delete `rel` from main and publish that as origin/main. */
+    uncommit(rel) {
+      gitIn(repo, ['rm', '-q', '--', rel]);
+      gitIn(repo, ['commit', '-q', '-m', `remove ${rel}`]);
+      publish();
+    },
+    git(args) { return gitIn(repo, args); },
+    fetch(n = 12, extra = {}) { return fetchIssue({ number: n, repo: 'acme/widget', cwd: repo, env, ...extra }); },
     log() { return fs.existsSync(env.IC_LOG) ? fs.readFileSync(env.IC_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; },
     cli(args, extraEnv = {}, cwd = repo) {
       const r = spawnSync(process.execPath, [IC, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 30000 });
@@ -99,7 +125,7 @@ describe('CT-IG-17: issue-contract fetch reads everything or fails closed (#323)
   test('CT-IG-17: 130 comments on 2 pages, authors with id and type, the full edit history and membership land in tmp/issue-<n>.json', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
       const comments = bigIssue();
       sb.fixture({ graphql: { issue: issueNode({ edits: edits(user('alice', 1)) }), ...pages(comments) }, rest: TEAM });
       const r = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
@@ -133,7 +159,7 @@ describe('CT-IG-17: issue-contract fetch reads everything or fails closed (#323)
   test('CT-IG-17: a 502 comment page marks the comment list unreadable and keeps the page that was read', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
       const p = pages(bigIssue());
       p['comments:c1'] = { __status: 502 };
       sb.fixture({ graphql: { issue: issueNode(), ...p }, rest: {} });
@@ -153,7 +179,7 @@ describe('CT-IG-17: issue-contract fetch reads everything or fails closed (#323)
   test('CT-IG-17: a 403 team read marks the team unreadable, and a team-dependent author is unreadable, never trusted', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
       sb.fixture({ graphql: { issue: issueNode(), ...pages(bigIssue()) }, rest: { ...TEAM, '/orgs/acme/teams/ops': rest(403, { message: 'Must have admin rights' }) } });
       const r = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
       assert.equal(r.code, 0, r.stderr);
@@ -171,7 +197,7 @@ describe('CT-IG-17: issue-contract fetch reads everything or fails closed (#323)
   test('CT-IG-17: an unreadable membership read, a missing edit history and a failed issue read are each recorded, never dropped', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
       const comments = bigIssue();
       comments[10] = { ...comment(11), userContentEdits: null };
       sb.fixture({ graphql: { issue: issueNode(), ...pages(comments) }, rest: { ...TEAM, '/orgs/acme/teams/ops/memberships/bob': rest(500, { message: 'oops' }) } });
@@ -198,7 +224,7 @@ describe('CT-IG-17: issue-contract fetch reads everything or fails closed (#323)
   test('CT-IG-17 control: a comment total that disagrees with the pages read is unreadable', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
       const p = pages([comment(1), comment(2)]);
       p['comments:first'].totalCount = 3;
       sb.fixture({ graphql: { issue: issueNode(), ...p }, rest: {} });
@@ -219,8 +245,8 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
   test('CT-IG-18: the Merge Monster config wins over .claude/engsys-operators.yml', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/merge-monster.yml', 'repo: acme/widget\noperators: [mm:7]\ntrusted_apps: [mm-app]\n');
-      sb.file('.claude/engsys-operators.yml', 'operators: [yml:8]\n');
+      sb.commit('.claude/merge-monster.yml', 'repo: acme/widget\noperators: [mm:7]\ntrusted_apps: [mm-app]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [yml:8]\n');
       sb.fixture(ISSUE(user('mm', 7)));
       assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
       const src = sb.doc().operatorSource;
@@ -230,7 +256,7 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
       assert.equal(authorTrust({ type: 'User', login: 'mm', id: 7 }, src).trusted, true);
       assert.ok(!sb.log().some((a) => a.includes('/user')), 'no gh-user fallback when a config exists');
       // The same merge config through $ENGSYS_MM_CONFIG (outside the repo) counts too.
-      fs.rmSync(path.join(sb.repo, '.claude', 'merge-monster.yml'));
+      sb.uncommit('.claude/merge-monster.yml');
       const ext = path.join(sb.dir, 'mm.yml');
       fs.writeFileSync(ext, 'operators: [ext:9]\n');
       sb.cli(['fetch', '12', '--repo', 'acme/widget'], { ENGSYS_MM_CONFIG: ext });
@@ -243,7 +269,7 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
   test('CT-IG-18: with no Merge Monster config, .claude/engsys-operators.yml supplies operators_team and trusted_apps', () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators_team: acme/ops\ntrusted_apps: [my-fleet]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators_team: acme/ops\ntrusted_apps: [my-fleet]\n');
       sb.fixture({ ...ISSUE(user('alice', 1)), rest: { ...OK_USER, '/orgs/acme/teams/ops': rest(200, {}), '/orgs/acme/teams/ops/memberships/alice': rest(200, { state: 'active' }) } });
       assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
       const doc = sb.doc();
@@ -304,14 +330,14 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
     const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
     const env = { HOME: sb.env.HOME };
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators: [alice]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [alice]\n');
       assert.equal((await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api })).status, 'operator_source_unreadable', 'a login without an id');
-      sb.file('.claude/engsys-operators.yml', 'trusted_apps: [some-app[bot]]\n');
+      sb.commit('.claude/engsys-operators.yml', 'trusted_apps: [some-app[bot]]\n');
       assert.equal((await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api })).status, 'operator_source_unreadable', 'a bot login, not a slug');
-      fs.rmSync(path.join(sb.repo, '.claude', 'engsys-operators.yml'));
+      sb.uncommit('.claude/engsys-operators.yml');
       const ext = path.join(sb.dir, 'mm.yml');
       fs.writeFileSync(ext, 'operators: [a:1]\n');
-      sb.file('.claude/merge-monster.yml', 'operators: [b:2]\n');
+      sb.commit('.claude/merge-monster.yml', 'operators: [b:2]\n');
       const c = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { ...env, ENGSYS_MM_CONFIG: ext }, api });
       assert.equal(c.status, 'operator_source_unreadable', 'two merge configs naming different operators');
       assert.match(c.detail, /different operators/);
@@ -332,7 +358,7 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
       fs.mkdirSync(repoDir, { recursive: true });
       fs.mkdirSync(path.join(cfgDir, 'plugins'), { recursive: true });
       fs.writeFileSync(path.join(cfgDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'f@m': [{ installPath: plugin }] } }));
-      sb.file('.claude/engsys-operators.yml', 'operators: [yml:8]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [yml:8]\n');
       const env = { HOME: sb.env.HOME, CLAUDE_CONFIG_DIR: cfgDir };
       const missing = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api });
       assert.equal(missing.status, 'operator_source_unreadable');
@@ -352,7 +378,7 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
     const sb = sandbox();
     const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators: [solo:42]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [solo:42]\n');
       const fed = path.join(sb.dir, 'federation.yml');
       fs.writeFileSync(fed, 'version: 1\nfleets:\n  bob:\n    enabled: true\n    github_app: bob-fleet\n  old:\n    enabled: false\n    github_app: old-fleet\n');
       const cfg = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME, FEDERATION_FILE: fed }, api });
@@ -405,8 +431,6 @@ describe('issue-contract fetch: argv only, validated before any spawn (#323)', (
   test('the repo comes from origin through scrubbed git, even with a decoy GIT_DIR in the environment', () => {
     const sb = sandbox();
     try {
-      hermeticGit(sb.repo, ['init', '-q'], { isolateConfig: true });
-      hermeticGit(sb.repo, ['remote', 'add', 'origin', 'git@github.com:acme/widget.git'], { isolateConfig: true });
       const decoy = path.join(sb.dir, 'decoy');
       hermeticGit(sb.dir, ['init', '-q', 'decoy'], { isolateConfig: true });
       hermeticGit(decoy, ['remote', 'add', 'origin', 'git@github.com:evil/other.git'], { isolateConfig: true });
@@ -474,6 +498,10 @@ function doc({ body = {}, comments = [], config = LIST, membership = {}, complet
   };
 }
 const why = (r, where = 'body') => r.ignored.find((x) => x.where === where)?.reason;
+// These unit tests are the trusted caller: each builds its config (the `config` and `membership` passed to doc())
+// itself and hands it over explicitly. resolveIssueContract itself never reads either from the document.
+const cfgOf = (d) => ({ ...(d?.operatorSource ?? LIST), membership: d?.membership ?? {} });
+const resolveDoc = (d, cfg) => resolveIssueContract(d, cfg ?? cfgOf(d));
 
 describe('CT-IG-19: the trust rule (NA-IG-7, #324)', () => {
   const authors = [
@@ -511,7 +539,7 @@ describe('CT-IG-19: the trust rule (NA-IG-7, #324)', () => {
   ];
   for (const [label, author, config, membership, association, expected] of authors) {
     test(`CT-IG-19 author: ${label} -> ${expected === true ? 'trusted' : expected}`, () => {
-      const r = resolveIssueContract(doc({ body: { author, authorAssociation: association, body: meta() }, config, membership }));
+      const r = resolveDoc(doc({ body: { author, authorAssociation: association, body: meta() }, config, membership }));
       if (expected === true) {
         assert.equal(r.metaSource, 'body', JSON.stringify(r.ignored));
         assert.deepEqual(r.meta.touches, ['src/a/**']);
@@ -536,7 +564,7 @@ describe('CT-IG-19: the trust rule (NA-IG-7, #324)', () => {
   ];
   for (const [label, edits, lastEditedAt, expected] of editCases) {
     test(`CT-IG-19 edits: ${label} -> ${expected === true ? 'trusted' : expected}`, () => {
-      const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits, lastEditedAt } }));
+      const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta(), edits, lastEditedAt } }));
       if (expected === true) assert.equal(r.metaSource, 'body', JSON.stringify(r.ignored));
       else { assert.equal(r.meta, null); assert.equal(why(r), expected); }
     });
@@ -562,7 +590,7 @@ describe('CT-IG-19: the trust rule (NA-IG-7, #324)', () => {
   ];
   for (const [label, body, expected] of positions) {
     test(`CT-IG-19 position: ${label} -> ${expected === true ? 'trusted' : expected}`, () => {
-      const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body } }));
+      const r = resolveDoc(doc({ body: { author: U('alice', 1), body } }));
       if (expected === true) assert.equal(r.metaSource, 'body', JSON.stringify(r.ignored));
       else { assert.equal(r.meta, null); assert.equal(why(r), expected); }
     });
@@ -570,18 +598,18 @@ describe('CT-IG-19: the trust rule (NA-IG-7, #324)', () => {
 
   test('CT-IG-19: trust is decided before position and schema: an untrusted text is ignored as untrusted_author, whatever its shape', () => {
     for (const body of [quoted, `Intro.\n${meta()}`, `${META_OPEN}\nno close`]) {
-      assert.equal(why(resolveIssueContract(doc({ body: { author: U('carl', 7), body } }))), 'untrusted_author');
+      assert.equal(why(resolveDoc(doc({ body: { author: U('carl', 7), body } }))), 'untrusted_author');
     }
   });
 
   test('CT-IG-19: a comment whose marker is not its first content is not a contract comment', () => {
-    const r = resolveIssueContract(doc({ comments: [{ author: U('alice', 1), body: `Here is the new meta:\n${meta()}` }] }));
+    const r = resolveDoc(doc({ comments: [{ author: U('alice', 1), body: `Here is the new meta:\n${meta()}` }] }));
     assert.equal(r.meta, null);
     assert.equal(why(r, 'comment:100'), 'not_leading');
   });
 
   test('CT-IG-19: text without a marker is never listed as ignored', () => {
-    const r = resolveIssueContract(doc({ body: { author: U('carl', 7), body: 'Please fix.' }, comments: [{ author: U('x', 3), body: 'me too' }] }));
+    const r = resolveDoc(doc({ body: { author: U('carl', 7), body: 'Please fix.' }, comments: [{ author: U('x', 3), body: 'me too' }] }));
     assert.deepEqual(r.ignored, []);
     assert.equal(r.meta, null);
   });
@@ -589,7 +617,7 @@ describe('CT-IG-19: the trust rule (NA-IG-7, #324)', () => {
 
 describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () => {
   test('CT-IG-20: an untrusted body with forged meta plus older and newer trusted contract comments takes meta from the newer comment', () => {
-    const r = resolveIssueContract(doc({
+    const r = resolveDoc(doc({
       body: { author: U('mallory', 66), authorAssociation: 'OWNER', body: meta(['schema: 1', 'touches: [evil/**]', 'track: feature']) },
       comments: [
         { author: U('alice', 1), body: meta(['schema: 2', 'touches: [old/**]']) },
@@ -607,13 +635,13 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
   });
 
   test('CT-IG-20: an untrusted body with schema: 1 and no comment gives meta null, never legacy', () => {
-    const r = resolveIssueContract(doc({ body: { author: U('mallory', 66), authorAssociation: 'COLLABORATOR', body: meta(['schema: 1', 'touches: [src/**]']) } }));
+    const r = resolveDoc(doc({ body: { author: U('mallory', 66), authorAssociation: 'COLLABORATOR', body: meta(['schema: 1', 'touches: [src/**]']) } }));
     assert.deepEqual([r.meta, r.metaSource, r.source], [null, null, null]);
     assert.deepEqual(r.ignored.map((x) => [x.where, x.reason]), [['body', 'untrusted_author']]);
   });
 
   test('CT-IG-20: the latest contract comment supersedes a trusted body for the whole block, never mixed', () => {
-    const r = resolveIssueContract(doc({
+    const r = resolveDoc(doc({
       body: { author: U('alice', 1), body: meta(['schema: 1', 'risk: low', 'touches: [body/**]']) },
       comments: [{ author: U('olga', 2), body: meta(['schema: 2', 'touches: [comment/**]']) }],
     }));
@@ -623,7 +651,7 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
 
   test('CT-IG-20: an untrusted contract comment never supersedes a trusted body, whatever it claims', () => {
     for (const author of [U('carl', 7), B('random-app'), B('github-actions'), null]) {
-      const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author, authorAssociation: 'MEMBER', body: meta(['touches: [evil/**]']) }] }));
+      const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author, authorAssociation: 'MEMBER', body: meta(['touches: [evil/**]']) }] }));
       assert.equal(r.metaSource, 'body');
       assert.deepEqual(r.meta.touches, ['src/a/**']);
       assert.equal(why(r, 'comment:100'), 'untrusted_author');
@@ -631,7 +659,7 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
   });
 
   test('CT-IG-20: a newer operator contract comment edited by a non-operator is ignored; the older one stands', () => {
-    const r = resolveIssueContract(doc({ comments: [
+    const r = resolveDoc(doc({ comments: [
       { author: U('alice', 1), body: meta(['touches: [old/**]']) },
       { author: U('olga', 2), body: meta(['touches: [edited/**]']), edits: ed(U('carl', 7)) },
     ] }));
@@ -640,7 +668,7 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
   });
 
   test('CT-IG-20: equal createdAt is broken by the comment id', () => {
-    const r = resolveIssueContract(doc({ comments: [
+    const r = resolveDoc(doc({ comments: [
       { author: U('olga', 2), body: meta(['touches: [b/**]']), createdAt: iso(5), databaseId: 200 },
       { author: U('alice', 1), body: meta(['touches: [a/**]']), createdAt: iso(5), databaseId: 199 },
     ] }));
@@ -648,7 +676,7 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
   });
 
   test('CT-IG-20 fail closed: an incomplete comment list gives meta null even with a trusted body and contract', () => {
-    const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta() }], complete: false }));
+    const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta() }], complete: false }));
     assert.equal(r.meta, null);
     assert.equal(why(r, 'comments'), 'unreadable');
   });
@@ -656,47 +684,71 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
   test('CT-IG-20 fail closed: an unreadable marker-bearing comment at least as new as the chosen source gives meta null; an older one does not', () => {
     // By an operator, so it could be trusted: its unreadable edit history makes it unverifiable, not untrusted.
     const unreadable = { author: U('alice', 1), body: meta(['touches: [maybe/**]']), unreadable: 'edit history: no usable userContentEdits' };
-    const newer = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta(['touches: [c/**]']) }, unreadable] }));
+    const newer = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta(['touches: [c/**]']) }, unreadable] }));
     assert.equal(newer.meta, null);
     assert.equal(why(newer, 'comment:101'), 'unreadable');
     assert.match(newer.ignored.find((x) => x.where === 'comment:100').detail, /may supersede/);
-    const older = resolveIssueContract(doc({ comments: [unreadable, { author: U('olga', 2), body: meta(['touches: [c/**]']) }] }));
+    const older = resolveDoc(doc({ comments: [unreadable, { author: U('olga', 2), body: meta(['touches: [c/**]']) }] }));
     assert.deepEqual(older.meta.touches, ['c/**']);
     // The body is older than every comment: an unverifiable marker-bearing comment blocks it.
-    const overBody = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [unreadable] }));
+    const overBody = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [unreadable] }));
     assert.equal(overBody.meta, null);
     // A team read that failed makes a team-sourced contract comment unverifiable in the same way.
-    const team = resolveIssueContract(doc({ config: { ...TEAM, team: { name: 'acme/ops', readable: false } }, comments: [{ author: U('tina', 5), body: meta() }] }));
+    const team = resolveDoc(doc({ config: { ...TEAM, team: { name: 'acme/ops', readable: false } }, comments: [{ author: U('tina', 5), body: meta() }] }));
     assert.equal(team.meta, null);
     assert.equal(why(team, 'comment:100'), 'unreadable');
   });
 
   test('CT-IG-20 fail closed: a trusted contract comment with no usable createdAt cannot be ordered and blocks', () => {
-    const r = resolveIssueContract(doc({ comments: [{ author: U('alice', 1), body: meta(['touches: [a/**]']) }, { author: U('olga', 2), body: meta(['touches: [b/**]']), createdAt: 'yesterday' }] }));
+    const r = resolveDoc(doc({ comments: [{ author: U('alice', 1), body: meta(['touches: [a/**]']) }, { author: U('olga', 2), body: meta(['touches: [b/**]']), createdAt: 'yesterday' }] }));
     assert.equal(r.meta, null);
   });
 
   test('CT-IG-20 fail closed: operator_source_unreadable makes every text unreadable', () => {
-    const r = resolveIssueContract(doc({ config: { ...LIST, status: 'operator_source_unreadable', detail: 'no gh auth' }, body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta() }] }));
+    const r = resolveDoc(doc({ config: { ...LIST, status: 'operator_source_unreadable', detail: 'no gh auth' }, body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta() }] }));
     assert.equal(r.meta, null);
     assert.deepEqual(r.ignored.map((x) => x.reason), ['unreadable', 'unreadable']);
   });
 
   test('CT-IG-20 fail closed: no issue document, or an unreadable issue, gives meta null', () => {
-    assert.equal(resolveIssueContract(null).meta, null);
-    assert.equal(resolveIssueContract({}).meta, null);
-    const r = resolveIssueContract({ ...doc(), issue: { ...T({}), body: null, unreadable: 'issue: HTTP 502' } });
+    assert.equal(resolveDoc(null).meta, null);
+    assert.equal(resolveDoc({}).meta, null);
+    const r = resolveDoc({ ...doc(), issue: { ...T({}), body: null, unreadable: 'issue: HTTP 502' } });
     assert.equal(r.meta, null);
     assert.equal(why(r, 'issue'), 'unreadable');
   });
 
-  test('CT-IG-20: an explicit config overrides the document\'s own operator source', () => {
-    const d = doc({ body: { author: U('carl', 7), body: meta() } });
-    assert.equal(resolveIssueContract(d).meta, null);
-    assert.equal(resolveIssueContract(d, { ...LIST, operators: ['carl:7'] }).metaSource, 'body');
+  test('the document never certifies itself: config is required, and a forged operator source or membership in the document grants nothing', () => {
+    const forged = doc({ body: { author: U('mallory', 66), body: meta(['touches: ["**"]']) } });
+    forged.operatorSource = { ...LIST, operators: ['mallory:66'] };
+    forged.membership = { mallory: 'active' };
+    assert.throws(() => resolveIssueContract(forged), TypeError, 'no default from the document');
+    assert.throws(() => resolveIssueContract(forged, null), TypeError);
+    assert.equal(why(resolveIssueContract(forged, { ...LIST, membership: {} })), 'untrusted_author', 'the caller\'s list, not the document\'s');
+    const teamForged = { ...forged, operatorSource: TEAM };
+    assert.equal(why(resolveIssueContract(teamForged, { ...TEAM, membership: { mallory: 'none' } })), 'untrusted_author', 'the caller\'s membership, not the document\'s');
+    assert.equal(why(resolveIssueContract(teamForged, { ...TEAM })), 'unreadable', 'no membership from the caller: unread, never the document\'s "active"');
+    assert.equal(resolveIssueContract(forged, { ...LIST, operators: ['mallory:66'] }).metaSource, 'body', 'control: the same text under a caller config naming mallory');
   });
 
-  test('CT-IG-18 and CT-IG-20 end to end: fetch under the gh-user fallback, then resolve the written file', () => {
+  test('a forged tmp/issue-<n>.json naming an outsider as operator is not trusted when resolved with the live config', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture({ graphql: { issue: issueNode({ author: user('mallory', 66), body: meta(['touches: ["**"]']) }), ...pages([]) }, rest: OK_USER });
+      const { doc: d, config } = await sb.fetch();
+      d.operatorSource = { ...d.operatorSource, operators: ['mallory:66'] };
+      d.membership = { mallory: 'active' };
+      fs.mkdirSync(path.join(sb.repo, 'tmp'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'tmp', 'issue-12.json'), JSON.stringify(d));
+      const r = resolveIssueContract(sb.doc(), config);
+      assert.equal(r.meta, null);
+      assert.equal(why(r), 'untrusted_author');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('CT-IG-18 and CT-IG-20 end to end: fetch under the gh-user fallback, then resolve with the live config', async () => {
     const sb = sandbox();
     try {
       sb.fixture({
@@ -711,7 +763,9 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
         rest: OK_USER,
       });
       assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
-      const r = resolveIssueContract(sb.doc());
+      const { doc: d, config } = await sb.fetch();
+      assert.deepEqual(d.comments.map((c) => c.body), sb.doc().comments.map((c) => c.body), 'the file holds what was read');
+      const r = resolveIssueContract(d, config);
       assert.deepEqual([r.metaSource, r.meta.touches, r.source.login], ['comment', ['new/**'], 'solo']);
       assert.deepEqual(r.ignored.map((x) => [x.where, x.reason]), [['body', 'untrusted_author'], ['comment:1002', 'untrusted_author']], '43 is untrusted_author');
     } finally {
@@ -740,13 +794,13 @@ describe('resolveIssueContract on hostile input runs in linear time (#324)', () 
   ];
   for (const [label, author, body] of cases) {
     test(`hostile body: ${label}`, () => {
-      const r = timed(label, () => resolveIssueContract(doc({ body: { author, body } })));
+      const r = timed(label, () => resolveDoc(doc({ body: { author, body } })));
       assert.ok(r.meta === null || typeof r.meta === 'object');
     });
   }
   test('hostile comments: 3000 marker-bearing comments', () => {
     const comments = Array.from({ length: 3000 }, (_, i) => ({ author: i % 2 ? U('carl', 7) : U('alice', 1), body: `${meta()}\n${'x'.repeat(300)}` }));
-    const r = timed('3000 comments', () => resolveIssueContract(doc({ comments })));
+    const r = timed('3000 comments', () => resolveDoc(doc({ comments })));
     assert.equal(r.metaSource, 'comment');
   });
 });
@@ -754,55 +808,55 @@ describe('resolveIssueContract on hostile input runs in linear time (#324)', () 
 describe('local review follow-ups (#323, #324)', () => {
   test('an outsider cannot block the decision: their comment is untrusted_author even when its edit history or text was not read', () => {
     for (const extra of [{ unreadable: 'edit history: no usable userContentEdits', edits: null }, { body: null, unreadable: 'the body was not returned' }]) {
-      const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('carl', 7), body: meta(['touches: [evil/**]']), ...extra }] }));
+      const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('carl', 7), body: meta(['touches: [evil/**]']), ...extra }] }));
       assert.equal(r.metaSource, 'body', JSON.stringify(r.ignored));
       assert.equal(why(r, 'comment:100'), 'untrusted_author');
     }
   });
 
   test('a newer comment whose text was not returned blocks when its author could be trusted; it is never skipped as markerless', () => {
-    const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: null, unreadable: 'the body was not returned' }] }));
+    const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: null, unreadable: 'the body was not returned' }] }));
     assert.equal(r.meta, null);
     assert.equal(why(r, 'comment:100'), 'unreadable');
   });
 
   test('a deleted edit revision counts only when a trusted identity deleted it', () => {
     const revision = (deletedBy) => ({ totalCount: 1, nodes: [{ editedAt: iso(9), editor: U('alice', 1), deletedAt: iso(10), deletedBy }] });
-    const bad = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(U('carl', 7)) } }));
+    const bad = resolveDoc(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(U('carl', 7)) } }));
     assert.equal(why(bad), 'untrusted_editor');
-    assert.equal(why(resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(null) } }))), 'untrusted_editor');
-    assert.equal(resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(U('olga', 2)) } })).metaSource, 'body');
+    assert.equal(why(resolveDoc(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(null) } }))), 'untrusted_editor');
+    assert.equal(resolveDoc(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(U('olga', 2)) } })).metaSource, 'body');
   });
 
-  test('fetch records deletedAt and deletedBy of a deleted revision', () => {
+  test('fetch records deletedAt and deletedBy of a deleted revision', async () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
       const e = { totalCount: 1, nodes: [{ editedAt: iso(9), deletedAt: iso(10), editor: user('alice', 1), deletedBy: user('carl', 7) }] };
       sb.fixture({ graphql: { issue: issueNode({ edits: e }), ...pages([]) }, rest: {} });
       assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
-      const d = sb.doc();
-      assert.deepEqual(d.issue.edits.nodes[0].deletedBy, { type: 'User', login: 'carl', id: 7 });
-      assert.equal(why(resolveIssueContract(d)), 'untrusted_editor');
+      assert.deepEqual(sb.doc().issue.edits.nodes[0].deletedBy, { type: 'User', login: 'carl', id: 7 });
+      const { doc: d, config } = await sb.fetch();
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_editor');
     } finally {
       sb.done();
     }
   });
 
-  test('team mode: the member who deleted a revision has their membership read, so an operator-only history stays trusted', () => {
+  test('team mode: the member who deleted a revision has their membership read, so an operator-only history stays trusted', async () => {
     const sb = sandbox();
     try {
-      sb.file('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
+      sb.commit('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
       const e = { totalCount: 1, nodes: [{ editedAt: iso(9), deletedAt: iso(10), editor: user('alice', 1), deletedBy: user('olga', 2) }] };
       sb.fixture({ graphql: { issue: issueNode({ edits: e }), ...pages([]) }, rest: {
         '/orgs/acme/teams/ops': rest(200, { slug: 'ops' }),
         '/orgs/acme/teams/ops/memberships/alice': rest(200, { state: 'active' }),
         '/orgs/acme/teams/ops/memberships/olga': rest(200, { state: 'active' }),
       } });
-      assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
-      const d = sb.doc();
-      assert.equal(d.membership.olga, 'active');
-      assert.equal(resolveIssueContract(d).metaSource, 'body');
+      const { doc: d, config } = await sb.fetch();
+      assert.equal(config.membership.olga, 'active');
+      assert.equal(d.membership.olga, 'active', 'recorded for diagnostics');
+      assert.equal(resolveIssueContract(d, config).metaSource, 'body');
     } finally {
       sb.done();
     }
@@ -815,7 +869,7 @@ describe('local review follow-ups (#323, #324)', () => {
       const ext = path.join(sb.dir, 'mm.yml');
       const run = async (a, b) => {
         fs.writeFileSync(ext, a);
-        sb.file('.claude/merge-monster.yml', b);
+        sb.commit('.claude/merge-monster.yml', b);
         return loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME, ENGSYS_MM_CONFIG: ext }, api });
       };
       assert.equal((await run('operators_team: acme/ops\n', 'operators: [a:1]\n')).status, 'operator_source_unreadable', 'team vs list');
@@ -842,5 +896,213 @@ describe('local review follow-ups (#323, #324)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// --- independent review round 1 ---------------------------------------------------------------------
+describe('operator source comes from the default branch, never the working tree (review H2, #323)', () => {
+  const OUTSIDER = (extra = {}) => ({ graphql: { issue: issueNode({ author: user('mallory', 66), body: meta(['touches: ["**"]']) }), ...pages([]) }, rest: { ...OK_USER, ...extra } });
+
+  test('an untracked .claude/engsys-operators.yml naming an outsider has no effect', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture(OUTSIDER());
+      sb.file('.claude/engsys-operators.yml', 'operators: [mallory:66]\n');
+      const { doc: d, config } = await sb.fetch();
+      assert.deepEqual([config.status, config.source, config.operators], ['ok', 'gh_user', ['solo:42']]);
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author');
+      // Control: the same file committed on the default branch does decide.
+      sb.commit('.claude/engsys-operators.yml', 'operators: [mallory:66]\n');
+      const after = await sb.fetch();
+      assert.equal(resolveIssueContract(after.doc, after.config).metaSource, 'body');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('an uncommitted edit to .claude/merge-monster.yml, or a change committed only on the checked-out branch, has no effect', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture(OUTSIDER());
+      sb.commit('.claude/merge-monster.yml', 'repo: acme/widget\noperators: [op:42]\n');
+      sb.file('.claude/merge-monster.yml', 'repo: acme/widget\noperators: [mallory:66]\n');
+      let { doc: d, config } = await sb.fetch();
+      assert.deepEqual([config.source, config.operators, config.files], ['merge_monster', ['op:42'], ['origin/main:.claude/merge-monster.yml']]);
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', 'the working-tree edit');
+      sb.git(['checkout', '-q', '-b', 'feature']);
+      sb.git(['commit', '-q', '-am', 'trust mallory']);
+      ({ doc: d, config } = await sb.fetch());
+      assert.deepEqual(config.operators, ['op:42'], 'a branch commit is not the default branch');
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('the default branch comes from origin/HEAD, else GET /repos/<repo>; anything unresolvable fails closed', async () => {
+    const sb = sandbox();
+    try {
+      sb.commit('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
+      sb.git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
+      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(200, { default_branch: 'main' }) }));
+      let { config } = await sb.fetch();
+      assert.deepEqual([config.status, config.operators, config.baseRef], ['ok', ['alice:1'], 'origin/main'], 'named by the API');
+      sb.fixture(OUTSIDER());
+      ({ config } = await sb.fetch());
+      assert.equal(config.status, 'operator_source_unreadable', 'no origin/HEAD and the API names none');
+      assert.match(config.detail, /default branch/);
+      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(200, { default_branch: '--upload-pack=x' }) }));
+      ({ config } = await sb.fetch());
+      assert.equal(config.status, 'operator_source_unreadable', 'an unsafe branch name');
+      assert.match(config.detail, /cannot resolve acme\/widget's default branch/, 'refused by name, never passed to git');
+      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(200, { default_branch: 'trunk' }) }));
+      ({ config } = await sb.fetch());
+      assert.match(config.detail, /origin\/trunk is not in this clone/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('a committed symlink, another repo\'s checkout, or no checkout at all fails closed', async () => {
+    const sb = sandbox();
+    try {
+      sb.fixture(OUTSIDER());
+      fs.writeFileSync(path.join(sb.dir, 'elsewhere.yml'), 'operators: [mallory:66]\n');
+      fs.symlinkSync(path.join(sb.dir, 'elsewhere.yml'), path.join(sb.repo, '.claude', 'engsys-operators.yml'));
+      sb.git(['add', '--', '.claude/engsys-operators.yml']);
+      sb.git(['commit', '-q', '-m', 'link']);
+      sb.git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      let { config } = await sb.fetch();
+      assert.equal(config.status, 'operator_source_unreadable');
+      assert.match(config.detail, /not a regular file/);
+      ({ config } = await sb.fetch(12, { repo: 'acme/other' }));
+      assert.equal(config.status, 'operator_source_unreadable');
+      assert.match(config.detail, /origin is acme\/widget, not acme\/other/);
+      const bare = path.join(sb.dir, 'plain');
+      fs.mkdirSync(bare);
+      ({ config } = await sb.fetch(12, { cwd: bare }));
+      assert.equal(config.status, 'operator_source_unreadable');
+      assert.match(config.detail, /not a git checkout/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('remedies: the CLI names one for every warning and unreadable item', () => {
+    const sb = sandbox();
+    try {
+      sb.fixture(OUTSIDER());
+      const r = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /warning: operator_source_default \(the gh user is the sole operator; to name operators explicitly, commit \.claude\/engsys-operators\.yml on the default branch\)/);
+      sb.git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
+      const u = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
+      assert.match(u.stderr, /operator_source_unreadable: .*default branch.*\(configure operators .* committed on the default branch, and make sure origin\/<default> is fetched\)/);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('a fleet App pinned by numeric id in the registry (review L3, #323)', () => {
+  test('a pinned fleet bot is trusted only while GET /apps/<slug> answers with the registry id; trusted_apps does not bypass the pin', async () => {
+    const sb = sandbox();
+    try {
+      sb.commit('.claude/engsys-operators.yml', 'operators: [alice:1]\ntrusted_apps: [bob-fleet]\n');
+      const fed = path.join(sb.dir, 'federation.yml');
+      fs.writeFileSync(fed, 'version: 1\nfleets:\n  bob:\n    enabled: true\n    github_app: bob-fleet\n    github_app_id: 1234\n  ann:\n    enabled: true\n    github_app: ann-fleet\n');
+      const issue = { graphql: { issue: issueNode({ author: bot('bob-fleet'), body: meta() }), ...pages([comment(1, { author: bot('ann-fleet'), body: 'hello' })]) } };
+      const run = async (app) => {
+        sb.fixture({ ...issue, rest: app === undefined ? {} : { '/apps/bob-fleet': app } });
+        return sb.fetch(12, { env: { ...sb.env, FEDERATION_FILE: fed } });
+      };
+      let { doc: d, config } = await run(rest(200, { id: 1234, slug: 'bob-fleet' }));
+      assert.deepEqual(config.fleetAppIds, { 'bob-fleet': 1234 });
+      assert.equal(config.appIds['bob-fleet'], 1234);
+      assert.equal(resolveIssueContract(d, config).metaSource, 'body', 'the pinned App');
+      ({ doc: d, config } = await run(rest(200, { id: 999, slug: 'bob-fleet' })));
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', 'a re-registered slug');
+      ({ doc: d, config } = await run(rest(404, { message: 'Not Found' })));
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', 'a deleted App');
+      ({ doc: d, config } = await run(rest(502, { message: 'Bad Gateway' })));
+      assert.equal(why(resolveIssueContract(d, config)), 'unreadable');
+      assert.equal(authorTrust({ type: 'Bot', login: 'ann-fleet', id: 7 }, config).trusted, true, 'an unpinned fleet stays slug-only');
+      assert.equal(authorTrust({ type: 'Bot', login: 'bob-fleet', id: 7 }, { ...config, appIds: {} }).reason, 'unreadable', 'no live id read: never trusted');
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('no_external is restrict-only (review H1 / C1, #324)', () => {
+  const NE = (extra = []) => meta(['touches: [src/**]', 'no_external: true', ...extra]);
+  const nx = (r) => r.restrict.noExternal;
+
+  test('blockAssertsNoExternal reads any meta-like block, any author or position, parsed or not; prose does not count', () => {
+    assert.equal(blockAssertsNoExternal(NE()), true);
+    assert.equal(blockAssertsNoExternal(`Notes first.\n\n${NE()}`), true, 'not leading');
+    assert.equal(blockAssertsNoExternal(`${META_OPEN.toUpperCase()}\nno_external: "true"\n-->`), true, 'upper-case marker, quoted value');
+    assert.equal(blockAssertsNoExternal(`${META_OPEN}\ntouches: [a\nno_external: yes`), true, 'unclosed and malformed');
+    assert.equal(blockAssertsNoExternal(`${META_OPEN} {no_external: true} -->`), true, 'one line, flow style');
+    assert.equal(blockAssertsNoExternal(meta(['no_external: false'])), false);
+    assert.equal(blockAssertsNoExternal('no_external: true, said someone in prose'), false, 'outside any block');
+    assert.equal(blockAssertsNoExternal(`${meta()}\nno_external: true`), false, 'after the block closed');
+    assert.equal(blockAssertsNoExternal(null), false);
+  });
+
+  test('a trusted operator body with no_external: true restricts; with false it does not (control)', () => {
+    assert.equal(nx(resolveDoc(doc({ body: { author: U('alice', 1), body: NE() } }))), true);
+    const ok = resolveDoc(doc({ body: { author: U('alice', 1), body: meta(['no_external: false']) } }));
+    assert.deepEqual([ok.metaSource, nx(ok), ok.restrict.because], ['body', false, []]);
+  });
+
+  test('the general review\'s case table: every row restricts', () => {
+    const rows = {
+      'operator body edited by a non-operator': doc({ body: { author: U('alice', 1), body: NE(), edits: ed(U('carl', 7)), lastEditedAt: iso(50) } }),
+      'outsider body true, operator contract comment without the key': doc({ body: { author: U('carl', 7), body: NE() }, comments: [{ author: U('alice', 1), body: meta() }] }),
+      'outsider body true, no contract comment': doc({ body: { author: U('carl', 7), body: NE() } }),
+      'operator body, operator source unreadable': doc({ config: { ...LIST, status: 'operator_source_unreadable', detail: 'x' }, body: { author: U('alice', 1), body: NE() } }),
+      'operator body, meta at the end': doc({ body: { author: U('alice', 1), body: `Do the thing.\n\n${NE()}` } }),
+      'operator body with more than 100 edits': doc({ body: { author: U('alice', 1), body: NE(), edits: { totalCount: 101, nodes: [] }, lastEditedAt: iso(50) } }),
+      'more than 5000 comments (incomplete list)': doc({ body: { author: U('alice', 1), body: NE() }, complete: false }),
+      'team read 403': doc({ config: { ...TEAM, team: { name: 'acme/ops', readable: false } }, body: { author: U('alice', 1), body: NE() } }),
+      'gh-user default and a teammate wrote it': doc({ config: { ...LIST, source: 'gh_user', operators: ['solo:42'] }, body: { author: U('alice', 1), body: NE() } }),
+    };
+    for (const [name, d] of Object.entries(rows)) {
+      const r = resolveDoc(d);
+      assert.equal(nx(r), true, name);
+      assert.ok(r.restrict.because.length, name);
+    }
+    const lifted = resolveDoc(rows['outsider body true, operator contract comment without the key']);
+    assert.equal(lifted.metaSource, 'comment', 'the trusted comment still decides the widening fields');
+    assert.equal(lifted.meta.no_external, undefined);
+  });
+
+  test('a null meta because something was ignored or unreadable restricts even with no no_external anywhere; no block at all does not', () => {
+    const blocked = resolveDoc(doc({ body: { author: U('carl', 7), body: meta() } }));
+    assert.deepEqual([blocked.meta, nx(blocked)], [null, true]);
+    assert.match(blocked.restrict.because.join(), /could not be trusted or read \(body: untrusted_author\)/);
+    const unreadable = resolveDoc({ ...doc(), issue: { ...T({}), body: null, unreadable: 'issue: HTTP 502' } });
+    assert.equal(nx(unreadable), true);
+    const none = resolveDoc(doc({ body: { author: U('carl', 7), body: 'Please fix the thing.' } }));
+    assert.deepEqual([none.meta, none.ignored, nx(none)], [null, [], false], 'no block anywhere: as on main');
+  });
+
+  test('the scan is linear on hostile input', () => {
+    const many = `${META_OPEN}\n`.repeat(20000);
+    const long = `${META_OPEN}\n${' '.repeat(60000)}no_external x`;
+    for (const [label, body] of [['20000 unclosed markers', many], ['one 60000-space line', long], ['interleaved', `${META_OPEN}-->`.repeat(5000)]]) {
+      const t0 = performance.now();
+      blockAssertsNoExternal(body);
+      assert.ok(performance.now() - t0 < 1500, label);
+    }
+  });
+
+  test('remedyFor names an action for every reason', () => {
+    for (const reason of ['untrusted_author', 'untrusted_editor', 'not_leading', 'ambiguous_markers', 'malformed_block', 'unreadable']) {
+      assert.ok(remedyFor({ reason, detail: '' }).length > 20, reason);
+    }
+    assert.match(remedyFor({ reason: 'unreadable', where: 'comments', detail: 'more than 50 pages of comments; refusing to decide on a partial read' }), /lock the issue/);
+    assert.match(remedyFor({ reason: 'unreadable', detail: 'team acme/ops could not be read: HTTP 403 reading team acme/ops (the token needs org Members: read)' }), /org Members: read/);
   });
 });

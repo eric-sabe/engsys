@@ -191,34 +191,58 @@ const issueContract = {};
 const specRefs = argAll('spec');
 let ordered = [...issues];
 
+const listIgnored = (r) => r.ignored.map((x) => `  - ${x.where}${x.login ? ` (${x.login})` : ''}: ${x.reason}${x.detail ? `: ${x.detail}` : ''}\n    remedy: ${ic.remedyFor(x)}`).join('\n');
+
 for (const n of issues) {
-	let doc;
+	let fetched;
 	try {
-		doc = await ic.fetchIssue({ number: n, repo, cwd: worktree });
+		fetched = await ic.fetchIssue({ number: n, repo, cwd: worktree });
 	} catch (err) {
 		fatal(`could not read issue #${n}: ${err?.message || err}`, 'Check the number and --repo.');
 	}
+	// The live trust input comes from this call, never from a document on disk.
+	const { doc, config } = fetched;
 	// Loud, not degraded: without the issue the worker reviews/implements a
 	// contract nobody agreed to. That failure is the reason this script exists.
-	if (doc.issue.body === null) fatal(`could not read issue #${n}: ${doc.issue.unreadable}`, 'Run `gh auth login`, or check the number and --repo.');
-	const r = ic.resolveIssueContract(doc);
-	for (const w of doc.warnings) console.warn(`worker-package: WARNING — issue #${n}: ${w}`);
-	if (doc.status !== 'ok') console.warn(`worker-package: WARNING — issue #${n}: ${doc.status} (${doc.operatorSource.detail}); no issue text is trusted.`);
-	if (!r.meta) console.warn(`worker-package: WARNING — issue #${n} has no trusted issue-meta (${r.ignored.map((x) => `${x.where}: ${x.reason}`).join('; ') || 'no block'}); its fields are ignored.`);
+	if (doc.issue.body === null) fatal(`could not read issue #${n}: ${doc.issue.unreadable}`, 'Run `gh auth login`, or check the number and --repo; re-run once GitHub answers.');
+	const r = ic.resolveIssueContract(doc, config);
+	for (const w of doc.warnings) console.warn(`worker-package: WARNING — issue #${n}: ${w}. Remedy: ${ic.warningRemedy(w)}.`);
+	if (doc.status !== 'ok') console.warn(`worker-package: WARNING — issue #${n}: ${doc.status} (${config.detail}); no issue text is trusted. Remedy: ${ic.remedyFor({ reason: 'unreadable', detail: `operator source: ${config.detail}` })}.`);
 	// A CLOSED issue is usually a wrong number, and a package built against
 	// already-shipped acceptance criteria produces a confidently wrong run.
-	if (doc.issue.state !== 'OPEN') console.warn(`worker-package: WARNING — issue #${n} is ${doc.issue.state}. Is that the right number?`);
+	if (doc.issue.state !== 'OPEN') console.warn(`worker-package: WARNING — issue #${n} is ${doc.issue.state}. Is that the right number? Remedy: pass the open issue's number.`);
+
+	// no_external is restrict-only (Architecture § 7): any meta-like block on the
+	// issue that sets it, from anyone, and any contract that could not be trusted
+	// or read, keeps the issue text with first-party providers. Honouring it can
+	// never widen what the worker may do, so trust does not gate it.
+	if (r.restrict.noExternal && family !== 'anthropic' && family !== 'openai') {
+		fatal(
+			`issue #${n} must stay with first-party providers and provider "${provider}" (family ${family}) is outside that boundary:\n${r.restrict.because.map((b) => `  - ${b}`).join('\n')}`,
+			'Route this issue to codex or anthropic. If no_external was set by mistake, an operator posts a contract comment with no_external: false and removes the other blocks that set it.',
+		);
+	}
+	// A contract that exists but cannot be trusted or read stops the build: a
+	// package without it would carry no binding churn and no spec slices, and
+	// worker-run would have nothing to check the diff against. An issue with no
+	// meta-like block anywhere builds as before (P3's start gate decides that).
+	if (!r.meta && r.ignored.length) {
+		fatal(
+			`issue #${n} has an issue-meta contract that cannot be trusted or read, so its touches and spec_refs would be dropped:\n${listIgnored(r)}`,
+			'Apply the remedy above, then re-run worker-package.',
+		);
+	}
+	if (!r.meta) console.warn(`worker-package: WARNING — issue #${n} has no issue-meta block; it declares no binding churn. Remedy: an operator adds a meta block first in the body, or posts one as a contract comment.`);
+	else if (r.ignored.length) console.warn(`worker-package: WARNING — issue #${n}: blocks ignored beside the trusted ${r.metaSource}:\n${listIgnored(r)}`);
 
 	const meta = r.meta;
 	issueMeta[n] = meta;
-	issueContract[n] = { status: doc.status, warnings: doc.warnings, metaSource: r.metaSource, source: r.source, ignored: r.ignored.map((x) => ({ where: x.where, reason: x.reason })) };
+	issueContract[n] = {
+		status: doc.status, warnings: doc.warnings, metaSource: r.metaSource, source: r.source,
+		ignored: r.ignored.map((x) => ({ where: x.where, reason: x.reason })),
+		no_external: { required: r.restrict.noExternal, because: r.restrict.because },
+	};
 	if (meta) {
-		if (meta.no_external === true && family !== 'anthropic' && family !== 'openai') {
-			fatal(
-				`issue #${n} is marked no_external and provider "${provider}" (family ${family}) is outside the allowed boundary.`,
-				'Route this issue to codex or anthropic.',
-			);
-		}
 		for (const ref of meta.spec_refs || []) if (!specRefs.includes(ref)) specRefs.push(ref);
 	}
 	put(`contract/issue-${n}.md`, renderIssue(n, doc, r));

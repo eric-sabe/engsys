@@ -64,7 +64,7 @@ cat > "$T/mkpkg.mjs" <<'EOF'
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-const [pkgDir, worktree, head, role, withFocus, fixRound] = process.argv.slice(2);
+const [pkgDir, worktree, head, role, withFocus, fixRound, blockedContract] = process.argv.slice(2);
 mkdirSync(join(pkgDir, 'contract'), { recursive: true });
 const files = {};
 const put = (rel, c) => { files[rel] = c; writeFileSync(join(pkgDir, rel), c); };
@@ -81,15 +81,16 @@ const packageHash = h.digest('hex');
 const manifest = { run_id: 'test-run', role, provider: 'test', family: 'test', model: 'test-1',
   effort: 'high', repo: 'acme/widget', worktree, base: 'HEAD~1', head, issues: [1],
   fix_round: fixRound === '1', force: { binding: ['contract/', 'verify.md'], priors: ['brief.md'], hypothesis: [] },
-  files: fh, package_hash: packageHash, timeout_sec: 60, created_at: new Date().toISOString() };
+  files: fh, package_hash: packageHash, timeout_sec: 60, created_at: new Date().toISOString(),
+  ...(blockedContract === '1' ? { issue_contract: { 1: { status: 'ok', metaSource: null, ignored: [{ where: 'body', reason: 'untrusted_author' }] } } } : {}) };
 writeFileSync(join(pkgDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log(packageHash.slice(0, 8));
 EOF
 
 PASS=0; FAIL=0; N=0
-mkpkg() { # $1=name $2=role $3=focus $4=fixround → sets PKG and H8
+mkpkg() { # $1=name $2=role $3=focus $4=fixround [$5=blocked contract] → sets PKG and H8
   PKG="$T/repo/tmp/worker-package/$1"
-  H8="$(node "$T/mkpkg.mjs" "$PKG" "$T/repo" "$HEAD_SHA" "$2" "$3" "$4")"
+  H8="$(node "$T/mkpkg.mjs" "$PKG" "$T/repo" "$HEAD_SHA" "$2" "$3" "$4" "${5:-0}")"
 }
 run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass through
   local want="$1"; local name="$2"; shift 2
@@ -178,6 +179,18 @@ clear_env; mkpkg c13 implement 0 0
 export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 run_case 0 "implement with attributable changes" --package "$PKG"
+
+# 13b. A package whose contract was ignored or unreadable (manifest issue_contract) is
+#      missing_issue_meta, never a skipped contract check: 2 under enforcement, an error line otherwise.
+clear_env; mkpkg c13b implement 0 0 1
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "blocked contract under enforcement: missing_issue_meta, not skipped" --package "$PKG"
+clear_env; mkpkg c13c implement 0 0 1
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 0 "blocked contract without enforcement still reports missing_issue_meta" --package "$PKG"
+N=$((N+1)); if grep -q "missing_issue_meta: issue #1's contract could not be trusted or read (body: untrusted_author)" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  missing_issue_meta is reported"; else FAIL=$((FAIL+1)); echo "  FAIL missing_issue_meta not reported"; echo "$OUT" | sed 's/^/       /' | head -8; fi
 
 # 14. Clean REFUSED (premise false, no mutation) → 1 — a successful communication
 clear_env; mkpkg c14 implement 0 0

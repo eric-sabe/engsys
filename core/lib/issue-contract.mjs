@@ -15,9 +15,14 @@
 //     written, 1 when the issue itself could not be read or the file could not be written, 2 on bad arguments.
 //
 // Public API:
-//   fetchIssue({ number, repo?, cwd?, env?, gh? })  -> the document written to tmp/issue-<n>.json
-//   resolveIssueContract(doc, config?)              -> { meta, metaSource, bugSpec, ignored, source } (pure)
+//   fetchIssue({ number, repo?, cwd?, env?, gh? })  -> { doc, config }: doc is what tmp/issue-<n>.json holds (a
+//                                                      record for diagnostics); config is the live trust input
+//   resolveIssueContract(doc, config)               -> { meta, metaSource, bugSpec, ignored, source, restrict } (pure).
+//                                                      `config` is required and is the ONLY source of operator ids,
+//                                                      team membership and App pins: nothing in `doc` grants trust.
 //   loadOperatorConfig({ repo, root, env, api })    -> the operator source (below)
+//   readCommittedConfig({ repo, root, env, api })   -> the repo-local config files as committed on the default branch
+//   blockAssertsNoExternal(text), remedyFor(item), warningRemedy(code)
 //   authorTrust(author, config, membership)         -> rule 1: { trusted, reason?, detail? }
 //   textTrust(text, config, membership)             -> rules 1, 2 and 4 for one body or comment
 //   leadingMetaBlock(text), parseMetaBlock(block), countToken(text, token)
@@ -27,11 +32,16 @@
 //   1. `operators`, `operators_team`, `trusted_apps` from the repo's Merge Monster config, found the way
 //      mm-preflight.sh finds it ($ENGSYS_MM_CONFIG, .claude/merge-monster.yml, the fleet-config-dir copy);
 //   2. else .claude/engsys-operators.yml with the same keys;
+//   Repo-local files (.claude/merge-monster.yml, .claude/engsys-operators.yml) are read from the default branch's
+//   committed content (origin/<default>, through git ls-tree and cat-file), never from the working tree: a branch,
+//   a worker or an uncommitted edit cannot change who is trusted. A failed read (other than "file absent") fails
+//   closed. Host-level sources ($ENGSYS_MM_CONFIG, the fleet-config-dir copy) are read as files.
 //   3. else the authenticated `gh` user, by numeric id, is the sole operator (warning `operator_source_default`);
 //   4. else fail closed: status `operator_source_unreadable`, and every text is unreadable.
 // The operators / operators_team semantics are gate-check's `operatorSource` (team wins; the allowlist matches
 // on numeric id). Fleet App slugs come from the federation registry ($FEDERATION_FILE), loaded lazily because
-// federation.mjs is not in the copy-mode lib list.
+// federation.mjs is not in the copy-mode lib list; a fleet whose registry entry carries `github_app_id` is pinned:
+// its bot is trusted only while GET /apps/<slug> still answers with that id.
 //
 // NA-IG-10: every `gh` and `git` spawn is execFile with an argument array; git gets scrubbedGitEnv(). The issue
 // number and repo are validated before any spawn, and nothing from an issue, branch name or config reaches a
@@ -114,10 +124,58 @@ export function ghRunner({ bin = 'gh', env = process.env } = {}) {
 
 function git(cwd, args, env) {
   return new Promise((resolve, reject) => {
-    execFile('git', ['-C', cwd, ...args], { env: scrubbedGitEnv(env), encoding: 'utf8', timeout: 10000 }, (err, stdout) => {
+    execFile('git', ['-C', cwd, ...args], { env: scrubbedGitEnv(env), encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err) reject(err); else resolve(String(stdout).trim());
     });
   });
+}
+
+/** A default-branch name safe to put in a ref (no option, no `..`, no `//`, no trailing `/` or `.`). */
+const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}$/;
+/** The repo-local operator config files, read only from the default branch. */
+export const REPO_CONFIG_FILES = Object.freeze({ mergeMonster: '.claude/merge-monster.yml', operators: '.claude/engsys-operators.yml' });
+
+/**
+ * The repo-local operator config files as committed on the default branch (origin/<default>), never the working
+ * tree. The default branch is origin/HEAD, else what GET /repos/<repo> names. Each file is read through
+ * `git ls-tree` (it must be a regular 100644 blob) and `git cat-file`. → { ref, commit, files: { mergeMonster,
+ * operators } } where a file is { source, text } or null when absent. Throws when anything else goes wrong:
+ * not a checkout of `repo`, no default branch, the ref missing from the clone, a symlink or a failed read.
+ */
+export async function readCommittedConfig({ repo, root, env = process.env, api }) {
+  let top;
+  try { top = await git(root, ['rev-parse', '--show-toplevel'], env); } catch { throw new Error(`${root} is not a git checkout, so ${repo}'s committed operator config cannot be read`); }
+  let origin = '';
+  try { origin = slugFromRemote(await git(top, ['remote', 'get-url', '--', 'origin'], env)); } catch { origin = ''; }
+  if (!origin || origin.toLowerCase() !== String(repo).toLowerCase()) throw new Error(`the checkout's origin is ${origin || 'not set'}, not ${repo}`);
+  let branch = null;
+  try {
+    const head = await git(top, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], env);
+    if (head.startsWith('refs/remotes/origin/')) branch = head.slice('refs/remotes/origin/'.length);
+  } catch { branch = null; }
+  if (!branch && api) {
+    try {
+      const { status, json } = await api.request('GET', `/repos/${repo}`);
+      if (status === 200 && typeof json?.default_branch === 'string') branch = json.default_branch;
+    } catch { branch = null; }
+  }
+  if (!branch || !BRANCH_RE.test(branch) || /[/.]$/.test(branch)) throw new Error(`cannot resolve ${repo}'s default branch (origin/HEAD is not set and GET /repos/${repo} did not name one)`);
+  const ref = `origin/${branch}`;
+  let commit;
+  try { commit = await git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${ref}^{commit}`], env); } catch { commit = ''; }
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`${ref} is not in this clone`);
+  const files = {};
+  for (const [key, rel] of Object.entries(REPO_CONFIG_FILES)) {
+    let entry;
+    try { entry = await git(top, ['ls-tree', '--full-tree', commit, '--', rel], env); } catch (e) { throw new Error(`git ls-tree ${ref} ${rel}: ${errMsg(e)}`); }
+    if (!entry) { files[key] = null; continue; }
+    const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t/.exec(entry);
+    if (!m || m[1] !== '100644' || m[2] !== 'blob') throw new Error(`${ref}:${rel} is not a regular file (mode ${m?.[1] ?? 'unknown'})`);
+    let text;
+    try { text = await git(top, ['cat-file', 'blob', m[3]], env); } catch (e) { throw new Error(`git cat-file ${ref}:${rel}: ${errMsg(e)}`); }
+    files[key] = { source: `${ref}:${rel}`, text };
+  }
+  return { ref, commit, files };
 }
 
 /** owner/name from a remote URL, or ''. */
@@ -186,39 +244,45 @@ function mergeKeys(list) {
 }
 
 /**
- * The merge configs mm-preflight.sh reads, in its order: $ENGSYS_MM_CONFIG, <root>/.claude/merge-monster.yml, and
- * the fleet-config-dir copy (mm-config.mjs). mm-config.mjs is not in the copy-mode lib list, so it is imported
- * lazily; without it only the first two are read, exactly as preflight does there. A fleet-managed repo with no
- * readable merge config fails closed, as in preflight. → { configs: [{ source, text }] }; throws when unreadable.
+ * The merge configs mm-preflight.sh reads, in its order: $ENGSYS_MM_CONFIG, the repo's .claude/merge-monster.yml
+ * (here: `committed`, as committed on the default branch, never the working tree), and the fleet-config-dir copy
+ * (mm-config.mjs). mm-config.mjs is not in the copy-mode lib list, so it is imported lazily; without it only the
+ * first two are read, exactly as preflight does there. A fleet-managed repo with no readable merge config fails
+ * closed, as in preflight. → [{ source, text }]; throws when unreadable.
  */
-export async function discoverMergeConfigs({ repo, root, env = process.env, importer = (p) => import(p) }) {
-  const paths = [];
-  if (env.ENGSYS_MM_CONFIG) paths.push(env.ENGSYS_MM_CONFIG);
-  const inRepo = path.join(root, '.claude', 'merge-monster.yml');
-  if (fs.existsSync(inRepo)) paths.push(inRepo);
+export async function discoverMergeConfigs({ repo, committed = null, env = process.env, importer = (p) => import(p) }) {
+  const out = [];
+  const readHost = (p) => {
+    try { return { source: p, text: fs.readFileSync(p, 'utf8') }; } catch (e) { throw new Error(`${p}: ${e.message}`); }
+  };
+  if (env.ENGSYS_MM_CONFIG) out.push(readHost(env.ENGSYS_MM_CONFIG));
+  if (committed) out.push(committed);
   let mc = null;
   try { mc = await importer('./mm-config.mjs'); } catch { mc = null; }
   if (mc && repo) {
     const r = mc.resolve({ slug: repo, configDirs: mc.defaultConfigDirs(env) });
-    if (r.missing && !paths.length) throw new Error(`${repo} is fleet-managed (${r.fleetDirs[0]}) but no readable merge-monster.yml was found there or in the repo`);
-    paths.push(...r.configs);
+    if (r.missing && !out.length) throw new Error(`${repo} is fleet-managed (${r.fleetDirs[0]}) but no readable merge-monster.yml was found there or on the default branch`);
+    out.push(...r.configs.map(readHost));
   }
-  return paths.map((p) => {
-    try { return { source: p, text: fs.readFileSync(p, 'utf8') }; } catch (e) { throw new Error(`${p}: ${e.message}`); }
-  });
+  return out;
 }
 
-/** Enabled fleet App slugs from the federation registry, [] in single-fleet mode, null when it cannot be read. */
+/**
+ * Enabled fleet App slugs from the federation registry, [] in single-fleet mode, null when it cannot be read; and
+ * `fleetAppIds` { slug: github_app_id } for the fleets whose entry pins the App's numeric id.
+ */
 async function fleetAppSlugs(env, importer) {
-  if (!env.FEDERATION_FILE) return { fleetApps: [] };
+  if (!env.FEDERATION_FILE) return { fleetApps: [], fleetAppIds: {} };
   try {
     const fed = await importer('../fleet/lib/federation.mjs');
     const reg = fed.loadFederation(fed.resolveFederationFile(env));
-    if (!reg) return { fleetApps: [] };
-    const slugs = Object.values(reg.fleets ?? {}).filter((f) => f && f.enabled !== false && typeof f.github_app === 'string').map((f) => f.github_app.toLowerCase());
-    return { fleetApps: slugs.filter((s) => APP_SLUG_RE.test(s)) };
+    if (!reg) return { fleetApps: [], fleetAppIds: {} };
+    const fleets = Object.values(reg.fleets ?? {}).filter((f) => f && f.enabled !== false && typeof f.github_app === 'string' && APP_SLUG_RE.test(f.github_app.toLowerCase()));
+    const fleetAppIds = Object.create(null);
+    for (const f of fleets) if (Number.isSafeInteger(f.github_app_id) && f.github_app_id > 0) fleetAppIds[f.github_app.toLowerCase()] = f.github_app_id;
+    return { fleetApps: fleets.map((f) => f.github_app.toLowerCase()), fleetAppIds: { ...fleetAppIds } };
   } catch (e) {
-    return { fleetApps: null, registryError: `cannot read the fleet registry: ${errMsg(e)}` };
+    return { fleetApps: null, fleetAppIds: {}, registryError: `cannot read the fleet registry: ${errMsg(e)}` };
   }
 }
 
@@ -227,8 +291,10 @@ async function fleetAppSlugs(env, importer) {
  * a source that cannot be read comes back with status `operator_source_unreadable`.
  */
 export async function loadOperatorConfig({ repo, root, env = process.env, api, importer = (p) => import(p) }) {
+  let committed;
+  try { committed = await readCommittedConfig({ repo, root, env, api }); } catch (e) { return unreadableSource(`repo config on the default branch: ${errMsg(e)}`); }
   let configs;
-  try { configs = await discoverMergeConfigs({ repo, root, env, importer }); } catch (e) { return unreadableSource(`merge config: ${errMsg(e)}`); }
+  try { configs = await discoverMergeConfigs({ repo, committed: committed.files.mergeMonster, env, importer }); } catch (e) { return unreadableSource(`merge config: ${errMsg(e)}`); }
   let source = null;
   let keys = null;
   const warnings = [];
@@ -236,13 +302,10 @@ export async function loadOperatorConfig({ repo, root, env = process.env, api, i
     if (configs.length) {
       source = 'merge_monster';
       keys = mergeKeys(configs.map((c) => ({ source: c.source, keys: operatorKeys(c.text, c.source) })));
-    } else {
-      const ops = path.join(root, '.claude', 'engsys-operators.yml');
-      if (fs.existsSync(ops)) {
-        source = 'engsys_operators';
-        configs = [{ source: ops, text: fs.readFileSync(ops, 'utf8') }];
-        keys = operatorKeys(configs[0].text, ops);
-      }
+    } else if (committed.files.operators) {
+      source = 'engsys_operators';
+      configs = [committed.files.operators];
+      keys = operatorKeys(configs[0].text, configs[0].source);
     }
   } catch (e) {
     return unreadableSource(`operator config: ${errMsg(e)}`, { files: configs.map((c) => c.source) });
@@ -265,9 +328,9 @@ export async function loadOperatorConfig({ repo, root, env = process.env, api, i
   for (const a of keys.trustedApps) if (NEVER_TRUSTED_BOTS.has(a)) warnings.push(`trusted_apps_never_trusted:${a}`);
   const apps = await fleetAppSlugs(env, importer);
   return {
-    status: 'ok', source, files: configs.map((c) => c.source),
+    status: 'ok', source, files: configs.map((c) => c.source), baseRef: committed.ref,
     operators: keys.operators, operatorsTeam: keys.operatorsTeam, trustedApps: keys.trustedApps,
-    fleetApps: apps.fleetApps, ...(apps.registryError ? { registryError: apps.registryError } : {}),
+    fleetApps: apps.fleetApps, fleetAppIds: apps.fleetAppIds, ...(apps.registryError ? { registryError: apps.registryError } : {}),
     warnings, detail: null,
   };
 }
@@ -315,6 +378,15 @@ export function authorTrust(author, config, membership = {}) {
     const slug = login.replace(/\[bot\]$/i, '').toLowerCase();
     if (NEVER_TRUSTED_BOTS.has(slug)) return no(`${slug} is never trusted`);
     if (!APP_SLUG_RE.test(slug)) return no(`not a usable App slug (${JSON.stringify(login.slice(0, 60))})`);
+    // A registry entry that pins the App's numeric id binds the slug to that App: a slug re-registered by someone
+    // else answers GET /apps/<slug> with a different id. `appIds` is read live by fetch, never from the document.
+    const pinned = hasOwn(config.fleetAppIds, slug) ? config.fleetAppIds[slug] : undefined;
+    if (pinned !== undefined) {
+      const live = hasOwn(config.appIds, slug) ? config.appIds[slug] : undefined;
+      if (live === undefined || live === 'unreadable') return unread(`bot ${slug}: its App id was not read (pinned ${pinned} in the fleet registry)`);
+      if (live !== pinned) return no(`bot ${slug} is App ${live === 'none' ? '(not found)' : live}, not the fleet registry's pinned ${pinned}`);
+      return { trusted: true };
+    }
     if (Array.isArray(config.trustedApps) && config.trustedApps.includes(slug)) return { trusted: true };
     if (config.fleetApps === null) return unread(`bot ${slug}: ${config.registryError ?? 'the fleet registry could not be read'}`);
     if (Array.isArray(config.fleetApps) && config.fleetApps.includes(slug)) return { trusted: true };
@@ -432,9 +504,64 @@ function judgeText(t, config, membership) {
 
 const describeText = (t) => ({ where: String(t?.where ?? 'text'), login: t?.author?.login ?? null, url: t?.url ?? null });
 
+const NO_EXTERNAL_RE = /(?:^|[\s{,])["']?no_external["']?[ \t]*:[ \t]*["']?(?:true|yes|on)\b/i;
+
+/**
+ * Does any meta-like block in `text` set `no_external: true`? Restrict-only, so it reads every block whoever wrote
+ * it, wherever it sits and whether or not it parses: each region from a marker (any case) to the next `-->`, or to
+ * the end of an unclosed block. Regions do not overlap, so the scan is linear.
+ */
+export function blockAssertsNoExternal(text) {
+  if (typeof text !== 'string') return false;
+  const lower = text.toLowerCase();
+  for (let i = lower.indexOf(META_TOKEN); i !== -1;) {
+    const end = lower.indexOf('-->', i);
+    const stop = end === -1 ? text.length : end;
+    if (NO_EXTERNAL_RE.test(text.slice(i + META_TOKEN.length, stop))) return true;
+    if (end === -1) break;
+    i = lower.indexOf(META_TOKEN, end + 3);
+  }
+  return false;
+}
+
+/** What an operator can do about one ignored item (L4: every refusal names a remedy, not only a reason). */
+export function remedyFor(item) {
+  const detail = String(item?.detail ?? '');
+  switch (item?.reason) {
+    case 'untrusted_author': return 'an operator posts the contract as a comment (meta block first), or the author is added to operators on the default branch';
+    case 'untrusted_editor': return 'an operator re-posts the contract as a new comment (edits by non-operators are never trusted)';
+    case 'not_leading': return 'move the meta block to the very start of the body, or an operator posts it as a contract comment';
+    case 'ambiguous_markers': return 'mention the marker once only (quote it without the comment opener), or an operator posts a contract comment';
+    case 'malformed_block': return 'fix the block so it parses (plain key: value lines, closed with -->), or an operator posts a corrected contract comment';
+    default:
+      if (/more than \d+ pages of comments/.test(detail)) return 'lock the issue and re-file it with the contract (the comment list is too long to read in full)';
+      if (/comment list|comments page|read \d+ comments/.test(detail) || item?.where === 'comments') return 're-run once GitHub answers; if it persists, lock the issue and re-file it';
+      if (/team .* could not be read|org Members/.test(detail)) return 'give the token org Members: read, or list operators by id instead of operators_team';
+      if (/membership/.test(detail)) return 're-run once GitHub answers; check the token can read team memberships';
+      if (/edit history has \d+ entries/.test(detail)) return 'an operator posts the contract as a new comment (the edit history is too long to verify)';
+      if (/edit history|edited, but/.test(detail)) return 're-run once GitHub answers; if it persists, an operator posts the contract as a new comment';
+      if (/App id|fleet registry/.test(detail)) return 'check $FEDERATION_FILE and the fleet App (its slug and github_app_id)';
+      if (/operator source|operator config|repo config|merge config|GET \/user/.test(detail)) return 'configure operators (operators: [login:id] or operators_team) in .claude/engsys-operators.yml committed on the default branch, and make sure origin/<default> is fetched';
+      if (/may supersede/.test(detail)) return 're-run once GitHub answers; the newer comment must be readable before the older contract can stand';
+      return 're-run once GitHub answers; if it persists, an operator posts the contract as a new comment';
+  }
+}
+
+/** The remedy for an operator-source warning code. */
+export function warningRemedy(code) {
+  const c = String(code ?? '');
+  if (c === 'operator_source_default') return 'the gh user is the sole operator; to name operators explicitly, commit .claude/engsys-operators.yml on the default branch';
+  if (c === 'operator_source_empty') return 'the config names no operators, so nobody is trusted; set operators: [login:id] or operators_team on the default branch';
+  if (c.startsWith('trusted_apps_never_trusted:')) return 'remove that bot from trusted_apps; it is never trusted';
+  return 'check the operator config on the default branch';
+}
+
 /**
  * Decide which text, if any, may set the issue's meta (and, from P6, its bug spec). `issue` is the document `fetch`
- * writes; `config` defaults to its operator source. Pure: no I/O.
+ * builds. `config` is REQUIRED and is the only trust input: the operator source the caller loaded itself
+ * (`fetchIssue` returns it beside the document), with `membership` (login → state, read live) and `appIds`
+ * (slug → live App id). The document's own `operatorSource` and `membership` are a record and are never read
+ * here, so a forged tmp/issue-<n>.json cannot certify itself. Pure: no I/O; throws a TypeError without `config`.
  *
  * A text is trusted only when its author and every editor pass the author check and nothing about it was
  * unreadable (rules 1, 2, 4). A trusted comment whose first non-blank content is a complete meta block is a
@@ -445,13 +572,33 @@ const describeText = (t) => ({ where: String(t?.where ?? 'text'), login: t?.auth
  * Fail closed: an incomplete comment list, or an unreadable comment holding a marker that is at least as new as
  * the chosen source, gives meta null, because the unread text could be the contract that supersedes it.
  *
+ * `restrict` is decided apart from trust, because honouring a restriction can never widen what an agent may do:
+ * `noExternal` is true when any meta-like block on the issue (any author, any position, parsed or not) sets
+ * `no_external: true`, and also whenever meta is null because something was ignored or unreadable.
+ *
  * → { meta, metaSource: 'body'|'comment'|null, bugSpec: null, ignored: [{ where, reason, detail, login, url }],
- *     source: { where, login, url, createdAt } | null }
+ *     source: { where, login, url, createdAt } | null, restrict: { noExternal, because: [string] } }
  */
-export function resolveIssueContract(issue, config = issue?.operatorSource) {
+export function resolveIssueContract(issue, config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new TypeError('resolveIssueContract: config is required (the operator source the caller loaded; the issue document never supplies it)');
+  }
+  const res = decideContract(issue, config);
+  const because = [];
+  const texts = [issue?.issue ? { ...issue.issue, where: 'body' } : null, ...(Array.isArray(issue?.comments) ? issue.comments : [])];
+  for (const t of texts) {
+    if (t && blockAssertsNoExternal(t.body)) because.push(`${String(t.where ?? 'text')}${t.author?.login ? ` (${t.author.login})` : ''}: a meta block sets no_external: true`);
+  }
+  if (res.meta?.no_external === true && !because.length) because.push(`${res.source?.where ?? 'meta'}: the trusted meta sets no_external: true`);
+  if (res.meta === null && res.ignored.length) because.push(`the contract could not be trusted or read (${res.ignored.map((x) => `${x.where}: ${x.reason}`).join('; ')})`);
+  res.restrict = { noExternal: because.length > 0, because };
+  return res;
+}
+
+function decideContract(issue, config) {
   const ignored = [];
   const res = { meta: null, metaSource: null, bugSpec: null, ignored, source: null };
-  const membership = issue?.membership && typeof issue.membership === 'object' ? issue.membership : {};
+  const membership = hasOwn(config, 'membership') && config.membership && typeof config.membership === 'object' ? config.membership : {};
   const body = issue?.issue;
   if (!body || typeof body !== 'object' || typeof body.body !== 'string') {
     ignored.push({ where: 'issue', reason: 'unreadable', detail: String(body?.unreadable ?? 'no issue document'), login: null, url: null });
@@ -588,7 +735,9 @@ async function readMembership(api, team, login) {
 
 /**
  * Read everything the trust decision needs. Never throws on a GitHub read: failures land in the document as
- * `unreadable` (per text, or for the whole comment list), so the decision fails closed.
+ * `unreadable` (per text, or for the whole comment list), so the decision fails closed. → { doc, config }: `doc`
+ * is the record written to tmp/issue-<n>.json; `config` is the live trust input for resolveIssueContract (the
+ * operator source, plus `membership` and `appIds` read in this call). Callers pass `config`, never the file.
  */
 export async function fetchIssue({ number, repo, cwd = process.cwd(), env = process.env, gh, importer } = {}) {
   const n = String(number ?? '');
@@ -604,10 +753,11 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
   const api = ghApiClient({ gh: gh ?? ghRunner({ bin: resolveGh(env), env }) });
   const operatorConfig = await loadOperatorConfig({ repo: slug, root, env, api, ...(importer ? { importer } : {}) });
 
+  const config = { ...operatorConfig, membership: Object.create(null), appIds: Object.create(null) };
   const doc = {
     schema: DOC_SCHEMA, repo: slug, number: Number(n), fetchedAt: new Date().toISOString(),
     status: operatorConfig.status, warnings: [...operatorConfig.warnings],
-    operatorSource: operatorConfig, membership: {}, issue: null, comments: [], commentsComplete: false, unreadable: [],
+    operatorSource: null, membership: {}, issue: null, comments: [], commentsComplete: false, unreadable: [],
   };
   try {
     const node = await readIssue(api, { owner, name, number: Number(n) });
@@ -629,6 +779,34 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
   }
   for (const t of doc.comments) if (t.unreadable) doc.unreadable.push({ where: t.where, detail: t.unreadable });
 
+  // The actors of every text that may carry a contract (a text not returned may carry one).
+  const actors = [];
+  for (const t of [doc.issue, ...doc.comments]) {
+    if (typeof t.body === 'string' && !mayCarryContract(t.body)) continue;
+    actors.push(t.author, ...(t.edits?.nodes ?? []).flatMap((e) => [e.editor, e.deletedBy]));
+  }
+
+  // Pinned fleet Apps: GET /apps/<slug> must still answer with the registry's github_app_id.
+  if (operatorConfig.status === 'ok' && operatorConfig.fleetAppIds && Object.keys(operatorConfig.fleetAppIds).length) {
+    const slugs = new Set();
+    for (const a of actors) {
+      if (a?.type !== 'Bot' || typeof a.login !== 'string') continue;
+      const s = a.login.replace(/\[bot\]$/i, '').toLowerCase();
+      if (APP_SLUG_RE.test(s) && hasOwn(operatorConfig.fleetAppIds, s)) slugs.add(s);
+    }
+    for (const s of slugs) {
+      let state = 'unreadable';
+      try {
+        const { status, json } = await api.request('GET', `/apps/${s}`);
+        if (status === 200 && Number.isSafeInteger(json?.id) && String(json?.slug ?? '').toLowerCase() === s) state = json.id;
+        else if (status === 404) state = 'none';
+      } catch { state = 'unreadable'; }
+      config.appIds[s] = state;
+      doc.appIds = { ...(doc.appIds ?? {}), [s]: state };
+      if (state === 'unreadable') doc.unreadable.push({ where: `app:${s}`, detail: `could not read GET /apps/${s}` });
+    }
+  }
+
   // Team membership, read live for every User who wrote or edited a text that may carry a contract.
   if (operatorConfig.status === 'ok' && operatorConfig.operatorsTeam) {
     const team = operatorConfig.operatorsTeam;
@@ -639,24 +817,24 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
       const { status } = await api.request('GET', `/orgs/${org}/teams/${teamSlug}`);
       if (status !== 200) { readable = false; detail = `HTTP ${status} reading team ${team} (the token needs org Members: read)`; }
     } catch (e) { readable = false; detail = errMsg(e); }
-    operatorConfig.team = { name: team, readable, detail };
+    config.team = { name: team, readable, detail };
     if (!readable) doc.unreadable.push({ where: 'team', detail });
     else {
       const logins = new Set();
-      for (const t of [doc.issue, ...doc.comments]) {
-        if (typeof t.body === 'string' && !mayCarryContract(t.body)) continue; // a text not returned may carry one
-        for (const a of [t.author, ...(t.edits?.nodes ?? []).flatMap((e) => [e.editor, e.deletedBy])]) {
-          if (a?.type === 'User' && typeof a.login === 'string' && LOGIN_RE.test(a.login)) logins.add(a.login.toLowerCase());
-        }
+      for (const a of actors) {
+        if (a?.type === 'User' && typeof a.login === 'string' && LOGIN_RE.test(a.login)) logins.add(a.login.toLowerCase());
       }
       for (const login of logins) {
         const state = await readMembership(api, team, login);
+        config.membership[login] = state;
         doc.membership[login] = state;
         if (state === 'unreadable') doc.unreadable.push({ where: `membership:${login}`, detail: `could not read ${login}'s membership of ${team}` });
       }
     }
   }
-  return doc;
+  // The record of what was read, for diagnostics only: resolveIssueContract never reads it.
+  doc.operatorSource = JSON.parse(JSON.stringify({ ...config, membership: undefined, appIds: undefined }));
+  return { doc, config };
 }
 
 /** Write `doc` to <root>/tmp/issue-<n>.json: temp file plus rename, never through a symlinked tmp/. */
@@ -699,7 +877,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (values.repo !== undefined && (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo))) { err.write(`issue-contract: --repo must be owner/name, got ${JSON.stringify(values.repo.slice(0, 120))}\n`); return 2; }
   let doc;
   try {
-    doc = await fetchIssue({ number: n, repo: values.repo, cwd, env, gh });
+    ({ doc } = await fetchIssue({ number: n, repo: values.repo, cwd, env, gh }));
   } catch (e) {
     err.write(`issue-contract: ${errMsg(e)}\n`);
     return 2;
@@ -708,9 +886,9 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   try { root = await git(cwd, ['rev-parse', '--show-toplevel'], env); } catch { root = cwd; }
   let dest;
   try { dest = writeIssueDoc(root, doc); } catch (e) { err.write(`issue-contract: cannot write tmp/issue-${doc.number}.json: ${errMsg(e)}\n`); return 1; }
-  for (const w of doc.warnings) err.write(`issue-contract: warning: ${w}\n`);
-  if (doc.status !== 'ok') err.write(`issue-contract: ${doc.status}: ${doc.operatorSource.detail}; every text is unreadable\n`);
-  for (const u of doc.unreadable) err.write(`issue-contract: unreadable ${u.where}: ${u.detail}\n`);
+  for (const w of doc.warnings) err.write(`issue-contract: warning: ${w} (${warningRemedy(w)})\n`);
+  if (doc.status !== 'ok') err.write(`issue-contract: ${doc.status}: ${doc.operatorSource.detail}; every text is unreadable (${remedyFor({ reason: 'unreadable', detail: `operator source: ${doc.operatorSource.detail}` })})\n`);
+  for (const u of doc.unreadable) err.write(`issue-contract: unreadable ${u.where}: ${u.detail} (${remedyFor({ reason: 'unreadable', where: u.where, detail: u.detail })})\n`);
   out.write(`${JSON.stringify({ file: dest, status: doc.status, comments: doc.comments.length, commentsComplete: doc.commentsComplete, unreadable: doc.unreadable.length })}\n`);
   return doc.issue.body === null ? 1 : 0;
 }
