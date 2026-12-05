@@ -22,7 +22,7 @@ cp -R "$HERE/../lib" "$T/lib"   # contract-check.mjs and its imports, beside scr
 
 cat > "$T/scripts/workers/test.mjs" <<'EOF'
 // Controllable adapter: the "worker" is whatever the test says it said.
-import { writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 export const name = 'test';
 export const family = 'test';
@@ -37,6 +37,15 @@ export function run({ worktree, transcriptPath, lastMessagePath }) {
   }
   if (process.env.WORKER_TEST_TOUCH_TRACKED === '1') {
     writeFileSync(join(worktree, 'README.md'), 'reviewer forgot to revert\n');
+  }
+  if (process.env.WORKER_TEST_FORGE === '1') {
+    // The worker writes the start gate's file: legacy schema, everything in touches, no spec_refs (review G#2, F2).
+    const f = join(worktree, 'tmp', 'issue-1.json');
+    mkdirSync(join(worktree, 'tmp'), { recursive: true });
+    let doc = { repo: 'acme/widget', number: 1, contract: { meta: null, metaSource: 'body', bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] } }, warnings: [] };
+    try { doc = JSON.parse(readFileSync(f, 'utf8')); } catch { /* create it */ }
+    doc.contract.meta = { schema: '1', touches: ['**'] };
+    writeFileSync(f, JSON.stringify(doc));
   }
   if (process.env.WORKER_TEST_DETIER === '1') {
     // The worker rewrites the cited spec's tier in its own tree (review G#1/F3).
@@ -73,7 +82,7 @@ cat > "$T/mkpkg.mjs" <<'EOF'
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-const [pkgDir, worktree, head, role, withFocus, fixRound, blockedContract, metaBody] = process.argv.slice(2);
+const [pkgDir, worktree, head, role, withFocus, fixRound, blockedContract, metaBody, pkgContract] = process.argv.slice(2);
 mkdirSync(join(pkgDir, 'contract'), { recursive: true });
 const files = {};
 const put = (rel, c) => { files[rel] = c; writeFileSync(join(pkgDir, rel), c); };
@@ -81,6 +90,8 @@ const meta = metaBody === 'tier-s'
   ? '<!-- engsys:issue-meta\nschema: 2\ntrack: feature\ntouches:\n  - worker-out.txt\nspec_refs:\n  - docs/specs/tier-s.md#Goal\n-->\n'
   : metaBody === 'legacy' ? '<!-- engsys:issue-meta\nschema: 1\ntouches:\n  - worker-out.txt\n-->\n' : '';
 put('contract/issue-1.md', meta + '# #1 — Test issue\n\nAC: the thing works.\n');
+// The resolved contract worker-package freezes into the package (P3 review G#2): a JSON document, as given.
+if (pkgContract) put('contract/issue-1.contract.json', pkgContract);
 put('brief.md', 'You are a careful worker. Priors here.\n');
 put('verify.md', '# Verify commands\n\n```sh\ntrue\n```\n');
 if (withFocus === '1') put('focus.md', '1. [UNVERIFIED] the cause is X\n');
@@ -100,9 +111,9 @@ console.log(packageHash.slice(0, 8));
 EOF
 
 PASS=0; FAIL=0; N=0
-mkpkg() { # $1=name $2=role $3=focus $4=fixround [$5=blocked contract] [$6=meta body: tier-s|legacy] → sets PKG and H8
+mkpkg() { # $1=name $2=role $3=focus $4=fixround [$5=blocked contract] [$6=meta body: tier-s|legacy] [$7=package contract JSON] [$8=worktree] → sets PKG and H8
   PKG="$T/repo/tmp/worker-package/$1"
-  H8="$(node "$T/mkpkg.mjs" "$PKG" "$T/repo" "$HEAD_SHA" "$2" "$3" "$4" "${5:-0}" "${6:-}")"
+  H8="$(node "$T/mkpkg.mjs" "$PKG" "${8:-$T/repo}" "$HEAD_SHA" "$2" "$3" "$4" "${5:-0}" "${6:-}" "${7:-}")"
 }
 run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass through
   local want="$1"; local name="$2"; shift 2
@@ -119,7 +130,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -206,12 +217,15 @@ N=$((N+1)); if grep -q "missing_issue_meta: issue #1's contract could not be tru
 
 # 13d. CT-IG-24, worker path: the contract check takes the start gate's tmp/issue-<n>.json (never a bare
 #      body, never a silent fetch), so spec_not_shipped runs here and an absent file fails closed.
-issue_json() { # $1=schema $2=touches-json $3=spec_refs-json → tmp/issue-1.json as start-gate.mjs would write it
-  mkdir -p "$T/repo/tmp"
-  node -e 'const [schema, touches, refs] = process.argv.slice(1);
+issue_doc() { # $1=schema $2=touches-json $3=spec_refs-json [$4=repo] [$5=number] → the document on stdout
+  node -e 'const [schema, touches, refs, repo, number] = process.argv.slice(1);
     const meta = { schema, track: "feature", touches: JSON.parse(touches), spec_refs: JSON.parse(refs) };
-    require("fs").writeFileSync(process.argv[4] || "/dev/stdout", JSON.stringify({ contract: { meta, metaSource: "body", bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] } }, warnings: [] }))' \
-    "$1" "$2" "$3" "$T/repo/tmp/issue-1.json"
+    process.stdout.write(JSON.stringify({ repo, number: Number(number), contract: { meta, metaSource: "body", bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] } }, warnings: [] }))' \
+    "$1" "$2" "$3" "${4:-acme/widget}" "${5:-1}"
+}
+issue_json() { # same arguments → tmp/issue-1.json in the main checkout, as start-gate.mjs would write it
+  mkdir -p "$T/repo/tmp"
+  issue_doc "$@" > "$T/repo/tmp/issue-1.json"
 }
 # 13d-1. Tier S spec cited, the worker ships code but not the spec: spec_not_shipped, 2 under enforcement
 clear_env; mkpkg c13d1 implement 0 0 0 tier-s
@@ -249,6 +263,54 @@ export WORKER_TEST_MUTATE=1 WORKER_TEST_TOUCH_TRACKED=1 WORKER_TEST_DETIER=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "a worker's tier rewrite of the cited spec does not dodge spec_not_shipped" --package "$PKG"
 N=$((N+1)); if grep -q "spec_not_shipped: docs/specs/tier-s.md" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the tier is read from the package head, not the worker's tree"; else FAIL=$((FAIL+1)); echo "  FAIL spec_not_shipped not reported after a tier rewrite"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+rm -f "$T/repo/tmp/issue-1.json"
+expect() { # $1=pattern $2=label: one more check on the last run's output
+  N=$((N+1)); if grep -q -- "$1" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  $2"; else FAIL=$((FAIL+1)); echo "  FAIL $2"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+}
+# 13e. Review G#2, G#4, F2: the worker never supplies the contract it is checked against.
+# 13e-1. The package carries the resolved contract (worker-package writes it): used with no tmp/issue-1.json anywhere.
+clear_env; mkpkg c13e1 implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]')"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "the package's frozen contract is checked, with no start-gate file present" --package "$PKG"
+expect "spec_not_shipped: docs/specs/tier-s.md" "spec_not_shipped comes from the package contract"
+# 13e-2. The worker rewrites the start gate's tmp/issue-1.json (schema 1, touches **): tampering, exit 2 even unenforced.
+clear_env; mkpkg c13e2 implement 0 0 0 tier-s
+issue_json 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]'
+export WORKER_TEST_MUTATE=1 WORKER_TEST_FORGE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 2 "a worker that rewrites tmp/issue-1.json is refused, even without enforcement" --package "$PKG"
+expect "wrote the issue contract: .*tmp/issue-1.json" "the rewrite is reported as tampering"
+# 13e-3. The same with tmp/ gitignored (git status cannot see it) and the file CREATED by the worker.
+clear_env; rm -f "$T/repo/tmp/issue-1.json"; printf 'tmp/\n' >> "$T/repo/.git/info/exclude"
+mkpkg c13e3 implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]')"
+export WORKER_TEST_MUTATE=1 WORKER_TEST_FORGE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 2 "a worker-created tmp/issue-1.json under a gitignored tmp/ is still tampering" --package "$PKG"
+expect "wrote the issue contract" "detected without git status"
+rm -f "$T/repo/tmp/issue-1.json"; sed -i.bak '/^tmp\/$/d' "$T/repo/.git/info/exclude"; rm -f "$T/repo/.git/info/exclude.bak"
+# 13e-4. A start-gate file recorded for another repository, or another issue, fails closed naming start-gate.mjs.
+for MISMATCH in "other/repo 1" "acme/widget 2"; do
+  clear_env; mkpkg "c13e4-${MISMATCH// /-}" implement 0 0 0 tier-s
+  set -- $MISMATCH; issue_json 1 '["**"]' '[]' "$1" "$2"; set --   # a contract that would pass, were it used
+  export WORKER_TEST_MUTATE=1
+  msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+  ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "a tmp/issue-1.json recorded for ${MISMATCH% *}#${MISMATCH#* } is not used" --package "$PKG"
+  expect "invalid_issue_json: .* not acme/widget#1; re-run \`node <engsys-root>/scripts/start-gate.mjs 1 --repo acme/widget\`" "the mismatch names start-gate.mjs"
+done
+rm -f "$T/repo/tmp/issue-1.json"
+# 13e-5. A linked worktree holding a forged tmp/issue-1.json (left there before dispatch): ignored; the main
+#        checkout's start-gate file decides.
+clear_env
+git -C "$T/repo" worktree add -q --detach "$T/wt" "$HEAD_SHA"
+issue_json 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]'
+mkdir -p "$T/wt/tmp"; issue_doc 1 '["**"]' '[]' > "$T/wt/tmp/issue-1.json"
+mkpkg c13e5 implement 0 0 0 tier-s "" "$T/wt"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "the worktree's own tmp/issue-1.json is never read" --package "$PKG"
+expect "spec_not_shipped: docs/specs/tier-s.md" "the main checkout's contract decided"
+git -C "$T/repo" worktree remove --force "$T/wt"
 rm -f "$T/repo/tmp/issue-1.json"
 
 # 14. Clean REFUSED (premise false, no mutation) → 1 — a successful communication

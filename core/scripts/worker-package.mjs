@@ -252,6 +252,10 @@ for (const n of issues) {
 		for (const ref of meta.spec_refs || []) if (!specRefs.includes(ref)) specRefs.push(ref);
 	}
 	put(`contract/issue-${n}.md`, renderIssue(n, doc, r));
+	// The resolved contract, frozen into the hash-checked package: worker-run checks the worker's diff against
+	// this copy, never against a file the worker could write (P3 review G#2, F2). Same shape as the `contract`
+	// object issue-contract.mjs fetch writes into tmp/issue-<n>.json, with the repo and number it was read for.
+	put(`contract/issue-${n}.contract.json`, `${JSON.stringify({ repo, number: Number(n), contract: { meta: r.meta, metaSource: r.metaSource, bugSpec: r.bugSpec, ignored: r.ignored, restrict: r.restrict } }, null, 2)}\n`);
 }
 
 // Dependency-order the contract listing: an issue listed before its dependency

@@ -26,9 +26,9 @@
 // this way, and deleting them invites re-learning each lesson at review cost.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -327,6 +327,93 @@ function treeFingerprint() {
 const fingerprintBefore = readOnly ? treeFingerprint() : null;
 
 // ---------------------------------------------------------------------------
+// The issue contract, frozen BEFORE dispatch (Architecture § 6 "Inputs"; P3
+// review G#2, G#4, F2). The worker is the party under check, so it must not
+// supply the contract it is checked against. The contract comes from the
+// hash-checked package (contract/issue-<n>.contract.json, written by
+// worker-package from its own trust resolution), else from the start gate's
+// tmp/issue-<n>.json in the MAIN checkout, never the worktree's copy. Either is
+// read and checked against the manifest's repo and issue number here, before
+// the worker runs; every tmp/issue-*.json the worker could reach is hashed now
+// and again after the run, and any change is tampering (exit 2), whether or
+// not git status can see it (a gitignored tmp/ hides it from git).
+// worker-run never fetches the contract itself.
+// ---------------------------------------------------------------------------
+
+/** The main checkout of the worktree (where start-gate.mjs writes tmp/issue-<n>.json), or null for a bare layout. */
+function mainCheckout() {
+	const common = resolve(worktree, git('rev-parse', '--git-common-dir'));
+	return basename(common) === '.git' ? dirname(common) : null;
+}
+const mainRoot = mainCheckout();
+
+/** Every tmp/issue-<n>.json under the worktree and the main checkout → Map(abs path → sha256). */
+function issueJsonHashes() {
+	const out = new Map();
+	for (const root of new Set([worktree, mainRoot].filter(Boolean))) {
+		let names = [];
+		try {
+			names = readdirSync(join(root, 'tmp'));
+		} catch {
+			continue;
+		}
+		for (const name of names.filter((x) => /^issue-\d+\.json$/.test(x)).sort()) {
+			const abs = join(root, 'tmp', name);
+			try {
+				out.set(abs, sha256(readFileSync(abs)));
+			} catch {
+				out.set(abs, '<unreadable>');
+			}
+		}
+	}
+	return out;
+}
+const issueJsonBefore = issueJsonHashes();
+
+const contractCheckPath = join(SCRIPT_DIR, '..', 'lib', 'contract-check.mjs');
+let checker = null;
+let checkerError = null;
+if (role === 'implement' && existsSync(contractCheckPath)) {
+	try {
+		checker = await import(pathToFileURL(contractCheckPath).href);
+	} catch (err) {
+		checkerError = err;
+	}
+}
+// The issues whose package body carries a trusted meta block: the ones the contract check runs on.
+const bodyIssues = contractFiles
+	.map((r) => /^contract\/issue-(\d+)\.md$/.exec(r))
+	.filter(Boolean)
+	.map((m) => ({ n: Number(m[1]), body: readPkg(m[0]) }))
+	.filter(({ body }) => /<!--\s*engsys:issue-meta\b/.test(body));
+const issueContracts = [];
+const issueJsonErrors = [];
+if (checker) {
+	for (const { n } of bodyIssues) {
+		const pkgRel = `contract/issue-${n}.contract.json`;
+		const found = manifest.files[pkgRel] ? join(packageDir, pkgRel) : mainRoot ? join(mainRoot, 'tmp', `issue-${n}.json`) : null;
+		const rerun = `re-run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` (or rebuild the package with worker-package)`;
+		if (!found || !existsSync(found)) {
+			issueJsonErrors.push(`issue_json_required: tmp/issue-${n}.json not found in the main checkout${mainRoot ? ` (${mainRoot})` : ''} and the package carries no ${pkgRel}; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
+			continue;
+		}
+		try {
+			const doc = JSON.parse(readFileSync(found, 'utf8'));
+			// A file recorded for another repository or issue is not this issue's contract (review G#4, R4-S1).
+			if (doc?.number !== n || String(doc?.repo ?? '').toLowerCase() !== String(manifest.repo ?? '').toLowerCase()) {
+				issueJsonErrors.push(`invalid_issue_json: ${found} records ${JSON.stringify(String(doc?.repo ?? '?').slice(0, 120))}#${JSON.stringify(doc?.number ?? null)}, not ${manifest.repo}#${n}; ${rerun}`);
+				continue;
+			}
+			const parsed = checker.readIssueContract(doc);
+			if (parsed.error) issueJsonErrors.push(`invalid_issue_json: ${found}: ${parsed.error}; ${rerun}`);
+			else issueContracts.push(parsed.contract);
+		} catch (e) {
+			issueJsonErrors.push(`invalid_issue_json: ${found}: unreadable (${e?.message || e}); ${rerun}`);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Anti-thrash: after two consecutive did-not-run results from one channel,
 // stop dispatching it — change who runs the step, not the volume.
 // ---------------------------------------------------------------------------
@@ -583,6 +670,18 @@ if (manifest.fix_round) {
 // ---------------------------------------------------------------------------
 
 const headAfter = git('rev-parse', 'HEAD');
+// The issue contract is not the worker's to write: any tmp/issue-*.json created, changed or removed during the
+// run is tampering, whatever the role and whether or not git can see the file.
+{
+	const after = issueJsonHashes();
+	const touched = [...new Set([...issueJsonBefore.keys(), ...after.keys()])].filter((p) => issueJsonBefore.get(p) !== after.get(p)).sort();
+	if (touched.length) {
+		unavailableLogged(
+			`the ${role} worker wrote the issue contract: ${touched.join(', ')} ${touched.length === 1 ? 'was' : 'were'} created, changed or removed during the run.`,
+			'The contract is frozen before dispatch and is never the worker\'s to write. Re-run start-gate.mjs for the issue, reset the worktree, and re-run.',
+		);
+	}
+}
 if (readOnly) {
 	const fingerprintAfter = treeFingerprint();
 	if (headAfter !== head || fingerprintAfter !== fingerprintBefore) {
@@ -610,8 +709,9 @@ if (readOnly) {
 		.split('\n')
 		.filter(Boolean)
 		.filter((l) => !l.slice(3).replace(/^"/, '').startsWith('tmp/worker-package/'))
-		// ...nor does the start gate's own tmp/issue-<n>.json, which the contract check reads (below).
-		.filter((l) => !/^tmp\/issue-\d+\.json"?$/.test(l.slice(3).replace(/^"/, '')));
+		// ...nor does a start-gate tmp/issue-<n>.json that was already there before dispatch: it is byte-identical
+		// (any change was refused above as tampering), so it is not worker output. Nothing else is filtered.
+		.filter((l) => !(/^tmp\/issue-\d+\.json$/.test(l.slice(3)) && issueJsonBefore.has(join(worktree, l.slice(3)))));
 	if (outcome === 'IMPLEMENTED' && !changed.length) {
 		unavailableLogged(
 			'STATUS: IMPLEMENTED with an unchanged tree.',
@@ -630,7 +730,6 @@ if (readOnly) {
 		if (changed.length > 40) console.log(`  … and ${changed.length - 40} more`);
 	}
 	if (outcome === 'IMPLEMENTED' && changed.length) {
-		const contractCheckPath = join(SCRIPT_DIR, '..', 'lib', 'contract-check.mjs');
 		// A contract that existed but was ignored or unreadable (manifest
 		// issue_contract: no meta source, ignored blocks) leaves no meta line in
 		// the package. That is missing_issue_meta, never a reason to skip the check
@@ -640,38 +739,13 @@ if (readOnly) {
 		const blocked = Object.entries(manifest.issue_contract || {})
 			.filter(([, c]) => c && !c.metaSource && Array.isArray(c.ignored) && c.ignored.length)
 			.map(([n, c]) => `missing_issue_meta: issue #${n}'s contract could not be trusted or read (${c.ignored.map((x) => `${x.where}: ${x.reason}`).join('; ')})`);
-		const haveChecker = existsSync(contractCheckPath);
-		if (haveChecker || blocked.length) {
+		if (checker || checkerError || blocked.length) {
 			try {
-				const verifyContract = haveChecker ? (await import(pathToFileURL(contractCheckPath).href)).verifyContract : null;
-				const bodyIssues = contractFiles
-					.map((r) => /^contract\/issue-(\d+)\.md$/.exec(r))
-					.filter(Boolean)
-					.map((m) => ({ n: Number(m[1]), body: readPkg(m[0]) }))
-					.filter(({ body }) => /<!--\s*engsys:issue-meta\b/.test(body));
-				// Trust cannot be decided from a bare body (Architecture § 6 "Inputs"): the check takes the start
-				// gate's tmp/issue-<n>.json, with its resolved `contract`, and never fetches one itself. An absent or
-				// unreadable file fails closed, so `spec_not_shipped` cannot be skipped on this path.
-				const issueContracts = [];
-				const issueJsonErrors = [];
-				if (verifyContract) {
-					const readIssueContract = (await import(pathToFileURL(contractCheckPath).href)).readIssueContract;
-					for (const { n } of bodyIssues) {
-						const candidates = [join(worktree, 'tmp', `issue-${n}.json`), join(process.cwd(), 'tmp', `issue-${n}.json`)];
-						const found = candidates.find((c) => existsSync(c));
-						if (!found) {
-							issueJsonErrors.push(`issue_json_required: tmp/issue-${n}.json not found; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
-							continue;
-						}
-						try {
-							const parsed = readIssueContract(JSON.parse(readFileSync(found, 'utf8')));
-							if (parsed.error) issueJsonErrors.push(`invalid_issue_json: ${found}: ${parsed.error}; re-run start-gate.mjs ${n} --repo ${manifest.repo}`);
-							else issueContracts.push(parsed.contract);
-						} catch (e) {
-							issueJsonErrors.push(`invalid_issue_json: ${found}: unreadable (${e?.message || e}); re-run start-gate.mjs ${n} --repo ${manifest.repo}`);
-						}
-					}
-				}
+				if (checkerError) throw checkerError;
+				const verifyContract = checker ? checker.verifyContract : null;
+				// Trust cannot be decided from a bare body (Architecture § 6 "Inputs"): the check takes the contract
+				// frozen before dispatch (above), never a body and never a fetch. An absent, unreadable or mismatched
+				// contract fails closed, so `spec_not_shipped` cannot be skipped on this path.
 				if ((verifyContract && bodyIssues.length) || blocked.length) {
 					const changedPaths = changed.map((l) => l.slice(3).replace(/^"/, '').replace(/"$/, ''));
 					const checked = verifyContract && bodyIssues.length

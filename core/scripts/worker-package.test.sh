@@ -160,6 +160,10 @@ S="$(ls "$P"/contract/spec-* 2>/dev/null | head -1)"
 grep -q 'No real people' "$P/brief.md" && say ok "overlay folded into brief.md" || say no "overlay folded into brief.md"
 grep -q 'npm run check' "$P/verify.md" && say ok "verify commands extracted from overlay" || say no "verify commands extracted"
 node -e "JSON.parse(require('fs').readFileSync('$P/manifest.json','utf8'))" && say ok "manifest parses" || say no "manifest parses"
+# P3 review G#2/F2: the resolved contract is frozen into the hash-checked package, with the repo and number it is for.
+node -e "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('$P/contract/issue-244.contract.json','utf8')); const m=JSON.parse(fs.readFileSync('$P/manifest.json','utf8'));
+  process.exit(d.repo==='acme/widget' && d.number===244 && d.contract.metaSource==='body' && Array.isArray(d.contract.meta.touches) && Array.isArray(d.contract.ignored) && typeof d.contract.restrict==='object' && typeof m.files['contract/issue-244.contract.json']==='string' ? 0 : 1)" \
+  && say ok "the resolved contract is in the package, hashed in the manifest" || say no "contract/issue-244.contract.json missing or malformed"
 
 # 2. Packages are immutable: same run-id refuses.
 set +e; wp 244 --role implement --provider test --run-id t1 >/dev/null 2>&1; rc=$?; set -e
