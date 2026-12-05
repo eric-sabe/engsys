@@ -195,14 +195,20 @@ function coded(code, message) {
   return err;
 }
 
-/** Lexical checks on a spec path that need no file system: `docs/specs/**.md`, no `..`, no absolute or backslash path. */
+/**
+ * Lexical checks on a spec path that need no file system: `docs/specs/**.md`, no `.` or `..` segment, no absolute or
+ * backslash path. They accept what spec-slice's validateSpecPath accepted before P3, so a schema 1 ref behaves as it
+ * did (Architecture § 6 "Versioning"): an empty segment after the `docs/specs/` prefix (`docs/specs//x.md`) is
+ * allowed, as there, and the path is returned with repeated slashes collapsed, so the git source, the fs source
+ * and the implicit-touch match all see the one file it names.
+ */
 function lexicalSpecPath(specPath) {
   const raw = String(specPath ?? '').trim();
   if (!raw) throw coded('invalid_spec_path', 'spec path must not be empty');
   if (raw.startsWith('/') || raw.includes('\\') || raw.includes('\0')) throw coded('invalid_spec_path', `absolute or backslash path rejected: ${raw}`);
-  if (raw.split('/').some((s) => s === '..' || s === '.' || s === '')) throw coded('invalid_spec_path', `path traversal rejected: ${raw}`);
+  if (raw.split('/').some((s) => s === '..' || s === '.')) throw coded('invalid_spec_path', `path traversal rejected: ${raw}`);
   if (!raw.startsWith('docs/specs/') || !raw.endsWith('.md')) throw coded('invalid_spec_path', `spec path must reside under docs/specs/*.md: ${raw}`);
-  return raw;
+  return raw.replace(/\/{2,}/g, '/');
 }
 
 /** A full commit SHA (SHA-1 or SHA-256). */

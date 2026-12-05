@@ -436,15 +436,21 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
   // Phase 0 of the workflow, up to Phase 1 (the worktree).
   const phase = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
 
-  it('CT-IG-24: Phase 3, isabelle.md, implement-project-workflow.md and implement-issue.md call contract-check with --issue-json tmp/issue-<n>.json and a git base', () => {
-    for (const [file, n] of [
-      ['core/workflows/agent-implementation-workflow.md', '<n>'],
-      ['core/agents/isabelle.md', '<n>'],
-      ['core/workflows/implement-project-workflow.md', '<num>'],
-      ['core/commands/implement-issue.md', '\\$ARGUMENTS'],
+  it('CT-IG-24: Phase 3, isabelle.md, implement-project-workflow.md and implement-issue.md call contract-check with --issue-json tmp/issue-<n>.json and a git base, in their pre-push step', () => {
+    // Each call is anchored to the section that runs it before push (review #329 B-8): the workflow's Phase 3, not
+    // anywhere in the file. Every contract-check call with an issue input must sit inside that section.
+    for (const [file, n, from, to] of [
+      ['core/workflows/agent-implementation-workflow.md', '<n>', '## Phase 3:', '## Phase 4:'],
+      ['core/agents/isabelle.md', '<n>', '### Verification, Contract Check & PR Handoff', '### Your Team'],
+      ['core/workflows/implement-project-workflow.md', '<num>', '6. Run the project\'s pre-push gate', '7. **Run a local code review'],
+      ['core/commands/implement-issue.md', '\\$ARGUMENTS', '4. **Pre-push gate**', '5. **Local code review**'],
     ]) {
-      const calls = contractCheckLines(read(file));
-      assert.ok(calls.length >= 1, `${file} calls contract-check`);
+      const text = read(file);
+      const section = phase(text, from, to);
+      assert.ok(text.includes(from) && text.indexOf(to) > text.indexOf(from), `${file}: the section ${from} exists`);
+      const calls = contractCheckLines(section);
+      assert.ok(calls.length >= 1, `${file} calls contract-check inside ${from}`);
+      assert.equal(contractCheckLines(text).length, calls.length, `${file}: every contract-check call with an issue input is inside ${from}`);
       for (const line of calls) {
         assert.match(line, new RegExp(`--issue-json tmp/issue-${n}\\.json`), `${file}: ${line.trim().slice(0, 100)}`);
         assert.doesNotMatch(line, /--issue-file/, `${file} must not call --issue-file`);

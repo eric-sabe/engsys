@@ -780,6 +780,44 @@ describe('isOutcomeFilled: the one emptiness test for an Outcome section', () =>
   });
 });
 
+describe('review #326 B-3: a schema 1 spec path is accepted as before P3', () => {
+  it('an empty segment after docs/specs/ (docs/specs//x.md) resolves, as the base slicer did; .., ., absolute and outside paths are still refused', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-326-b3-'));
+    try {
+      fs.mkdirSync(path.join(root, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'docs', 'specs', 'feature.md'), SPEC([]));
+      const body = (ref) => ['<!-- engsys:issue-meta', 'schema: 1', 'touches:', '  - src/**', 'spec_refs:', `  - ${ref}`, '-->'].join('\n');
+      const check = (ref) => verifyContract({ repoRoot: root, issueBodies: [body(ref)], changedFiles: ['src/a.ts'], checkTestIds: false });
+      for (const ref of ['docs/specs//feature.md#Testing Strategy', 'docs/specs/feature.md#Testing Strategy']) {
+        const res = check(ref);
+        assert.equal(res.status, 'ok', `${ref}: ${res.errors.join('; ')}`);
+        assert.equal(res.exitCode, 0, ref);
+        assert.deepEqual(res.warnings, ['legacy_meta'], ref);
+      }
+      for (const ref of ['docs/specs/../feature.md#X', 'docs/specs/./feature.md#X', '/docs/specs/feature.md#X', 'docs//specs/feature.md#X', 'docs/other/feature.md#X']) {
+        const res = check(ref);
+        assert.equal(res.status, 'invalid_spec_path', ref);
+        assert.equal(res.exitCode, 1, ref);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the same path reads through the git source and counts as the implicit touch of the file it names', () => {
+    const sb = sandbox();
+    try {
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      const r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/x.test.mjs,docs/specs/feat.md'], [contract(m2({ spec_refs: ['docs/specs//feat.md#Testing Strategy'] }))]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.implicitTouches, ['docs/specs/feat.md']);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
 describe('#329 CT-IG-24: body-only input', () => {
   const body = (schema) => [
     '<!-- engsys:issue-meta',
