@@ -436,17 +436,20 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
   // Phase 0 of the workflow, up to Phase 1 (the worktree).
   const phase = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
 
-  it('CT-IG-24: Phase 3, isabelle.md and implement-project-workflow.md call contract-check with --issue-json tmp/issue-<n>.json', () => {
+  it('CT-IG-24: Phase 3, isabelle.md, implement-project-workflow.md and implement-issue.md call contract-check with --issue-json tmp/issue-<n>.json and a git base', () => {
     for (const [file, n] of [
       ['core/workflows/agent-implementation-workflow.md', '<n>'],
       ['core/agents/isabelle.md', '<n>'],
       ['core/workflows/implement-project-workflow.md', '<num>'],
+      ['core/commands/implement-issue.md', '\\$ARGUMENTS'],
     ]) {
       const calls = contractCheckLines(read(file));
       assert.ok(calls.length >= 1, `${file} calls contract-check`);
       for (const line of calls) {
         assert.match(line, new RegExp(`--issue-json tmp/issue-${n}\\.json`), `${file}: ${line.trim().slice(0, 100)}`);
         assert.doesNotMatch(line, /--issue-file/, `${file} must not call --issue-file`);
+        // Review G#1/F3: the base side (tier, CT-* ids) is read from git, at a fully qualified ref, never the working tree.
+        assert.match(line, /--spec-source git --base refs\/remotes\/origin\//, `${file} reads the base from git: ${line.trim().slice(0, 140)}`);
       }
     }
   });

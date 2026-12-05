@@ -647,6 +647,45 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
     }
   });
 
+  it('review G#1/F3: the pr-phase command each caller documents fails a tier rewrite in the diff, and passes a shipped spec', () => {
+    const ROOT = path.resolve(HERE, '..', '..');
+    const callers = ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/workflows/implement-project-workflow.md', 'core/commands/implement-issue.md'];
+    for (const rel of callers) {
+      const lines = fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').filter((l) => /contract-check\.mjs[^`\n]*--issue-json/.test(l));
+      assert.ok(lines.length >= 1, `${rel} documents a contract-check call`);
+      for (const line of lines) {
+        // The documented argv: after contract-check.mjs, up to a closing backtick or a shell comment; [optional] groups dropped.
+        const cmd = line.slice(line.indexOf('contract-check.mjs') + 'contract-check.mjs'.length).split(/`|\s#\s/)[0].replace(/\[[^\]]*\]/g, ' ');
+        const argv = (issueFile, repo) => {
+          const toks = cmd.trim().split(/\s+/).map((t) => (/^tmp\/issue-(<n>|<num>|\$ARGUMENTS)\.json$/.test(t) ? issueFile : t.replace(/origin\/main$/, 'origin/trunk')));
+          const i = toks.indexOf('--repo-root');
+          if (i !== -1) toks[i + 1] = repo; else toks.push('--repo-root', repo);
+          return toks;
+        };
+        for (const [label, text, want] of [
+          ['tier S rewritten to M, left active', TIER_S('active', 'Not yet shipped.').replace('tier: S', 'tier: M'), 'spec_not_shipped'],
+          ['shipped with a filled Outcome', TIER_S('shipped', 'Shipped in #328.'), 'ok'],
+        ]) {
+          const sb = tierS();
+          try {
+            sb.edit(SPEC_PATH, text);
+            sb.edit('core/feature.mjs', '// code\n');
+            sb.commit();
+            const f = path.join(sb.dir, 'issue.json');
+            fs.writeFileSync(f, JSON.stringify(issue()));
+            const o = sink();
+            const code = main(argv(f, sb.repo), { out: o, err: sink() });
+            const res = JSON.parse(o.chunks.join(''));
+            assert.equal(res.status, want, `${rel} (${label}): ${line.trim().slice(0, 160)} -> ${res.errors.join('; ')}`);
+            assert.equal(code, want === 'ok' ? 0 : 1, `${rel} (${label})`);
+          } finally {
+            sb.done();
+          }
+        }
+      }
+    }
+  });
+
   it('--head-ref reads the PR version from another ref', () => {
     const sb = tierS();
     try {

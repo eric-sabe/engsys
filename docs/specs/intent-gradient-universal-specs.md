@@ -616,8 +616,8 @@ When several apply, the lowest exit code above 1 wins.
 - **Spec source.** Today specs are read from the working tree only. Add:
   ```ts
   type SpecSource =
-    | { kind: 'fs'; root: string }                          // today (worker-run, Phase 3)
-    | { kind: 'git'; root: string; ref: string }            // blob must be mode 100644, then `git show <ref>:<p>`
+    | { kind: 'fs'; root: string }                          // working tree: base = head, so never a pr-phase base
+    | { kind: 'git'; root: string; ref: string }            // ref: commit SHA or refs/...; blob must be mode 100644
     | { kind: 'snapshot'; files: Record<string, string> };  // preflight: contents API at the base ref
   // CLI: --phase start|pr   --spec-source fs|git   --spec-snapshot <json>
   ```

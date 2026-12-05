@@ -38,6 +38,11 @@ export function run({ worktree, transcriptPath, lastMessagePath }) {
   if (process.env.WORKER_TEST_TOUCH_TRACKED === '1') {
     writeFileSync(join(worktree, 'README.md'), 'reviewer forgot to revert\n');
   }
+  if (process.env.WORKER_TEST_DETIER === '1') {
+    // The worker rewrites the cited spec's tier in its own tree (review G#1/F3).
+    const f = join(worktree, 'docs', 'specs', 'tier-s.md');
+    writeFileSync(f, readFileSync(f, 'utf8').replace('tier: S', 'tier: M'));
+  }
   return { ok: true, status: Number(process.env.WORKER_TEST_STATUS ?? 0), tokens: null };
 }
 EOF
@@ -114,7 +119,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -236,6 +241,14 @@ export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 0 "schema 1 issue with its JSON passes under enforcement" --package "$PKG"
 N=$((N+1)); if grep -q "contract-check OK" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the contract check ran and passed"; else FAIL=$((FAIL+1)); echo "  FAIL contract check did not run"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+# 13d-5. Review G#1/F3: the worker rewrites the cited spec's tier (S -> M) in its tree. The base side is the
+#        package's head commit, read from git, so the rewrite does not dodge spec_not_shipped.
+clear_env; mkpkg c13d5 implement 0 0 0 tier-s
+issue_json 2 '["worker-out.txt", "*.md"]' '["docs/specs/tier-s.md#Goal"]'
+export WORKER_TEST_MUTATE=1 WORKER_TEST_TOUCH_TRACKED=1 WORKER_TEST_DETIER=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "a worker's tier rewrite of the cited spec does not dodge spec_not_shipped" --package "$PKG"
+N=$((N+1)); if grep -q "spec_not_shipped: docs/specs/tier-s.md" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the tier is read from the package head, not the worker's tree"; else FAIL=$((FAIL+1)); echo "  FAIL spec_not_shipped not reported after a tier rewrite"; echo "$OUT" | sed 's/^/       /' | head -8; fi
 rm -f "$T/repo/tmp/issue-1.json"
 
 # 14. Clean REFUSED (premise false, no mutation) → 1 — a successful communication

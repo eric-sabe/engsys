@@ -312,7 +312,9 @@ export function readIssueContract(doc) {
  *
  * Inputs: `issueBodies` (bodies, `schema: 1` trust-blind) and/or `issueContracts` (the `contract` objects of
  * `tmp/issue-<n>.json`; `meta: null` is `missing_issue_meta`). `phase: 'start'` checks spec presence only.
- * `specSource` defaults to the working tree under `repoRoot`; it is the base. `headSource` is where the PR's own
+ * `specSource` is the base: spec presence, each cited spec's tier and its `CT-*` ids are read there. It defaults to
+ * the working tree under `repoRoot`, where base and head are the same file, so a pr-phase caller that lets the diff
+ * edit a cited spec (an implicit touch) must pass a git or snapshot base. `headSource` is where the PR's own
  * version of a spec is read for `spec_not_shipped`: by default `HEAD` of `repoRoot` for a git base, else the working tree.
  * `exitCode` is the CLI exit: the lowest code above 1
  * among the failures that apply, else 1 for any other failure, else 0.
@@ -483,7 +485,9 @@ export function verifyContract({
     for (const sp of implicitTouches) {
       let tier;
       try {
-        // The tier comes from the base version, so a diff cannot dodge the rule by editing `tier:` itself.
+        // The tier comes from `source`, the base side. With a git or snapshot source that is the base version, so a
+        // diff cannot dodge the rule by editing `tier:` itself; with the fs source base and head are the same working
+        // tree, which is why every pr-phase caller passes --spec-source git (or, in worker-run, a git base).
         tier = parseSpecFrontmatter(readSpec(source, sp)).frontmatter.tier;
       } catch {
         continue; // absent or unreadable: reported by the ref loop above

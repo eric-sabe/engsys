@@ -125,12 +125,12 @@ When all issue commits are complete, validate locally, **run `contract-check.mjs
 ```bash
 git fetch origin                       # local main is often stale in a worktree
 <the project's pre-push gate / precheck>   # build, lint, format, unit tests, path-gated gates
-node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-<n>.json --base origin/main   # the start gate's file, as it is; one --issue-json per issue in the batch
+node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-<n>.json --spec-source git --base refs/remotes/origin/main   # the start gate's file, as it is; one --issue-json per issue in the batch
 <the gate reviewer against origin/main>   # built-in /code-review skill, or the project's CLI reviewer
 <the advisory reviewer, if configured>     # same diff; never blocks
 ```
 
-`--issue-json` is required for a `schema: 2` issue (`--issue-file` with such a body fails `issue_json_required`): trust is decided when the file is fetched, never from a bare body. If `tmp/issue-<n>.json` is missing, re-run the start gate; do not hand-write it.
+`--issue-json` is required for a `schema: 2` issue (`--issue-file` with such a body fails `issue_json_required`): trust is decided when the file is fetched, never from a bare body. If `tmp/issue-<n>.json` is missing, re-run the start gate; do not hand-write it. `--spec-source git` is required too: each cited spec's tier and `CT-*` ids are read from the default branch, so the branch's own edit of a cited spec (an implicit touch) cannot change what it is checked against. `--base` is a fully qualified ref (`refs/remotes/origin/<default>`) or a commit SHA; a short `origin/main` is refused.
 
 If any gate fails, fix locally and re-run. The project's pre-push gate (and the local pre-push hook, if it has one) is the contract; see `/pre-push`.
 

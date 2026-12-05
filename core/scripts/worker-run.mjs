@@ -681,6 +681,12 @@ if (readOnly) {
 									repoRoot: worktree,
 									issueContracts,
 									changedFiles: changedPaths,
+									// The base side (tier, CT-* ids, presence) is the package's frozen head commit, read from
+									// git: the worker cannot move HEAD (checked above) and its edits are uncommitted, so its own
+									// rewrite of a cited spec cannot change what it is checked against. The head side (the
+									// shipped status and Outcome) is the worker's working tree.
+									specSource: { kind: 'git', root: worktree, ref: head },
+									headSource: { kind: 'fs', root: worktree },
 								})
 						: { ok: true, status: 'ok', errors: [] };
 					const cc = blocked.length ? { ...checked, ok: false, status: 'missing_issue_meta', errors: [...blocked, ...checked.errors] } : checked;
