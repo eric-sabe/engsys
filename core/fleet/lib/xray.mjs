@@ -1670,6 +1670,7 @@ export function inspectSddAndContracts(ctx) {
   const requiredModules = [
     'core/lib/spec-slice.mjs',
     'core/lib/contract-check.mjs',
+    'core/lib/issue-contract.mjs',
     'core/lib/gate-check.mjs',
     'core/lib/claim.mjs',
     'core/scripts/memory-brief.mjs',

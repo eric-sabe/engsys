@@ -121,6 +121,7 @@ describe('plugin-mode module resolution (engsys#140 C1)', () => {
 	// reference in the shipped prose resolves in the plugin layout.
 	test('CT-IG-09: spec templates and each phase\'s scripts work from the plugin-cache-shaped layout', () => {
 		const scripts = [
+			{ phase: 'P2', rel: join('lib', 'issue-contract.mjs') },
 			{ phase: 'P3', rel: join('scripts', 'start-gate.mjs') },
 			{ phase: 'P5', rel: join('scripts', 'land-spec.mjs') },
 			{ phase: 'P9', rel: join('scripts', 'git-prune-contained-branches.sh') },
