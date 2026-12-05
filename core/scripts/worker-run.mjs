@@ -609,7 +609,9 @@ if (readOnly) {
 	const changed = git('status', '--porcelain', '-uall')
 		.split('\n')
 		.filter(Boolean)
-		.filter((l) => !l.slice(3).replace(/^"/, '').startsWith('tmp/worker-package/'));
+		.filter((l) => !l.slice(3).replace(/^"/, '').startsWith('tmp/worker-package/'))
+		// ...nor does the start gate's own tmp/issue-<n>.json, which the contract check reads (below).
+		.filter((l) => !/^tmp\/issue-\d+\.json"?$/.test(l.slice(3).replace(/^"/, '')));
 	if (outcome === 'IMPLEMENTED' && !changed.length) {
 		unavailableLogged(
 			'STATUS: IMPLEMENTED with an unchanged tree.',
@@ -642,18 +644,44 @@ if (readOnly) {
 		if (haveChecker || blocked.length) {
 			try {
 				const verifyContract = haveChecker ? (await import(pathToFileURL(contractCheckPath).href)).verifyContract : null;
-				const issueBodies = contractFiles
-					.filter((r) => /^contract\/issue-\d+\.md$/.test(r))
-					.map((r) => readPkg(r))
-					.filter((b) => /<!--\s*engsys:issue-meta\b/.test(b));
-				if ((verifyContract && issueBodies.length) || blocked.length) {
+				const bodyIssues = contractFiles
+					.map((r) => /^contract\/issue-(\d+)\.md$/.exec(r))
+					.filter(Boolean)
+					.map((m) => ({ n: Number(m[1]), body: readPkg(m[0]) }))
+					.filter(({ body }) => /<!--\s*engsys:issue-meta\b/.test(body));
+				// Trust cannot be decided from a bare body (Architecture § 6 "Inputs"): the check takes the start
+				// gate's tmp/issue-<n>.json, with its resolved `contract`, and never fetches one itself. An absent or
+				// unreadable file fails closed, so `spec_not_shipped` cannot be skipped on this path.
+				const issueContracts = [];
+				const issueJsonErrors = [];
+				if (verifyContract) {
+					const readIssueContract = (await import(pathToFileURL(contractCheckPath).href)).readIssueContract;
+					for (const { n } of bodyIssues) {
+						const candidates = [join(worktree, 'tmp', `issue-${n}.json`), join(process.cwd(), 'tmp', `issue-${n}.json`)];
+						const found = candidates.find((c) => existsSync(c));
+						if (!found) {
+							issueJsonErrors.push(`issue_json_required: tmp/issue-${n}.json not found; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
+							continue;
+						}
+						try {
+							const parsed = readIssueContract(JSON.parse(readFileSync(found, 'utf8')));
+							if (parsed.error) issueJsonErrors.push(`invalid_issue_json: ${found}: ${parsed.error}; re-run start-gate.mjs ${n} --repo ${manifest.repo}`);
+							else issueContracts.push(parsed.contract);
+						} catch (e) {
+							issueJsonErrors.push(`invalid_issue_json: ${found}: unreadable (${e?.message || e}); re-run start-gate.mjs ${n} --repo ${manifest.repo}`);
+						}
+					}
+				}
+				if ((verifyContract && bodyIssues.length) || blocked.length) {
 					const changedPaths = changed.map((l) => l.slice(3).replace(/^"/, '').replace(/"$/, ''));
-					const checked = verifyContract && issueBodies.length
-						? verifyContract({
-								repoRoot: worktree,
-								issueBodies,
-								changedFiles: changedPaths,
-							})
+					const checked = verifyContract && bodyIssues.length
+						? issueJsonErrors.length
+							? { ok: false, status: 'issue_json_required', errors: issueJsonErrors }
+							: verifyContract({
+									repoRoot: worktree,
+									issueContracts,
+									changedFiles: changedPaths,
+								})
 						: { ok: true, status: 'ok', errors: [] };
 					const cc = blocked.length ? { ...checked, ok: false, status: 'missing_issue_meta', errors: [...blocked, ...checked.errors] } : checked;
 					if (!cc.ok) {
@@ -663,7 +691,9 @@ if (readOnly) {
 								`contract-check failed: ${cc.errors.join('; ')}`,
 								cc.status === 'missing_issue_meta'
 									? 'An operator posts the contract (meta block first) as a comment on the issue, then rebuild the package with worker-package.'
-									: 'Fix undeclared touches or missing CT-* test cases, or add ### Co-commit justification.',
+									: cc.status === 'issue_json_required'
+										? 'Run start-gate.mjs <n> --repo <owner/name> to write tmp/issue-<n>.json, then re-run the worker.'
+										: 'Fix undeclared touches, missing CT-* test cases or an unshipped Tier S spec, or add ### Co-commit justification.',
 							);
 						}
 					} else {

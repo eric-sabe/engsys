@@ -52,9 +52,10 @@ cd ../worktrees/<phase-or-project-slug>
 Before pushing or opening a PR:
 
 1. **Contract & Scope Check (`contract-check.mjs`)**:
+   - `tmp/issue-<n>.json` is the file the start gate (`start-gate.mjs <n> --repo <owner/name>`) wrote; pass it as it is, one `--issue-json` per issue, and never hand-write or edit it. If it is missing, stop and ask for the start gate to be run. When the cited spec is `tier: S`, the single implementation commit also sets it `status: shipped` and fills `## Outcome`.
    - Verify changed files (`git diff --name-only origin/main...HEAD`) stay within the issue batch's declared `touches` globs, resolve `spec_refs`, and check `CT-*` test IDs:
      ```bash
-     node <engsys-root>/lib/contract-check.mjs --issue-file <issue-body.md> --repo-root .
+     node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-<n>.json --repo-root .
      ```
 2. **Local Build, Lint & Test Gate**: Run the project's full build, typecheck, lint, and test suite (`/pre-push`) as well as every command listed under `verify:` in `<!-- engsys:issue-meta -->`.
 3. **Local Code Review**: Run `/code-review` against `origin/main` before pushing; fix all Critical and Warning findings and re-run until clean.

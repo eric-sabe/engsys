@@ -428,3 +428,82 @@ describe('SPEC-2026-INTENT-GRADIENT argv only (#323)', () => {
     assert.deepEqual(argvProblems("const m = /x/.exec(s);\nexecFile('git', ['status'], { env: scrubbedGitEnv(env) }, (e) => f(')'));"), [], 'RegExp#exec and a scrubbed git call are fine');
   });
 });
+
+// #329: the start gate ahead of the worktree, and every body-only caller on --issue-json.
+describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const contractCheckLines = (text) => text.split('\n').filter((l) => /contract-check\.mjs/.test(l) && /--(issue-file|issue-json)\b/.test(l));
+  // Phase 0 of the workflow, up to Phase 1 (the worktree).
+  const phase = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
+
+  it('CT-IG-24: Phase 3, isabelle.md and implement-project-workflow.md call contract-check with --issue-json tmp/issue-<n>.json', () => {
+    for (const [file, n] of [
+      ['core/workflows/agent-implementation-workflow.md', '<n>'],
+      ['core/agents/isabelle.md', '<n>'],
+      ['core/workflows/implement-project-workflow.md', '<num>'],
+    ]) {
+      const calls = contractCheckLines(read(file));
+      assert.ok(calls.length >= 1, `${file} calls contract-check`);
+      for (const line of calls) {
+        assert.match(line, new RegExp(`--issue-json tmp/issue-${n}\\.json`), `${file}: ${line.trim().slice(0, 100)}`);
+        assert.doesNotMatch(line, /--issue-file/, `${file} must not call --issue-file`);
+      }
+    }
+  });
+
+  it('CT-IG-24: no prompt or workflow under core/ still tells a caller to pass --issue-file', () => {
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+    const offenders = walk(path.join(ROOT, 'core'))
+      .filter((f) => f.endsWith('.md'))
+      .filter((f) => /contract-check\.mjs[^\n]*--issue-file/.test(fs.readFileSync(f, 'utf8')))
+      .map((f) => path.relative(ROOT, f));
+    assert.deepEqual(offenders, []);
+  });
+
+  it('CT-IG-24: worker-run.mjs hands the issue JSON to verifyContract, never a bare body, and fails closed naming start-gate.mjs', () => {
+    const src = read('core/scripts/worker-run.mjs');
+    assert.match(src, /tmp['"], `issue-\$\{n\}\.json`/, 'reads tmp/issue-<n>.json');
+    assert.match(src, /verifyContract\(\{[^}]*issueContracts/s);
+    assert.doesNotMatch(src, /verifyContract\(\{[^}]*issueBodies/s, 'no body-only call');
+    assert.match(src, /start-gate\.mjs \$\{n\} --repo/);
+    assert.match(src, /issue_json_required/);
+  });
+
+  it('CT-IG-29: /implement-issue runs start-gate.mjs before the first worktree step and stops on any non-zero exit', () => {
+    const text = read('core/commands/implement-issue.md');
+    const gate = text.search(/start-gate\.mjs \$ARGUMENTS --repo <owner\/name>/);
+    const worktree = text.search(/git worktree add/);
+    const claim = text.search(/\*\*Claim\*\*/);
+    const isabelle = text.search(/\*\*Before invoking Isabelle\*\*/);
+    assert.ok(gate > 0 && worktree > 0, 'both present');
+    assert.ok(gate < worktree, 'start-gate precedes git worktree add');
+    assert.ok(gate < claim, 'start-gate precedes the claim');
+    assert.ok(gate < isabelle, 'start-gate precedes the dispatch of Isabelle');
+    assert.match(text, /\*\*Stop on any non-zero exit\*\*/);
+    assert.match(text, /relay the script's stderr/);
+    assert.match(text, /never from `origin`/);
+  });
+
+  it('CT-IG-29: agent-implementation-workflow.md Phase 0 runs start-gate.mjs before any claim or worktree and stops on any non-zero exit', () => {
+    const text = read('core/workflows/agent-implementation-workflow.md');
+    const p0 = phase(text, '## Phase 0', '## Phase 1');
+    const gate = p0.search(/start-gate\.mjs <number> --repo <owner\/name>/);
+    assert.ok(gate > 0, 'Phase 0 names start-gate.mjs with --repo');
+    assert.ok(gate < p0.search(/update-issue/), 'before the claim');
+    assert.ok(gate < p0.search(/claim\.mjs acquire/), 'before the fleet claim');
+    assert.match(p0, /\*\*Stop on any non-zero exit\*\*/);
+    assert.match(p0, /relay its stderr/);
+    assert.doesNotMatch(p0, /git worktree add/, 'the worktree step is in Phase 1, after the gate');
+    assert.ok(text.indexOf('start-gate.mjs') < text.indexOf('git worktree add'), 'the gate precedes the first worktree step');
+  });
+
+  it('CT-IG-29: the Tier S flip is stated: shipped plus a filled Outcome in the single implementation commit', () => {
+    for (const file of ['core/commands/implement-issue.md', 'core/workflows/agent-implementation-workflow.md']) {
+      const text = read(file);
+      assert.match(text, /Tier S flip/, file);
+      assert.match(text, /status: shipped/, file);
+      assert.match(text, /## Outcome/, file);
+      assert.match(text, /single implementation commit/, file);
+    }
+  });
+});

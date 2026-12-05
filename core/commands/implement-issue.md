@@ -9,6 +9,16 @@ Issue/work-item reads and writes (claim, findings) go through the project's inst
 
 Issue: #$ARGUMENTS
 
+**Start gate — first, before Isabelle is dispatched and before any claim, worktree or branch.** Run, from the main checkout, the one script that decides whether the issue may start (NA-IG-6; the repository comes from the task context — the project board or the dispatch — never from `origin`):
+
+```bash
+node <engsys-root>/scripts/start-gate.mjs $ARGUMENTS --repo <owner/name>
+```
+
+It fetches `origin`, writes `tmp/issue-$ARGUMENTS.json` (the issue with its resolved trust, via `issue-contract.mjs fetch`) and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** — 5 (spec not on the default branch, `G1`/`G1b`), 7 (no spec, `G4`), 9 (no trusted meta, `G6`), 1 (the fetch or any other failure), 2 (bad arguments): relay the script's stderr to the operator verbatim, create no worktree, claim nothing, and do not dispatch Isabelle. Exit 0 and silence means go (warnings, such as `operator_source_default`, are printed on stderr; relay them too). Do not rewrite the script's message and do not retry around it. Only after exit 0 continue below.
+
+The file is reused, not refetched: once the worktree exists, copy it in (`mkdir -p tmp && cp <main-checkout>/tmp/issue-$ARGUMENTS.json tmp/`) so the Phase 3 contract check, Isabelle and `worker-run` all read `tmp/issue-$ARGUMENTS.json` as it is.
+
 **Before invoking Isabelle**, read the issue (skill `get-issue`) and evaluate against the project's model-escalation criteria in `CLAUDE.md`. Isabelle defaults to **Sonnet**; pass `model: "opus"` on the Agent call if those criteria are met.
 
 Isabelle should:
@@ -26,8 +36,8 @@ Isabelle should:
 
    Run every build/lint/test command **inside this worktree dir** (not the main checkout).
 
-3. **Implement** — read the issue and existing code first; match patterns; one implementation commit referencing `(#$ARGUMENTS)`.
-4. **Pre-push gate** (no exceptions): run the project's pre-push gate / precheck (build, lint, format, test, plus any path-gated checks for migrations / IaC / containers the project defines). See [/pre-push](pre-push.md).
+3. **Implement** — read the issue and existing code first; match patterns; one implementation commit referencing `(#$ARGUMENTS)`. **Tier S flip:** when the issue cites a `tier: S` spec, that single implementation commit also sets the cited spec to `status: shipped` and fills its `## Outcome` section; the contract check at the pre-push gate fails `spec_not_shipped` otherwise.
+4. **Pre-push gate** (no exceptions): run the project's pre-push gate / precheck (build, lint, format, test, plus any path-gated checks for migrations / IaC / containers the project defines) and `node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-$ARGUMENTS.json --base origin/main`. See [/pre-push](pre-push.md).
 5. **Local code review** (before push): run the gate reviewer against `origin/main` per the [code-review skill](<engsys-root>/skills/code-review/SKILL.md) (the built-in `/code-review` unless `CLAUDE.md` names another). Fix Critical + Warning findings, re-run once to confirm clean, cap at ~2 passes. Go in clean. If the project runs an advisory reviewer, run it on the same diff — never must-fix, never blocks.
 6. **Push + PR**: branch first, then `gh pr create --draft --base main --body-file tmp/pr-body-$ARGUMENTS.md` (PR creation stays on `gh`). Link/close the work item per the issue-tracker skill's `link-pr` operation — on GitHub the PR body uses **one Closes per line**, `Closes #$ARGUMENTS` (a comma-list only closes the first); other trackers per the skill. Then persist the local review findings onto the work item via the skill's `comment-issue` operation (each finding + resolution, under the `<!-- local-review-findings -->` marker) — the durable record the closeout ceremony mines. An advisory reviewer stamps its own marked comment.
 7. **Enqueue for merge (Merge Monster)**: if the repo runs Merge Monster (`.claude/merge-monster.yml` exists), check the baton — the pinned ledger issue's heartbeat fresher than the configured `stale_lock_minutes`. **Fresh** → label the PR `mm:ready` (optionally add an `<!-- mm-handoff -->` comment: `depends_on` / `migration:` / `operator_gate:` / notes; a migration or an `operator_gate:` makes the merge wait on a human review approval in GitHub) and **stop — do not mark ready, do not merge**; the orchestrator pilots ready → CI → merge (protocol: `<engsys-root>/workflows/merge-monster-protocol.md`). **Stale, ledger closed, or no config** → report the PR ready to the operator; a human drives the merge. Operator approval for any gated act (a migration, a deploy, an operator-gated merge) happens in GitHub, never in chat: post a gate request and proceed only when `gate-check` verifies it (`<engsys-root>/skills/merge-monster/scripts/gate-request.sh` / `gate-check.sh`, rules in engsys `docs/gate-check.md`). A chat "approved" gets the request link back. Never post `/approve`, `/deny`, or an approving review yourself, under any identity.

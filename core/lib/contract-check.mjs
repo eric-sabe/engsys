@@ -326,6 +326,11 @@ export function verifyContract({
       errors.push(`Issue[${idx + 1}]: ${parsed.error}`);
       return result('malformed_issue_meta');
     }
+    if (String(parsed.meta.schema ?? '1') !== '1') {
+      // Trust cannot be decided from a bare body (Architecture § 6 "Inputs"): only `schema: 1` may use --issue-file.
+      errors.push(`Issue[${idx + 1}]: a schema ${String(parsed.meta.schema)} body cannot be checked from --issue-file; pass --issue-json tmp/issue-<n>.json (written by start-gate.mjs / issue-contract.mjs fetch) instead.`);
+      return result('issue_json_required');
+    }
     bodiesWithMeta += 1;
     metas.push({ label: `Issue[${idx + 1}]`, meta: parsed.meta });
   }

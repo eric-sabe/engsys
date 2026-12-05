@@ -18,6 +18,7 @@ mkdir -p "$T/scripts/workers"
 cp "$HERE/worker-run.mjs" "$T/scripts/"
 cp "$HERE/worker-package.mjs" "$T/scripts/"
 cp "$HERE/_env.mjs" "$T/scripts/"
+cp -R "$HERE/../lib" "$T/lib"   # contract-check.mjs and its imports, beside scripts/ as installed
 
 cat > "$T/scripts/workers/test.mjs" <<'EOF'
 // Controllable adapter: the "worker" is whatever the test says it said.
@@ -54,7 +55,10 @@ EOF
 git -C "$T" init -q repo
 git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 echo "hello" > "$T/repo/README.md"
-git -C "$T/repo" add README.md
+mkdir -p "$T/repo/docs/specs"
+printf '%s\n' '---' 'spec_id: SPEC-2026-TIER-S' 'status: active' 'tier: S' 'owners: [isabelle]' 'generated: 2026-12-05' 'issues: [1]' '---' \
+  '' '# Tier S' '' '## Goal' '' 'Do the thing.' '' '## Outcome' '' 'Not yet shipped.' > "$T/repo/docs/specs/tier-s.md"
+git -C "$T/repo" add README.md docs/specs/tier-s.md
 git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q -m readme
 git -C "$T/repo" remote add origin git@github.com:acme/widget.git
 HEAD_SHA="$(git -C "$T/repo" rev-parse HEAD)"
@@ -64,11 +68,14 @@ cat > "$T/mkpkg.mjs" <<'EOF'
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-const [pkgDir, worktree, head, role, withFocus, fixRound, blockedContract] = process.argv.slice(2);
+const [pkgDir, worktree, head, role, withFocus, fixRound, blockedContract, metaBody] = process.argv.slice(2);
 mkdirSync(join(pkgDir, 'contract'), { recursive: true });
 const files = {};
 const put = (rel, c) => { files[rel] = c; writeFileSync(join(pkgDir, rel), c); };
-put('contract/issue-1.md', '# #1 — Test issue\n\nAC: the thing works.\n');
+const meta = metaBody === 'tier-s'
+  ? '<!-- engsys:issue-meta\nschema: 2\ntrack: feature\ntouches:\n  - worker-out.txt\nspec_refs:\n  - docs/specs/tier-s.md#Goal\n-->\n'
+  : metaBody === 'legacy' ? '<!-- engsys:issue-meta\nschema: 1\ntouches:\n  - worker-out.txt\n-->\n' : '';
+put('contract/issue-1.md', meta + '# #1 — Test issue\n\nAC: the thing works.\n');
 put('brief.md', 'You are a careful worker. Priors here.\n');
 put('verify.md', '# Verify commands\n\n```sh\ntrue\n```\n');
 if (withFocus === '1') put('focus.md', '1. [UNVERIFIED] the cause is X\n');
@@ -88,9 +95,9 @@ console.log(packageHash.slice(0, 8));
 EOF
 
 PASS=0; FAIL=0; N=0
-mkpkg() { # $1=name $2=role $3=focus $4=fixround [$5=blocked contract] → sets PKG and H8
+mkpkg() { # $1=name $2=role $3=focus $4=fixround [$5=blocked contract] [$6=meta body: tier-s|legacy] → sets PKG and H8
   PKG="$T/repo/tmp/worker-package/$1"
-  H8="$(node "$T/mkpkg.mjs" "$PKG" "$T/repo" "$HEAD_SHA" "$2" "$3" "$4" "${5:-0}")"
+  H8="$(node "$T/mkpkg.mjs" "$PKG" "$T/repo" "$HEAD_SHA" "$2" "$3" "$4" "${5:-0}" "${6:-}")"
 }
 run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass through
   local want="$1"; local name="$2"; shift 2
@@ -103,7 +110,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   if [ "$got" -eq "$want" ]; then PASS=$((PASS+1)); echo "  ok  ($got) $name";
   else FAIL=$((FAIL+1)); echo "  FAIL want=$want got=$got  $name"; echo "$OUT" | sed 's/^/       /' | head -8; fi
   git -C "$T/repo" checkout -q -- . 2>/dev/null || true
-  git -C "$T/repo" clean -qfd -e tmp/worker-package 2>/dev/null || true
+  git -C "$T/repo" clean -qfd -e tmp/worker-package -e tmp/issue-1.json 2>/dev/null || true
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
@@ -191,6 +198,45 @@ export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 run_case 0 "blocked contract without enforcement still reports missing_issue_meta" --package "$PKG"
 N=$((N+1)); if grep -q "missing_issue_meta: issue #1's contract could not be trusted or read (body: untrusted_author)" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  missing_issue_meta is reported"; else FAIL=$((FAIL+1)); echo "  FAIL missing_issue_meta not reported"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+
+# 13d. CT-IG-24, worker path: the contract check takes the start gate's tmp/issue-<n>.json (never a bare
+#      body, never a silent fetch), so spec_not_shipped runs here and an absent file fails closed.
+issue_json() { # $1=schema $2=touches-json $3=spec_refs-json → tmp/issue-1.json as start-gate.mjs would write it
+  mkdir -p "$T/repo/tmp"
+  node -e 'const [schema, touches, refs] = process.argv.slice(1);
+    const meta = { schema, track: "feature", touches: JSON.parse(touches), spec_refs: JSON.parse(refs) };
+    require("fs").writeFileSync(process.argv[4] || "/dev/stdout", JSON.stringify({ contract: { meta, metaSource: "body", bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] } }, warnings: [] }))' \
+    "$1" "$2" "$3" "$T/repo/tmp/issue-1.json"
+}
+# 13d-1. Tier S spec cited, the worker ships code but not the spec: spec_not_shipped, 2 under enforcement
+clear_env; mkpkg c13d1 implement 0 0 0 tier-s
+issue_json 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]'
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "worker path runs spec_not_shipped from tmp/issue-<n>.json" --package "$PKG"
+N=$((N+1)); if grep -q "spec_not_shipped: docs/specs/tier-s.md" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  spec_not_shipped is reported on the worker path"; else FAIL=$((FAIL+1)); echo "  FAIL spec_not_shipped not reported"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+run_case 0 "same run without enforcement only reports it" --package "$PKG"
+# 13d-2. No tmp/issue-<n>.json: fail closed, naming start-gate.mjs; no silent fetch
+clear_env; rm -f "$T/repo/tmp/issue-1.json"; mkpkg c13d2 implement 0 0 0 tier-s
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "missing tmp/issue-<n>.json fails closed under enforcement" --package "$PKG"
+N=$((N+1)); if grep -q "issue_json_required" <<<"$OUT" && grep -q "start-gate.mjs 1 --repo acme/widget" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the failure names start-gate.mjs"; else FAIL=$((FAIL+1)); echo "  FAIL message does not name start-gate.mjs"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+# 13d-3. A malformed issue JSON (no contract object) also fails closed
+clear_env; mkpkg c13d3 implement 0 0 0 tier-s
+mkdir -p "$T/repo/tmp"; echo '{}' > "$T/repo/tmp/issue-1.json"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "unreadable issue JSON fails closed under enforcement" --package "$PKG"
+N=$((N+1)); if grep -q "invalid_issue_json" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  invalid_issue_json is reported"; else FAIL=$((FAIL+1)); echo "  FAIL invalid_issue_json not reported"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+# 13d-4. A schema 1 issue with its JSON present passes (legacy_meta is a warning, not a failure)
+clear_env; mkpkg c13d4 implement 0 0 0 legacy
+issue_json 1 '["worker-out.txt"]' '[]'
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 0 "schema 1 issue with its JSON passes under enforcement" --package "$PKG"
+N=$((N+1)); if grep -q "contract-check OK" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the contract check ran and passed"; else FAIL=$((FAIL+1)); echo "  FAIL contract check did not run"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+rm -f "$T/repo/tmp/issue-1.json"
 
 # 14. Clean REFUSED (premise false, no mutation) → 1 — a successful communication
 clear_env; mkpkg c14 implement 0 0

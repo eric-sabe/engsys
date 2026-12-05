@@ -602,3 +602,63 @@ describe('isOutcomeFilled: the one emptiness test for an Outcome section', () =>
     assert.equal(isOutcomeFilled(doc('\nNot yet shipped.\nPlus a real line.\n')), true);
   });
 });
+
+describe('#329 CT-IG-24: body-only input', () => {
+  const body = (schema) => [
+    '<!-- engsys:issue-meta',
+    `schema: ${schema}`,
+    'track: feature',
+    'touches:',
+    '  - core/**',
+    'spec_refs:',
+    '  - docs/specs/intent-gradient-universal-specs.md#Goal',
+    '-->',
+  ].join('\n');
+
+  it('a schema: 2 body through verifyContract fails issue_json_required with exit 1', () => {
+    const res = verifyContract({ issueBodies: [body(2)], changedFiles: ['core/a.mjs'], checkTestIds: false });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'issue_json_required');
+    assert.equal(res.exitCode, 1);
+    assert.match(res.errors.join('\n'), /--issue-json tmp\/issue-<n>\.json/);
+  });
+
+  it('--issue-file with a schema: 2 body exits 1 and names issue_json_required on stdout and stderr', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-329-'));
+    const f = path.join(dir, 'body.md');
+    fs.writeFileSync(f, body(2));
+    try {
+      const o = sink();
+      const e = sink();
+      const code = main(['--repo-root', dir, '--issue-file', f, '--changed-files', 'core/a.mjs', '--no-test-id-check'], { out: o, err: e });
+      assert.equal(code, 1);
+      assert.equal(JSON.parse(o.chunks.join('')).status, 'issue_json_required');
+      assert.match(e.chunks.join(''), /issue-json/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a schema: 2 body is refused even next to a trusted --issue-json (no mixing a bare body in)', () => {
+    const res = verifyContract({
+      issueBodies: [body('2')],
+      issueContracts: [contract(m2()).contract],
+      changedFiles: ['core/a.mjs'],
+      checkTestIds: false,
+    });
+    assert.equal(res.status, 'issue_json_required');
+    assert.equal(res.exitCode, 1);
+  });
+
+  it('a schema: 1 body (or no schema key) is unchanged apart from the legacy_meta warning', () => {
+    for (const b of [body(1), body(1).replace('schema: 1\n', '')]) {
+      const res = verifyContract({ issueBodies: [b], changedFiles: ['core/a.mjs'], checkTestIds: false });
+      assert.equal(res.ok, true, res.errors.join('; '));
+      assert.equal(res.status, 'ok');
+      assert.equal(res.exitCode, 0);
+      assert.deepEqual(res.warnings, ['legacy_meta']);
+    }
+    const bad = verifyContract({ issueBodies: [body(1)], changedFiles: ['elsewhere/a.mjs'], checkTestIds: false });
+    assert.equal(bad.status, 'undeclared_touches', 'a schema 1 body is still checked for touches');
+  });
+});

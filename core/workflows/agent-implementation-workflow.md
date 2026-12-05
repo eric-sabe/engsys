@@ -27,7 +27,7 @@ Still require a separate explicit human instruction before merging PRs, pushing 
 
 ## Phase 0: Scope the Batch
 
-Before creating the worktree:
+Before creating the worktree (the start gate below is the first step; nothing else runs until it exits 0):
 
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.
 - Fetch the current issue/project state from the tracker via the skill's `get-issue` / `query-board` operations, not stale local notes.
@@ -35,6 +35,13 @@ Before creating the worktree:
   - phased project: one phase = one PR
   - unphased project: all selected issues = one PR
   - single issue: one issue = one PR
+- **Run the start gate for every issue in the batch, before any claim, worktree or branch.** From the main checkout:
+
+  ```bash
+  node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
+  ```
+
+  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Phase 3 and `worker-run` reuse this `tmp/issue-<number>.json`: copy it into the worktree's `tmp/` once the worktree exists.
 - Assign every issue in the batch to yourself via the skill's `update-issue` operation.
 - Build a commit plan: each issue gets its own implementation commit referencing that issue number.
 
@@ -99,6 +106,7 @@ unchanged.
 - Extract any cited `spec_refs` from the issue's `<!-- engsys:issue-meta -->` block using `node <engsys-root>/lib/spec-slice.mjs <path#Heading>` so the section's `non_negotiable_anchors` and `Testing Strategy` (`CT-*` case IDs) are in context before editing.
 - Complete one issue at a time and commit it before moving to the next issue.
 - Each implementation commit must reference the issue it satisfies: `feat(<scope>): add invite endpoint (#131)`.
+- **Tier S flip:** when an issue cites a `tier: S` spec, that issue's single implementation commit also sets the cited spec to `status: shipped` and fills its `## Outcome` section. The cited spec file is an implicit touch; any other spec is not. Phase 3's contract check fails `spec_not_shipped` if the commit leaves the spec `active` or the Outcome empty.
 - **File-overlap & co-commit justification:** when two issues legitimately touch the same source files, co-commit those issues and cite all issue numbers in the subject. If implementation legitimately requires touching a file outside the issue's declared `touches` globs, include a non-empty `### Co-commit justification` section in the PR body (`NA-SDD-4`).
 - Keep review-fix commits (from the local review or later human review) as follow-ups after the issue commits.
 - Use the `tmp/` folder for commit messages and PR bodies — **never HEREDOC**.
@@ -117,10 +125,12 @@ When all issue commits are complete, validate locally, **run `contract-check.mjs
 ```bash
 git fetch origin                       # local main is often stale in a worktree
 <the project's pre-push gate / precheck>   # build, lint, format, unit tests, path-gated gates
-node <engsys-root>/lib/contract-check.mjs --issue-file tmp/issue-<n>.md --base origin/main
+node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-<n>.json --base origin/main   # the start gate's file, as it is; one --issue-json per issue in the batch
 <the gate reviewer against origin/main>   # built-in /code-review skill, or the project's CLI reviewer
 <the advisory reviewer, if configured>     # same diff; never blocks
 ```
+
+`--issue-json` is required for a `schema: 2` issue (`--issue-file` with such a body fails `issue_json_required`): trust is decided when the file is fetched, never from a bare body. If `tmp/issue-<n>.json` is missing, re-run the start gate; do not hand-write it.
 
 If any gate fails, fix locally and re-run. The project's pre-push gate (and the local pre-push hook, if it has one) is the contract; see `/pre-push`.
 
