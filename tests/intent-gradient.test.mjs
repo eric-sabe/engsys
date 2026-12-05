@@ -360,3 +360,64 @@ describe('SPEC-2026-INTENT-GRADIENT /spec rename (#320)', () => {
     assert.deepEqual(block, table, 'the block labels are the TW table labels');
   });
 });
+
+// CT-IG-22 (NA-IG-10): the intent-gradient scripts reach git and gh only through argv. A growing list: a file
+// not yet present is reported as skipped, not failed.
+const ARGV_SCAN = [
+  'core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/tripwire-paths.mjs',
+  'core/scripts/explore-start.mjs', 'core/scripts/explore-checkpoint.mjs', 'core/scripts/proto-ledger.mjs', 'core/lib/spec-slice.mjs',
+];
+const SPAWN_RE = /\b(execFile|execFileSync|spawn|spawnSync)\(/g;
+
+/** The text of the call starting at `open` (the index of its `(`), through the matching `)`; strings and templates skipped. */
+function callText(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'" || c === '"' || c === '`') {
+      for (i++; i < src.length && src[i] !== c; i++) if (src[i] === '\\') i++;
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return src.slice(open, i + 1);
+  }
+  return src.slice(open);
+}
+
+/** argv-only problems in one source file. */
+function argvProblems(src) {
+  const problems = [];
+  if (/\bexecSync\(/.test(src)) problems.push('execSync(');
+  if (/(?<![.\w])exec\(/.test(src) || /\bchild_process\b[^\n]*\bexec\b(?!File|Sync)/.test(src) || /\{[^}]*\bexec\b(?!File|Sync)[^}]*\}\s*from\s*['"](?:node:)?child_process['"]/.test(src)) problems.push('exec(');
+  if (/\bshell\s*:\s*(?!false\b)/.test(src)) problems.push('shell: true');
+  for (const m of src.matchAll(SPAWN_RE)) {
+    const call = callText(src, m.index + m[0].length - 1);
+    const first = call.slice(1).trimStart();
+    if (/^`[^`]*\$\{/.test(first) || /^(['"])[^'"]*\s[^'"]*\1/.test(first) || /^(['"])[^'"]*\1\s*\+/.test(first)) problems.push(`interpolated command string: ${call.slice(0, 60)}`);
+    if (/^(['"])git\1/.test(first) && !/\bscrubbedGitEnv\(/.test(call)) problems.push(`git spawn without scrubbedGitEnv(): ${call.slice(0, 60)}`);
+  }
+  return problems;
+}
+
+describe('SPEC-2026-INTENT-GRADIENT argv only (#323)', () => {
+  it('CT-IG-22: the scanned scripts use no execSync(, exec(, shell: true or interpolated command string, and every git spawn passes scrubbedGitEnv()', (t) => {
+    const present = ARGV_SCAN.filter((f) => fs.existsSync(path.join(ROOT, f)));
+    const skipped = ARGV_SCAN.filter((f) => !present.includes(f));
+    if (skipped.length) t.diagnostic(`skipped (not present yet): ${skipped.join(', ')}`);
+    assert.ok(present.includes('core/lib/issue-contract.mjs') && present.includes('core/lib/spec-slice.mjs'), present.join(', '));
+    for (const f of present) assert.deepEqual(argvProblems(fs.readFileSync(path.join(ROOT, f), 'utf8')), [], f);
+  });
+
+  it('CT-IG-22 control: each forbidden form is caught', () => {
+    const cases = {
+      'execSync(': "import { execSync } from 'node:child_process';\nexecSync('ls');",
+      'exec(': "import { exec } from 'node:child_process';\nexec('ls');",
+      'shell: true': "spawnSync('ls', [], { shell: true });",
+      interpolated: 'execFile(`git ${x}`, []);',
+      'interpolated spaces': "execFileSync('git log', []);",
+      'git without scrub': "execFile('git', ['-C', d, 'status'], { env: process.env }, cb);",
+    };
+    for (const [name, src] of Object.entries(cases)) assert.notDeepEqual(argvProblems(src), [], name);
+    assert.deepEqual(argvProblems("const m = /x/.exec(s);\nexecFile('git', ['status'], { env: scrubbedGitEnv(env) }, (e) => f(')'));"), [], 'RegExp#exec and a scrubbed git call are fine');
+  });
+});
