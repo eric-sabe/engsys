@@ -1,0 +1,357 @@
+// start-gate.test.mjs — SPEC-2026-INTENT-GRADIENT Architecture § 4 / § 5 (Start gate), Product § 9 (G1, G1b, G4, G6).
+// Test titles carry their CT-IG id. Hermetic: a bare origin whose default branch is `trunk`, a clone of it, and a
+// PATH stub `gh` (tests/fixtures/start-gate/gh-stub.mjs) serving canned JSON and logging argv. No network.
+// Marker literals are built from fragments.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hermeticGit } from '../lib/git-env.mjs';
+import { MESSAGES, isSpecHead, specSlug } from './start-gate.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const GATE = path.join(HERE, 'start-gate.mjs');
+const CHECK = path.join(HERE, '..', 'lib', 'contract-check.mjs');
+const STUB = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'start-gate', 'gh-stub.mjs');
+const META_OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
+const G = { isolateConfig: true };
+const gitC = (cwd, args) => hermeticGit(cwd, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], G);
+
+const SPEC = ['# Demo', '', '## Architecture', 'text', ''].join('\n');
+const REF = 'docs/specs/demo.md#Architecture';
+const meta = (lines) => `${META_OPEN}\n${lines.join('\n')}\n-->\n\nDo the thing.`;
+const META_OK = meta(['schema: 2', 'track: feature', 'touches:', '  - core/**', 'spec_refs:', `  - ${REF}`]);
+const META_NO_REFS = meta(['schema: 2', 'track: feature', 'touches:', '  - core/**']);
+
+const SOLO = { __typename: 'User', login: 'solo', databaseId: 42 };
+const issueNode = (body) => ({
+  number: 12, title: 'Test issue', url: 'https://github.com/acme/widget/issues/12', state: 'OPEN', createdAt: '2026-11-01T00:00:00Z',
+  body, authorAssociation: 'OWNER', lastEditedAt: null, author: SOLO, userContentEdits: { totalCount: 0, nodes: [] },
+});
+const NO_COMMENTS = { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+const OPERATORS = 'operators:\n  - solo:42\n';
+const contentsOf = (rel, text) => ({ status: 200, json: { type: 'file', path: rel, size: Buffer.byteLength(text), encoding: 'base64', content: Buffer.from(text).toString('base64') } });
+
+/**
+ * A bare origin `<dir>/acme/widget.git` (default branch `trunk`, so the clone's origin names acme/widget), a clone of it,
+ * and a PATH stub gh. `opts.spec` puts docs/specs/demo.md on origin/trunk. `fixture()` writes what the stub serves.
+ */
+function sandbox({ spec = true } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'start-gate-')));
+  const bare = path.join(dir, 'acme', 'widget.git');
+  const repo = path.join(dir, 'clone');
+  const bin = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  for (const d of [path.dirname(bare), bin, home]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`, { mode: 0o755 });
+  hermeticGit(dir, ['init', '-q', '--bare', '-b', 'trunk', bare], G);
+  hermeticGit(dir, ['clone', '-q', bare, repo], G);
+  gitC(repo, ['checkout', '-q', '-b', 'trunk']);
+  if (spec) {
+    fs.mkdirSync(path.join(repo, 'docs', 'specs'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'docs', 'specs', 'demo.md'), SPEC);
+  } else {
+    fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+  }
+  gitC(repo, ['add', '-A']);
+  gitC(repo, ['commit', '-q', '-m', 'base']);
+  gitC(repo, ['push', '-q', 'origin', 'trunk']);
+  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, IC_STUB: path.join(dir, 'fx.json'), IC_LOG: path.join(dir, 'gh.log'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const sb = {
+    dir, repo, env, bare,
+    /** What gh serves: the issue `body`, an operators config (or none), the open PRs, and any extra fixture keys. */
+    fixture({ body = META_OK, operators = OPERATORS, prs = [], graphql, rest = {}, ...more } = {}) {
+      const restAll = {
+        '/repos/acme/widget': { status: 200, json: { default_branch: 'trunk' } },
+        ...(operators ? { '/repos/acme/widget/contents/.claude/engsys-operators.yml?ref=trunk': contentsOf('.claude/engsys-operators.yml', operators) } : {}),
+        '/user': { status: 200, json: { login: 'solo', id: 42, type: 'User' } },
+        ...rest,
+      };
+      fs.writeFileSync(env.IC_STUB, JSON.stringify({ graphql: graphql ?? { issue: issueNode(body), 'comments:first': NO_COMMENTS }, rest: restAll, prs, ...more }));
+    },
+    gate(args, { cwd = repo, extraEnv = {} } = {}) {
+      const r = spawnSync(process.execPath, [GATE, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
+      return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    },
+    log() { return fs.existsSync(env.IC_LOG) ? fs.readFileSync(env.IC_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; },
+    done() { fs.rmSync(dir, { recursive: true, force: true }); },
+  };
+  return sb;
+}
+
+/** Run `fn(sb)` in a sandbox and always remove it. */
+function withSandbox(opts, fn) {
+  if (typeof opts === 'function') { fn = opts; opts = {}; }
+  const sb = sandbox(opts);
+  try { return fn(sb); } finally { sb.done(); }
+}
+
+const ARGS = (n = '12') => [n, '--repo', 'acme/widget'];
+
+// --- CT-IG-28 -------------------------------------------------------------------------------------
+describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the catalog message (#327)', () => {
+  test('CT-IG-28: a passing issue is rc 0 and silent; the default branch `trunk` is resolved, and the gate fetched first', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.stderr, '');
+      assert.equal(r.stdout, '');
+      assert.ok(fs.existsSync(path.join(sb.repo, 'tmp', 'issue-12.json')), 'issue-contract fetch wrote tmp/issue-12.json');
+      assert.equal(sb.log().some((a) => a[0] === 'pr'), false, 'a passing issue never looks up a PR');
+    });
+  });
+
+  test('CT-IG-28: the fetch is real: a spec that landed on origin/trunk after the clone was made is seen', () => {
+    withSandbox({ spec: false }, (sb) => {
+      sb.fixture();
+      assert.equal(sb.gate(ARGS()).code, 5, 'docs/specs/demo.md is not on origin/trunk yet');
+      // Land the spec on origin through a second clone; the first clone has not fetched.
+      const other = path.join(sb.dir, 'other');
+      hermeticGit(sb.dir, ['clone', '-q', '-b', 'trunk', sb.bare, other], G);
+      fs.mkdirSync(path.join(other, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(other, 'docs', 'specs', 'demo.md'), SPEC);
+      gitC(other, ['add', '-A']);
+      gitC(other, ['commit', '-q', '-m', 'spec']);
+      gitC(other, ['push', '-q', 'origin', 'trunk']);
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.stderr, '');
+    });
+  });
+
+  test('CT-IG-28: the default branch is asked of origin, not read from a missing origin/HEAD', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      gitC(sb.repo, ['remote', 'set-head', 'origin', '-d']);
+      assert.throws(() => gitC(sb.repo, ['symbolic-ref', 'refs/remotes/origin/HEAD']), 'origin/HEAD is gone');
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 0, r.stderr);
+    });
+  });
+
+  for (const head of ['spec/demo', 'spec/fleet-a/demo']) {
+    test(`CT-IG-28: exit 5 with an open PR on head ${head} prints G1 naming the PR`, () => {
+      withSandbox({ spec: false }, (sb) => {
+        sb.fixture({ prs: [
+          { number: 3, headRefName: 'spec/other', isCrossRepository: false },
+          { number: 4, headRefName: 'spec/demo-two', isCrossRepository: false },
+          { number: 5, headRefName: 'spec/a/b/demo', isCrossRepository: false },
+          { number: 6, headRefName: 'feature/spec/demo', isCrossRepository: false },
+          { number: 8, headRefName: head, isCrossRepository: true },
+          { number: 9, headRefName: head, isCrossRepository: false },
+          { number: 10, headRefName: head, isCrossRepository: false },
+        ] });
+        const r = sb.gate(ARGS());
+        assert.equal(r.code, 5, r.stderr);
+        assert.equal(r.stderr, 'Spec PR #9 for #12 is open, not merged. Merge it to approve the spec.\n');
+        assert.equal(r.stdout, '');
+        const call = sb.log().find((a) => a[0] === 'pr');
+        assert.deepEqual(call.slice(0, 6), ['pr', 'list', '--repo', 'acme/widget', '--state', 'open']);
+      });
+    });
+  }
+
+  test('CT-IG-28: exit 5 with no open PR on the spec head (a fork PR, a look-alike head) prints G1b', () => {
+    withSandbox({ spec: false }, (sb) => {
+      sb.fixture({ prs: [{ number: 8, headRefName: 'spec/demo', isCrossRepository: true }, { number: 4, headRefName: 'spec/demo-two', isCrossRepository: false }] });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 5);
+      assert.equal(r.stderr, '#12 cites docs/specs/demo.md, which is not on main and has no open PR. Re-run /spec #12 or close the issue.\n');
+    });
+  });
+
+  test('CT-IG-28: a failed PR lookup is said, then G1b; the exit code is still contract-check\'s', () => {
+    withSandbox({ spec: false }, (sb) => {
+      sb.fixture({ prError: 'gh: HTTP 502' });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 5);
+      assert.match(r.stderr, /could not look up the spec PR for docs\/specs\/demo\.md: gh: HTTP 502\n/);
+      assert.ok(r.stderr.endsWith('Re-run /spec #12 or close the issue.\n'));
+    });
+  });
+
+  test('CT-IG-28: exit 7 prints G4', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: META_NO_REFS });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 7, r.stderr);
+      assert.equal(r.stderr, '#12 has no spec. Run /spec #12.\n');
+      assert.equal(sb.log().some((a) => a[0] === 'pr'), false);
+    });
+  });
+
+  test('CT-IG-28: exit 9 prints G6, ending `Run /spec #<n>.`', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: 'No meta block here.' });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 9, r.stderr);
+      assert.equal(r.stderr, '#12 has no trusted engsys meta. Run /spec #12.\n');
+      assert.ok(r.stderr.trimEnd().endsWith('Run /spec #12.'));
+    });
+  });
+
+  test('CT-IG-28: a meta block written by someone who is not an operator is not trusted: exit 9', () => {
+    withSandbox((sb) => {
+      sb.fixture({ graphql: { issue: { ...issueNode(META_OK), author: { __typename: 'User', login: 'mallory', databaseId: 666 } }, 'comments:first': NO_COMMENTS } });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 9, r.stderr);
+      assert.ok(r.stderr.trimEnd().endsWith('#12 has no trusted engsys meta. Run /spec #12.'));
+    });
+  });
+
+  test('CT-IG-28: a fetch failure is non-zero, never 0 (issue unreadable, and git fetch failing)', () => {
+    withSandbox((sb) => {
+      sb.fixture({ graphql: { issue: { __status: 502 } } });
+      const r = sb.gate(ARGS());
+      assert.notEqual(r.code, 0);
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /issue-contract fetch of #12 failed/);
+      assert.ok(!/Run \/spec/.test(r.stderr), 'no catalog message is guessed when nothing was read');
+      // A stale tmp/issue-12.json from an earlier run must not be what the gate decides on.
+      sb.fixture();
+      assert.equal(sb.gate(ARGS()).code, 0);
+      sb.fixture({ graphql: { issue: { __status: 502 } } });
+      assert.equal(sb.gate(ARGS()).code, 1);
+    });
+    withSandbox((sb) => {
+      sb.fixture();
+      fs.rmSync(sb.bare, { recursive: true, force: true });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /git fetch failed/);
+      assert.deepEqual(sb.log(), [], 'no gh call after a failed git fetch');
+    });
+  });
+
+  test('CT-IG-28: argument `12;rm` (and every non-digit form) is refused before any git or gh call', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const outside = path.join(sb.dir, 'not-a-repo');
+      fs.mkdirSync(outside);
+      for (const bad of ['12;rm', '12 ', '', '-1', '+12', '0', '012', '1e3', '$(id)', '12\n13', '１２', '99999999999']) {
+        // From a directory that is no git checkout: any git call would report that instead of the refusal.
+        for (const cwd of [outside, sb.repo]) {
+          const r = sb.gate([bad, '--repo', 'acme/widget'], { cwd });
+          assert.equal(r.code, 2, `${JSON.stringify(bad)}: ${r.stderr}`);
+          assert.match(r.stderr, /the issue number must be digits|Unknown option/, JSON.stringify(bad)); // `-1` is stopped by the option parser, the rest by the digits check
+          assert.ok(!/not inside a git checkout/.test(r.stderr), `${JSON.stringify(bad)} reached git`);
+        }
+      }
+      assert.deepEqual(sb.log(), [], 'the gh stub log is empty');
+      assert.ok(!fs.existsSync(path.join(sb.repo, 'tmp')), 'nothing was fetched');
+      assert.ok(!fs.existsSync(path.join(sb.repo, '.git', 'FETCH_HEAD')), 'git fetch never ran');
+    });
+  });
+
+  test('CT-IG-28 (amendment): --repo is required and validated like issue-contract: a missing or invalid one is exit 2 before any git or gh call', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const outside = path.join(sb.dir, 'not-a-repo');
+      fs.mkdirSync(outside);
+      const cases = [[['12'], /--repo owner\/name is required/], [['12', '--repo', ''], /--repo owner\/name is required/], [['12', '--repo', 'widget'], /--repo must be owner\/name/],
+        [['12', '--repo', 'acme/widget;rm'], /--repo must be owner\/name/], [['12', '--repo', 'acme/..'], /--repo must be owner\/name/], [['12', '--repo', '-x/widget'], /ambiguous/],
+        [['12', '13', '--repo', 'acme/widget'], /usage/], [[], /usage/], [['12', '--repo', 'acme/widget', '--bogus'], /start-gate:/]];
+      for (const [args, re] of cases) {
+        const r = sb.gate(args, { cwd: outside });
+        assert.equal(r.code, 2, `${args.join(' ')}: ${r.stderr}`);
+        assert.match(r.stderr, re);
+        assert.ok(!/not inside a git checkout/.test(r.stderr), `${args.join(' ')} reached git`);
+      }
+      assert.deepEqual(sb.log(), []);
+    });
+  });
+
+  test('CT-IG-28 (amendment): --repo is never inferred from origin: a --repo that is not the clone\'s origin is not fetched for', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const r = sb.gate(['12', '--repo', 'other/place']);
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /issue-contract fetch of #12 failed/);
+      assert.match(r.stderr, /is not this checkout's origin/);
+      assert.deepEqual(sb.log(), [], 'no gh call for the wrong repository');
+    });
+  });
+
+  test('CT-IG-28 (amendment): each `warnings` entry of the file is printed on stderr once, before the verdict; a pass stays rc 0', () => {
+    withSandbox((sb) => {
+      sb.fixture({ operators: null }); // no operator config anywhere: the gh user is the sole operator
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 0, r.stderr);
+      const doc = JSON.parse(fs.readFileSync(path.join(sb.repo, 'tmp', 'issue-12.json'), 'utf8'));
+      assert.deepEqual(doc.warnings, ['operator_source_default']);
+      assert.equal(r.stderr.split('operator_source_default').length - 1, 1, `printed once: ${r.stderr}`);
+      assert.match(r.stderr, /^start-gate: warning: operator_source_default \(/);
+      // And ahead of a failing verdict.
+      sb.fixture({ operators: null, body: META_NO_REFS });
+      const r7 = sb.gate(ARGS());
+      assert.equal(r7.code, 7);
+      assert.ok(r7.stderr.indexOf('operator_source_default') < r7.stderr.indexOf('#12 has no spec.'), r7.stderr);
+    });
+  });
+
+  test('CT-IG-28: messages are on stderr, stdout stays empty, and rc equals contract-check\'s on the file just written', () => {
+    withSandbox({ spec: false }, (sb) => {
+      for (const [fx, want] of [[{ body: META_OK }, 5], [{ body: META_NO_REFS }, 7], [{ body: 'nothing' }, 9]]) {
+        sb.fixture(fx);
+        const r = sb.gate(ARGS());
+        assert.equal(r.stdout, '', `want ${want}`);
+        assert.ok(r.stderr.length > 0);
+        const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'origin/trunk', '--issue-json', path.join(sb.repo, 'tmp', 'issue-12.json')], { cwd: sb.repo, env: sb.env, encoding: 'utf8' });
+        assert.equal(cc.status, want);
+        assert.equal(r.code, cc.status);
+      }
+    });
+  });
+
+  test('CT-IG-28: a decoy GIT_DIR in the environment redirects nothing (the gate still reads the clone)', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const decoy = path.join(sb.dir, 'decoy');
+      hermeticGit(sb.dir, ['init', '-q', decoy], G);
+      const r = sb.gate(ARGS(), { extraEnv: { GIT_DIR: path.join(decoy, '.git'), GIT_WORK_TREE: decoy } });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.stderr, '');
+      assert.ok(fs.existsSync(path.join(sb.repo, 'tmp', 'issue-12.json')), 'the file went to the clone, not the decoy');
+      assert.ok(!fs.existsSync(path.join(decoy, 'tmp')));
+      assert.ok(!fs.existsSync(path.join(decoy, '.git', 'FETCH_HEAD')), 'git fetch did not run in the decoy');
+    });
+  });
+
+  test('CT-IG-28: --help exits 0 on stdout', () => {
+    withSandbox((sb) => {
+      const r = sb.gate(['--help'], { cwd: sb.dir });
+      assert.equal(r.code, 0);
+      assert.match(r.stdout, /start-gate\.mjs <n> --repo <owner\/name>/);
+      assert.equal(r.stderr, '');
+      assert.deepEqual(sb.log(), []);
+    });
+  });
+});
+
+describe('start-gate pure helpers and the message text (#327)', () => {
+  test('specSlug takes the slug from a spec_refs path, and only from a spec path', () => {
+    assert.equal(specSlug('docs/specs/intent-gradient-universal-specs.md#Architecture Specification'), 'intent-gradient-universal-specs');
+    assert.equal(specSlug('docs/specs/demo.md'), 'demo');
+    assert.equal(specSlug('docs/specs/sub/demo.v2.md#X'), 'demo.v2');
+    for (const bad of ['', 'demo.md', 'docs/other/demo.md', 'docs/specs/../demo.md', '/docs/specs/demo.md', 'docs/specs/demo.txt', 'docs/specs/-x.md', 'docs/specs/a b.md', null]) assert.equal(specSlug(bad), null, String(bad));
+  });
+
+  test('isSpecHead accepts spec/<slug> and spec/<fleet>/<slug> only', () => {
+    assert.ok(isSpecHead('spec/demo', 'demo'));
+    assert.ok(isSpecHead('spec/fleet-1/demo', 'demo'));
+    assert.ok(isSpecHead('spec/demo.v2', 'demo.v2'));
+    for (const bad of ['spec/demo2', 'spec/xdemo', 'spec/a/b/demo', 'spike/demo', 'proto/demo', 'agent/spec/demo', 'spec/', 'spec//demo', 'spec/demoXv2', 'demo', undefined]) assert.ok(!isSpecHead(bad, 'demo'), String(bad));
+    assert.ok(!isSpecHead('spec/demoXv2', 'demo.v2'), 'the dot in a slug is literal');
+  });
+
+  test('the messages are the Product § 9 catalog text', () => {
+    assert.equal(MESSAGES.G1(12, 9), 'Spec PR #9 for #12 is open, not merged. Merge it to approve the spec.');
+    assert.equal(MESSAGES.G1b(12, 'docs/specs/a.md'), '#12 cites docs/specs/a.md, which is not on main and has no open PR. Re-run /spec #12 or close the issue.');
+    assert.equal(MESSAGES.G4(12), '#12 has no spec. Run /spec #12.');
+    assert.equal(MESSAGES.G6(12), '#12 has no trusted engsys meta. Run /spec #12.');
+  });
+});

@@ -1,0 +1,211 @@
+#!/usr/bin/env node
+// start-gate.mjs — the one entry point of the /implement-issue start gate (NA-IG-6).
+//
+// Zero-dependency ESM, Node >= 20. Design: docs/specs/intent-gradient-universal-specs.md, Architecture § 4
+// (the `start-gate.mjs` row), § 5 (Start gate) and Product § 9 (the `G` messages, "Who prints what").
+//
+// Exit codes are for scripts; the operator needs a sentence that says what to do next, and the model must not
+// invent that sentence or skip the fetch. So this one script runs the whole gate:
+//
+//   node start-gate.mjs <n> --repo <owner/name>
+//     1. validates <n> (digits only) and --repo (owner/name), and refuses anything else (exit 2) before any
+//        git or gh call. --repo comes from the caller's task context or the fleet config, never from `origin`;
+//     2. git fetch origin, and resolves the default branch of origin itself;
+//     3. issue-contract.mjs fetch <n> --repo <owner/name>   (writes tmp/issue-<n>.json; its `warnings` are
+//        printed on stderr, for example `operator_source_default`);
+//     4. contract-check.mjs --phase start --spec-source git --base origin/<default> --issue-json tmp/issue-<n>.json
+//
+//   Exit 0 and silence when the issue passes. On contract-check exit 5 it looks up an open spec PR (head
+//   `spec/<slug>` or `spec/<fleet>/<slug>`, the slug taken from the issue's spec_refs path) and prints `G1`
+//   naming the PR, or `G1b`; exit 7 prints `G4`; exit 9 prints `G6`. Messages go to stderr and the exit code is
+//   contract-check's. A failed fetch is exit 1, never 0. Exit 2 is bad arguments.
+//
+// The gate is advisory (Architecture § 8): it only tells the session what to do next. The merge gate fetches
+// and resolves its own copy of the issue and is the authority.
+//
+// NA-IG-10: every git, gh and node spawn is execFile with an argument array and scrubbedGitEnv(); the issue
+// number, repo, branch and slug are validated before they reach argv, and nothing reaches a shell string.
+
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { scrubbedGitEnv } from '../lib/git-env.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, resolveGh, warningRemedy } from '../lib/issue-contract.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ISSUE_CONTRACT = path.join(HERE, '..', 'lib', 'issue-contract.mjs');
+const CONTRACT_CHECK = path.join(HERE, '..', 'lib', 'contract-check.mjs');
+
+/** A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`. */
+const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}$/;
+/** A spec path as cited in `spec_refs`, and the slug it yields (the file name without `.md`). */
+const SPEC_PATH_RE = /^docs\/specs\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*([A-Za-z0-9][A-Za-z0-9._-]*)\.md$/;
+/** The fleet segment of `spec/<fleet>/<slug>`. */
+const FLEET_SEGMENT = '[A-Za-z0-9][A-Za-z0-9._-]*';
+
+const USAGE = `usage:
+  start-gate.mjs <n> --repo <owner/name>
+      The /implement-issue start gate for issue <n>: git fetch, issue-contract.mjs fetch, then
+      contract-check.mjs --phase start. --repo is required and comes from the caller's task context, never
+      from origin. Silent and exit 0 when the issue may start; otherwise prints one message on stderr that
+      says what to do next, and exits with contract-check's code (5 spec not on the default branch,
+      7 no spec, 9 no trusted meta; 1 any other failure, including a failed fetch; 2 bad arguments).
+  start-gate.mjs --help
+`;
+
+const MAX_BUFFER = 64 * 1024 * 1024;
+const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
+
+/** The `G` messages (Product § 9). The text is the catalog's; CT-IG-11 keeps the two from drifting. */
+export const MESSAGES = Object.freeze({
+  G1: (n, pr) => `Spec PR #${pr} for #${n} is open, not merged. Merge it to approve the spec.`,
+  G1b: (n, specPath) => `#${n} cites ${specPath}, which is not on main and has no open PR. Re-run /spec #${n} or close the issue.`,
+  G4: (n) => `#${n} has no spec. Run /spec #${n}.`,
+  G6: (n) => `#${n} has no trusted engsys meta. Run /spec #${n}.`,
+});
+
+// ---------------------------------------------------------------------------------------------
+// Spawning (argv only, scrubbed environment)
+// ---------------------------------------------------------------------------------------------
+
+/** Run `file args` and resolve { code, stdout, stderr } whatever happens; never rejects. */
+function run(file, args, { cwd, env, timeout = 120000 }) {
+  return new Promise((resolve) => {
+    execFile(file, args, { cwd, env: scrubbedGitEnv(env), encoding: 'utf8', timeout, maxBuffer: MAX_BUFFER }, (e, stdout, stderr) => {
+      resolve({ code: e ? (Number.isInteger(e.code) ? e.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? e?.message ?? '') });
+    });
+  });
+}
+
+const git = (cwd, args, env) => run('git', ['-C', cwd, ...args], { cwd, env, timeout: 120000 });
+
+/** The default branch of `origin`: asked of the remote, else the local origin/HEAD. → name or null. */
+async function defaultBranch(root, env) {
+  const remote = await git(root, ['ls-remote', '--symref', 'origin', 'HEAD'], env);
+  if (remote.code === 0) {
+    const m = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote.stdout);
+    if (m && BRANCH_RE.test(m[1])) return m[1];
+  }
+  const local = await git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], env);
+  const m = local.code === 0 ? /^origin\/(\S+)$/.exec(local.stdout.trim()) : null;
+  return m && BRANCH_RE.test(m[1]) ? m[1] : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The spec PR for an issue (Product § 9, "Who prints what")
+// ---------------------------------------------------------------------------------------------
+
+/** The slug of a `spec_refs` entry (`docs/specs/<slug>.md#Heading`), or null for a path that is not a spec. */
+export function specSlug(ref) {
+  const p = String(ref ?? '').split('#')[0].trim();
+  const m = SPEC_PATH_RE.exec(p);
+  return m && !p.split('/').includes('..') ? m[1] : null;
+}
+
+/** True when `head` is `spec/<slug>` or `spec/<fleet>/<slug>`. */
+export function isSpecHead(head, slug) {
+  const esc = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^spec/(?:${FLEET_SEGMENT}/)?${esc}$`).test(String(head ?? ''));
+}
+
+/**
+ * The lowest-numbered open PR of this repository whose head is `spec/<slug>` or `spec/<fleet>/<slug>`.
+ * A PR from a fork never counts: it does not hold the spec on a branch of this repository.
+ * → { pr: number|null, error?: string }
+ */
+async function findSpecPr({ repo, slug, cwd, env }) {
+  const r = await run(resolveGh(env), ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '1000', '--json', 'number,headRefName,isCrossRepository'], { cwd, env, timeout: 60000 });
+  if (r.code !== 0) return { pr: null, error: oneLine(r.stderr) || `gh pr list exited ${r.code}` };
+  let list;
+  try { list = JSON.parse(r.stdout); } catch { return { pr: null, error: 'gh pr list did not answer JSON' }; }
+  if (!Array.isArray(list)) return { pr: null, error: 'gh pr list did not answer a list' };
+  const numbers = list
+    .filter((p) => p && p.isCrossRepository !== true && Number.isSafeInteger(p.number) && p.number > 0 && isSpecHead(p.headRefName, slug))
+    .map((p) => p.number)
+    .sort((a, b) => a - b);
+  return { pr: numbers[0] ?? null };
+}
+
+// ---------------------------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------------------------
+
+export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  } catch (e) {
+    err.write(`start-gate: ${oneLine(e.message)}\n${USAGE}`);
+    return 2;
+  }
+  const { values, positionals } = parsed;
+  if (values.help) { out.write(USAGE); return 0; }
+
+  // Everything is validated here, before any git or gh call.
+  if (positionals.length !== 1) { err.write(USAGE); return 2; }
+  const n = positionals[0];
+  if (!ISSUE_NUMBER_RE.test(n)) { err.write(`start-gate: the issue number must be digits, got ${JSON.stringify(oneLine(n, 40))}\n`); return 2; }
+  if (values.repo === undefined || values.repo === '') { err.write(`start-gate: --repo owner/name is required; the repository is never inferred from the clone\n${USAGE}`); return 2; }
+  if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`start-gate: --repo must be owner/name, got ${JSON.stringify(oneLine(values.repo, 120))}\n`); return 2; }
+  const repo = values.repo;
+
+  const top = await git(cwd, ['rev-parse', '--show-toplevel'], env);
+  if (top.code !== 0 || !top.stdout.trim()) { err.write(`start-gate: ${cwd} is not inside a git checkout\n`); return 1; }
+  const root = top.stdout.trim();
+
+  // 2. fetch
+  const fetched = await git(root, ['fetch', '--quiet', 'origin'], env);
+  if (fetched.code !== 0) { err.write(`start-gate: git fetch failed: ${oneLine(fetched.stderr)}\n`); return 1; }
+  const def = await defaultBranch(root, env);
+  if (!def) { err.write('start-gate: cannot resolve the default branch of origin\n'); return 1; }
+
+  // 3. the issue contract
+  const fetchedIssue = await run(process.execPath, [ISSUE_CONTRACT, 'fetch', n, '--repo', repo], { cwd: root, env });
+  if (fetchedIssue.code !== 0) {
+    err.write(`start-gate: issue-contract fetch of #${n} failed (exit ${fetchedIssue.code}); the start gate cannot decide\n`);
+    if (fetchedIssue.stderr.trim()) err.write(`${fetchedIssue.stderr.trim()}\n`);
+    return 1;
+  }
+  // issue-contract's own warning lines are replaced by the ones printed from the file below.
+  for (const line of fetchedIssue.stderr.split('\n')) if (line.trim() && !line.startsWith('issue-contract: warning:')) err.write(`${line}\n`);
+
+  const rel = path.join('tmp', `issue-${n}.json`);
+  let doc = null;
+  try { doc = JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8')); } catch { doc = null; }
+  for (const w of Array.isArray(doc?.warnings) ? doc.warnings : []) {
+    if (typeof w === 'string') err.write(`start-gate: warning: ${oneLine(w, 120)} (${warningRemedy(w)})\n`);
+  }
+
+  // 4. the contract check, on the file just written
+  const cc = await run(process.execPath, [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', `origin/${def}`, '--issue-json', rel], { cwd: root, env });
+  const rc = cc.code;
+  if (rc === 0) return 0;
+
+  if (rc === 5) {
+    // Which cited specs are missing from the default branch, and is a spec PR open for each?
+    const paths = [...new Set((doc?.contract?.meta?.spec_refs ?? []).filter((r) => typeof r === 'string').map((r) => r.split('#')[0].trim()))].filter((p) => specSlug(p));
+    const missing = [];
+    for (const p of paths) if ((await git(root, ['cat-file', '-e', `origin/${def}:${p}`], env)).code !== 0) missing.push(p);
+    if (missing.length === 0) {
+      err.write(`start-gate: contract-check reported a spec missing from origin/${def}, but could not tell which\n${cc.stderr.trim()}\n`);
+      return rc;
+    }
+    for (const p of missing) {
+      const { pr, error } = await findSpecPr({ repo, slug: specSlug(p), cwd: root, env });
+      if (error) err.write(`start-gate: could not look up the spec PR for ${p}: ${error}\n`);
+      err.write(`${pr ? MESSAGES.G1(n, pr) : MESSAGES.G1b(n, p)}\n`);
+    }
+    return rc;
+  }
+  if (rc === 7) { err.write(`${MESSAGES.G4(n)}\n`); return rc; }
+  if (rc === 9) { err.write(`${MESSAGES.G6(n)}\n`); return rc; }
+
+  // Any other failure has no catalog message in this phase: show contract-check's own words.
+  err.write(`${cc.stderr.trim() || `start-gate: contract-check exited ${rc}`}\n`);
+  return rc;
+}
+
+if (isMainEntry(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

@@ -115,7 +115,14 @@ const OWNERS = {
   T3: 'core/lib/spec-slice.mjs',
   T4: 'core/lib/spec-slice.mjs',
   S1: 'core/lib/spec-slice.mjs',
+  G1: 'core/scripts/start-gate.mjs',
+  G1b: 'core/scripts/start-gate.mjs',
+  G4: 'core/scripts/start-gate.mjs',
+  G6: 'core/scripts/start-gate.mjs',
 };
+// Catalog IDs whose owner prints only the first N code spans so far. G6's second span (the bugs-phase clause,
+// ` If it is a bug, run /file-issue #<n>.`) is P6's: start-gate.mjs prints it from P6 on, and the entry goes then.
+const OWNED_SPANS = { G6: 1 };
 
 // Split a Markdown table row on unescaped pipes; `\|` becomes `|` inside a cell.
 function cells(row) {
@@ -147,7 +154,7 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
   const catalog = parseCatalog();
 
   it('CT-IG-11: the catalog parses: every ID once, every row has text', () => {
-    for (const id of ['A1', 'C1', 'K0', 'K5', 'T1', 'T2', 'T3', 'T4', 'S1', 'P8', 'R1', 'F2', 'G1', 'G1b', 'G6', 'M1']) {
+    for (const id of ['A1', 'C1', 'K0', 'K5', 'T1', 'T2', 'T3', 'T4', 'S1', 'P8', 'R1', 'F2', 'G1', 'G1b', 'G4', 'G6', 'M1']) {
       assert.ok(catalog.get(id)?.length, `catalog row ${id}`);
     }
     assert.equal(catalog.get('S1')[0], 'stale: <branch>, <age> past timebox. /<cmd> <slug> to resume, /promote <slug> kill to close.');
@@ -167,7 +174,7 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
   it('CT-IG-11: every literal fragment of each owned message appears verbatim in its owner', () => {
     for (const [id, owners] of Object.entries(OWNERS)) {
       assert.ok(catalog.has(id), `${id} is in the catalog`);
-      const frags = catalog.get(id).flatMap(fragments);
+      const frags = catalog.get(id).slice(0, OWNED_SPANS[id] ?? Infinity).flatMap(fragments);
       assert.ok(frags.length > 0, `${id}: has literal text`);
       for (const owner of [].concat(owners)) {
         const source = fs.readFileSync(path.join(ROOT, owner), 'utf8');
