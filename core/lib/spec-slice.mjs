@@ -593,23 +593,37 @@ function formatAge(minutes) {
 // The placeholder line each `core/templates/spec-*.md.tmpl` leaves under `## Outcome`.
 const OUTCOME_PLACEHOLDER_RE = /^not yet (?:shipped|concluded)\.?$/i;
 
+/** A fenced code block's opening or closing line (CommonMark: up to 3 spaces, then 3+ backticks or tildes). */
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
 /**
- * Is the `## Outcome` section of a spec filled? The one definition (Architecture § 2): the section has at
- * least one non-blank line that is not the template's placeholder line. HTML comments, bare headings and
- * `<angle placeholder>` lines do not count as content. `spec_not_shipped` (contract-check) and
- * `land-spec.mjs --from` both use it. Accepts a whole spec or only its body. Pure; never throws.
+ * Is the `## Outcome` section of a spec filled? The one definition (Architecture § 2), word for word: the
+ * section has at least one non-blank line that is not the template's placeholder line ("Not yet shipped." or
+ * "Not yet concluded.", case and trailing period aside). Any other line, a comment or a heading included, is
+ * content. The section is the first `## Outcome` heading outside a fenced code block, so a fenced example of
+ * an Outcome never stands in for the real one; it ends at the next level-2 heading. `spec_not_shipped`
+ * (contract-check) and `land-spec.mjs --from` both use it. Accepts a whole spec or only its body. Pure.
  */
 export function isOutcomeFilled(text) {
-  const lines = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
-  const start = lines.findIndex((l) => /^##[ \t]+Outcome[ \t]*$/.test(l));
+  const lines = String(text ?? '').split(/\r?\n/);
+  let fence = null; // the opening marker while inside a fenced block
+  let start = -1;
+  for (let i = 0; i < lines.length && start === -1; i++) {
+    const f = FENCE_RE.exec(lines[i]);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+    } else if (/^##[ \t]+Outcome[ \t]*$/.test(lines[i])) {
+      start = i;
+    }
+  }
   if (start === -1) return false;
   for (const raw of lines.slice(start + 1)) {
-    if (/^##(?!#)[ \t]/.test(raw)) break; // next level-2 heading ends the section
+    if (/^##(?!#)[ \t]/.test(raw)) break; // the next level-2 heading ends the section
     const line = raw.trim();
-    if (!line || /^#{1,6}(\s|$)/.test(line)) continue;
-    if (/^<[^<>]*>$/.test(line)) continue;
-    if (OUTCOME_PLACEHOLDER_RE.test(line)) continue;
-    return true;
+    if (!line || OUTCOME_PLACEHOLDER_RE.test(line)) continue;
+    return true; // a non-blank line that is not the placeholder (a fence opening included: its block is content)
   }
   return false;
 }

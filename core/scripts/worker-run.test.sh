@@ -267,6 +267,16 @@ rm -f "$T/repo/tmp/issue-1.json"
 expect() { # $1=pattern $2=label: one more check on the last run's output
   N=$((N+1)); if grep -q -- "$1" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  $2"; else FAIL=$((FAIL+1)); echo "  FAIL $2"; echo "$OUT" | sed 's/^/       /' | head -8; fi
 }
+# 13d-6. Review F4: the first porcelain line is a modified tracked file (" M README.md"); its path is read whole,
+#        so a declared README.md passes (it used to become "EADME.md", an undeclared touch).
+clear_env; mkpkg c13d6 implement 0 0 0 legacy
+issue_json 1 '["README.md"]' '[]'
+export WORKER_TEST_TOUCH_TRACKED=1
+msg "Issue #1: changed README.md." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 0 "a modified tracked file listed first keeps its whole path" --package "$PKG"
+expect "contract-check OK" "README.md is the declared touch, not EADME.md"
+expect "^   M README.md$" "the tree change is listed with its two-letter status, path whole"
+rm -f "$T/repo/tmp/issue-1.json"
 # 13e. Review G#2, G#4, F2: the worker never supplies the contract it is checked against.
 # 13e-1. The package carries the resolved contract (worker-package writes it): used with no tmp/issue-1.json anywhere.
 clear_env; mkpkg c13e1 implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]')"

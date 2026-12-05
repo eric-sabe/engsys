@@ -397,6 +397,8 @@ export function verifyContract({
     const refs = Array.isArray(meta.spec_refs) ? meta.spec_refs : [];
     if (req === 'none_legacy') {
       if (String(meta.schema ?? '1') === '1' && !warnings.includes('legacy_meta')) warnings.push('legacy_meta');
+      // A trusted schema 2 bug with no spec_refs needs no spec until P6 adds the bug-spec rule; say so (review F5).
+      else if (String(meta.schema) !== '1' && !warnings.includes('bug_spec_deferred')) warnings.push('bug_spec_deferred');
     } else if (req === 'spec_refs') {
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
       for (const r of refs) {

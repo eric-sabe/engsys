@@ -251,19 +251,21 @@ const timeoutSec = Number(manifest.timeout_sec || (providers.timeouts || {})[rol
 // tree, or the run cannot mean what its verdict says.
 // ---------------------------------------------------------------------------
 
-const git = (...a) => {
+const git = (...a) => gitRaw(...a).trim();
+/** `git` without the trim, for output whose leading whitespace means something (porcelain status). */
+function gitRaw(...a) {
 	try {
 		return execFileSync('git', ['-C', worktree, ...a], {
 			encoding: 'utf8',
 			stdio: ['ignore', 'pipe', 'pipe'],
-		}).trim();
+		});
 	} catch (err) {
 		unavailable(
 			`\`git ${a.join(' ')}\` failed in ${worktree}: ${(err.stderr || err.message || '').toString().trim()}`,
 			'Check the package worktree.',
 		);
 	}
-};
+}
 
 // `repo` must actually be the repo in the worktree. In campos27 a mistyped
 // owner produced a perfectly clean review against someone else's acceptance
@@ -705,13 +707,22 @@ if (readOnly) {
 	// envelope, and an unchanged IMPLEMENTED run looked changed. `-uall` is
 	// load-bearing: the default compacts untracked dirs to `?? tmp/`, which the
 	// path filter cannot see through — per-file listing makes it exact.
-	const changed = git('status', '--porcelain', '-uall')
-		.split('\n')
-		.filter(Boolean)
-		.filter((l) => !l.slice(3).replace(/^"/, '').startsWith('tmp/worker-package/'))
+	// `-z` records, never trimmed: git()'s `.trim()` ate the leading space of " M path" on the first line, and
+	// `slice(3)` then cut the first letter of the path (review F4). A rename or copy is "XY new\0old\0".
+	const records = gitRaw('status', '--porcelain=v1', '-z', '-uall').split('\0');
+	const entries = [];
+	for (let i = 0; i < records.length; i++) {
+		if (!records[i]) continue;
+		const xy = records[i].slice(0, 2);
+		entries.push({ xy, path: records[i].slice(3), orig: /[RC]/.test(xy) ? (records[++i] ?? null) : null });
+	}
+	const changedEntries = entries
+		.filter((e) => !e.path.startsWith('tmp/worker-package/'))
 		// ...nor does a start-gate tmp/issue-<n>.json that was already there before dispatch: it is byte-identical
 		// (any change was refused above as tampering), so it is not worker output. Nothing else is filtered.
-		.filter((l) => !(/^tmp\/issue-\d+\.json$/.test(l.slice(3)) && issueJsonBefore.has(join(worktree, l.slice(3)))));
+		.filter((e) => !(/^tmp\/issue-\d+\.json$/.test(e.path) && issueJsonBefore.has(join(worktree, e.path))));
+	const changed = changedEntries.map((e) => `${e.xy} ${e.orig ? `${e.orig} -> ` : ''}${e.path}`);
+	const changedPaths = changedEntries.flatMap((e) => (e.orig ? [e.path, e.orig] : [e.path]));
 	if (outcome === 'IMPLEMENTED' && !changed.length) {
 		unavailableLogged(
 			'STATUS: IMPLEMENTED with an unchanged tree.',
@@ -747,7 +758,6 @@ if (readOnly) {
 				// frozen before dispatch (above), never a body and never a fetch. An absent, unreadable or mismatched
 				// contract fails closed, so `spec_not_shipped` cannot be skipped on this path.
 				if ((verifyContract && bodyIssues.length) || blocked.length) {
-					const changedPaths = changed.map((l) => l.slice(3).replace(/^"/, '').replace(/"$/, ''));
 					const checked = verifyContract && bodyIssues.length
 						? issueJsonErrors.length
 							? { ok: false, status: issueJsonErrors.every((e) => e.startsWith('issue_json_missing')) ? 'issue_json_missing' : 'invalid_issue_json', errors: issueJsonErrors }

@@ -270,6 +270,10 @@ describe('CT-IG-23: --phase start exits 0, 5, 7, 9 with precedence', () => {
 
       r = run(sb.repo, start, [contract(m2({ track: 'bug', spec_refs: [] }))]);
       assert.equal(r.code, 0, 'none_legacy until P6 (CT-IG-40 rewrites this row)');
+      assert.deepEqual(r.res.warnings, ['bug_spec_deferred'], 'the spec-free bug path is not silent (review F5)');
+      assert.match(r.stderr, /contract-check: warning: bug_spec_deferred/);
+      r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ track: 'bug', spec_refs: [] }))]);
+      assert.deepEqual([r.code, r.res.warnings], [0, ['bug_spec_deferred']], 'and at --phase pr');
 
       // --tier S is ignored: no meta is still 9.
       r = run(sb.repo, [...start, '--tier', 'S'], [contract(null)]);
@@ -593,16 +597,18 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
   });
 
   it('shipped with an empty or placeholder Outcome is spec_not_shipped', () => {
-    for (const outcome of ['', 'Not yet shipped.', '<!-- fill me -->', '### Result']) {
+    const fencedExample = (o) => TIER_S('shipped', o).replace('Do the thing.', 'Do the thing. Example:\n\n```md\n## Outcome\n\nShipped in #1.\n```');
+    for (const [outcome, text] of [['', null], ['Not yet shipped.', null], ['not yet shipped', null], ['Not yet concluded.', null], ['fenced example, placeholder Outcome', fencedExample('Not yet shipped.')]]) {
       const sb = tierS();
       try {
-        sb.edit(SPEC_PATH, TIER_S('shipped', outcome));
+        sb.edit(SPEC_PATH, text ?? TIER_S('shipped', outcome));
         sb.edit('core/feature.mjs', '// code\n');
         sb.commit();
         const r = pr(sb);
         assert.equal(r.code, 1, `outcome ${JSON.stringify(outcome)}`);
         assert.equal(r.res.status, 'spec_not_shipped');
-        assert.match(r.res.errors.join('\n'), /Outcome/);
+        // The cause, not just any spec_not_shipped message (review R3-S7).
+        assert.match(r.res.errors.join('\n'), /its ## Outcome section is empty or still the template placeholder\.$/m, JSON.stringify(outcome));
       } finally {
         sb.done();
       }
@@ -742,12 +748,29 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
 
 describe('isOutcomeFilled: the one emptiness test for an Outcome section', () => {
   const doc = (outcome) => `# T\n\n## Goal\n\nx\n\n## Outcome\n${outcome}`;
-  it('placeholders, comments, bare headings and an absent section are empty', () => {
-    for (const o of ['', '\n', '\nNot yet shipped.\n', '\nNot yet concluded\n', '\n  not yet shipped.  \n', '\n<!-- todo -->\n', '\n<what shipped>\n', '\n### Notes\n']) {
+  it('blank lines, the template placeholder line and an absent section are empty', () => {
+    for (const o of ['', '\n', '\nNot yet shipped.\n', '\nNot yet concluded\n', '\n  not yet shipped.  \n', '\n\nNot yet shipped.\n\n']) {
       assert.equal(isOutcomeFilled(doc(o)), false, JSON.stringify(o));
     }
     assert.equal(isOutcomeFilled('# T\n\n## Goal\n\nx\n'), false);
     assert.equal(isOutcomeFilled(undefined), false);
+  });
+  it('any other non-blank line is content, as the spec words it: a comment, a heading, an <angle> line (review R3-S4)', () => {
+    for (const o of ['\n<!-- todo -->\n', '\n<what shipped>\n', '\n### Notes\n']) assert.equal(isOutcomeFilled(doc(o)), true, JSON.stringify(o));
+  });
+  it('a fenced example of an Outcome is not the Outcome section (review G#7, R3-S4)', () => {
+    for (const fence of ['```', '~~~', '````md']) {
+      const close = fence.replace(/md$/, '');
+      const example = `# T\n\n## Template\n\n${fence}\n## Outcome\n\nShipped in #1.\n${close}\n\n`;
+      assert.equal(isOutcomeFilled(`${example}## Outcome\n\nNot yet shipped.\n`), false, `${fence}: the real Outcome is the placeholder`);
+      assert.equal(isOutcomeFilled(`${example}## Outcome\n\nShipped in #328.\n`), true, `${fence}: the real Outcome is filled`);
+      assert.equal(isOutcomeFilled(example), false, `${fence}: only a fenced Outcome`);
+    }
+    // A shorter or different marker does not close a fence.
+    assert.equal(isOutcomeFilled('````\n```\n## Outcome\nx\n````\n## Outcome\n\nNot yet shipped.\n'), false);
+    assert.equal(isOutcomeFilled('```\n~~~\n## Outcome\nx\n```\n## Outcome\n\nNot yet shipped.\n'), false);
+    // A fenced block inside the real Outcome is content.
+    assert.equal(isOutcomeFilled('## Outcome\n\n```text\nlog\n```\n'), true);
   });
   it('any real line is filled, and only the Outcome section counts', () => {
     assert.equal(isOutcomeFilled(doc('\nShipped in #328.\n')), true);
@@ -805,14 +828,23 @@ describe('#329 CT-IG-24: body-only input', () => {
   });
 
   it('a schema: 1 body (or no schema key) is unchanged apart from the legacy_meta warning', () => {
-    for (const b of [body(1), body(1).replace('schema: 1\n', '')]) {
-      const res = verifyContract({ issueBodies: [b], changedFiles: ['core/a.mjs'], checkTestIds: false });
-      assert.equal(res.ok, true, res.errors.join('; '));
-      assert.equal(res.status, 'ok');
-      assert.equal(res.exitCode, 0);
-      assert.deepEqual(res.warnings, ['legacy_meta']);
+    // Hermetic (review G#6): the cited spec is a stub in a temp root, never the real repo found from the cwd.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-329-s1-'));
+    try {
+      fs.mkdirSync(path.join(root, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'docs', 'specs', 'intent-gradient-universal-specs.md'), '# Stub\n\n## Goal\n\nx\n');
+      for (const b of [body(1), body(1).replace('schema: 1\n', '')]) {
+        const res = verifyContract({ repoRoot: root, issueBodies: [b], changedFiles: ['core/a.mjs'], checkTestIds: false });
+        assert.equal(res.ok, true, res.errors.join('; '));
+        assert.equal(res.status, 'ok');
+        assert.equal(res.exitCode, 0);
+        assert.deepEqual(res.warnings, ['legacy_meta']);
+        assert.deepEqual(res.resolvedSpecSlices.map((x) => x.specPath), ['docs/specs/intent-gradient-universal-specs.md'], 'the ref resolved in the temp root');
+      }
+      const bad = verifyContract({ repoRoot: root, issueBodies: [body(1)], changedFiles: ['elsewhere/a.mjs'], checkTestIds: false });
+      assert.equal(bad.status, 'undeclared_touches', 'a schema 1 body is still checked for touches');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
-    const bad = verifyContract({ issueBodies: [body(1)], changedFiles: ['elsewhere/a.mjs'], checkTestIds: false });
-    assert.equal(bad.status, 'undeclared_touches', 'a schema 1 body is still checked for touches');
   });
 });

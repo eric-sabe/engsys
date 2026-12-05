@@ -385,7 +385,9 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
       sb.fixture({ operators: null, body: META_NO_REFS });
       const r7 = sb.gate(ARGS());
       assert.equal(r7.code, 7);
-      assert.ok(r7.stderr.indexOf('operator_source_default') < r7.stderr.indexOf('#12 has no spec.'), r7.stderr);
+      const [warn, verdict] = [r7.stderr.indexOf('operator_source_default'), r7.stderr.indexOf('#12 has no spec.')];
+      assert.ok(warn >= 0 && verdict >= 0, `both the warning and the verdict are printed (review R2-S6): ${r7.stderr}`);
+      assert.ok(warn < verdict, r7.stderr);
     });
   });
 
