@@ -118,7 +118,7 @@ const put = (rel, content) => {
 // ---------------------------------------------------------------------------
 
 // Jody writes machine-readable fields into an HTML comment so the GitHub
-// rendering stays clean (see generate-project.md § issue metadata):
+// rendering stays clean (see spec-workflow.md § issue metadata):
 //   <!-- engsys:issue-meta
 //   depends_on: [12]
 //   touches: ["src/lib/**"]

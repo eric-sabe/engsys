@@ -56,7 +56,7 @@ how confident a disposition looks.
 2. **Take the baton, before anything else touches GitHub**:
    `<skill-dir>/scripts/mnt-baton.sh startup --repo <repo> --state-dir <state_dir>`.
    Act on `decision` exactly as Merge Monster's startup step 2 says
-   ([<engsys-root>/skills/merge-monster/SKILL.md](../merge-monster/SKILL.md)
+   ([<engsys-root>/skills/merge-monster/SKILL.md](../../merge-monster/SKILL.md)
    § Session startup): `acquired` / `resumed` → continue; `held_elsewhere`
    while home, or `wait_self` → stand by (no heartbeat, no writes, run
    `startup` again on each tick); `not_home` → stop here, schedule nothing;
@@ -255,7 +255,7 @@ never goes in `state.md`: one line pointing at the journal entry is enough.
 ## The baton (lease, fence, handover)
 
 Same rules as **§ The baton in
-[<engsys-root>/skills/merge-monster/SKILL.md](../merge-monster/SKILL.md)**, for
+[<engsys-root>/skills/merge-monster/SKILL.md](../../merge-monster/SKILL.md)**, for
 the `maintain` role (`refs/engsys/batons/maintain`, state in
 `<state_dir>/baton-maintain.json`), with these scripts:
 
@@ -669,7 +669,7 @@ with a tier alias.
 ## Operator gates (approval happens in GitHub)
 
 Same mechanism as **§ Operator gates in
-[<engsys-root>/skills/merge-monster/SKILL.md](../merge-monster/SKILL.md)**
+[<engsys-root>/skills/merge-monster/SKILL.md](../../merge-monster/SKILL.md)**
 (scripts `<engsys-root>/skills/merge-monster/scripts/gate-request.sh` and
 `gate-check.sh`, rules in `docs/gate-check.md`), with your config's
 `operators_team` (or `operators` list). Gated here:
@@ -764,7 +764,7 @@ text as ground truth.
 ## Context discipline (compaction & rotation)
 
 Same contract as **§ Context discipline in
-[<engsys-root>/skills/merge-monster/SKILL.md](../merge-monster/SKILL.md)** — context
+[<engsys-root>/skills/merge-monster/SKILL.md](../../merge-monster/SKILL.md)** — context
 is cache, files and GitHub are truth. For this session specifically: finding
 dispositions and triage reasoning go to the ledger/journal the moment they're
 decided (already required); per-finding quirks go on the tracking issue or PR
@@ -773,7 +773,7 @@ expert agents that return conclusions, never raw dumps. After any compaction,
 re-read this SKILL.md + config + `state.md` and re-snapshot before acting.
 Under context pressure with no in-flight triage: session-end digest, final
 heartbeat **"rotation requested"** (exact phrase — the fleet supervisor keys
-on it), `mnt-baton.sh release … --reason rotation`, stop. The fleet supervisor ([agent-sessions](../agent-sessions/SKILL.md))
+on it), `mnt-baton.sh release … --reason rotation`, stop. The fleet supervisor ([agent-sessions](../../agent-sessions/SKILL.md))
 relaunches you within minutes; startup reconcile recovers from durable state.
 The heartbeat's context-aware backstop applies here too (Merge Monster
 § Context discipline; `rotate_context_tokens`, default 70% of

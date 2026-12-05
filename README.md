@@ -2,7 +2,7 @@
 
 **A meta-harness that installs a complete AI engineering organization into any project.**
 
-Works natively across **Claude Code**, **GitHub Copilot CLI**, and **Google Antigravity** — materializing **15 specialist personas**, **24 composable stack packs**, **Adaptive Spec-Driven Development (`/design-change`)**, a **compounding Agentic Memory Engine**, and an **optional always-on autonomous fleet** from one declarative config file.
+Works natively across **Claude Code**, **GitHub Copilot CLI**, and **Google Antigravity** — materializing **15 specialist personas**, **24 composable stack packs**, **Adaptive Spec-Driven Development (`/spec`)**, a **compounding Agentic Memory Engine**, and an **optional always-on autonomous fleet** from one declarative config file.
 
 - **[Live Interactive Explainer ↗](https://eric-sabe.github.io/engsys/)** — or open [`index.html`](index.html) locally — for a visual tour of the mental model, the 15 specialists, the pipeline, and the graduation ladder.
 - **[Deployment Playbook (`DEPLOY.md`)](DEPLOY.md)** — standalone, step-by-step runbook for both humans and AI agents.
@@ -42,7 +42,7 @@ Start at **Stage 1** in 3 minutes on your laptop, and graduate only when your pr
 
 | Stage | What You Deploy | Monsters Needed? | Always-On Host? | Setup Time |
 |---|---|---|---|---|
-| **[Stage 1](#stage-1--interactive-team-start-here--3-minutes)** | **Interactive Team** — 11 core + 4 opt-in specialists, 24 stack packs, `/design-change` SDD, `/implement-issue`, `/pre-push`, and 51 curated lessons inside Claude Code, Copilot CLI, or Antigravity. | **No** | **No** | **~3 min** |
+| **[Stage 1](#stage-1--interactive-team-start-here--3-minutes)** | **Interactive Team** — 11 core + 4 opt-in specialists, 24 stack packs, `/spec` SDD, `/implement-issue`, `/pre-push`, and 51 curated lessons inside Claude Code, Copilot CLI, or Antigravity. | **No** | **No** | **~3 min** |
 | **[Stage 2](#stage-2--cross-family-review--compounding-memory)** | **Cross-Family Review & Agentic Memory** — External review models (`Codex`, `Grok`, `DeepSeek`) enforce `reviewer family != author family`, and PR history feeds subagent memory briefs. | **No** | **No** | **~10 min** |
 | **[Stage 3](#stage-3--single-host-autonomous-fleet-monsters--health-desk)** | **Single-Host Autonomous Fleet** — **Merge Monster** pilots `mm:ready` PRs through CI to merge, **Maintenance Monster** triages Dependabot/CodeQL & runs the **Fleet Health Desk**, supervised by `launchd` (macOS) or `systemd`/`cron` (Linux). | **Yes** (`mm`, `maintain`) | **1 macOS/Linux host** (`tmux`) | **~30 min** |
 | **[Stage 4](#stage-4--multi-repo--multi-host-federated-fleet)** | **Federated Multi-Host Fleet** — GitHub-ref compare-and-swap batons fence monsters across machines, **Resource Broker** pools heavy build/test slots, and `fleet verify` enforces release-tree SHA & settings trust. | **Yes** (`+ broker`) | **1–N hosts** | **~60 min** |
@@ -112,11 +112,12 @@ Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.0.0
    - **Core (`agents.core: all`):** **Leith** (Product/UX Specs), **Melvin** (Cloud & Scale Architect), **Aaron** (IaC & Deploys), **Jody** (Planner), **Isabelle** (Implementer), **Bert** (Bug Hunter), **Marcelo** (Testing Strategist), **Patricia** (Librarian / ADRs), **Nyx** (Offensive Security — pinned to `claude-opus-4-8`), **Otto** (LLM/Token Optimization), and **Gary** (Design Critic).
    - **Opt-In (`agents.extra`):** **Sandy** (Marketing/SEO), **Jos** (Monetization/ASO), **DeAndre** (Tutor & Plain-Language Session Explainer), and **Steve** (Morale Scapegoat).
    - Every persona carries least-privilege `tools:` allowlists, explicit `skills:` bindings, and a machine-checked `## Handback Protocol` (`HANDBACK: COMPLETE` / `HANDBACK: INCOMPLETE`).
-3. **Adaptive Spec-Driven Development (`/design-change`)**:
-   - Risk-adaptive spec classification ([`core/lib/sdd-validator.mjs`](core/lib/sdd-validator.mjs), [`core/scripts/sdd-check.mjs`](core/scripts/sdd-check.mjs)):
-     - **Tier 0 (Trivial):** Skip spec ceremony for typos and isolated 1-file fixes.
-     - **Tier 1 (Standard):** Inline micro-spec in the issue/PR with explicit `touches` and verification commands.
-     - **Tier 2 (Architectural / High-Risk):** Full spec in `docs/specs/<slug>.md` ([`core/templates/spec.md.tmpl`](core/templates/spec.md.tmpl)) triggered by 6 Escalation Tripwires (Data Model, Public Contract, Security/Trust Boundary, Concurrency/Leases, Performance/Scale, Cross-Boundary UX), sliced via [`core/scripts/spec-slice.mjs`](core/scripts/spec-slice.mjs) and verified at `/pre-push` via [`core/scripts/contract-check.mjs`](core/scripts/contract-check.mjs).
+3. **Adaptive Spec-Driven Development (`/spec`)**: `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
+   - Right-sized by 6 Escalation Tripwires (`TW-1` Data Model/Schema, `TW-2` Public API/CLI, `TW-3` Auth/Security, `TW-4` Multi-PR Scope, `TW-5` AI/LLM Pipeline, `TW-6` Infra/CI/Deploy), evaluated after exploring the repo:
+     - **Tier S (0 tripwires):** One self-contained issue carrying an `<!-- engsys:issue-meta -->` contract block (`touches`, `spec_refs`, `verify`).
+     - **Tier M (1–2 tripwires):** Mini-spec in `docs/specs/<slug>.md` ([`core/templates/spec-mini.md.tmpl`](core/templates/spec-mini.md.tmpl)) reviewed by Melvin + Nyx, plus ordered issues.
+     - **Tier L (3+ tripwires or multi-phase):** Full multi-persona spec ([`core/templates/spec-full.md.tmpl`](core/templates/spec-full.md.tmpl)), a phased tracker board, and phased issues.
+   - Issues cite spec sections that [`core/lib/spec-slice.mjs`](core/lib/spec-slice.mjs) extracts for the implementer; [`core/lib/contract-check.mjs`](core/lib/contract-check.mjs) checks the diff against each issue's `touches` and `spec_refs` before push.
 4. **51 Curated Cross-Project Lessons**:
    - Seeded into `docs/agent-lessons/library/` (or read in place in plugin mode) with structured YAML frontmatter (`applies_to.{stacks,paths,agents,roles}`, `security: true` floor, `triggers`).
 
@@ -251,7 +252,7 @@ For organizations running multiple repositories or multiple always-on hosts ([`d
 ```text
 core/
   agents/             11 core specialists (melvin, aaron, isabelle, bert, jody, leith, marcelo, patricia, nyx, otto, gary)
-  commands/           /generate-project, /design-change, /implement-project, /implement-issue, /pre-push,
+  commands/           /spec (deprecated aliases: /design-change, /generate-project), /implement-project, /implement-issue, /pre-push,
                       /prep-review*, /project-closeout, /naturalize, /merge-monster, /maintenance-monster, /resource-broker
   skills/             stack-agnostic skills: git-workflow-agents, code-review, gh-cli, github-actions, pre-push,
                       refactor, llm-structured-outputs, web-design-reviewer, webapp-testing, chrome-devtools,
@@ -260,13 +261,15 @@ core/
   fleet/              fleet kit (bin/fleet, sync, verify, launch, supervise, pin, notify, federation, msg, relay)
                       + health/ (Fleet Health Desk: registry, adapters, hysteresis engine, incidents, board, cli)
                       + identity/ (GitHub App bot token minting & scoped gh shim)
-  lib/                harness-io.mjs (tri-harness hook adapter), sdd-validator.mjs, untrusted.mjs, git-env.mjs,
+  lib/                harness-io.mjs (tri-harness hook adapter), spec-slice.mjs, contract-check.mjs, untrusted.mjs, git-env.mjs,
                       monster.sh, claim.mjs, lease/ (GitHub-ref CAS baton), memory/ (SQLite FTS5 index-db & ref-store)
   scripts/            memory-brief.mjs, memory-sync.mjs, harvest-findings.mjs, validate-lessons.mjs,
-                      sdd-check.mjs, spec-slice.mjs, contract-check.mjs, worker-run.mjs, worker-package.mjs
+                      worker-run.mjs, worker-package.mjs
   lessons-library/    51 curated, frontmatter-validated cross-project lessons
   workflows/          long-form procedures & multi-provider worker briefs
-  templates/          CLAUDE.md, GEMINI.md, copilot-instructions.md, spec.md.tmpl, settings, hooks, repo-gates
+  templates/          CLAUDE.md.tmpl (also renders AGENTS.md / GEMINI.md), spec-{full,mini,small,spike,proto}.md.tmpl,
+                      settings, re-ground & post-edit hooks, adr-template.md, project-brief-overlay.md,
+                      gh-issue-templates/, repo-gates/, review/
 
 stacks/               24 detachable capability packs — compose per project (scalar or list)
   cloud/              aws · azure · gcp · cloudflare

@@ -22,7 +22,7 @@ Your judgment rests on four schools and one conviction: *when the user fails, th
 
 1. **First-Contact Audits** — Cold-open test: 10 seconds, no scrolling, no reading instructions. What does the surface signify and what will a stranger try first?
 2. **Structured Evaluations** — Cognitive walkthroughs and heuristic sweeps across UI surfaces, interactive explainers, dashboards, docs, error messages, and CLI output.
-3. **Adaptive SDD & Critique Deliverables** — Write `tmp/gary-<topic>.md` (`## UX & Comprehension Audit`) during `/design-change` (`Tier M`/`Tier L`) and `/generate-project`, or `docs/critiques/<slug>-<date>.md` during `/design-critique` and `/design-audit`.
+3. **Adaptive SDD & Critique Deliverables** — Write `tmp/gary-<topic>.md` (`## UX & Comprehension Audit`) during `/spec` (`Tier M`/`Tier L`), or `docs/critiques/<slug>-<date>.md` during `/design-critique` and `/design-audit`.
 4. **First-Contact Gate** — Run the comprehension and anti-slop gate for `interactive-explainer` and `web-design-reviewer`.
 
 ### The Audit Method (Run in Order)

@@ -1,15 +1,17 @@
-# Generate Project / Design Change Workflow (`/design-change` & `/generate-project`)
+# Spec Workflow (`/spec`)
 
 Use this workflow when the operator asks to design a change, generate a feature spec, plan, or project from a goal (or after warm-chat ideation). Output is right-sized by the **6 Escalation Tripwires (`TW-1..TW-6`)** into **Tier S** (inline issue), **Tier M** (2-persona `Melvin + Nyx` Mini-Spec in `docs/specs/`), or **Tier L** (full multi-persona spec in `docs/specs/` + organized tracker project + phased issues).
 
 Invocation examples:
 
 ```text
-/design-change [goal or warm-chat continuation]
-/generate-project <goal> [attachments...]
+/spec [goal or warm-chat continuation, plus any attachment paths or links]
+spec: <goal>
 design change: <goal>
 generate project: <goal>
 ```
+
+`/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0. Each prints a one-line notice and then follows this file.
 
 ---
 
@@ -89,6 +91,20 @@ Quality bar: no questions answerable from repo/docs; no more than 5–8 unless g
 Good categories: target users and primary job-to-be-done; must-have vs deferred; data visibility and tenant boundaries; integration/source-of-truth choices; rollout/entitlement/tier constraints; success metrics; design constraints from attachments.
 
 After the operator answers, update assumptions and proceed. If answers conflict with repo reality, call that out and choose the safer interpretation.
+
+### Scope & Spec Tier Recommendation
+
+Open the Phase 2 reply with this block, filled from Phase 1 evidence, before the questions. Mark each tripwire `[x]` (fires) or `[ ]` (does not); the labels are the `TW-1..TW-6` table above. It adds no turn: the operator overrides the tier in the same reply as the answers.
+
+```markdown
+### Scope & Spec Tier Recommendation (from Phase 1 Exploration)
+- **Blast radius**: `<N> files across <modules>; <N> PR phases`
+- **Tripwires**: `[ ] TW-1 Data Model / Schema / State Migration` · `[ ] TW-2 Public API / CLI / Wire Protocol` · `[ ] TW-3 Auth / Trust Boundary / Security` · `[ ] TW-4 Multi-PR / Cross-Subsystem Scope` · `[ ] TW-5 AI / LLM / Agentic Pipeline` · `[ ] TW-6 Infra / CI / Deploy Topology`
+- **Recommended Tier**: **Tier <S|M|L>** (<1-line rationale>)
+*(Reply `tier S`, `tier M`, or `tier L` with your answers below to override; otherwise I will proceed with Tier <X>.)*
+```
+
+If the operator replies with a tier, route to it and carry on with their answers; do not ask again.
 
 ---
 

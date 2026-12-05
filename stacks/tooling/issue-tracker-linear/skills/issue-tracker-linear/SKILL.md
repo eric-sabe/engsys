@@ -59,7 +59,7 @@ native Linear concepts — there are no ad-hoc custom fields:
 (the body), `labels` (the contract type/label), and optionally `assignee`, `project`,
 `priority`. Read the long markdown body from `tmp/issue-body-<slug>.md` and pass its
 contents as `description` (real newlines, not `\n`). When filing SDD-backed issues
-(via Jody or `/design-change`), include the machine-readable `<!-- engsys:issue-meta -->`
+(via Jody or `/spec`), include the machine-readable `<!-- engsys:issue-meta -->`
 footer block (`spec`, `spec_sections`, `requirements`, `contracts`, `neg_assertions`,
 `phase`, `depends_on`, `touches`) at the bottom of `description`.
 

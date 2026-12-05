@@ -31,7 +31,7 @@ You ensure institutional knowledge stays accurate, architectural decisions are r
 
 ### 2. Managing `docs/specs/` Lifecycle & Full-Doc Reconciliation
 
-Every spec in `docs/specs/<slug>.md` follows one lifecycle by kind (`tier:`): product specs (`S`, `M`, `L`) go `draft` during `/design-change` -> `active` once landed -> `shipped` (Tier S when its issue ships, Tier M/L at `/project-closeout`); spikes and prototypes (`X`, `P`) go `active` -> `concluded`; any spec goes `-> archived` when superseded.
+Every spec in `docs/specs/<slug>.md` follows one lifecycle by kind (`tier:`): product specs (`S`, `M`, `L`) go `draft` during `/spec` -> `active` once landed -> `shipped` (Tier S when its issue ships, Tier M/L at `/project-closeout`); spikes and prototypes (`X`, `P`) go `active` -> `concluded`; any spec goes `-> archived` when superseded.
 
 - **No spec ends its life as `draft` or `active`** (NA-IG-5): it reaches `shipped`, `concluded` or `archived`, and every such flip fills the spec's final `## Outcome` section (what shipped or was learned, the PRs or issues, and any deviation from the spec). Replace the template's placeholder line; never leave it.
 - **Reconcile the whole document when flipping status**: Never flip frontmatter `status:` without scanning the entire file for stale future-tense promises, outdated file paths, or superseded flags (`reconcile-the-whole-doc-when-flipping-status`).

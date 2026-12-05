@@ -400,7 +400,7 @@
 <section id="pipeline"><div class="wrap">
   <div class="kicker">4 · How Work Moves</div>
   <h2>Adaptive Spec to Closeout, on rails</h2>
-  <p class="lede">Workflows route work through the specialists in order: risk-adaptive specs (<code>/design-change</code>), isolated worktree implementation, cross-family code &amp; security review, preflighted merge, and automated lesson harvesting.</p>
+  <p class="lede">Workflows route work through the specialists in order: risk-adaptive specs (<code>/spec</code>), isolated worktree implementation, cross-family code &amp; security review, preflighted merge, and automated lesson harvesting.</p>
   <div class="track" id="track"></div>
   <div class="trackNav">
     <button class="fbtn" id="trackPrev" aria-label="Previous stage">&larr; Prev</button>
@@ -637,7 +637,7 @@ document.getElementById('packGrid').innerHTML=PACKS.map(p=>`<div class="pk"><div
 
 // pipeline
 const STATIONS=[
-  {lbl:'Adaptive Spec',cmd:'/design-change',fullCmd:'/design-change · /generate-project',pts:['Classifies every change into Tier 0 (skip), Tier 1 (inline micro-spec), or Tier 2 (full spec in <code>docs/specs/&lt;slug&gt;.md</code>) using 6 escalation tripwires.','Leith writes testable acceptance criteria; Melvin, Nyx, Gary, and Marcelo pressure-test architecture, security, UX, and test strategy.','Jody breaks the approved spec into a dependency-ordered board of issues with explicit file-touch contracts (<code>/generate-project</code>).']},
+  {lbl:'Adaptive Spec',cmd:'/spec',fullCmd:'/spec (deprecated aliases: /design-change, /generate-project)',pts:['Sizes every change into Tier S (one issue with a file-touch contract), Tier M (mini-spec), or Tier L (full spec in <code>docs/specs/&lt;slug&gt;.md</code>) using 6 escalation tripwires.','Leith writes testable acceptance criteria; Melvin, Nyx, Gary, and Marcelo pressure-test architecture, security, UX, and test strategy.','Jody breaks the approved spec into a dependency-ordered board of issues with explicit file-touch contracts (<code>/spec</code>, Tier L).']},
   {lbl:'Implement',cmd:'/implement-issue',fullCmd:'/implement-project · /implement-issue',pts:['Isabelle works each issue in an isolated git worktree; <code>PreToolUse &rarr; SubagentStart</code> injects a <code>&le; 2 KB</code> path-scoped memory brief.','<code>sdd-spec-guard</code> watches for scope creep against the spec; Isabelle writes tests and runs <code>/pre-push</code> contract checks before pushing.','Every specialist finishes with a machine-checked <code>HANDBACK: COMPLETE / INCOMPLETE</code> block.']},
   {lbl:'Cross-Family Review',cmd:'cross-family gate',fullCmd:'cross-family + Nyx security gate',pts:['A reviewer from a different model family (Codex, Grok, DeepSeek, or an independent session) + Nyx security review (pinned to <code>claude-opus-4-8</code>) audits the diff.','Binary verdict: <code>CLEAN</code>, or <code>FINDINGS</code> citing exact <code>file:line</code> and severity.','No merge without a clean independent pass and verified contract-check.']},
   {lbl:'Merge',cmd:'/merge-monster',fullCmd:'/merge-monster (or human merge)',pts:['In Stage 1–2, you merge once review is green. In Stage 3–4, authors label PRs <code>mm:ready</code> and hand off to Merge Monster.','Merge Monster preflights review markers and <code>FINDING-ACK</code>s, then pilots <code>ready &rarr; CI &rarr; merge</code> one active PR at a time.','Bounced PRs return with exact diagnosis; a broken default branch outranks every queued PR.']},
@@ -720,7 +720,7 @@ const STAGES=[
    badges:[{t:'No monsters needed',k:'ok'},{t:'No always-on host',k:'ok'},{t:'No GitHub App',k:'ok'}],
    pts:[
      '<b>Who it is for:</b> Any developer or team with an active repository and Claude Code, GitHub Copilot CLI, or Google Antigravity.',
-     '<b>What you get immediately:</b> 11 core specialists (plus up to 4 opt-in personas), your chosen stack packs, Adaptive Spec-Driven Development (<code>/design-change</code>), isolated worktree implementation (<code>/implement-issue</code>), <code>/pre-push</code> verification, and 51 curated lessons injected at <code>SubagentStart</code>.',
+     '<b>What you get immediately:</b> 11 core specialists (plus up to 4 opt-in personas), your chosen stack packs, Adaptive Spec-Driven Development (<code>/spec</code>), isolated worktree implementation (<code>/implement-issue</code>), <code>/pre-push</code> verification, and 51 curated lessons injected at <code>SubagentStart</code>.',
      '<b>Zero background infrastructure:</b> Everything runs interactively inside your existing coding harness session.'
    ],
    cmd:[

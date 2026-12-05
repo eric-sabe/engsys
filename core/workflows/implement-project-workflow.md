@@ -16,7 +16,7 @@ The project **must** have a `Phase` single-select field with `P<n>: <name>` opti
 
 If the project lacks a `Phase` field, stop and report:
 
-> "Project #<num> has no `Phase` field. Run Jody first to retrofit (see [generate-project.md § 5](generate-project.md)), or implement issues one at a time via `/implement-issue <num>`."
+> "Project #<num> has no `Phase` field. Run Jody first to retrofit (see [spec-workflow.md § 5](spec-workflow.md)), or implement issues one at a time via `/implement-issue <num>`."
 
 Do not attempt to invent phases on the fly — that's Jody's job and requires the design loop.
 
@@ -195,5 +195,5 @@ When the operator confirms the project's **last** PR has merged (all phases done
 
 - [agent-implementation-workflow.md](agent-implementation-workflow.md) — per-phase mechanics (worktree, commits, local review, PR)
 - [project-closeout-ceremony.md](project-closeout-ceremony.md) — the mandatory close-out after the last PR merges
-- [generate-project.md § 5](generate-project.md) — how the `Phase` field gets created in the first place
+- [spec-workflow.md § 5](spec-workflow.md) — how the `Phase` field gets created in the first place
 - `CLAUDE.md` § Pre-push gate, § Git / PR conventions
