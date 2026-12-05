@@ -20,8 +20,8 @@
 //   resolveIssueContract(doc, config)               -> { meta, metaSource, bugSpec, ignored, source, restrict } (pure).
 //                                                      `config` is required and is the ONLY source of operator ids,
 //                                                      team membership and App pins: nothing in `doc` grants trust.
-//   loadOperatorConfig({ repo, root, env, api })    -> the operator source (below)
-//   readCommittedConfig({ repo, root, env, api })   -> the repo-local config files as committed on the default branch
+//   loadOperatorConfig({ repo, env, api })          -> the operator source (below)
+//   readCommittedConfig({ repo, api })             -> the repo-local config files on the default branch, via the API
 //   blockAssertsNoExternal(text), remedyFor(item), warningRemedy(code)
 //   authorTrust(author, config, membership)         -> rule 1: { trusted, reason?, detail? }
 //   textTrust(text, config, membership)             -> rules 1, 2 and 4 for one body or comment
@@ -32,10 +32,11 @@
 //   1. `operators`, `operators_team`, `trusted_apps` from the repo's Merge Monster config, found the way
 //      mm-preflight.sh finds it ($ENGSYS_MM_CONFIG, .claude/merge-monster.yml, the fleet-config-dir copy);
 //   2. else .claude/engsys-operators.yml with the same keys;
-//   Repo-local files (.claude/merge-monster.yml, .claude/engsys-operators.yml) are read from the default branch's
-//   committed content (origin/<default>, through git ls-tree and cat-file), never from the working tree: a branch,
-//   a worker or an uncommitted edit cannot change who is trusted. A failed read (other than "file absent") fails
-//   closed. Host-level sources ($ENGSYS_MM_CONFIG, the fleet-config-dir copy) are read as files.
+//   Repo-local files (.claude/merge-monster.yml, .claude/engsys-operators.yml) are read through the GitHub API at
+//   the repository's default branch (GET /repos/<repo>, then the contents API), never from the clone: no local git
+//   ref, object or working-tree file takes part in the trust decision. 404 is "file absent"; any other failure, a
+//   non-file answer or a file over MAX_CONFIG_BYTES fails closed. Host-level sources ($ENGSYS_MM_CONFIG, the
+//   fleet-config-dir copy) are read as files.
 //   3. else the authenticated `gh` user, by numeric id, is the sole operator (warning `operator_source_default`);
 //   4. else fail closed: status `operator_source_unreadable`, and every text is unreadable.
 // The operators / operators_team semantics are gate-check's `operatorSource` (team wins; the allowlist matches
@@ -132,50 +133,54 @@ function git(cwd, args, env) {
 
 /** A default-branch name safe to put in a ref (no option, no `..`, no `//`, no trailing `/` or `.`). */
 const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}$/;
-/** The repo-local operator config files, read only from the default branch. */
+/** The repo-local operator config files, read only from the default branch on GitHub. */
 export const REPO_CONFIG_FILES = Object.freeze({ mergeMonster: '.claude/merge-monster.yml', operators: '.claude/engsys-operators.yml' });
+/** A repo-local operator config file larger than this is unreadable (it is a short list of logins). */
+export const MAX_CONFIG_BYTES = 65536;
 
 /**
- * The repo-local operator config files as committed on the default branch (origin/<default>), never the working
- * tree. The default branch is origin/HEAD, else what GET /repos/<repo> names. Each file is read through
- * `git ls-tree` (it must be a regular 100644 blob) and `git cat-file`. → { ref, commit, files: { mergeMonster,
- * operators } } where a file is { source, text } or null when absent. Throws when anything else goes wrong:
- * not a checkout of `repo`, no default branch, the ref missing from the clone, a symlink or a failed read.
+ * The repo-local operator config files as committed on the repository's default branch, read through the GitHub
+ * API, never from the clone: the default branch name from GET /repos/<repo>, each file from the contents API at
+ * that ref. No local git ref, object or working-tree file takes part, so nothing a session in the worktree can
+ * rewrite (remote-tracking refs, origin/HEAD, replace refs, the .git file) changes who is trusted.
+ * → { ref, files: { mergeMonster, operators } } where a file is { source, text } or null when absent (404).
+ * Throws on anything else: no default branch, an unsafe branch name, a failed read, a non-file answer (directory,
+ * symlink, submodule, or a followed symlink whose path differs), a non-base64 body, or a file over MAX_CONFIG_BYTES.
  */
-export async function readCommittedConfig({ repo, root, env = process.env, api }) {
-  let top;
-  try { top = await git(root, ['rev-parse', '--show-toplevel'], env); } catch { throw new Error(`${root} is not a git checkout, so ${repo}'s committed operator config cannot be read`); }
-  let origin = '';
-  try { origin = slugFromRemote(await git(top, ['remote', 'get-url', '--', 'origin'], env)); } catch { origin = ''; }
-  if (!origin || origin.toLowerCase() !== String(repo).toLowerCase()) throw new Error(`the checkout's origin is ${origin || 'not set'}, not ${repo}`);
+export async function readCommittedConfig({ repo, api }) {
+  if (!REPO_RE.test(String(repo ?? '')) || /\/\.\.?$/.test(repo)) throw new Error(`not a repository slug: ${JSON.stringify(String(repo ?? '').slice(0, 120))}`);
+  if (!api) throw new Error('no GitHub API client');
   let branch = null;
   try {
-    const head = await git(top, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], env);
-    if (head.startsWith('refs/remotes/origin/')) branch = head.slice('refs/remotes/origin/'.length);
-  } catch { branch = null; }
-  if (!branch && api) {
-    try {
-      const { status, json } = await api.request('GET', `/repos/${repo}`);
-      if (status === 200 && typeof json?.default_branch === 'string') branch = json.default_branch;
-    } catch { branch = null; }
+    const { status, json } = await api.request('GET', `/repos/${repo}`);
+    if (status === 200 && typeof json?.default_branch === 'string') branch = json.default_branch;
+    else throw new Error(`GET /repos/${repo} gave HTTP ${status}`);
+  } catch (e) {
+    throw new Error(`cannot read ${repo}'s default branch: ${errMsg(e)}`);
   }
-  if (!branch || !BRANCH_RE.test(branch) || /[/.]$/.test(branch)) throw new Error(`cannot resolve ${repo}'s default branch (origin/HEAD is not set and GET /repos/${repo} did not name one)`);
-  const ref = `origin/${branch}`;
-  let commit;
-  try { commit = await git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${ref}^{commit}`], env); } catch { commit = ''; }
-  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`${ref} is not in this clone`);
+  if (!BRANCH_RE.test(branch) || /[/.]$/.test(branch)) throw new Error(`cannot resolve ${repo}'s default branch: unusable name ${JSON.stringify(branch.slice(0, 80))}`);
   const files = {};
   for (const [key, rel] of Object.entries(REPO_CONFIG_FILES)) {
-    let entry;
-    try { entry = await git(top, ['ls-tree', '--full-tree', commit, '--', rel], env); } catch (e) { throw new Error(`git ls-tree ${ref} ${rel}: ${errMsg(e)}`); }
-    if (!entry) { files[key] = null; continue; }
-    const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t/.exec(entry);
-    if (!m || m[1] !== '100644' || m[2] !== 'blob') throw new Error(`${ref}:${rel} is not a regular file (mode ${m?.[1] ?? 'unknown'})`);
-    let text;
-    try { text = await git(top, ['cat-file', 'blob', m[3]], env); } catch (e) { throw new Error(`git cat-file ${ref}:${rel}: ${errMsg(e)}`); }
-    files[key] = { source: `${ref}:${rel}`, text };
+    const where = `${repo}@${branch}:${rel}`;
+    let status;
+    let json;
+    try {
+      ({ status, json } = await api.request('GET', `/repos/${repo}/contents/${rel}?ref=${encodeURIComponent(branch)}`));
+    } catch (e) {
+      throw new Error(`${where}: ${errMsg(e)}`);
+    }
+    if (status === 404) { files[key] = null; continue; }
+    if (status !== 200) throw new Error(`${where}: HTTP ${status}`);
+    if (!json || typeof json !== 'object' || Array.isArray(json) || json.type !== 'file' || json.path !== rel) {
+      throw new Error(`${where} is not a regular file (${Array.isArray(json) ? 'a directory' : `type ${JSON.stringify(String(json?.type ?? 'unknown')).slice(0, 40)}`}${json?.path && json.path !== rel ? `, resolved to ${JSON.stringify(String(json.path).slice(0, 80))}` : ''})`);
+    }
+    if (!Number.isSafeInteger(json.size) || json.size < 0 || json.size > MAX_CONFIG_BYTES) throw new Error(`${where} is larger than ${MAX_CONFIG_BYTES} bytes`);
+    if (json.encoding !== 'base64' || typeof json.content !== 'string' || !/^[A-Za-z0-9+/=\s]*$/.test(json.content)) throw new Error(`${where}: the contents API gave no base64 content`);
+    const bytes = Buffer.from(json.content.replace(/\s+/g, ''), 'base64');
+    if (bytes.length !== json.size) throw new Error(`${where}: the content is ${bytes.length} bytes, the API says ${json.size}`);
+    files[key] = { source: where, text: bytes.toString('utf8') };
   }
-  return { ref, commit, files };
+  return { ref: `${repo}@${branch}`, files };
 }
 
 /** owner/name from a remote URL, or ''. */
@@ -245,7 +250,7 @@ function mergeKeys(list) {
 
 /**
  * The merge configs mm-preflight.sh reads, in its order: $ENGSYS_MM_CONFIG, the repo's .claude/merge-monster.yml
- * (here: `committed`, as committed on the default branch, never the working tree), and the fleet-config-dir copy
+ * (here: `committed`, read through the GitHub API at the default branch, never the clone), and the fleet-config-dir copy
  * (mm-config.mjs). mm-config.mjs is not in the copy-mode lib list, so it is imported lazily; without it only the
  * first two are read, exactly as preflight does there. A fleet-managed repo with no readable merge config fails
  * closed, as in preflight. → [{ source, text }]; throws when unreadable.
@@ -290,9 +295,9 @@ async function fleetAppSlugs(env, importer) {
  * Resolve who counts as an operator (see the header). `api` is gate-check's ghApiClient shape. Never throws:
  * a source that cannot be read comes back with status `operator_source_unreadable`.
  */
-export async function loadOperatorConfig({ repo, root, env = process.env, api, importer = (p) => import(p) }) {
+export async function loadOperatorConfig({ repo, env = process.env, api, importer = (p) => import(p) }) {
   let committed;
-  try { committed = await readCommittedConfig({ repo, root, env, api }); } catch (e) { return unreadableSource(`repo config on the default branch: ${errMsg(e)}`); }
+  try { committed = await readCommittedConfig({ repo, api }); } catch (e) { return unreadableSource(`repo config on the default branch: ${errMsg(e)}`); }
   let configs;
   try { configs = await discoverMergeConfigs({ repo, committed: committed.files.mergeMonster, env, importer }); } catch (e) { return unreadableSource(`merge config: ${errMsg(e)}`); }
   let source = null;
@@ -504,22 +509,64 @@ function judgeText(t, config, membership) {
 
 const describeText = (t) => ({ where: String(t?.where ?? 'text'), login: t?.author?.login ?? null, url: t?.url ?? null });
 
-const NO_EXTERNAL_RE = /(?:^|[\s{,])["']?no_external["']?[ \t]*:[ \t]*["']?(?:true|yes|on)\b/i;
+/**
+ * Folding for the restrict-only scan: NFKC, format characters (zero-width and the like) removed, every Unicode
+ * space except line breaks read as a plain space. The scan runs on the folded text itself, never on indices taken
+ * from a differently sized copy.
+ */
+const foldForScan = (text) => text.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[^\S\n\r]/gu, ' ');
+const MARKER_SCAN_RE = /engsys:issue-meta/giu;
+const KEY_SCAN_RE = /no[ _-]*external["' ]*:/giu;
+const PLAINLY_FALSE = new Set(['', 'false', 'no', 'off', '0']);
+/** At most this much of a value is read; a plainly false value is short, so a longer one restricts. */
+const VALUE_WINDOW = 64;
+/** Is one value text plainly false? Anything else restricts. */
+function plainlyFalse(raw) {
+  const v = raw.replace(/\s#.*$/, '').trim();
+  const items = v.startsWith('[') ? v.slice(1, v.includes(']') ? v.indexOf(']') : v.length).split(',') : [v.split(/[,}]/)[0]];
+  return items.every((x) => PLAINLY_FALSE.has(x.trim().replace(/^-\s*/, '').replace(/^["']+|["']+$/g, '').trim().toLowerCase()));
+}
+/** The text of the line starting at `i`, at most VALUE_WINDOW characters, and where that line ends. */
+function lineAt(f, i, stop) {
+  const nl = f.indexOf('\n', i);
+  const end = nl === -1 || nl > stop ? stop : nl;
+  return { text: f.slice(i, Math.min(end, i + VALUE_WINDOW)), end };
+}
 
 /**
- * Does any meta-like block in `text` set `no_external: true`? Restrict-only, so it reads every block whoever wrote
- * it, wherever it sits and whether or not it parses: each region from a marker (any case) to the next `-->`, or to
- * the end of an unclosed block. Regions do not overlap, so the scan is linear.
+ * Does any meta-like block in `text` set `no_external` to anything but a plainly false value? Restrict-only, so it
+ * over-detects and never under-detects: every block whoever wrote it, wherever it sits and whether or not it parses,
+ * each region from a marker (any case, after folding) to the next `-->` (past it when the marker's own region is
+ * blank, as with a one-line marker) or the end of the text; the key in any case with `_`, `-` or a space; a value
+ * given on the key's line, or as a list on the next non-blank line. Values other than false, no, off, 0 or empty
+ * restrict. Regions do not overlap and a value is read through a fixed window, so the scan is linear.
  */
 export function blockAssertsNoExternal(text) {
   if (typeof text !== 'string') return false;
-  const lower = text.toLowerCase();
-  for (let i = lower.indexOf(META_TOKEN); i !== -1;) {
-    const end = lower.indexOf('-->', i);
-    const stop = end === -1 ? text.length : end;
-    if (NO_EXTERNAL_RE.test(text.slice(i + META_TOKEN.length, stop))) return true;
+  const f = foldForScan(text);
+  const marker = new RegExp(MARKER_SCAN_RE.source, MARKER_SCAN_RE.flags);
+  for (let m = marker.exec(f); m;) {
+    const from = m.index + m[0].length;
+    let end = f.indexOf('-->', from);
+    if (end !== -1 && !f.slice(from, end).trim()) end = f.indexOf('-->', end + 3);
+    const region = f.slice(from, end === -1 ? f.length : end);
+    const stop = region.length;
+    const key = new RegExp(KEY_SCAN_RE.source, KEY_SCAN_RE.flags);
+    for (let k = key.exec(region); k; k = key.exec(region)) {
+      const at = k.index + k[0].length;
+      const line = lineAt(region, at, stop);
+      let value = line.text;
+      if (!value.trim() && line.end < stop) {
+        // The list form: `no_external:` then `- true` (or `[true]`) on the next non-blank line.
+        let i = line.end + 1;
+        while (i < stop && /\s/.test(region[i])) i += 1;
+        if (i < stop && (region[i] === '-' || region[i] === '[')) value = lineAt(region, i, stop).text;
+      }
+      if (!plainlyFalse(value)) return true;
+    }
     if (end === -1) break;
-    i = lower.indexOf(META_TOKEN, end + 3);
+    marker.lastIndex = end + 3;
+    m = marker.exec(f);
   }
   return false;
 }
@@ -528,7 +575,7 @@ export function blockAssertsNoExternal(text) {
 export function remedyFor(item) {
   const detail = String(item?.detail ?? '');
   switch (item?.reason) {
-    case 'untrusted_author': return 'an operator posts the contract as a comment (meta block first), or the author is added to operators on the default branch';
+    case 'untrusted_author': return 'an operator posts the contract as a comment (meta block first), or re-files the issue; never widen the operator list to make an issue build';
     case 'untrusted_editor': return 'an operator re-posts the contract as a new comment (edits by non-operators are never trusted)';
     case 'not_leading': return 'move the meta block to the very start of the body, or an operator posts it as a contract comment';
     case 'ambiguous_markers': return 'mention the marker once only (quote it without the comment opener), or an operator posts a contract comment';
@@ -541,7 +588,7 @@ export function remedyFor(item) {
       if (/edit history has \d+ entries/.test(detail)) return 'an operator posts the contract as a new comment (the edit history is too long to verify)';
       if (/edit history|edited, but/.test(detail)) return 're-run once GitHub answers; if it persists, an operator posts the contract as a new comment';
       if (/App id|fleet registry/.test(detail)) return 'check $FEDERATION_FILE and the fleet App (its slug and github_app_id)';
-      if (/operator source|operator config|repo config|merge config|GET \/user/.test(detail)) return 'configure operators (operators: [login:id] or operators_team) in .claude/engsys-operators.yml committed on the default branch, and make sure origin/<default> is fetched';
+      if (/operator source|operator config|repo config|merge config|GET \/user/.test(detail)) return 'configure operators (operators: [login:id] or operators_team) in .claude/engsys-operators.yml on the default branch on GitHub, and check the token can read the repository';
       if (/may supersede/.test(detail)) return 're-run once GitHub answers; the newer comment must be readable before the older contract can stand';
       return 're-run once GitHub answers; if it persists, an operator posts the contract as a new comment';
   }
@@ -550,7 +597,7 @@ export function remedyFor(item) {
 /** The remedy for an operator-source warning code. */
 export function warningRemedy(code) {
   const c = String(code ?? '');
-  if (c === 'operator_source_default') return 'the gh user is the sole operator; to name operators explicitly, commit .claude/engsys-operators.yml on the default branch';
+  if (c === 'operator_source_default') return 'the gh user is the sole operator; to name operators explicitly, add .claude/engsys-operators.yml to the default branch on GitHub';
   if (c === 'operator_source_empty') return 'the config names no operators, so nobody is trusted; set operators: [login:id] or operators_team on the default branch';
   if (c.startsWith('trusted_apps_never_trusted:')) return 'remove that bot from trusted_apps; it is never trusted';
   return 'check the operator config on the default branch';
@@ -587,7 +634,10 @@ export function resolveIssueContract(issue, config) {
   const because = [];
   const texts = [issue?.issue ? { ...issue.issue, where: 'body' } : null, ...(Array.isArray(issue?.comments) ? issue.comments : [])];
   for (const t of texts) {
-    if (t && blockAssertsNoExternal(t.body)) because.push(`${String(t.where ?? 'text')}${t.author?.login ? ` (${t.author.login})` : ''}: a meta block sets no_external: true`);
+    if (!t) continue;
+    const who = `${String(t.where ?? 'text')}${t.author?.login ? ` (${t.author.login})` : ''}`;
+    if (typeof t.body !== 'string' || t.unreadable) because.push(`${who}: the text could not be read${t.unreadable ? ` (${String(t.unreadable).slice(0, 120)})` : ''}, so it may set no_external`);
+    else if (blockAssertsNoExternal(t.body)) because.push(`${who}: a meta block sets no_external`);
   }
   if (res.meta?.no_external === true && !because.length) because.push(`${res.source?.where ?? 'meta'}: the trusted meta sets no_external: true`);
   if (res.meta === null && res.ignored.length) because.push(`the contract could not be trusted or read (${res.ignored.map((x) => `${x.where}: ${x.reason}`).join('; ')})`);
@@ -751,7 +801,7 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
   if (!REPO_RE.test(String(slug)) || /\/\.\.?$/.test(slug)) throw new TypeError(`--repo must be owner/name, got ${JSON.stringify(slug)}`);
   const [owner, name] = slug.split('/');
   const api = ghApiClient({ gh: gh ?? ghRunner({ bin: resolveGh(env), env }) });
-  const operatorConfig = await loadOperatorConfig({ repo: slug, root, env, api, ...(importer ? { importer } : {}) });
+  const operatorConfig = await loadOperatorConfig({ repo: slug, env, api, ...(importer ? { importer } : {}) });
 
   const config = { ...operatorConfig, membership: Object.create(null), appIds: Object.create(null) };
   const doc = {

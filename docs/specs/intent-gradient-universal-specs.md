@@ -672,12 +672,15 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
 - **Operator source.** `issue-contract.mjs` reads `operators`, `operators_team` and `trusted_apps` from
   the repo's Merge Monster config when one is found (the same discovery `mm-preflight.sh` uses), else
   from `.claude/engsys-operators.yml` with the same keys. **Repo-local config (`.claude/merge-monster.yml`,
-  `.claude/engsys-operators.yml`) is read from the default branch's committed content** (`origin/<default>`,
-  the default branch resolved from `origin/HEAD`, else the GitHub API; read through `git` with argv only),
-  never from the working tree: an uncommitted, untracked or branch-local copy has no effect. If that read
-  fails for any reason other than "file absent" (not a checkout of the repo, no default branch, the ref not
-  in the clone, not a regular file), the status is `operator_source_unreadable`. Host-level sources
-  (`$ENGSYS_MM_CONFIG`, the fleet-config-dir copy) are read as files, since a PR cannot change them. A fleet
+  `.claude/engsys-operators.yml`) is read through the GitHub API at the repository's default branch**,
+  never from the clone: the default branch name from `GET /repos/{owner}/{repo}`, each file from the
+  contents API at that ref (argv-only `gh api`, a validated slug and branch name, fixed paths, the same
+  scrubbed environment as the issue fetch). No local git ref, object or working-tree file takes part in
+  the trust decision: an uncommitted, untracked, branch-local or locally committed copy, a moved
+  remote-tracking ref or `origin/HEAD`, a replace ref or a rewritten `.git` file has no effect. A 404 means
+  "file absent"; any other failure, a non-file answer (directory, symlink, submodule) or a file over 64 KiB
+  gives `operator_source_unreadable`. Host-level sources (`$ENGSYS_MM_CONFIG`, the fleet-config-dir copy)
+  are read as files, since a PR cannot change them. A fleet
   whose registry entry carries `github_app_id` is pinned: its bot is trusted only while `GET /apps/<slug>`
   answers with that id. `trusted_apps` entries carry no id and stay slug-only. **When neither exists, the authenticated `gh`
   user (by numeric id) is the sole operator**, and the result carries an `operator_source_default`
@@ -696,7 +699,12 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   when ANY meta-like block on the issue asserts `no_external: true`: trusted, untrusted or ignored, in the
   body or in any comment, leading or not, parsed or not. It is also honoured whenever meta is null because
   something was ignored or unreadable, since the trust decision could not be made. A trusted contract
-  comment that omits the key does not lift a `true` set elsewhere on the issue.
+  comment that omits the key does not lift a `true` set elsewhere on the issue. The detector must
+  over-detect, never under-detect: it folds the text first (Unicode NFKC, format characters `\p{Cf}`
+  stripped, every Unicode space read as a space), scans the folded text itself rather than indices taken
+  from a lower-cased copy, matches the key case-insensitively with `_` or `-`, and treats any value that is
+  not plainly false (`false`, `no`, `off`, `0`, or empty after the same folding) as restricting. A body or
+  comment whose text could not be read counts as restricting.
 - **A contract that cannot be trusted or read stops the package.** When `resolveIssueContract` returns
   `meta: null` and `ignored` is non-empty (which covers an untrusted, edited, misplaced, ambiguous or
   malformed block, an unreadable text, comment list, team, membership or operator source), `worker-package`

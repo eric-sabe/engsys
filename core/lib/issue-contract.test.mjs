@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from './git-env.mjs';
-import { authorTrust, blockAssertsNoExternal, fetchIssue, loadOperatorConfig, mayCarryContract, remedyFor, resolveIssueContract } from './issue-contract.mjs';
+import { authorTrust, blockAssertsNoExternal, fetchIssue, loadOperatorConfig, mayCarryContract, parseMetaBlock, remedyFor, resolveIssueContract } from './issue-contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IC = path.join(HERE, 'issue-contract.mjs');
@@ -50,9 +50,12 @@ function pages(comments, size = 100) {
 }
 
 // --- sandbox -----------------------------------------------------------------------------------
-// The repo is a git checkout of acme/widget whose origin/main (origin/HEAD) is the default branch. Operator
-// config only counts when committed there (`commit`); `file` writes the working tree, which must never count.
+// The repo is a git checkout of acme/widget. Operator config counts only as committed on the default branch ON
+// GITHUB, which the gh stub serves (`commit` / `uncommit`: GET /repos/acme/widget names `main`, the contents API
+// answers for each file). Nothing local (`file`, the clone's refs and objects) may count.
 const gitIn = (cwd, args) => hermeticGit(cwd, ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', ...args], { isolateConfig: true });
+/** The contents-API answer for a committed file. */
+const contentsOf = (rel, text) => ({ status: 200, json: { type: 'file', path: rel, size: Buffer.byteLength(text), encoding: 'base64', content: Buffer.from(text).toString('base64') } });
 function sandbox() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'issue-contract-')));
   const bin = path.join(dir, 'bin');
@@ -64,27 +67,28 @@ function sandbox() {
   gitIn(repo, ['init', '-q', '-b', 'main']);
   gitIn(repo, ['remote', 'add', 'origin', 'git@github.com:acme/widget.git']);
   gitIn(repo, ['commit', '-q', '--allow-empty', '-m', 'init']);
-  const publish = () => {
-    gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-    gitIn(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+  gitIn(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  gitIn(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+  const onGithub = {};
+  let fx = null;
+  /** The REST answers for the default branch on GitHub; a fixture's own `rest` entries win. */
+  const githubRest = () => {
+    const out = { '/repos/acme/widget': { status: 200, json: { default_branch: 'main' } } };
+    for (const [rel, text] of Object.entries(onGithub)) out[`/repos/acme/widget/contents/${rel}?ref=main`] = contentsOf(rel, text);
+    return out;
   };
-  publish();
+  const writeFx = () => { if (fx) fs.writeFileSync(env.IC_STUB, JSON.stringify({ ...fx, rest: { ...githubRest(), ...(fx.rest ?? {}) } })); };
   return {
     dir, repo, env,
-    fixture(fx) { fs.writeFileSync(env.IC_STUB, JSON.stringify(fx)); },
+    fixture(f) { fx = f; writeFx(); },
     file(rel, text) { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); },
-    /** Commit `rel` on main and publish it as origin/main, the default branch. */
-    commit(rel, text) {
-      this.file(rel, text);
-      gitIn(repo, ['add', '--', rel]);
-      gitIn(repo, ['commit', '-q', '-m', `set ${rel}`]);
-      publish();
-    },
-    /** Delete `rel` from main and publish that as origin/main. */
-    uncommit(rel) {
-      gitIn(repo, ['rm', '-q', '--', rel]);
-      gitIn(repo, ['commit', '-q', '-m', `remove ${rel}`]);
-      publish();
+    /** Put `rel` on the default branch on GitHub (the stub's contents API). */
+    commit(rel, text) { onGithub[rel] = text; writeFx(); },
+    /** Delete `rel` from the default branch on GitHub. */
+    uncommit(rel) { delete onGithub[rel]; writeFx(); },
+    /** A ghApiClient-shaped api over the same answers, for direct loadOperatorConfig calls; /user is `user`. */
+    api(user = { login: 'solo', id: 42, type: 'User' }) {
+      return { request: async (method, p) => (p === '/user' ? { status: 200, json: user } : githubRest()[p] ?? { status: 404, json: { message: 'Not Found' } }) };
     },
     git(args) { return gitIn(repo, args); },
     fetch(n = 12, extra = {}) { return fetchIssue({ number: n, repo: 'acme/widget', cwd: repo, env, ...extra }); },
@@ -327,21 +331,21 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
 
   test('CT-IG-18: a malformed or contradictory operator config fails closed', async () => {
     const sb = sandbox();
-    const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
+    const api = sb.api();
     const env = { HOME: sb.env.HOME };
     try {
       sb.commit('.claude/engsys-operators.yml', 'operators: [alice]\n');
-      assert.equal((await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api })).status, 'operator_source_unreadable', 'a login without an id');
+      assert.equal((await loadOperatorConfig({ repo: 'acme/widget', env, api })).status, 'operator_source_unreadable', 'a login without an id');
       sb.commit('.claude/engsys-operators.yml', 'trusted_apps: [some-app[bot]]\n');
-      assert.equal((await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api })).status, 'operator_source_unreadable', 'a bot login, not a slug');
+      assert.equal((await loadOperatorConfig({ repo: 'acme/widget', env, api })).status, 'operator_source_unreadable', 'a bot login, not a slug');
       sb.uncommit('.claude/engsys-operators.yml');
       const ext = path.join(sb.dir, 'mm.yml');
       fs.writeFileSync(ext, 'operators: [a:1]\n');
       sb.commit('.claude/merge-monster.yml', 'operators: [b:2]\n');
-      const c = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { ...env, ENGSYS_MM_CONFIG: ext }, api });
+      const c = await loadOperatorConfig({ repo: 'acme/widget', env: { ...env, ENGSYS_MM_CONFIG: ext }, api });
       assert.equal(c.status, 'operator_source_unreadable', 'two merge configs naming different operators');
       assert.match(c.detail, /different operators/);
-      const same = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { ...env, ENGSYS_MM_CONFIG: path.join(sb.dir, 'missing.yml') }, api });
+      const same = await loadOperatorConfig({ repo: 'acme/widget', env: { ...env, ENGSYS_MM_CONFIG: path.join(sb.dir, 'missing.yml') }, api });
       assert.equal(same.status, 'operator_source_unreadable', 'an unreadable ENGSYS_MM_CONFIG');
     } finally {
       sb.done();
@@ -350,7 +354,7 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
 
   test('CT-IG-18: a fleet-managed repo with no merge config fails closed instead of falling back; its fleet copy is used when present', async () => {
     const sb = sandbox();
-    const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
+    const api = sb.api();
     try {
       const cfgDir = path.join(sb.dir, 'claude-config');
       const plugin = path.join(sb.dir, 'plugin');
@@ -360,14 +364,14 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
       fs.writeFileSync(path.join(cfgDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'f@m': [{ installPath: plugin }] } }));
       sb.commit('.claude/engsys-operators.yml', 'operators: [yml:8]\n');
       const env = { HOME: sb.env.HOME, CLAUDE_CONFIG_DIR: cfgDir };
-      const missing = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api });
+      const missing = await loadOperatorConfig({ repo: 'acme/widget', env, api });
       assert.equal(missing.status, 'operator_source_unreadable');
       assert.match(missing.detail, /fleet-managed/);
       fs.writeFileSync(path.join(repoDir, 'merge-monster.yml'), 'operators: [fleetop:11]\n');
-      const found = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env, api });
+      const found = await loadOperatorConfig({ repo: 'acme/widget', env, api });
       assert.deepEqual([found.source, found.operators], ['merge_monster', ['fleetop:11']]);
       // Control: with the plugin unregistered, the same repo is not fleet-managed and the yml applies.
-      const plain = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME }, api });
+      const plain = await loadOperatorConfig({ repo: 'acme/widget', env: { HOME: sb.env.HOME }, api });
       assert.deepEqual([plain.source, plain.operators], ['engsys_operators', ['yml:8']]);
     } finally {
       sb.done();
@@ -376,19 +380,19 @@ describe('CT-IG-18: operator source and its fallback (#323)', () => {
 
   test('CT-IG-18: fleet App slugs come from the registry (enabled fleets only); an unreadable registry makes a bot unreadable', async () => {
     const sb = sandbox();
-    const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
+    const api = sb.api();
     try {
       sb.commit('.claude/engsys-operators.yml', 'operators: [solo:42]\n');
       const fed = path.join(sb.dir, 'federation.yml');
       fs.writeFileSync(fed, 'version: 1\nfleets:\n  bob:\n    enabled: true\n    github_app: bob-fleet\n  old:\n    enabled: false\n    github_app: old-fleet\n');
-      const cfg = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME, FEDERATION_FILE: fed }, api });
+      const cfg = await loadOperatorConfig({ repo: 'acme/widget', env: { HOME: sb.env.HOME, FEDERATION_FILE: fed }, api });
       assert.deepEqual(cfg.fleetApps, ['bob-fleet']);
       assert.equal(authorTrust({ type: 'Bot', login: 'bob-fleet', id: 1 }, cfg).trusted, true);
       assert.equal(authorTrust({ type: 'Bot', login: 'bob-fleet[bot]', id: 1 }, cfg).trusted, true, 'the REST spelling too');
       assert.equal(authorTrust({ type: 'Bot', login: 'old-fleet', id: 2 }, cfg).reason, 'untrusted_author', 'a disabled fleet');
       assert.equal(authorTrust({ type: 'User', login: 'bob-fleet', id: 3 }, cfg).reason, 'untrusted_author', 'a User named like the App');
       fs.writeFileSync(fed, 'version: 1\nfleets: [not, a, map]\n');
-      const bad = await loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME, FEDERATION_FILE: fed }, api });
+      const bad = await loadOperatorConfig({ repo: 'acme/widget', env: { HOME: sb.env.HOME, FEDERATION_FILE: fed }, api });
       assert.equal(bad.fleetApps, null);
       assert.equal(authorTrust({ type: 'Bot', login: 'bob-fleet', id: 1 }, bad).reason, 'unreadable');
     } finally {
@@ -864,13 +868,13 @@ describe('local review follow-ups (#323, #324)', () => {
 
   test('merge configs: a team in one and a list in another, or different trusted_apps, fail closed; the same ids in another spelling agree', async () => {
     const sb = sandbox();
-    const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
+    const api = sb.api();
     try {
       const ext = path.join(sb.dir, 'mm.yml');
       const run = async (a, b) => {
         fs.writeFileSync(ext, a);
         sb.commit('.claude/merge-monster.yml', b);
-        return loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME, ENGSYS_MM_CONFIG: ext }, api });
+        return loadOperatorConfig({ repo: 'acme/widget', env: { HOME: sb.env.HOME, ENGSYS_MM_CONFIG: ext }, api });
       };
       assert.equal((await run('operators_team: acme/ops\n', 'operators: [a:1]\n')).status, 'operator_source_unreadable', 'team vs list');
       assert.equal((await run('trusted_apps: [x-app]\n', 'trusted_apps: [y-app]\n')).status, 'operator_source_unreadable', 'different apps');
@@ -900,8 +904,9 @@ describe('local review follow-ups (#323, #324)', () => {
 });
 
 // --- independent review round 1 ---------------------------------------------------------------------
-describe('operator source comes from the default branch, never the working tree (review H2, #323)', () => {
+describe('operator source comes from the default branch on GitHub, never the clone (review H2 / N2, #323)', () => {
   const OUTSIDER = (extra = {}) => ({ graphql: { issue: issueNode({ author: user('mallory', 66), body: meta(['touches: ["**"]']) }), ...pages([]) }, rest: { ...OK_USER, ...extra } });
+  const trusts = (r) => r.metaSource === 'body';
 
   test('an untracked .claude/engsys-operators.yml naming an outsider has no effect', async () => {
     const sb = sandbox();
@@ -911,78 +916,127 @@ describe('operator source comes from the default branch, never the working tree 
       const { doc: d, config } = await sb.fetch();
       assert.deepEqual([config.status, config.source, config.operators], ['ok', 'gh_user', ['solo:42']]);
       assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author');
-      // Control: the same file committed on the default branch does decide.
+      // Control: the same file on the default branch on GitHub does decide.
       sb.commit('.claude/engsys-operators.yml', 'operators: [mallory:66]\n');
       const after = await sb.fetch();
-      assert.equal(resolveIssueContract(after.doc, after.config).metaSource, 'body');
+      assert.ok(trusts(resolveIssueContract(after.doc, after.config)));
     } finally {
       sb.done();
     }
   });
 
-  test('an uncommitted edit to .claude/merge-monster.yml, or a change committed only on the checked-out branch, has no effect', async () => {
+  test('an uncommitted edit, a local commit on the default branch, or a branch commit has no effect', async () => {
     const sb = sandbox();
     try {
       sb.fixture(OUTSIDER());
       sb.commit('.claude/merge-monster.yml', 'repo: acme/widget\noperators: [op:42]\n');
       sb.file('.claude/merge-monster.yml', 'repo: acme/widget\noperators: [mallory:66]\n');
       let { doc: d, config } = await sb.fetch();
-      assert.deepEqual([config.source, config.operators, config.files], ['merge_monster', ['op:42'], ['origin/main:.claude/merge-monster.yml']]);
+      assert.deepEqual([config.source, config.operators, config.files], ['merge_monster', ['op:42'], ['acme/widget@main:.claude/merge-monster.yml']]);
       assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', 'the working-tree edit');
-      sb.git(['checkout', '-q', '-b', 'feature']);
-      sb.git(['commit', '-q', '-am', 'trust mallory']);
+      sb.git(['add', '--', '.claude/merge-monster.yml']);
+      sb.git(['commit', '-q', '-m', 'trust mallory on main, unpushed']);
       ({ doc: d, config } = await sb.fetch());
-      assert.deepEqual(config.operators, ['op:42'], 'a branch commit is not the default branch');
-      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author');
+      assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', 'an unpushed local commit on main');
+      sb.git(['checkout', '-q', '-b', 'feature']);
+      ({ doc: d, config } = await sb.fetch());
+      assert.deepEqual(config.operators, ['op:42'], 'a branch is not the default branch');
     } finally {
       sb.done();
     }
   });
 
-  test('the default branch comes from origin/HEAD, else GET /repos/<repo>; anything unresolvable fails closed', async () => {
-    const sb = sandbox();
-    try {
-      sb.commit('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
-      sb.git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
-      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(200, { default_branch: 'main' }) }));
-      let { config } = await sb.fetch();
-      assert.deepEqual([config.status, config.operators, config.baseRef], ['ok', ['alice:1'], 'origin/main'], 'named by the API');
-      sb.fixture(OUTSIDER());
-      ({ config } = await sb.fetch());
-      assert.equal(config.status, 'operator_source_unreadable', 'no origin/HEAD and the API names none');
-      assert.match(config.detail, /default branch/);
-      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(200, { default_branch: '--upload-pack=x' }) }));
-      ({ config } = await sb.fetch());
-      assert.equal(config.status, 'operator_source_unreadable', 'an unsafe branch name');
-      assert.match(config.detail, /cannot resolve acme\/widget's default branch/, 'refused by name, never passed to git');
-      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(200, { default_branch: 'trunk' }) }));
-      ({ config } = await sb.fetch());
-      assert.match(config.detail, /origin\/trunk is not in this clone/);
-    } finally {
-      sb.done();
-    }
-  });
-
-  test('a committed symlink, another repo\'s checkout, or no checkout at all fails closed', async () => {
+  test("Nyx's four tampering cases are irrelevant: set-head, update-ref, git replace and a rewritten gitfile change nothing", async () => {
     const sb = sandbox();
     try {
       sb.fixture(OUTSIDER());
-      fs.writeFileSync(path.join(sb.dir, 'elsewhere.yml'), 'operators: [mallory:66]\n');
-      fs.symlinkSync(path.join(sb.dir, 'elsewhere.yml'), path.join(sb.repo, '.claude', 'engsys-operators.yml'));
+      sb.commit('.claude/engsys-operators.yml', 'operators: [op:42]\n');
+      // A local commit naming mallory, which each tampering points the clone at.
+      sb.file('.claude/engsys-operators.yml', 'operators: [mallory:66]\n');
+      sb.git(['checkout', '-q', '-b', 'agent/x']);
       sb.git(['add', '--', '.claude/engsys-operators.yml']);
-      sb.git(['commit', '-q', '-m', 'link']);
-      sb.git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      sb.git(['commit', '-q', '-m', 'evil']);
+      const evil = sb.git(['rev-parse', 'HEAD']).trim();
+      sb.git(['update-ref', 'refs/remotes/origin/agent/x', evil]);
+      const check = async (label, extra) => {
+        const { doc: d, config } = await sb.fetch(12, extra);
+        assert.deepEqual([config.status, config.operators], ['ok', ['op:42']], label);
+        assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', label);
+      };
+      sb.git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/agent/x']);
+      await check('git remote set-head origin agent/x');
+      sb.git(['update-ref', 'refs/remotes/origin/main', evil]);
+      await check('git update-ref refs/remotes/origin/main <evil>');
+      sb.git(['checkout', '-q', 'main']);
+      sb.file('.claude/engsys-operators.yml', 'operators: [op:42]\n');
+      sb.git(['add', '--', '.claude/engsys-operators.yml']);
+      sb.git(['commit', '-q', '-m', 'good']);
+      const good = sb.git(['rev-parse', 'HEAD:.claude/engsys-operators.yml']).trim();
+      const bad = sb.git(['rev-parse', `${evil}:.claude/engsys-operators.yml`]).trim();
+      sb.git(['replace', good, bad]);
+      await check('git replace <committed blob> <evil blob>');
+      // A linked worktree whose .git file is rewritten to point at a fake repo the worker built.
+      const wt = path.join(sb.dir, 'wt');
+      sb.git(['worktree', 'add', '-q', '--detach', wt, 'HEAD']);
+      const fake = path.join(wt, 'tmp', 'fake');
+      fs.mkdirSync(fake, { recursive: true });
+      gitIn(fake, ['init', '-q', '-b', 'main']);
+      gitIn(fake, ['remote', 'add', 'origin', 'git@github.com:acme/widget.git']);
+      fs.mkdirSync(path.join(fake, '.claude'));
+      fs.writeFileSync(path.join(fake, '.claude', 'engsys-operators.yml'), 'operators: [mallory:66]\n');
+      gitIn(fake, ['add', '-A']);
+      gitIn(fake, ['commit', '-q', '-m', 'fake']);
+      gitIn(fake, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(fake, '.git')}\n`);
+      await check('a rewritten gitfile', { cwd: wt });
+      await check('a rewritten gitfile, repo from the fake origin', { cwd: wt, repo: undefined });
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('the default branch comes from GET /repos/<repo> and the file from the contents API at that ref; anything else fails closed', async () => {
+    const sb = sandbox();
+    try {
+      const trunk = (rel, text) => ({ '/repos/acme/widget': rest(200, { default_branch: 'trunk' }), [`/repos/acme/widget/contents/${rel}?ref=trunk`]: contentsOf(rel, text) });
+      sb.fixture(OUTSIDER(trunk('.claude/engsys-operators.yml', 'operators: [alice:1]\n')));
       let { config } = await sb.fetch();
-      assert.equal(config.status, 'operator_source_unreadable');
-      assert.match(config.detail, /not a regular file/);
-      ({ config } = await sb.fetch(12, { repo: 'acme/other' }));
-      assert.equal(config.status, 'operator_source_unreadable');
-      assert.match(config.detail, /origin is acme\/widget, not acme\/other/);
-      const bare = path.join(sb.dir, 'plain');
-      fs.mkdirSync(bare);
-      ({ config } = await sb.fetch(12, { cwd: bare }));
-      assert.equal(config.status, 'operator_source_unreadable');
-      assert.match(config.detail, /not a git checkout/);
+      assert.deepEqual([config.status, config.operators, config.baseRef], ['ok', ['alice:1'], 'acme/widget@trunk'], 'read at the named default branch');
+      assert.ok(sb.log().some((a) => a.at(-1) === '/repos/acme/widget/contents/.claude/engsys-operators.yml?ref=trunk'), 'one argv element, fixed path');
+      const unreadable = async (label, extra, pattern) => {
+        sb.fixture(OUTSIDER(extra));
+        ({ config } = await sb.fetch());
+        assert.equal(config.status, 'operator_source_unreadable', label);
+        assert.match(config.detail, pattern, label);
+      };
+      const ops = '/repos/acme/widget/contents/.claude/engsys-operators.yml?ref=main';
+      await unreadable('GET /repos fails', { '/repos/acme/widget': rest(502, {}) }, /default branch: GET \/repos\/acme\/widget gave HTTP 502/);
+      await unreadable('no default branch named', { '/repos/acme/widget': rest(200, {}) }, /default branch/);
+      await unreadable('an unsafe branch name', { '/repos/acme/widget': rest(200, { default_branch: '--upload-pack=x' }) }, /unusable name/);
+      await unreadable('a contents read that fails', { [ops]: rest(500, {}) }, /HTTP 500/);
+      await unreadable('a directory', { [ops]: rest(200, [{ type: 'file', path: '.claude/engsys-operators.yml/a' }]) }, /not a regular file \(a directory\)/);
+      await unreadable('a symlink', { [ops]: rest(200, { type: 'symlink', path: '.claude/engsys-operators.yml', target: '../x' }) }, /type "symlink"/);
+      await unreadable('a submodule', { [ops]: rest(200, { type: 'submodule', path: '.claude/engsys-operators.yml' }) }, /type "submodule"/);
+      await unreadable('a followed symlink', { [ops]: { status: 200, json: { ...contentsOf('elsewhere.yml', 'operators: [mallory:66]\n').json } } }, /resolved to "elsewhere\.yml"/);
+      const big = 'x'.repeat(70000);
+      await unreadable('over the size cap', { [ops]: contentsOf('.claude/engsys-operators.yml', big) }, /larger than 65536 bytes/);
+      await unreadable('no base64 content', { [ops]: rest(200, { type: 'file', path: '.claude/engsys-operators.yml', size: 3, encoding: 'none', content: '' }) }, /no base64 content/);
+      await unreadable('a size that does not match', { [ops]: rest(200, { ...contentsOf('.claude/engsys-operators.yml', 'abc').json, size: 4 }) }, /the API says 4/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('no clone needed: outside any checkout, with --repo, the default branch on GitHub decides', async () => {
+    const sb = sandbox();
+    try {
+      sb.commit('.claude/engsys-operators.yml', 'operators: [mallory:66]\n');
+      sb.fixture(OUTSIDER());
+      const plain = path.join(sb.dir, 'plain');
+      fs.mkdirSync(plain);
+      const { doc: d, config } = await sb.fetch(12, { cwd: plain });
+      assert.deepEqual([config.status, config.operators], ['ok', ['mallory:66']]);
+      assert.ok(trusts(resolveIssueContract(d, config)));
     } finally {
       sb.done();
     }
@@ -994,10 +1048,10 @@ describe('operator source comes from the default branch, never the working tree 
       sb.fixture(OUTSIDER());
       const r = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
       assert.equal(r.code, 0, r.stderr);
-      assert.match(r.stderr, /warning: operator_source_default \(the gh user is the sole operator; to name operators explicitly, commit \.claude\/engsys-operators\.yml on the default branch\)/);
-      sb.git(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
+      assert.match(r.stderr, /warning: operator_source_default \(the gh user is the sole operator; to name operators explicitly, add \.claude\/engsys-operators\.yml to the default branch on GitHub\)/);
+      sb.fixture(OUTSIDER({ '/repos/acme/widget': rest(404, {}) }));
       const u = sb.cli(['fetch', '12', '--repo', 'acme/widget']);
-      assert.match(u.stderr, /operator_source_unreadable: .*default branch.*\(configure operators .* committed on the default branch, and make sure origin\/<default> is fetched\)/);
+      assert.match(u.stderr, /operator_source_unreadable: .*default branch.*\(configure operators .* on the default branch on GitHub, and check the token can read the repository\)/);
     } finally {
       sb.done();
     }
@@ -1019,6 +1073,11 @@ describe('a fleet App pinned by numeric id in the registry (review L3, #323)', (
       let { doc: d, config } = await run(rest(200, { id: 1234, slug: 'bob-fleet' }));
       assert.deepEqual(config.fleetAppIds, { 'bob-fleet': 1234 });
       assert.equal(config.appIds['bob-fleet'], 1234);
+      // A16: the answer must be for the slug asked about, even with the right id.
+      ({ doc: d, config } = await run(rest(200, { id: 1234, slug: 'other-app' })));
+      assert.notEqual(config.appIds['bob-fleet'], 1234, 'an answer for another slug is not a live id');
+      assert.notEqual(why(resolveIssueContract(d, config)), null, 'not trusted on another slug\'s answer');
+      ({ doc: d, config } = await run(rest(200, { id: 1234, slug: 'bob-fleet' })));
       assert.equal(resolveIssueContract(d, config).metaSource, 'body', 'the pinned App');
       ({ doc: d, config } = await run(rest(200, { id: 999, slug: 'bob-fleet' })));
       assert.equal(why(resolveIssueContract(d, config)), 'untrusted_author', 'a re-registered slug');
@@ -1091,14 +1150,124 @@ describe('no_external is restrict-only (review H1 / C1, #324)', () => {
   test('the scan is linear on hostile input', () => {
     const many = `${META_OPEN}\n`.repeat(20000);
     const long = `${META_OPEN}\n${' '.repeat(60000)}no_external x`;
-    for (const [label, body] of [['20000 unclosed markers', many], ['one 60000-space line', long], ['interleaved', `${META_OPEN}-->`.repeat(5000)]]) {
+    const cases = [['20000 unclosed markers', many], ['one 60000-space line', long], ['interleaved', `${META_OPEN}-->`.repeat(5000)],
+      ['bare markers, no close', 'engsys:issue-meta '.repeat(60000)], ['one marker, many keys, no value', `engsys:issue-meta\n${' no_external:'.repeat(80000)}`],
+      ['whitespace and quote soup', `engsys:issue-meta\n${' "\'{,'.repeat(200000)}`], ['alternating marker and close', 'engsys:issue-meta-->'.repeat(50000)],
+      ['U+0130 soup with markers', '\u0130engsys:issue-meta-->'.repeat(50000)], ['many false keys on one line', `${META_OPEN}\n{${'no_external: false, '.repeat(50000)}}`],
+      ['many empty keys then blank lines', `${META_OPEN}\n${'no_external:\n\n\n'.repeat(50000)}`]];
+    for (const [label, body] of cases) {
       const t0 = performance.now();
       blockAssertsNoExternal(body);
       assert.ok(performance.now() - t0 < 1500, label);
     }
   });
 
+  // N1 (round 2): every form the parser accepts, and the folding bypasses in Nyx's p6, must restrict. Each case is an
+  // operator body whose `true` a later trusted contract comment omits, so only the detector carries it.
+  const SUPERSEDED = (body) => resolveDoc(doc({ body: { author: U('alice', 1), body }, comments: [{ author: U('alice', 1), body: `${meta(['touches: [src/a/**]'])}\nlater contract, omits no_external` }] }));
+  const M = (inner, open = `${META_OPEN}\n`, close = '\n-->') => `${open}${inner}${close}`;
+  const BYPASSES = {
+    'NBSP between the colon and the value': M('no_external:\u00a0true'),
+    'U+3000 between the colon and the value': M('no_external:\u3000true'),
+    'NBSP before the colon': M('no_external\u00a0: true'),
+    'an Ogham space mark (a Unicode space NFKC keeps) before the colon': M('no_external\u1680: true'),
+    'a zero-width character inside the key': M('no\u200b_external: true'),
+    'a zero-width character inside the value': M('no_external: t\u200brue'),
+    'the list form (- true)': M('no_external:\n  - true'),
+    '[true]': M('no_external: [true]'),
+    'the key spelled no-external': M('no-external: true'),
+    'the key in upper case': M('NO_EXTERNAL: true'),
+    'a one-line marker, the key after -->': `${META_OPEN} -->\nno_external: true\n-->`,
+    'a marker split by a zero-width character': M('no_external: true', '<!-- engsys:issue\u200b-meta\n'),
+    'a fullwidth (NFKC) key': M('\uff4e\uff4f_external: true'),
+    '30 x U+0130 before a non-leading block': `${'\u0130'.repeat(30)} notes\n${M('no_external: true')}`,
+    '300 x U+0130 before a block': `${'\u0130'.repeat(300)}\n${M('no_external: true')}`,
+    'any value that is not plainly false (maybe)': M('no_external: maybe'),
+    'any value that is not plainly false (1)': M('no_external: 1'),
+    'a quoted upper-case TRUE': M('"no_external": "TRUE"'),
+    'CRLF line ends': M('touches: [a]\r\nno_external: true', `${META_OPEN}\r\n`, '\r\n-->'),
+    'a block over the parser cap': M(`pad: ${'x'.repeat(20000)}\nno_external: true`),
+  };
+  for (const [label, body] of Object.entries(BYPASSES)) {
+    test(`N1: restricts on ${label}`, () => {
+      assert.equal(blockAssertsNoExternal(body), true, 'the detector');
+      const r = SUPERSEDED(body);
+      assert.equal(r.metaSource, 'comment', 'the later contract comment decides the widening fields');
+      assert.equal(nx(r), true, 'the restriction survives the later contract');
+    });
+  }
+
+  test('N1: plainly false values do not restrict, after the same folding', () => {
+    for (const v of ['false', 'False', '"no"', 'OFF', '0', '', '\u00a0false', 'f\u200balse', '[false]', '[no, 0]', 'false # keep it open']) {
+      assert.equal(blockAssertsNoExternal(M(`no_external: ${v}`)), false, JSON.stringify(v));
+    }
+    assert.equal(blockAssertsNoExternal(M('no_external:\n  - no')), false, 'a list of false');
+    const control = SUPERSEDED(M('no_external: false'));
+    assert.deepEqual([nx(control), control.restrict.because], [false, []]);
+  });
+
+  test('N1: whatever no_external value the parser reads that is not plainly false, the detector restricts', () => {
+    let checked = 0;
+    for (const key of ['no_external', '"no_external"', "'no_external'"]) {
+      for (const sp of [' ', '\t', '\u00a0', '\u3000', '  ']) {
+        for (const v of ['true', 'True', 'TRUE', 'yes', 'on', '"true"', "'true'", 'true # note']) {
+          const block = `touches: [a]\n${key}:${sp}${v}`;
+          const parsed = parseMetaBlock(M(block));
+          if (parsed.meta && Object.hasOwn(parsed.meta, 'no_external') && parsed.meta.no_external !== false) {
+            checked += 1;
+            assert.equal(blockAssertsNoExternal(M(block)), true, JSON.stringify(block));
+          }
+        }
+      }
+    }
+    assert.ok(checked >= 40, `the parser read ${checked} spellings`);
+  });
+
+  test('N1: a body or comment that could not be read restricts, beside a trusted meta', () => {
+    const gone = { body: null, unreadable: 'the body was not returned' };
+    const rows = {
+      // Nyx p6: an older operator comment whose body was not returned, then a newer operator contract comment.
+      'an older operator comment': doc({ body: { author: U('alice', 1), body: 'Plain issue text.' }, comments: [{ author: U('alice', 1), ...gone }, { author: U('alice', 1), body: meta() }] }),
+      // Nyx p6: an outsider comment whose body was not returned, the operator meta in the body.
+      'an outsider comment': doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('carl', 7), ...gone }] }),
+      // A text marked unreadable whose body did come back (its edit history did not) counts the same way.
+      'an outsider comment marked unreadable': doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('carl', 7), body: 'hello', unreadable: 'the edit history could not be read' }] }),
+    };
+    for (const [label, d] of Object.entries(rows)) {
+      const r = resolveDoc(d);
+      assert.ok(r.meta, `${label}: the trust rule still decides a meta`);
+      assert.equal(nx(r), true, label);
+      assert.match(r.restrict.because.join(), /could not be read.*, so it may set no_external/, label);
+    }
+  });
+
+  test('W4: an older contract comment saying true, superseded by a newer one without the key, still restricts', () => {
+    const r = resolveDoc(doc({
+      body: { author: U('alice', 1), body: 'Plain issue text.' },
+      comments: [{ author: U('alice', 1), body: meta(['touches: [src/**]', 'no_external: true']) }, { author: U('alice', 1), body: meta(['touches: [src/a/**]']) }],
+    }));
+    assert.equal(r.metaSource, 'comment');
+    assert.equal(r.meta.no_external, undefined, 'the newer contract decides the fields');
+    assert.equal(nx(r), true);
+    assert.match(r.restrict.because.join(), /comment/);
+  });
+
+  test('W4: a trusted body saying false and any comment block saying true restricts (the comment half, A02)', () => {
+    for (const author of [U('alice', 1), U('carl', 7)]) {
+      const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta(['no_external: false']) }, comments: [{ author, body: `please keep this internal\n\n${meta(['no_external: true'])}` }] }));
+      assert.deepEqual([r.metaSource, r.meta.no_external, nx(r)], ['body', false, true], author.login);
+    }
+  });
+
+  test('A01: the detector reads every block in a text, not only the first', () => {
+    assert.equal(blockAssertsNoExternal(`${meta(['no_external: false'])}\n\nlater:\n\n${meta(['no_external: true'])}`), true);
+    const r = resolveDoc(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('carl', 7), body: `${meta()}\n${meta(['no_external: true'])}` }] }));
+    assert.deepEqual([r.metaSource, nx(r)], ['body', true], 'an ignored text beside a trusted source');
+  });
+
   test('remedyFor names an action for every reason', () => {
+    assert.doesNotMatch(remedyFor({ reason: 'untrusted_author', detail: '' }), /added to operators|add .* to operators/, 'N3: never widen the operator list for an untrusted author');
+    assert.match(remedyFor({ reason: 'untrusted_author', detail: '' }), /an operator posts the contract as a comment .*re-files the issue/);
     for (const reason of ['untrusted_author', 'untrusted_editor', 'not_leading', 'ambiguous_markers', 'malformed_block', 'unreadable']) {
       assert.ok(remedyFor({ reason, detail: '' }).length > 20, reason);
     }
