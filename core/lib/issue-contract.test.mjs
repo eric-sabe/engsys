@@ -654,7 +654,8 @@ describe('CT-IG-20: contract-comment selection; trust before schema (#324)', () 
   });
 
   test('CT-IG-20 fail closed: an unreadable marker-bearing comment at least as new as the chosen source gives meta null; an older one does not', () => {
-    const unreadable = { author: U('tina', 5), body: meta(['touches: [maybe/**]']), unreadable: 'edit history: no usable userContentEdits' };
+    // By an operator, so it could be trusted: its unreadable edit history makes it unverifiable, not untrusted.
+    const unreadable = { author: U('alice', 1), body: meta(['touches: [maybe/**]']), unreadable: 'edit history: no usable userContentEdits' };
     const newer = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: meta(['touches: [c/**]']) }, unreadable] }));
     assert.equal(newer.meta, null);
     assert.equal(why(newer, 'comment:101'), 'unreadable');
@@ -747,5 +748,80 @@ describe('resolveIssueContract on hostile input runs in linear time (#324)', () 
     const comments = Array.from({ length: 3000 }, (_, i) => ({ author: i % 2 ? U('carl', 7) : U('alice', 1), body: `${meta()}\n${'x'.repeat(300)}` }));
     const r = timed('3000 comments', () => resolveIssueContract(doc({ comments })));
     assert.equal(r.metaSource, 'comment');
+  });
+});
+
+describe('local review follow-ups (#323, #324)', () => {
+  test('an outsider cannot block the decision: their comment is untrusted_author even when its edit history or text was not read', () => {
+    for (const extra of [{ unreadable: 'edit history: no usable userContentEdits', edits: null }, { body: null, unreadable: 'the body was not returned' }]) {
+      const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('carl', 7), body: meta(['touches: [evil/**]']), ...extra }] }));
+      assert.equal(r.metaSource, 'body', JSON.stringify(r.ignored));
+      assert.equal(why(r, 'comment:100'), 'untrusted_author');
+    }
+  });
+
+  test('a newer comment whose text was not returned blocks when its author could be trusted; it is never skipped as markerless', () => {
+    const r = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta() }, comments: [{ author: U('olga', 2), body: null, unreadable: 'the body was not returned' }] }));
+    assert.equal(r.meta, null);
+    assert.equal(why(r, 'comment:100'), 'unreadable');
+  });
+
+  test('a deleted edit revision counts only when a trusted identity deleted it', () => {
+    const revision = (deletedBy) => ({ totalCount: 1, nodes: [{ editedAt: iso(9), editor: U('alice', 1), deletedAt: iso(10), deletedBy }] });
+    const bad = resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(U('carl', 7)) } }));
+    assert.equal(why(bad), 'untrusted_editor');
+    assert.equal(why(resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(null) } }))), 'untrusted_editor');
+    assert.equal(resolveIssueContract(doc({ body: { author: U('alice', 1), body: meta(), edits: revision(U('olga', 2)) } })).metaSource, 'body');
+  });
+
+  test('fetch records deletedAt and deletedBy of a deleted revision', () => {
+    const sb = sandbox();
+    try {
+      sb.file('.claude/engsys-operators.yml', 'operators: [alice:1]\n');
+      const e = { totalCount: 1, nodes: [{ editedAt: iso(9), deletedAt: iso(10), editor: user('alice', 1), deletedBy: user('carl', 7) }] };
+      sb.fixture({ graphql: { issue: issueNode({ edits: e }), ...pages([]) }, rest: {} });
+      assert.equal(sb.cli(['fetch', '12', '--repo', 'acme/widget']).code, 0);
+      const d = sb.doc();
+      assert.deepEqual(d.issue.edits.nodes[0].deletedBy, { type: 'User', login: 'carl', id: 7 });
+      assert.equal(why(resolveIssueContract(d)), 'untrusted_editor');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('merge configs: a team in one and a list in another, or different trusted_apps, fail closed; the same ids in another spelling agree', async () => {
+    const sb = sandbox();
+    const api = { request: async () => ({ status: 200, json: { login: 'solo', id: 42, type: 'User' } }) };
+    try {
+      const ext = path.join(sb.dir, 'mm.yml');
+      const run = async (a, b) => {
+        fs.writeFileSync(ext, a);
+        sb.file('.claude/merge-monster.yml', b);
+        return loadOperatorConfig({ repo: 'acme/widget', root: sb.repo, env: { HOME: sb.env.HOME, ENGSYS_MM_CONFIG: ext }, api });
+      };
+      assert.equal((await run('operators_team: acme/ops\n', 'operators: [a:1]\n')).status, 'operator_source_unreadable', 'team vs list');
+      assert.equal((await run('trusted_apps: [x-app]\n', 'trusted_apps: [y-app]\n')).status, 'operator_source_unreadable', 'different apps');
+      const same = await run('operators: [Alice:1, bob:2]\n', 'operators: [bob:2, alice:1]\noperators_team: ""\n');
+      assert.equal(same.status, 'ok');
+      assert.equal(authorTrust(U('alice', 1), same).trusted, true);
+      const one = await run('repo: acme/widget\n', 'operators: [a:1]\ntrusted_apps: [x-app]\n');
+      assert.deepEqual([one.status, one.operators, one.trustedApps], ['ok', ['a:1'], ['x-app']], 'a config that names no source does not disagree');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('ghRunner: a failed GraphQL call is a failure even with stdout; `api -i` keeps its stdout on a 4xx', async () => {
+    const { ghRunner } = await import('./issue-contract.mjs');
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ic-gh-')));
+    try {
+      const bin = path.join(dir, 'gh');
+      fs.writeFileSync(bin, '#!/bin/sh\necho \'{"data":{"repository":null}}\'\nexit 1\n', { mode: 0o755 });
+      const run = ghRunner({ bin, env: { PATH: process.env.PATH } });
+      await assert.rejects(run(['api', 'graphql', '-f', 'query=x']), /failed/);
+      assert.match(await run(['api', '-i', '-X', 'GET', '/user']), /repository/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

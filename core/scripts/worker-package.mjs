@@ -177,7 +177,7 @@ function renderIssue(n, doc, r) {
 	const texts = [`Title: ${oneLine(doc.issue.title)}`, `State: ${oneLine(doc.issue.state)}`];
 	const by = (t) => `${t.author?.login ? oneLine(t.author.login, 60) : 'a deleted account'}${t.authorAssociation ? ` (${oneLine(t.authorAssociation, 30)})` : ''}`;
 	texts.push(`## Body, by ${by(doc.issue)}\n\n${inert(doc.issue.body)}`);
-	for (const c of doc.comments) texts.push(`## ${oneLine(c.where, 40)}, by ${by(c)}, ${oneLine(c.createdAt, 40)}\n\n${inert(c.body)}`);
+	for (const c of doc.comments) texts.push(`## ${oneLine(c.where, 40)}, by ${by(c)}, ${oneLine(c.createdAt, 40)}\n\n${typeof c.body === 'string' ? inert(c.body) : '(the text of this comment could not be read)'}`);
 	if (!doc.commentsComplete) texts.push('## Comments\n\n(the comment list could not be read in full)');
 	texts.push(r.ignored.length
 		? `## Ignored blocks\n\n${r.ignored.map((x) => `- ${oneLine(x.where, 60)}${x.login ? ` (${oneLine(x.login, 60)})` : ''}: ${oneLine(x.reason, 40)}${x.detail ? `: ${oneLine(x.detail, 300)}` : ''}`).join('\n')}`

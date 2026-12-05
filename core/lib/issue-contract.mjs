@@ -72,7 +72,7 @@ const CURSOR_RE = /^[A-Za-z0-9+/=_:.-]{1,300}$/;
 export const CONTRACT_TOKENS = Object.freeze(['engsys:issue-meta', 'engsys:bug-spec']);
 
 const ACTOR = '__typename login ...on User{databaseId} ...on Bot{databaseId}';
-const EDITS = `userContentEdits(first:${EDIT_PAGE}){totalCount nodes{editedAt editor{${ACTOR}}}}`;
+const EDITS = `userContentEdits(first:${EDIT_PAGE}){totalCount nodes{editedAt deletedAt editor{${ACTOR}} deletedBy{${ACTOR}}}}`;
 const ISSUE_QUERY = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){number title url state createdAt body authorAssociation lastEditedAt author{${ACTOR}} ${EDITS}}}}`;
 const COMMENTS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){comments(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{id databaseId url createdAt body authorAssociation lastEditedAt author{${ACTOR}} ${EDITS}}}}}}`;
 
@@ -104,7 +104,8 @@ export function resolveGh(env = process.env) {
 export function ghRunner({ bin = 'gh', env = process.env } = {}) {
   return (args, input) => new Promise((resolve, reject) => {
     const child = execFile(bin, args, { env, maxBuffer: 64 * 1024 * 1024, timeout: 120000 }, (err, stdout, stderr) => {
-      if (err && !stdout) reject(new Error(`gh ${args.slice(0, 2).join(' ')} failed: ${String(stderr || err.message).trim().split('\n')[0]}`));
+      // `api -i` prints the HTTP status even on a 4xx, so its stdout is the answer; any other failed gh call is a failure.
+      if (err && (!stdout || args[1] !== '-i')) reject(new Error(`gh ${args.slice(0, 2).join(' ')} failed: ${String(stderr || err.message).trim().split('\n')[0]}`));
       else resolve(stdout);
     });
     if (input !== undefined) child.stdin.end(input);
@@ -154,24 +155,34 @@ export function operatorKeys(text, source) {
   return { operators, operatorsTeam, trustedApps };
 }
 
-const sameList = (a, b) => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+/** A config's effective operator source as a comparable string (team wins, as in gate-check), or null. */
+function effectiveSource(keys) {
+  const src = operatorSource({ operatorsTeam: keys.operatorsTeam, operators: keys.operators });
+  if (!src) return null;
+  return src.type === 'team' ? `team:${src.team.toLowerCase()}` : `ids:${[...new Set(src.ids)].sort((a, b) => a - b).join(',')}`;
+}
 
-/** Merge the keys of several configs: a key set (non-empty) in more than one must agree, else throw. */
+/**
+ * Merge the keys of several merge configs. Every config that names an operator source must name the same one
+ * (compared as gate-check would apply it), and every non-empty trusted_apps must be the same set; anything else
+ * throws, so one config can never widen what another allows.
+ */
 function mergeKeys(list) {
-  const out = { operators: [], operatorsTeam: null, trustedApps: [] };
-  const from = {};
+  let chosen = null;
+  let apps = null;
   for (const { source, keys } of list) {
-    for (const k of ['operators', 'trustedApps']) {
-      if (!keys[k].length) continue;
-      if (from[k] && !sameList(out[k], keys[k])) throw new Error(`${from[k]} and ${source} set different ${k === 'operators' ? 'operators' : 'trusted_apps'}`);
-      if (!from[k]) { out[k] = keys[k]; from[k] = source; }
+    const eff = effectiveSource(keys);
+    if (eff !== null) {
+      if (chosen && chosen.eff !== eff) throw new Error(`${chosen.source} and ${source} set different operators (or operators_team)`);
+      if (!chosen) chosen = { eff, source, keys };
     }
-    if (keys.operatorsTeam) {
-      if (from.team && out.operatorsTeam.toLowerCase() !== keys.operatorsTeam.toLowerCase()) throw new Error(`${from.team} and ${source} set different operators_team`);
-      if (!from.team) { out.operatorsTeam = keys.operatorsTeam; from.team = source; }
+    if (keys.trustedApps.length) {
+      const set = [...new Set(keys.trustedApps)].sort().join(',');
+      if (apps && apps.set !== set) throw new Error(`${apps.source} and ${source} set different trusted_apps`);
+      if (!apps) apps = { set, source, list: [...new Set(keys.trustedApps)].sort() };
     }
   }
-  return out;
+  return { operators: chosen?.keys.operators ?? [], operatorsTeam: chosen?.keys.operatorsTeam ?? null, trustedApps: apps?.list ?? [] };
 }
 
 /**
@@ -374,9 +385,10 @@ export function textTrust(t, config, membership = {}) {
   const unread = (detail) => ({ trusted: false, reason: 'unreadable', detail });
   if (!config || config.status !== 'ok') return unread(`operator source unreadable${config?.detail ? `: ${config.detail}` : ''}`);
   if (!t || typeof t !== 'object') return unread('no text');
-  if (t.unreadable) return unread(String(t.unreadable));
+  // The author first: an outsider's text is untrusted whatever else could not be read, so it never blocks.
   const a = authorTrust(t.author, config, membership);
   if (!a.trusted) return a;
+  if (t.unreadable) return unread(String(t.unreadable));
   const e = t.edits;
   if (!e || typeof e !== 'object' || !Number.isSafeInteger(e.totalCount) || e.totalCount < 0 || !Array.isArray(e.nodes)) return unread('no usable edit history');
   if (e.totalCount > EDIT_PAGE || e.nodes.length !== e.totalCount) return unread(`the edit history has ${e.totalCount} entries; more than one page (${EDIT_PAGE}) is never trusted`);
@@ -384,6 +396,11 @@ export function textTrust(t, config, membership = {}) {
   for (const n of e.nodes) {
     const r = authorTrust(n?.editor ?? null, config, membership);
     if (!r.trusted) return r.reason === 'unreadable' ? r : { trusted: false, reason: 'untrusted_editor', detail: `edited by ${n?.editor?.login ?? 'a deleted account'}: ${r.detail}` };
+    // A revision deleted from the history hides what was there; only a trusted identity may have deleted it.
+    if (n?.deletedAt) {
+      const d = authorTrust(n.deletedBy ?? null, config, membership);
+      if (!d.trusted) return d.reason === 'unreadable' ? d : { trusted: false, reason: 'untrusted_editor', detail: `a revision was deleted by ${n.deletedBy?.login ?? 'an unknown account'}: ${d.detail}` };
+    }
   }
   return { trusted: true };
 }
@@ -393,10 +410,14 @@ export function textTrust(t, config, membership = {}) {
  * { marker: true, ok: true, meta, bugSpec } or { marker: true, ok: false, reason, detail }.
  */
 function judgeText(t, config, membership) {
-  const body = typeof t?.body === 'string' ? t.body : '';
+  const trust = textTrust(t, config, membership);
+  if (typeof t?.body !== 'string') {
+    // Its text was not read, so it may hold a contract: untrusted by its author, or unverifiable.
+    return trust.trusted ? { marker: true, ok: false, reason: 'unreadable', detail: 'the text was not returned' } : { marker: true, ok: false, reason: trust.reason, detail: trust.detail };
+  }
+  const body = t.body;
   const markers = countToken(body, META_TOKEN);
   if (markers === 0) return { marker: false };
-  const trust = textTrust(t, config, membership);
   if (!trust.trusted) return { marker: true, ok: false, reason: trust.reason, detail: trust.detail };
   if (markers > 1) return { marker: true, ok: false, reason: 'ambiguous_markers', detail: `the marker occurs ${markers} times` };
   const lead = leadingMetaBlock(body);
@@ -490,7 +511,13 @@ function actorOf(a) {
 /** userContentEdits → { totalCount, nodes: [{ editedAt, editor }] }, or throws when the shape is unusable. */
 function editsOf(e) {
   if (!e || typeof e !== 'object' || !Number.isSafeInteger(e.totalCount) || !Array.isArray(e.nodes)) throw new Error('no usable userContentEdits');
-  return { totalCount: e.totalCount, nodes: e.nodes.map((n) => ({ editedAt: typeof n?.editedAt === 'string' ? n.editedAt : null, editor: actorOf(n?.editor) })) };
+  return {
+    totalCount: e.totalCount,
+    nodes: e.nodes.map((n) => ({
+      editedAt: typeof n?.editedAt === 'string' ? n.editedAt : null, editor: actorOf(n?.editor),
+      ...(n?.deletedAt ? { deletedAt: String(n.deletedAt), deletedBy: actorOf(n.deletedBy) } : {}),
+    })),
+  };
 }
 
 /** One text (issue body or comment) of the document. A missing edit history marks it unreadable, never drops it. */
@@ -499,7 +526,7 @@ function textOf(node, extra) {
     ...extra,
     url: typeof node.url === 'string' ? node.url : null,
     createdAt: typeof node.createdAt === 'string' ? node.createdAt : null,
-    body: typeof node.body === 'string' ? node.body : '',
+    body: typeof node.body === 'string' ? node.body : null,
     author: actorOf(node.author),
     authorAssociation: typeof node.authorAssociation === 'string' ? node.authorAssociation : null,
     lastEditedAt: typeof node.lastEditedAt === 'string' ? node.lastEditedAt : null,
@@ -617,7 +644,7 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
     else {
       const logins = new Set();
       for (const t of [doc.issue, ...doc.comments]) {
-        if (!mayCarryContract(t.body)) continue;
+        if (typeof t.body === 'string' && !mayCarryContract(t.body)) continue; // a text not returned may carry one
         for (const a of [t.author, ...(t.edits?.nodes ?? []).map((e) => e.editor)]) {
           if (a?.type === 'User' && typeof a.login === 'string' && LOGIN_RE.test(a.login)) logins.add(a.login.toLowerCase());
         }
