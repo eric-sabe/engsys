@@ -85,10 +85,11 @@ Log every row as you go. `<n>` is the issue, `<p>` the spec PR, `<sha>` a 40-cha
    and the gate stops **before any worktree**: no `../worktrees/…` directory and no new branch. Log the
    message, the exit code and the output of `git worktree list`, which shows no new worktree.
 
-5. **The operator merges the spec PR by hand.** No `mm:ready` label; there is no Merge Monster here. Then
-   re-run the same `land-spec.mjs --repo <owner/name> docs/specs/<slug>.md` once, before any pull. Expected:
-   `removed the untracked draft docs/specs/<slug>.md`, exit `0`. Log the merge commit SHA, the spec PR URL
-   and that line.
+5. **The operator merges the spec PR by hand.** No `mm:ready` label; there is no Merge Monster here. The
+   operator may then re-run the same `land-spec.mjs --repo <owner/name> docs/specs/<slug>.md` to remove the
+   kept draft (expected: `removed the untracked draft docs/specs/<slug>.md`, exit `0`); otherwise step 6's
+   `/implement-issue` moves it aside to `tmp/spec-drafts/<slug>.md` on its own and says so. Log the merge
+   commit SHA, the spec PR URL and which of the two lines appeared.
 
 6. **The implementation ships the spec.** Run `/implement-issue <n>`. Expected: the start gate passes, the
    worktree is created from the recorded default branch, and the single implementation commit sets the
