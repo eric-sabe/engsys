@@ -10,23 +10,45 @@ name: CI Summary (skip-paths)
 # required check never reports and stays "Expected - waiting for status" forever:
 # the PR cannot merge. (A job skipped by `if:` inside a running workflow reports
 # as skipped, which satisfies a required check. A workflow filtered out by
-# `paths:` reports nothing at all, which does not.)
+# `paths:` reports nothing at all, which does not.) A spec PR (a head branch under
+# `spec/`, changing only docs/specs/*.md) is exactly this case, because it is
+# cheap on purpose and must not start a code pipeline.
+#
+# PREFER A JOB-LEVEL `if:` SKIP. Drop the workflow-level path filter from the main
+# CI and skip its legs with `if:` instead; the aggregator still runs and reports,
+# so no companion is needed. Use this file only when the filter cannot be removed.
 #
 # THE FIX. This workflow fires when the main CI would NOT (a `paths-ignore`
 # mirroring the main CI's `paths`) and posts a green check with the SAME check
 # name, so the required context is satisfied.
 #
-# When BOTH workflows fire (a PR touching a mix of paths, if your filters
-# overlap), GitHub keeps the most recent status as the check's effective
-# result, so the main CI's real outcome wins.
+# THIS FILE CHECKS ITS OWN FILE LIST. It does not trust `paths-ignore`: that filter
+# also fires on a PR touching both docs and code, and a re-run of this workflow
+# later reports on the same name. The job lists the PR's files from the API, at
+# the event's base and head SHAs (every page; both the old and the new path of a
+# rename), and exits 1 unless EVERY path matches DOCS_ONLY_REGEX. An empty list
+# fails too. So this job can only ever go green for a docs-only change.
+#
+# WHAT HAPPENS WHEN BOTH WORKFLOWS FIRE (a PR touching a mix of paths). GitHub
+# keeps the most recent report under a check name as the context's effective
+# result: whichever run reports last wins, so neither workflow's outcome is
+# guaranteed to prevail. This job fails on a mixed PR on purpose, so a later re-run of it
+# can never turn the shared context green over a red main CI. The main CI
+# usually finishes after this one-step job and so has the last word, but a
+# re-run of the main CI is then what has to be repeated; never "fix" a red
+# context by re-running this companion.
 #
 # PATH-FILTER CONTRACT. `paths-ignore` below must mirror `paths` in the main CI
-# EXACTLY. Keep them in sync (a review-checklist item). Drift has two failure
-# modes: a path in neither list leaves PRs blocked again (bad); a path in both
-# double-charges mixed PRs (harmless).
+# EXACTLY, and DOCS_ONLY_REGEX must match only paths the main CI ignores (a
+# subset of them, never a path the main CI would run on). Keep them in sync (a
+# review-checklist item). Drift has two failure modes: a path in neither list
+# leaves PRs blocked again (bad); a path in both double-charges mixed PRs
+# (harmless).
 #
 # NAME CONTRACT. The job `name:` must be identical to the required check's name
-# and to the aggregator job's `name:` in the main CI.
+# and to the aggregator job's `name:` in the main CI. Never give it the name of
+# `contained-branch-guard` or of any security check (a secret scan, a dependency
+# audit, a code-scanning job): a green here would satisfy a gate it never ran.
 
 on:
   pull_request:
@@ -48,12 +70,36 @@ jobs:
   ci-summary:
     name: CI Summary # EDIT: must match the required check's name
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 2
     steps:
-      - name: Post success
+      - name: Pass only if every changed file is docs-only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # EDIT: an ERE every changed path must match. Keep it inside what the main CI ignores.
+          DOCS_ONLY_REGEX: '^docs/.+\.md$'
         run: |
-          echo "No CI run needed: the PR touches none of the main CI's trigger paths."
-          echo "The main CI would have been skipped; satisfying the required check."
+          set -euo pipefail
+          list="$(gh api --paginate "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=100" \
+            --jq '.files[] | .filename, (.previous_filename // empty)')"
+          if [ -z "$list" ]; then
+            echo "::error::the API listed no changed files, so this job cannot tell the PR is docs-only"
+            exit 1
+          fi
+          bad=0
+          while IFS= read -r path; do
+            if ! grep -Eq -- "$DOCS_ONLY_REGEX" <<< "$path"; then
+              echo "::error::not a docs-only path: ${path}"
+              bad=1
+            fi
+          done <<< "$list"
+          if [ "$bad" != 0 ]; then
+            echo "This PR changes more than docs. The main CI must report this check; do not re-run this job."
+            exit 1
+          fi
+          echo "Every changed path is docs-only: the main CI would have been skipped; satisfying the required check."
 
 # ---------------------------------------------------------------------------
 # THE AGGREGATOR PATTERN (lives in the MAIN CI workflow, not in this file).

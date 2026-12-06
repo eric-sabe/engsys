@@ -10,6 +10,10 @@ name: Auto-convert opened PR to draft
 # Exclusions:
 #   - Dependabot PRs (dependency bumps should run the full gate immediately)
 #   - PRs whose title starts with "Release" (release automation needs full CI)
+#   - PRs whose head branch starts with `spec/` (a spec-only PR changes only
+#     docs/specs/*.md, so it must not pay for a code pipeline, and a draft would
+#     cost it a second step). The head branch name is read ONLY in the job `if:`
+#     below; no `run:` body expands `github.head_ref` or the PR title.
 #
 # Required one-time repo setting (an operator action; a token scope is not
 # enough):
@@ -42,7 +46,8 @@ jobs:
       github.actor != 'dependabot[bot]' &&
       !startsWith(github.event.pull_request.title, 'Release') &&
       !startsWith(github.event.pull_request.title, 'release') &&
-      !startsWith(github.event.pull_request.title, 'RELEASE')
+      !startsWith(github.event.pull_request.title, 'RELEASE') &&
+      !startsWith(github.head_ref, 'spec/')
     runs-on: ubuntu-latest
     permissions:
       contents: read

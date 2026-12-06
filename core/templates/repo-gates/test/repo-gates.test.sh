@@ -6,7 +6,8 @@
 #   3. husky hooks (pre-push override + propagation, pre-commit gitleaks handling)
 #   4. git-prune-merged-branches.sh in a temp repo
 #   5. worktree-bootstrap.sh.tmpl in a temp repo + worktree
-#   6. workflow YAML parses (+ actionlint when installed); JSON/JSONC configs parse
+#   6. workflow YAML parses (+ actionlint when installed); JSON/JSONC configs parse; the spec-PR
+#      auto-draft exemption; the skip companion's own file check; the README's required-check advice
 #   7. public-neutrality scan of everything this task ships
 #
 # Sections 2, 4 and 5 run under every bash they can find (PATH bash, and macOS
@@ -131,7 +132,8 @@ run_pc() {
   : >"$T/gate.log"
   local pathv="$PATH"
   [ "$dk" != "-" ] && pathv="$dk:$PATH"
-  OUT="$(cd "$d" && env LOG="$T/gate.log" PATH="$pathv" ${envs[@]+"${envs[@]}"} "$SH" scripts/precheck.sh ${args[@]+"${args[@]}"} 2>&1)"
+  # -u: this suite may itself run under a GitHub pull_request event; precheck must not see it unless a case sets it.
+  OUT="$(cd "$d" && env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH LOG="$T/gate.log" PATH="$pathv" ${envs[@]+"${envs[@]}"} "$SH" scripts/precheck.sh ${args[@]+"${args[@]}"} 2>&1)"
   RC=$?
 }
 ran() { tr '\n' ' ' <"$T/gate.log" | sed 's/ $//'; }
@@ -233,6 +235,159 @@ EOF
   cp "$PRECHECK_TMPL" "$R/scripts/precheck-shipped.sh"
   OUT="$(cd "$R" && PATH="$T/docker-up:$PATH" "$SH" scripts/precheck-shipped.sh --dry-run 2>&1)"; RC=$?
   eq "shipped template: --dry-run parses its own table (rc 0)" 0 "$RC"
+}
+
+# ---------------------------------------------------------------------------
+# 2b. the shipped `markdown` gate (CT-IG-37): lints only the changed files, one literal argv element
+#     per path, never passes on zero files, and takes its base from a pull_request event
+# ---------------------------------------------------------------------------
+# The template's OWN gate table, minus the other single-line rows: the markdown row under test is the
+# shipped text, not a copy. render_md_only <dest> [legacy] puts the old `"**/*.md"` row back as a control.
+render_md_only() {
+  awk -v legacy="${2:-}" '
+    /^# >>> CONFIG/ { cfg = 1 }
+    /^# <<< CONFIG/ { cfg = 0 }
+    cfg && /^  \x27(build\+lint|unit-tests|e2e@|docker-smoke@|workflows\||repo-config-guard\|)/ { next }
+    cfg && legacy != "" && /^  \x27markdown\|/ { print "  \x27markdown|\\.md$|npx --no-install markdownlint-cli2 \"**/*.md\"\x27"; skip = 1; next }
+    cfg && skip { if ($0 ~ /^npx --no-install markdownlint-cli2 "\$\{files\[@\]\}"\x27$/) skip = 0; next }
+    { print }' "$PRECHECK_TMPL" >"$1"
+}
+
+# A stub npx: logs the argv after `--no-install markdownlint-cli2`, one element per line, and exits 1
+# when any LITERAL path (a `:` prefix) holds lint debt (the marker LINT-DEBT).
+mkdir -p "$T/npx-stub"
+cat >"$T/npx-stub/npx" <<'EOF'
+#!/bin/sh
+if [ "$1" != "--no-install" ] || [ "$2" != "markdownlint-cli2" ]; then echo "BADCALL $*" >>"$NPXLOG"; exit 3; fi
+shift 2
+rc=0
+for a in "$@"; do
+  printf '%s\n' "$a" >>"$NPXLOG"
+  case "$a" in :*) grep -q LINT-DEBT "${a#:}" 2>/dev/null && rc=1 ;; esac
+done
+exit "$rc"
+EOF
+chmod +x "$T/npx-stub/npx"
+
+npx_argv() { sed 's/^://' "$T/npx.log"; }                       # the argv with the literal-path prefix removed
+npx_raw() { tr '\n' '~' <"$T/npx.log" | sed 's/~$//'; }
+run_md() { : >"$T/npx.log"; run_pc "$@"; }                      # run_md <repo> <npx-stub-dir> [env...] -- [args...]
+
+md_branch() { new_branch "$1"; mkdir -p "$1/docs/specs"; }   # git does not track the empty dir
+
+mk_md_repo() { # <dir> <precheck.sh renderer args...>
+  local d="$1"; shift
+  git init -q --bare "$d.origin.git"
+  git init -q "$d"
+  mkdir -p "$d/scripts" "$d/docs/specs"
+  render_md_only "$d/scripts/precheck.sh" "$@"
+  echo "# proj" >"$d/README.md"
+  printf '# debt\nLINT-DEBT\n' >"$d/other.md"
+  echo "# a" >"$d/a.md"
+  commit "$d" init
+  git -C "$d" remote add origin "$d.origin.git"
+  git -C "$d" push -q -u origin main
+}
+
+t_markdown() {
+  local R="$T/md-$SHNAME" N="$T/npx-stub" sha1
+  mk_md_repo "$R"
+  has "markdown row: the rendered table is the template's own row (literal-path form)" 'markdownlint-cli2 "${files[@]}"' "$(cat "$R/scripts/precheck.sh")"
+  lacks "markdown row: no whole-repo glob left in the template row" '"**/*.md"' "$(cat "$R/scripts/precheck.sh")"
+
+  # CT-IG-37: other.md has lint debt, the change is docs/specs/x.md
+  md_branch "$R"; echo "# x" >"$R/docs/specs/x.md"; commit "$R" spec
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "CT-IG-37: a spec-only change with debt in other.md: rc 0" 0 "$RC"
+  eq "CT-IG-37: the linter argv is only docs/specs/x.md (literal-path prefix removed)" "docs/specs/x.md" "$(npx_argv)"
+  eq "markdown: each path is passed in markdownlint-cli2's literal-path form (a leading colon)" ":docs/specs/x.md" "$(npx_raw)"
+
+  # control: the old whole-repo row makes the CT-IG-37 case fail
+  local C="$T/mdc-$SHNAME"
+  mk_md_repo "$C" legacy
+  md_branch "$C"; echo "# x" >"$C/docs/specs/x.md"; commit "$C" spec
+  run_md "$C" "$N" NPXLOG="$T/npx.log"
+  if [ "$(npx_argv)" = "docs/specs/x.md" ]; then bad "control: the old \"**/*.md\" row must fail CT-IG-37"; else ok "control: the old \"**/*.md\" row fails CT-IG-37 (argv is $(npx_raw))"; fi
+
+  # lint debt in a CHANGED file still fails the gate
+  md_branch "$R"; printf '# d\nLINT-DEBT\n' >"$R/docs/specs/bad.md"; commit "$R" bad
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "debt in a changed file: rc 1" 1 "$RC"
+  has "debt in a changed file: [FAIL] markdown" "[FAIL] markdown" "$OUT"
+
+  # one argv element per path, read literally
+  md_branch "$R"; echo "# s" >"$R/docs/specs/a b.md"; commit "$R" space
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "a path with a space is one argv element" ":docs/specs/a b.md" "$(npx_raw)"
+  eq "a path with a space: rc 0" 0 "$RC"
+
+  git -C "$R" checkout -q main; mkdir -p "$R/docs/specs"; echo "# x" >"$R/docs/specs/x.md"; printf 'LINT-DEBT\n' >>"$R/docs/specs/x.md"; commit "$R" xdebt
+  git -C "$R" push -q origin main
+  md_branch "$R"; echo "# bracket" >"$R/docs/specs/[x].md"; commit "$R" bracket
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "a changed [x].md next to an unchanged x.md with debt: only [x].md is linted" "docs/specs/[x].md" "$(npx_argv)"
+  eq "a changed [x].md next to an unchanged x.md with debt: rc 0 (x.md is not a glob match)" 0 "$RC"
+
+  # a tag named origin/main cannot shadow the remote branch
+  md_branch "$R"; echo "# t" >"$R/docs/specs/t.md"; commit "$R" tagged
+  git -C "$R" tag origin/main HEAD 2>/dev/null
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "a local tag origin/main at HEAD: the real diff is still used" "docs/specs/t.md" "$(npx_argv)"
+  git -C "$R" tag -d origin/main >/dev/null 2>&1
+
+  # fail closed: base unresolvable, and --full: every tracked *.md
+  md_branch "$R"; echo "# c" >"$R/docs/specs/c.md"; commit "$R" c
+  run_md "$R" "$N" NPXLOG="$T/npx.log" PRECHECK_BASE=refs/none
+  has "unresolvable base: the linter sees other.md" "other.md" "$(npx_argv)"
+  eq "unresolvable base: the gate fails on the debt in other.md" 1 "$RC"
+  run_md "$R" "$N" NPXLOG="$T/npx.log" -- --full
+  has "--full: the linter sees every tracked md (other.md)" "other.md" "$(npx_argv)"
+  has "--full: ...and the changed one" "docs/specs/c.md" "$(npx_argv)"
+  eq "--full: the gate fails on the debt" 1 "$RC"
+
+  # zero files
+  local Z="$T/md0-$SHNAME"
+  git init -q "$Z"; mkdir -p "$Z/scripts"; render_md_only "$Z/scripts/precheck.sh"; echo x >"$Z/a.txt"; commit "$Z" init
+  run_md "$Z" "$N" NPXLOG="$T/npx.log" -- --full
+  eq "--full in a repo with no *.md: the gate fails" 1 "$RC"
+  has "--full in a repo with no *.md: says why" "markdown gate: no files to lint" "$OUT"
+  eq "--full in a repo with no *.md: the linter never ran" "" "$(npx_raw)"
+
+  # a diff that only deletes Markdown skips
+  md_branch "$R"; git -C "$R" rm -q a.md; git -C "$R" commit -q -m "rm a"
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "a diff that only deletes a.md: rc 0" 0 "$RC"
+  has "a diff that only deletes a.md: skips with a message" "every matched file was deleted" "$OUT"
+  eq "a diff that only deletes a.md: the linter never ran" "" "$(npx_raw)"
+  md_branch "$R"; git -C "$R" rm -q a.md; echo "# n" >"$R/docs/specs/n.md"; commit "$R" "rm a add n"
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "a deleted md next to a changed one: only the surviving path is linted" "docs/specs/n.md" "$(npx_argv)"
+
+  # the PR base comes from the event
+  git -C "$R" checkout -q main; git -C "$R" branch -q -D feat 2>/dev/null; git -C "$R" checkout -q -b feat
+  echo "# 1" >"$R/one.md"; commit "$R" one; sha1="$(git -C "$R" rev-parse HEAD)"
+  echo "# 2" >"$R/two.md"; commit "$R" two
+  printf '{"pull_request":{"base":{"sha":"%s"}}}\n' "$sha1" >"$T/event-$SHNAME.json"
+  run_md "$R" "$N" NPXLOG="$T/npx.log" GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$T/event-$SHNAME.json"
+  eq "pull_request event: the diff base is the event's SHA, not origin/main (only two.md)" "two.md" "$(npx_argv)"
+  eq "pull_request event: rc 0" 0 "$RC"
+  run_md "$R" "$N" NPXLOG="$T/npx.log"
+  eq "no event: the diff base is origin/main (one.md and two.md)" "one.md~two.md" "$(npx_argv | tr '\n' '~' | sed 's/~$//')"
+
+  printf '{"pull_request":{"base":{}}}\n' >"$T/event-nosha-$SHNAME.json"
+  run_md "$R" "$N" NPXLOG="$T/npx.log" GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$T/event-nosha-$SHNAME.json"
+  eq "event with no base SHA: the run fails" 1 "$RC"
+  has "event with no base SHA: says so" "PR base:" "$OUT"
+  eq "event with no base SHA: no fallback to origin/main (the linter never ran)" "" "$(npx_raw)"
+
+  printf '{"pull_request":{"base":{"sha":"%s"}}}\n' "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" >"$T/event-gone-$SHNAME.json"
+  run_md "$R" "$N" NPXLOG="$T/npx.log" GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$T/event-gone-$SHNAME.json"
+  eq "event with a base SHA that cannot be fetched: the run fails" 1 "$RC"
+  has "event with a base SHA that cannot be fetched: says so" "could not be fetched" "$OUT"
+  eq "event with a base SHA that cannot be fetched: no fallback (the linter never ran)" "" "$(npx_raw)"
+
+  run_md "$R" "$N" NPXLOG="$T/npx.log" GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$T/no-such-event.json"
+  eq "pull_request event with an unreadable event file: the run fails" 1 "$RC"
 }
 
 # ---------------------------------------------------------------------------
@@ -397,6 +552,8 @@ for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
   SHNAME="$(printf '%s' "$SH" | tr -c 'A-Za-z0-9' '_')"
   echo "2. precheck gate matrix [$SH, bash $("$SH" -c 'echo ${BASH_VERSION%%[(-]*}')]"
   t_precheck
+  echo "2b. markdown gate [$SH]"
+  t_markdown
   echo "4. prune [$SH]"
   t_prune
   echo "5. worktree bootstrap [$SH]"
@@ -451,6 +608,81 @@ has "secret-scan: artifact upload" "upload-artifact" "$ss"
 rs="$(cat "$WF_DIR/required-check-skip.yml.example")"
 has "required-check-skip: paths-ignore mirrors the main CI" "paths-ignore" "$rs"
 has "required-check-skip: documents the !cancelled() aggregator" 'if: ${{ !cancelled() }}' "$rs"
+
+# CT-IG-37 and the spec-PR amendment: parse the YAML (core/lib/yaml.js), never grep, so a commented-out
+# line cannot pass. wf_js <file> <js expression over d, the parsed document>.
+wf_js() {
+  node -e '
+    const { parseYaml } = require(process.argv[1]);
+    const d = parseYaml(require("fs").readFileSync(process.argv[2], "utf8"));
+    process.stdout.write(String(new Function("d", "return (" + process.argv[3] + ")")(d)));' "$CORE/lib/yaml.js" "$1" "$2" 2>&1
+}
+if command -v node >/dev/null 2>&1; then
+  AD="$WF_DIR/auto-draft-pr.yml"
+  adif="$(wf_js "$AD" 'd.jobs["enforce-draft"].if')"
+  has "CT-IG-37: the job if: exempts spec/ heads" "!startsWith(github.head_ref, 'spec/')" "$adif"
+  for clause in "github.event.pull_request.draft == false" "github.actor != 'dependabot[bot]'" \
+      "!startsWith(github.event.pull_request.title, 'Release')" "!startsWith(github.event.pull_request.title, 'release')" \
+      "!startsWith(github.event.pull_request.title, 'RELEASE')"; do
+    has "auto-draft: the existing if: clause is kept: $clause" "$clause" "$adif"
+  done
+  eq "auto-draft: the spec/ exemption is the last of six clauses, each ANDed to the next" "6 true" \
+    "$(wf_js "$AD" '(() => { const l = d.jobs["enforce-draft"].if.trim().split("\n"); return l.length + " " + (l.every((x, i) => (i === l.length - 1) !== /&&$/.test(x)) && /^!startsWith\(github\.head_ref, .spec\/.\)$/.test(l[l.length - 1])); })()')"
+  eq "auto-draft: github.head_ref appears once in the whole parsed workflow (the job if:)" 1 \
+    "$(wf_js "$AD" '(JSON.stringify(d).match(/github\.head_ref/g) || []).length')"
+  eq "auto-draft: no run: body expands github.head_ref or the PR title" 0 \
+    "$(wf_js "$AD" 'Object.values(d.jobs).flatMap((j) => j.steps).filter((s) => s.run && /\$\{\{[^}]*(github\.head_ref|github\.event\.pull_request\.title)/.test(s.run)).length')"
+  eq "auto-draft: a spec/ head is not named by any run: body at all" 0 \
+    "$(wf_js "$AD" 'Object.values(d.jobs).flatMap((j) => j.steps).filter((s) => s.run && /head_ref/.test(s.run)).length')"
+fi
+
+# The skip companion computes its own file list (amendment requirement 6): run its `run:` block against a
+# stub `gh` that serves a canned file list and logs argv.
+if command -v node >/dev/null 2>&1; then
+  RS_FILE="$WF_DIR/required-check-skip.yml.example"
+  wf_js "$RS_FILE" 'd.jobs["ci-summary"].steps[0].run' >"$T/companion-run.sh"
+  docs_re="$(wf_js "$RS_FILE" 'd.jobs["ci-summary"].steps[0].env.DOCS_ONLY_REGEX')"
+  has "skip companion: the run: block lists the API's files, paginated" "--paginate" "$(cat "$T/companion-run.sh")"
+  has "skip companion: the run: block takes both paths of a rename" "previous_filename" "$(cat "$T/companion-run.sh")"
+  has "skip companion: the run: block compares the event's base and head SHAs" '${BASE_SHA}...${HEAD_SHA}' "$(cat "$T/companion-run.sh")"
+  lacks "skip companion: no \${{ in the run: block" '${{' "$(cat "$T/companion-run.sh")"
+  lacks "skip companion: the false 'real outcome wins' claim is gone" "real outcome wins" "$rs"
+  mkdir -p "$T/gh-stub"
+  cat >"$T/gh-stub/gh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >"$GH_ARGV"
+[ "${GH_FAIL:-0}" = 1 ] && exit 1
+printf '%s' "$FAKE_FILES"
+EOF
+  chmod +x "$T/gh-stub/gh"
+  run_companion() { # <files, newline-separated> [extra env]
+    local files="$1"; shift
+    out="$(env REPO=o/r BASE_SHA=aaa HEAD_SHA=bbb GH_TOKEN=x DOCS_ONLY_REGEX="$docs_re" GH_ARGV="$T/gh.argv" \
+      PATH="$T/gh-stub:$PATH" FAKE_FILES="$files" "$@" "$SH" "$T/companion-run.sh" 2>&1)"
+    rc=$?
+  }
+  for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
+    run_companion "docs/specs/x.md
+docs/guide.md"
+    eq "skip companion [$SH]: a docs-only list passes (rc 0)" 0 "$rc"
+    has "skip companion [$SH]: it asked the API for base...head" "o/r/compare/aaa...bbb" "$(cat "$T/gh.argv")"
+    run_companion "docs/specs/x.md
+src/a.ts"
+    eq "skip companion [$SH]: a mixed list fails (rc 1)" 1 "$rc"
+    has "skip companion [$SH]: names the offending path" "src/a.ts" "$out"
+    run_companion "src/old.ts
+docs/new.md"
+    eq "skip companion [$SH]: the old path of a rename counts (rc 1)" 1 "$rc"
+    run_companion ""
+    eq "skip companion [$SH]: an empty list fails, never passes (rc 1)" 1 "$rc"
+    run_companion "docs/a.md" GH_FAIL=1
+    eq "skip companion [$SH]: an API failure fails (rc 1)" 1 "$rc"
+    run_companion "docs/a.md
+docs/b.md.sh"
+    eq "skip companion [$SH]: the pattern is anchored (docs/b.md.sh is not docs-only, rc 1)" 1 "$rc"
+  done
+fi
+has "CT-IG-37: the README points path-filtered repos at the skip companion" "required-check-skip.yml.example" "$(cat "$GATES_DIR/README.md")"
 
 if command -v node >/dev/null 2>&1; then
   check "lint-staged.example.json is valid JSON" node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$GATES_DIR/lint-staged.example.json"
