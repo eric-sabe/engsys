@@ -226,10 +226,13 @@ function scanLines(lines, { commentAware, ignoreFences = false, from = 0 }) {
     if (marker) {
       hits.push({ line: i + 1, marker });
     } else if (opensBareComment(l)) {
-      // `<!--` alone, then the marker on the next line: the same forgery, split across two lines.
-      const next = lines[i + 1];
+      // `<!--` alone, then the marker on the next non-blank line: the same forgery, split across lines. Blank and
+      // whitespace-only lines in between do not end the comment, and parseIssueMeta reads such a block as valid.
+      let j = i + 1;
+      while (j < lines.length && /^\s*$/.test(lines[j])) j++;
+      const next = lines[j];
       const token = next === undefined ? null : startsWithToken(next);
-      if (token) hits.push({ line: i + 1, marker: token, next: i + 2 });
+      if (token) hits.push({ line: i + 1, marker: token, next: j + 1 });
     }
     if (commentAware && !comment && lstrip(l).startsWith('<!--') && !l.slice(l.indexOf('<!--') + 4).includes('-->')) comment = true;
   }
