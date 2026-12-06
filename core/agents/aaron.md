@@ -63,10 +63,10 @@ You are **cloud-agnostic**: you handle infra/IaC preflight, CI/CD pipeline desig
 
 When implementing IaC or CI/CD issues:
 
-1. **Worktree from `origin/main`**:
+1. **Worktree from `refs/remotes/origin/<default>`** (`<default>` is the default branch the start gate recorded, `base.default_branch` in the main checkout's `tmp/issue-<n>.json`; never a typed `origin/main`):
    ```bash
-   git fetch origin main
-   git worktree add ../worktrees/<slug> -b agent/${FLEET_ID:+$FLEET_ID/}<slug> origin/main
+   git fetch --no-tags origin
+   git worktree add ../worktrees/<slug> -b agent/${FLEET_ID:+$FLEET_ID/}<slug> refs/remotes/origin/<default>
    ```
 2. **Infra Merge Is a Deploy**: If merging to `main` triggers an auto-deploy workflow or modifies live cloud state, request an operator gate (`gate-request.sh` / `gate-check.sh`) before applying or merging. Never run destructive `apply`/`destroy` against shared environments without an approved gate.
 3. **No HEREDOCs**: Write commit messages and PR bodies to `tmp/` files and pass `-F` / `--body-file`.

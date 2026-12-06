@@ -2,8 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { parseIssueMeta, verifyContract } from './contract-check.mjs';
+import { hermeticGit } from './git-env.mjs';
+import { baseRefProblem, main, parseIssueMeta, requiredSpec, verifyContract } from './contract-check.mjs';
+import { isOutcomeFilled } from './spec-slice.mjs';
+
+const sink = () => ({ chunks: [], write(c) { this.chunks.push(String(c)); } });
 
 describe('contract-check.mjs (#147)', () => {
   it('CT-SDD-03 & CT-SDD-04: flags undeclared file touches unless ### Co-commit justification is present', () => {
@@ -49,7 +54,10 @@ describe('contract-check.mjs (#147)', () => {
         prBody: '## Summary\n\n### Co-commit justification\nShared type export needed by prisma skill.\n',
       });
       assert.equal(passRes.ok, true);
-      assert.equal(passRes.warnings.length, 1);
+      assert.ok(
+        passRes.warnings.some((w) => w.startsWith('Undeclared file touches permitted via ### Co-commit justification')),
+        'the co-commit warning is among the warnings (legacy_meta may accompany it)',
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -114,14 +122,23 @@ describe('contract-check.mjs (#147)', () => {
     }
   });
 
-  it('CT-SDD-06 & CT-SDD-07: supports --tier S bypass on missing meta and fails closed on malformed engsys:issue-meta', () => {
-    const bypassRes = verifyContract({
+  it('CT-SDD-06 & CT-SDD-07: there is no --tier S bypass: missing meta is exit 9, and malformed meta fails closed', () => {
+    const missingRes = verifyContract({
       issueBodies: ['Simple Tier S bugfix without meta comment.'],
       changedFiles: ['core/lib/foo.mjs'],
-      tier: 'S',
     });
-    assert.equal(bypassRes.ok, true);
-    assert.equal(bypassRes.status, 'tier_s_bypass');
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.status, 'missing_issue_meta');
+    assert.equal(missingRes.exitCode, 9);
+
+    const bodyFile = path.join(os.tmpdir(), `cc-nometa-${process.pid}.md`);
+    fs.writeFileSync(bodyFile, 'No meta here.');
+    try {
+      const code = main(['--issue-file', bodyFile, '--tier', 'S', '--changed-files', 'a.mjs'], { out: sink(), err: sink() });
+      assert.equal(code, 9, '--tier S is ignored');
+    } finally {
+      fs.rmSync(bodyFile, { force: true });
+    }
 
     const malformedBody = '<!-- engsys:issue-meta\ntouches: ["unclosed\n-->';
     const parsed = parseIssueMeta(malformedBody);
@@ -133,6 +150,7 @@ describe('contract-check.mjs (#147)', () => {
     });
     assert.equal(malformedRes.ok, false);
     assert.equal(malformedRes.status, 'malformed_issue_meta');
+    assert.equal(malformedRes.exitCode, 1);
   });
 
   it('parses multi-line YAML block lists and spaced keys from jody.md / bert.md templates', () => {
@@ -161,3 +179,904 @@ describe('contract-check.mjs (#147)', () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------------------------
+// #326: requiredSpec, the git spec source, --phase start and exit codes 5/7/9
+// ---------------------------------------------------------------------------------------------
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURES = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'contract-check');
+const G = { isolateConfig: true };
+const gitC = (cwd, args) => hermeticGit(cwd, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], G);
+
+const SPEC = (cts) => ['# Feat', '', '## Testing Strategy', '| Case ID | Scenario |', '| --- | --- |', ...cts.map((c) => `| \`${c}\` | x |`), ''].join('\n');
+
+/** A bare origin whose default branch is `trunk`, and a clone with `docs/specs/feat.md` on origin/trunk. */
+function sandbox() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-326-')));
+  const bare = path.join(dir, 'origin.git');
+  const repo = path.join(dir, 'clone');
+  hermeticGit(dir, ['init', '-q', '--bare', '-b', 'trunk', bare], G);
+  hermeticGit(dir, ['clone', '-q', bare, repo], G);
+  gitC(repo, ['checkout', '-q', '-b', 'trunk']);
+  fs.mkdirSync(path.join(repo, 'docs', 'specs'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs', 'specs', 'feat.md'), SPEC(['CT-BASE-01']));
+  // A symlink and a gitlink at the base.
+  fs.symlinkSync('feat.md', path.join(repo, 'docs', 'specs', 'link.md'));
+  gitC(repo, ['add', '-A']);
+  gitC(repo, ['update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},docs/specs/sub.md`]);
+  gitC(repo, ['commit', '-q', '-m', 'base']);
+  gitC(repo, ['push', '-q', 'origin', 'trunk']);
+  gitC(repo, ['fetch', '-q', 'origin']);
+  return { dir, repo, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+const contract = (meta, extra = {}) => ({ contract: { meta, metaSource: meta ? 'body' : null, bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] }, ...extra } });
+const m2 = (over = {}) => ({ schema: '2', track: 'feature', touches: ['core/**'], spec_refs: ['docs/specs/feat.md#Testing Strategy'], ...over });
+
+function run(repo, flags, issues, { env = {} } = {}) {
+  const files = issues.map((doc, i) => {
+    const f = path.join(repo, `issue-${i}.json`);
+    fs.writeFileSync(f, JSON.stringify(doc));
+    return ['--issue-json', f];
+  }).flat();
+  const o = sink();
+  const e = sink();
+  const saved = {};
+  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  try {
+    const code = main(['--repo-root', repo, '--spec-source', 'git', '--base', 'refs/remotes/origin/trunk', ...flags, ...files], { out: o, err: e });
+    return { code, res: JSON.parse(o.chunks.join('')), stderr: e.chunks.join('') };
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+describe('#326 requiredSpec', () => {
+  it('schema 1 (or no schema) is none_legacy; schema 2 needs spec_refs; a schema 2 bug without refs is still none_legacy in P3', () => {
+    assert.equal(requiredSpec({}), 'none_legacy');
+    assert.equal(requiredSpec({ schema: 1 }), 'none_legacy');
+    assert.equal(requiredSpec({ schema: '2', track: 'feature', spec_refs: [] }), 'spec_refs');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug', spec_refs: ['docs/specs/a.md#x'] }), 'spec_refs');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug' }), 'none_legacy');
+  });
+});
+
+describe('CT-IG-23: --phase start exits 0, 5, 7, 9 with precedence', () => {
+  const start = ['--phase', 'start'];
+  it('each row of the table', () => {
+    const sb = sandbox();
+    try {
+      let r = run(sb.repo, start, [contract({ schema: '1', touches: ['core/**'] })]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(r.res.warnings.includes('legacy_meta'));
+
+      r = run(sb.repo, start, [contract(m2())]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(!r.res.warnings.includes('legacy_meta'));
+
+      // The spec exists only in the working tree.
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'local.md'), SPEC(['CT-L-01']));
+      r = run(sb.repo, start, [contract(m2({ spec_refs: ['docs/specs/local.md#Testing Strategy'] }))]);
+      assert.equal(r.code, 5);
+      assert.equal(r.res.status, 'spec_not_on_base');
+
+      r = run(sb.repo, start, [contract(m2({ spec_refs: [] }))]);
+      assert.deepEqual([r.code, r.res.status], [7, 'spec_missing']);
+
+      r = run(sb.repo, start, [contract(null, { ignored: [{ where: 'body', reason: 'untrusted_author' }] })]);
+      assert.equal(r.code, 9);
+      assert.equal(r.res.status, 'missing_issue_meta');
+
+      r = run(sb.repo, start, [contract(m2({ track: 'bug', spec_refs: [] }))]);
+      assert.equal(r.code, 0, 'none_legacy until P6 (CT-IG-40 rewrites this row)');
+      assert.deepEqual(r.res.warnings, ['bug_spec_deferred'], 'the spec-free bug path is not silent (review F5)');
+      assert.match(r.stderr, /contract-check: warning: bug_spec_deferred/);
+      r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ track: 'bug', spec_refs: [] }))]);
+      assert.deepEqual([r.code, r.res.warnings], [0, ['bug_spec_deferred']], 'and at --phase pr');
+
+      // --tier S is ignored: no meta is still 9.
+      r = run(sb.repo, [...start, '--tier', 'S'], [contract(null)]);
+      assert.equal(r.code, 9);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('pairs (5,7), (7,9), (5,9) give 5, 7, 5', () => {
+    const sb = sandbox();
+    try {
+      const five = contract(m2({ spec_refs: ['docs/specs/absent.md#X'] }));
+      const seven = contract(m2({ spec_refs: [] }));
+      const nine = contract(null);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [five, seven]).code, 5);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [seven, nine]).code, 7);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [nine, five]).code, 5);
+      assert.equal(run(sb.repo, ['--phase', 'start'], [nine, seven, five]).code, 5);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a decoy GIT_DIR in the environment does not redirect the git reads', () => {
+    const sb = sandbox();
+    try {
+      const decoy = path.join(sb.dir, 'decoy');
+      hermeticGit(sb.dir, ['init', '-q', decoy], G);
+      const r = run(sb.repo, ['--phase', 'start'], [contract(m2())], { env: { GIT_DIR: path.join(decoy, '.git') } });
+      assert.equal(r.code, 0, r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a file with no well-formed contract is exit 1 invalid_issue_json; a missing base ref is exit 1', () => {
+    const sb = sandbox();
+    try {
+      const o = sink();
+      const code = main(['--repo-root', sb.repo, '--phase', 'start', '--spec-source', 'git', '--base', 'refs/remotes/origin/trunk', '--issue-json', path.join(FIXTURES, 'issue-no-contract.json')], { out: o, err: sink() });
+      assert.equal(code, 1);
+      assert.equal(JSON.parse(o.chunks.join('')).status, 'invalid_issue_json');
+      const r = run(sb.repo, ['--phase', 'start'], [contract(m2())].map((d) => ({ ...d, contract: { ...d.contract, ignored: 'x' } })));
+      assert.equal(r.code, 1);
+      const bad = run(sb.repo, ['--phase', 'start', '--base', 'refs/remotes/origin/nope'], [contract(m2())]);
+      assert.equal(bad.code, 1, 'an unreadable base is a failure, never a pass');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('--spec-snapshot reads specs from a JSON of path -> text', () => {
+    const sb = sandbox();
+    try {
+      const snap = path.join(sb.dir, 'snap.json');
+      fs.writeFileSync(snap, JSON.stringify({ 'docs/specs/feat.md': SPEC([]) }));
+      const o = sink();
+      const issue = path.join(sb.dir, 'i.json');
+      fs.writeFileSync(issue, JSON.stringify(contract(m2())));
+      assert.equal(main(['--phase', 'start', '--repo-root', sb.repo, '--spec-snapshot', snap, '--issue-json', issue], { out: o, err: sink() }), 0);
+      fs.writeFileSync(snap, JSON.stringify({}));
+      assert.equal(main(['--phase', 'start', '--repo-root', sb.repo, '--spec-snapshot', snap, '--issue-json', issue], { out: sink(), err: sink() }), 5);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('CT-IG-25: specs are read from git objects, with path safety', () => {
+  it('a symlink (120000), a gitlink (160000) and a `..` ref are exit 1 invalid_spec_path', () => {
+    const sb = sandbox();
+    try {
+      for (const ref of ['docs/specs/link.md#Testing Strategy', 'docs/specs/sub.md#Testing Strategy', 'docs/specs/../x.md#Y']) {
+        for (const phase of ['start', 'pr']) {
+          const r = run(sb.repo, ['--phase', phase, '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ spec_refs: [ref] }))]);
+          assert.equal(r.code, 1, `${ref} ${phase}`);
+          assert.equal(r.res.status, 'invalid_spec_path', `${ref} ${phase}`);
+        }
+      }
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a working-tree spec that differs from the base blob is sliced from the base blob', () => {
+    const sb = sandbox();
+    try {
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'feat.md'), SPEC(['CT-WORKTREE-99']));
+      const args = ['--phase', 'pr', '--changed-files', 'core/x.test.mjs'];
+      let r = run(sb.repo, args, [contract(m2())]);
+      assert.equal(r.code, 0, `${r.stderr}: base blob demands CT-BASE-01 only`);
+      // The same working tree through the fs source demands CT-WORKTREE-99.
+      const fsRun = verifyContract({ repoRoot: sb.repo, issueContracts: [contract(m2()).contract], changedFiles: ['core/x.test.mjs'] });
+      assert.deepEqual(fsRun.missingCaseIds, ['CT-WORKTREE-99']);
+      // And the base blob's own id is enforced.
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// nothing\n');
+      r = run(sb.repo, args, [contract(m2())]);
+      assert.equal(r.code, 1);
+      assert.deepEqual(r.res.missingCaseIds, ['CT-BASE-01']);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('at --phase pr a schema 2 issue whose spec is absent from the base is exit 5', () => {
+    const sb = sandbox();
+    try {
+      const r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ spec_refs: ['docs/specs/absent.md#X'] }))]);
+      assert.equal(r.code, 5);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('P3 review A (F1, S11): the base is a full SHA or refs/... name, read without DWIM or replace refs', () => {
+  it('baseRefProblem accepts a full SHA or a fully qualified ref and refuses everything else', () => {
+    for (const ok of ['a'.repeat(40), 'b'.repeat(64), 'refs/remotes/origin/trunk', 'refs/heads/feature/x-1', 'refs/tags/v1.2']) assert.equal(baseRefProblem(ok), null, ok);
+    for (const bad of ['', 'origin/trunk', 'trunk', 'HEAD', 'HEAD@{0}', 'a'.repeat(39), 'A'.repeat(40), '-n', '--output=/tmp/x', 'refs/remotes/origin/trunk:docs',
+      'refs/heads/a..b', 'refs/heads/a b', 'refs/heads/a\tb', 'refs/heads/x\n', 'refs/heads/', 'refs//heads/x', 'refs/heads/x.lock', 'refs/heads/.x', 'refs/heads/x^{tree}', 'refs/heads/x~1', undefined, null]) {
+      assert.notEqual(baseRefProblem(bad), null, JSON.stringify(bad));
+    }
+  });
+
+  it('the CLI refuses a short, option-like or odd --base with exit 1 contract_error before any git call', () => {
+    const sb = sandbox();
+    try {
+      const out = path.join(sb.dir, 'written-by-git.txt');
+      const issue = path.join(sb.dir, 'i.json');
+      fs.writeFileSync(issue, JSON.stringify(contract(m2())));
+      for (const base of ['origin/trunk', '-n', `--output=${out}`, 'refs/remotes/origin/trunk:docs', 'HEAD@{0}', 'refs/heads/a..b']) {
+        for (const extra of [['--phase', 'pr'], ['--phase', 'start', '--spec-source', 'git']]) {
+          const o = sink();
+          const e = sink();
+          const code = main(['--repo-root', sb.repo, ...extra, `--base=${base}`, '--issue-json', issue], { out: o, err: e });
+          assert.equal(code, 1, `${base} ${extra.join(' ')}`);
+          const res = JSON.parse(o.chunks.join(''));
+          assert.equal(res.status, 'contract_error', base);
+          assert.match(e.chunks.join(''), /--base .* refused: /, base);
+        }
+      }
+      assert.ok(!fs.existsSync(out), 'git diff never saw --output=');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('verifyContract never hands an option-like base to git diff (S11)', () => {
+    const sb = sandbox();
+    try {
+      const out = path.join(sb.dir, 'written-by-git.txt');
+      const res = verifyContract({ repoRoot: sb.repo, issueContracts: [contract(m2()).contract], baseRef: `--output=${out}`, checkTestIds: false, specSource: { kind: 'git', root: sb.repo, ref: 'refs/remotes/origin/trunk' } });
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 'contract_error');
+      assert.match(res.errors.join('\n'), /invalid base ref/);
+      assert.ok(!fs.existsSync(out), 'git diff never ran with --output=');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a tag, a local branch, a $GIT_DIR file or a replace ref named like the base does not stand in for it; a full SHA works', () => {
+    const plants = {
+      'tag origin/trunk': (repo, sha) => gitC(repo, ['tag', 'origin/trunk', sha]),
+      'branch origin/trunk': (repo, sha) => gitC(repo, ['branch', 'origin/trunk', sha]),
+      '$GIT_DIR/origin/trunk': (repo, sha) => { fs.mkdirSync(path.join(repo, '.git', 'origin'), { recursive: true }); fs.writeFileSync(path.join(repo, '.git', 'origin', 'trunk'), `${sha}\n`); },
+      'refs/refs/remotes/origin/trunk': (repo, sha) => gitC(repo, ['update-ref', 'refs/refs/remotes/origin/trunk', sha]),
+      'replace ref': (repo, sha) => gitC(repo, ['replace', '-f', gitC(repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim(), sha]),
+    };
+    for (const [label, plant] of Object.entries(plants)) {
+      const sb = sandbox();
+      try {
+        // A local commit, never pushed, that adds docs/specs/local.md.
+        gitC(sb.repo, ['checkout', '-q', '-b', 'side']);
+        fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'local.md'), SPEC([]));
+        gitC(sb.repo, ['add', '-A']);
+        gitC(sb.repo, ['commit', '-q', '-m', 'local spec']);
+        const sha = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+        gitC(sb.repo, ['checkout', '-q', 'trunk']);
+        plant(sb.repo, sha);
+        const local = contract(m2({ spec_refs: ['docs/specs/local.md#Testing Strategy'] }));
+        const r = run(sb.repo, ['--phase', 'start'], [local]);
+        assert.equal(r.code, 5, `${label}: ${r.stderr}`);
+        assert.equal(r.res.status, 'spec_not_on_base', label);
+        const base = gitC(sb.repo, ['show-ref', '--verify', '--hash', 'refs/remotes/origin/trunk']).trim();
+        assert.equal(run(sb.repo, ['--phase', 'start', '--base', base], [local]).code, 5, `${label}: the SHA of origin/trunk`);
+        assert.equal(run(sb.repo, ['--phase', 'start', '--base', base], [contract(m2())]).code, 0, `${label}: a spec that is on the base, by SHA`);
+      } finally {
+        sb.done();
+      }
+    }
+  });
+});
+
+describe('P3 review round 2 H (N1): no assumed `main`; the base is --base or the one start-gate recorded', () => {
+  const withBase = (doc, sha, branch = 'trunk') => ({ ...doc, base: { default_branch: branch, sha } });
+  const cli = (repo, args) => {
+    const o = sink();
+    const e = sink();
+    const code = main(['--repo-root', repo, ...args], { out: o, err: e });
+    const text = o.chunks.join('');
+    return { code, res: text ? JSON.parse(text) : null, stderr: e.chunks.join('') };
+  };
+  const write = (dir, name, doc) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, JSON.stringify(doc));
+    return f;
+  };
+
+  it('a collaborator-pushed `main` is never the base: with no --base the recorded default-branch commit is read', () => {
+    const sb = sandbox();
+    try {
+      // origin's default branch is trunk; someone pushes a `main` whose copy of the spec demands another CT id.
+      gitC(sb.repo, ['checkout', '-q', '-b', 'main']);
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'feat.md'), SPEC(['CT-MAIN-99']));
+      gitC(sb.repo, ['commit', '-q', '-am', 'a branch named main']);
+      gitC(sb.repo, ['push', '-q', 'origin', 'main']);
+      gitC(sb.repo, ['checkout', '-q', 'trunk']);
+      gitC(sb.repo, ['fetch', '-q', 'origin']);
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      gitC(sb.repo, ['add', 'core']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+      const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      const f = write(sb.dir, 'i.json', withBase(contract(m2()), trunk));
+      const r = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--changed-files', 'core/x.test.mjs', '--issue-json', f]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.missingCaseIds, [], 'read at the recorded trunk commit, not at origin/main');
+      // An explicit --base still wins.
+      const m = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--base', 'refs/remotes/origin/main', '--changed-files', 'core/x.test.mjs', '--issue-json', f]);
+      assert.deepEqual(m.res.missingCaseIds, ['CT-MAIN-99']);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('with no --base and no recorded base, a git read or a diff is a usage error (exit 2), never an assumed branch', () => {
+    const sb = sandbox();
+    try {
+      const f = write(sb.dir, 'i.json', contract(m2()));
+      for (const args of [['--phase', 'start', '--spec-source', 'git'], ['--phase', 'pr', '--spec-source', 'git', '--changed-files', 'core/a.mjs'], ['--phase', 'pr']]) {
+        const r = cli(sb.repo, [...args, '--issue-json', f]);
+        assert.equal(r.code, 2, args.join(' '));
+        assert.match(r.stderr, /no base: pass --base/);
+        assert.equal(r.res, null, 'no verdict');
+      }
+      // Without a git read or a diff no base is needed: the mm-preflight shape (fs, --changed-files) still runs.
+      const body = path.join(sb.dir, 'body.md');
+      fs.writeFileSync(body, '<!-- engsys:issue-meta\nschema: 1\ntouches:\n  - core/**\n-->\n');
+      const pre = cli(sb.repo, ['--issue-file', body, '--changed-files', 'core/a.mjs', '--no-test-id-check']);
+      assert.equal(pre.code, 0, pre.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the recorded base also drives the pr-phase diff; a malformed record or two different records fail', () => {
+    const sb = sandbox();
+    try {
+      const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.mkdirSync(path.join(sb.repo, 'elsewhere'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'elsewhere', 'a.mjs'), 'x\n');
+      gitC(sb.repo, ['add', 'elsewhere']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+      const r = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--no-test-id-check', '--issue-json', write(sb.dir, 'i.json', withBase(contract(m2()), trunk))]);
+      assert.equal(r.res.status, 'undeclared_touches', r.stderr);
+      assert.deepEqual(r.res.undeclaredTouches, ['elsewhere/a.mjs'], 'diffed against the recorded commit');
+      for (const bad of [{ default_branch: 'trunk', sha: 'trunk' }, { sha: trunk }, { default_branch: 'trunk', sha: trunk.slice(0, 12) }, 'trunk']) {
+        const b = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'b.json', { ...contract(m2()), base: bad })]);
+        assert.deepEqual([b.code, b.res.status], [1, 'invalid_issue_json'], JSON.stringify(bad));
+      }
+      // Round 4 F6: one file with a base and one without is refused, as § 6 says (every file records the same base).
+      const mix = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'x.json', withBase(contract(m2()), trunk)), '--issue-json', write(sb.dir, 'z.json', contract(m2()))]);
+      assert.deepEqual([mix.code, mix.res.status], [1, 'contract_error']);
+      assert.match(mix.stderr, /1 of the --issue-json files record no base while the others do/);
+      const two = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'x.json', withBase(contract(m2()), trunk)), '--issue-json', write(sb.dir, 'y.json', withBase(contract(m2()), 'f'.repeat(40)))]);
+      assert.deepEqual([two.code, two.res.status], [1, 'contract_error']);
+      assert.match(two.stderr, /record 2 different bases/);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('P3 review round 3 M (N5): a base read from the issue file is checked against the clone before use', () => {
+  it('a recorded base must be refs/remotes/origin/<default_branch>, a plain ref, and (at the pr phase) not HEAD', () => {
+    const sb = sandbox();
+    try {
+      const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      // At the start phase HEAD is trunk's tip, and that is fine.
+      const fileFor = (base) => {
+        const f = path.join(sb.dir, 'i.json');
+        fs.writeFileSync(f, JSON.stringify({ ...contract(m2()), base }));
+        return f;
+      };
+      const cli = (args) => {
+        const o = sink();
+        const e = sink();
+        const code = main(['--repo-root', sb.repo, '--spec-source', 'git', ...args], { out: o, err: e });
+        return { code, res: JSON.parse(o.chunks.join('')), stderr: e.chunks.join('') };
+      };
+      assert.equal(cli(['--phase', 'start', '--issue-json', fileFor({ default_branch: 'trunk', sha: trunk })]).code, 0);
+      // The PR: an undeclared file on a work branch.
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.mkdirSync(path.join(sb.repo, 'evil'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'evil', 'x.sh'), 'echo\n');
+      gitC(sb.repo, ['add', 'evil']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'undeclared']);
+      const head = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      const pr = (base) => cli(['--phase', 'pr', '--no-test-id-check', '--issue-json', fileFor(base)]);
+      const genuine = pr({ default_branch: 'trunk', sha: trunk });
+      assert.deepEqual([genuine.code, genuine.res.status, genuine.res.undeclaredTouches], [1, 'undeclared_touches', ['evil/x.sh']]);
+      for (const [base, re] of [
+        [{ default_branch: 'trunk', sha: head }, /is not refs\/remotes\/origin\/trunk/],
+        [{ default_branch: 'work', sha: head }, /is not refs\/remotes\/origin\/work|cannot be read/],
+        [{ default_branch: '-x', sha: trunk }, /not a usable branch name/],
+        [{ default_branch: 'HEAD', sha: trunk }, /not a usable branch name/],
+        [{ default_branch: '--upload-pack=x', sha: trunk }, /not a usable branch name/],
+      ]) {
+        const r = pr(base);
+        assert.deepEqual([r.code, r.res.status], [1, 'contract_error'], JSON.stringify(base));
+        assert.match(r.stderr, re, JSON.stringify(base));
+        assert.match(r.stderr, /re-run start-gate\.mjs <n> --repo <owner\/name>/);
+      }
+      // origin/trunk moved to HEAD (a session or worker can do that to its clone): the base equals HEAD, refused.
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', head]);
+      assert.match(pr({ default_branch: 'trunk', sha: head }).stderr, /is the checked-out HEAD/);
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', trunk]);
+      // A symbolic refs/remotes/origin/trunk is refused.
+      gitC(sb.repo, ['symbolic-ref', 'refs/remotes/origin/trunk', 'refs/heads/trunk']);
+      assert.match(pr({ default_branch: 'trunk', sha: trunk }).stderr, /is a symbolic ref/);
+      gitC(sb.repo, ['update-ref', '--no-deref', 'refs/remotes/origin/trunk', trunk]);
+      // An explicit --base stays the caller's choice (P4 passes the PR's base.sha): not cross-checked.
+      const o = sink();
+      main(['--repo-root', sb.repo, '--spec-source', 'git', '--phase', 'pr', '--no-test-id-check', '--base', head, '--issue-json', fileFor({ default_branch: 'trunk', sha: trunk })], { out: o, err: sink() });
+      assert.equal(JSON.parse(o.chunks.join('')).status, 'ok');
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('P3 review round 2 J (G2-N1): a schema 1 issue behaves exactly as before under the git base', () => {
+  it('a schema 1 ref to a spec its own branch adds resolves from the PR side (and demands its CT ids, as before); schema 2 is still exit 5', () => {
+    const sb = sandbox();
+    try {
+      const base = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'new.md'), ['# New', '', '## Goal', '', '| Case ID | Scenario |', '| --- | --- |', '| `CT-NEW-01` | x |', ''].join('\n'));
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'new.test.mjs'), '// CT-NEW-01\n');
+      gitC(sb.repo, ['add', 'docs/specs/new.md', 'core/new.test.mjs']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'a legacy issue adds its own spec']);
+      const doc = (meta) => {
+        const f = path.join(sb.dir, `i-${meta.schema}.json`);
+        fs.writeFileSync(f, JSON.stringify({ ...contract(meta), base: { default_branch: 'trunk', sha: base } }));
+        return f;
+      };
+      const legacy = { schema: '1', touches: ['core/**', 'docs/specs/**'], spec_refs: ['docs/specs/new.md#Goal'] };
+      // The callers' form: --spec-source git, the recorded base, no --base.
+      const callers = (f) => {
+        const o = sink();
+        const code = main(['--repo-root', sb.repo, '--phase', 'pr', '--spec-source', 'git', '--issue-json', f], { out: o, err: sink() });
+        return { code, res: JSON.parse(o.chunks.join('')) };
+      };
+      let r = callers(doc(legacy));
+      assert.equal(r.code, 0, r.res.errors.join('; '));
+      assert.deepEqual(r.res.warnings, ['legacy_meta']);
+      assert.deepEqual(r.res.resolvedSpecSlices.map((x) => x.specPath), ['docs/specs/new.md']);
+      // Its CT ids come from the PR side too, as before P3: a dropped test is still missing.
+      fs.writeFileSync(path.join(sb.repo, 'core', 'new.test.mjs'), '// nothing\n');
+      r = callers(doc(legacy));
+      assert.deepEqual([r.code, r.res.missingCaseIds], [1, ['CT-NEW-01']]);
+      // A schema 2 issue citing the same branch-added spec is still spec_not_on_base.
+      r = callers(doc(m2({ touches: ['core/**', 'docs/specs/**'], spec_refs: ['docs/specs/new.md#Goal'] })));
+      assert.deepEqual([r.code, r.res.status], [5, 'spec_not_on_base']);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('P3 review E (F7): the CLI refuses what it does not understand', () => {
+  it('an unknown flag, a positional, --spec-source other than fs|git, and --spec-snapshot beside --spec-source are usage errors (exit 2)', () => {
+    const sb = sandbox();
+    try {
+      const issue = path.join(sb.dir, 'i.json');
+      fs.writeFileSync(issue, JSON.stringify(contract(m2())));
+      const snap = path.join(sb.dir, 'snap.json');
+      fs.writeFileSync(snap, JSON.stringify({ 'docs/specs/feat.md': SPEC([]) }));
+      for (const [args, re] of [
+        [['--spec-sorce', 'git'], /spec-sorce/],
+        [['--head-ref', 'HEAD'], /head-ref/],
+        [['stray-positional'], /positional|stray/i],
+        [['--spec-source', 'snapshot'], /--spec-source must be fs or git/],
+        [['--spec-source', 'GIT'], /--spec-source must be fs or git/],
+        [['--spec-source', 'git', '--spec-snapshot', snap], /two spec sources/],
+        [['--spec-source', 'fs', '--spec-snapshot', snap], /two spec sources/],
+      ]) {
+        const e = sink();
+        const o = sink();
+        const code = main(['--repo-root', sb.repo, '--phase', 'start', '--base', 'refs/remotes/origin/trunk', '--issue-json', issue, ...args], { out: o, err: e });
+        assert.equal(code, 2, `${args.join(' ')}: ${e.chunks.join('')}`);
+        assert.match(e.chunks.join(''), re, args.join(' '));
+        assert.equal(o.chunks.join(''), '', 'no verdict is printed for a usage error');
+      }
+      // Controls: the same call with fs, with git, and with the snapshot alone runs.
+      for (const extra of [['--spec-source', 'fs'], ['--spec-source', 'git'], ['--spec-snapshot', snap]]) {
+        assert.equal(main(['--repo-root', sb.repo, '--phase', 'start', '--base', 'refs/remotes/origin/trunk', '--issue-json', issue, ...extra], { out: sink(), err: sink() }), 0, extra.join(' '));
+      }
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('CT-IG-27: --phase start checks presence only; contract-check stays a static analyzer', () => {
+  it('undeclared touches and missing CT ids do not fail the start phase', () => {
+    const sb = sandbox();
+    try {
+      const m = contract(m2({ touches: ['core/lib/**'] }));
+      const r = run(sb.repo, ['--phase', 'start', '--changed-files', 'elsewhere/a.mjs,b.mjs'], [m]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.undeclaredTouches, []);
+      const pr = run(sb.repo, ['--phase', 'pr', '--changed-files', 'elsewhere/a.mjs'], [m]);
+      assert.equal(pr.code, 1, 'the same inputs fail at --phase pr');
+      assert.equal(pr.res.status, 'undeclared_touches');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a static scan of contract-check.mjs finds no gh, fetch( or network import', () => {
+    const src = fs.readFileSync(path.join(HERE, 'contract-check.mjs'), 'utf8')
+      .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+    assert.ok(!/\bfetch\s*\(/.test(src), 'no fetch(');
+    assert.ok(!/['"`]gh['"`]/.test(src), 'no gh');
+    assert.ok(!/\bgh\s+(api|issue|pr)\b/.test(src));
+    assert.ok(!/from\s+['"](node:)?(https?|net|tls|dns|http2|dgram)['"]/.test(src), 'no network import');
+    assert.ok(!/import[^;]*issue-contract|ghRunner/.test(src), 'does not import the fetcher');
+  });
+});
+
+describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it', () => {
+  const TIER_S = (status, outcome) => [
+    '---', 'spec_id: SPEC-2026-TIER-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'issues: [328]', '---',
+    '', '# Tier S', '', '## Goal', '', 'Do the thing.', '', '## Outcome', '', outcome, '',
+  ].join('\n');
+  const SPEC_PATH = 'docs/specs/tier-s.md';
+  const OTHER_PATH = 'docs/specs/other.md';
+  const issue = (over = {}) => contract(m2({ touches: ['core/**'], spec_refs: [`${SPEC_PATH}#Goal`], ...over }));
+
+  /** A sandbox whose origin/trunk carries an `active` Tier S spec and another spec; HEAD is a `work` branch. */
+  function tierS({ base = TIER_S('active', 'Not yet shipped.') } = {}) {
+    const sb = sandbox();
+    fs.writeFileSync(path.join(sb.repo, SPEC_PATH), base);
+    fs.writeFileSync(path.join(sb.repo, OTHER_PATH), TIER_S('active', 'Not yet shipped.').replace('TIER-S', 'OTHER'));
+    gitC(sb.repo, ['add', '-A']);
+    gitC(sb.repo, ['commit', '-q', '-m', 'tier s spec']);
+    gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+    gitC(sb.repo, ['fetch', '-q', 'origin']);
+    gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+    return {
+      ...sb,
+      edit(file, text) {
+        fs.mkdirSync(path.dirname(path.join(sb.repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(sb.repo, file), text);
+      },
+      commit() {
+        gitC(sb.repo, ['add', '-A']);
+        gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+      },
+    };
+  }
+  const pr = (sb, over) => run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [issue(over)]);
+
+  it('shipped with a filled Outcome plus declared code is ok, and the spec path is an implicit touch', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Shipped in #328; the gate now rejects an unshipped Tier S spec.'));
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.res.status, 'ok');
+      assert.deepEqual(r.res.implicitTouches, [SPEC_PATH]);
+      assert.deepEqual(r.res.undeclaredTouches, []);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the spec left active is exit 1 spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 1);
+      assert.equal(r.res.status, 'spec_not_shipped');
+      assert.match(r.res.errors.join('\n'), /tier-s\.md/);
+      assert.deepEqual(r.res.implicitTouches, [SPEC_PATH]);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('shipped with an empty or placeholder Outcome is spec_not_shipped', () => {
+    const fencedExample = (o) => TIER_S('shipped', o).replace('Do the thing.', 'Do the thing. Example:\n\n```md\n## Outcome\n\nShipped in #1.\n```');
+    const commentedDraft = (o) => TIER_S('shipped', o).replace('Do the thing.', 'Do the thing.\n\n<!--\n## Outcome\n\nShipped in #1.\n-->');
+    for (const [outcome, text] of [['', null], ['Not yet shipped.', null], ['not yet shipped', null], ['Not yet concluded.', null], ['fenced example, placeholder Outcome', fencedExample('Not yet shipped.')], ['commented-out draft, placeholder Outcome', commentedDraft('Not yet shipped.')]]) {
+      const sb = tierS();
+      try {
+        sb.edit(SPEC_PATH, text ?? TIER_S('shipped', outcome));
+        sb.edit('core/feature.mjs', '// code\n');
+        sb.commit();
+        const r = pr(sb);
+        assert.equal(r.code, 1, `outcome ${JSON.stringify(outcome)}`);
+        assert.equal(r.res.status, 'spec_not_shipped');
+        // The cause, not just any spec_not_shipped message (review R3-S7).
+        assert.match(r.res.errors.join('\n'), /its ## Outcome section is empty or still the template placeholder\.$/m, JSON.stringify(outcome));
+      } finally {
+        sb.done();
+      }
+    }
+  });
+
+  it('a different spec edited is undeclared_touches, and that wins over spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      sb.edit(OTHER_PATH, TIER_S('shipped', 'Done.').replace('TIER-S', 'OTHER'));
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 1);
+      assert.equal(r.res.status, 'undeclared_touches');
+      assert.deepEqual(r.res.undeclaredTouches, [OTHER_PATH]);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a shipped spec that quotes `<!--` in its text is shipped, not spec_not_shipped (review round 3 B1)', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Shipped in #328.').replace('Do the thing.', 'Parse the `<!--` opener of the meta block.'));
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.res.status, 'ok');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a shipped spec whose frontmatter is invalid still fails', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.').replace('issues: [328]\n', ''));
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.res.status, 'spec_not_shipped');
+      assert.match(r.res.errors.join('\n'), /issues/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a diff cannot dodge the rule by changing the tier, and a non-S spec is not held to it', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.').replace('tier: S', 'tier: M'));
+      sb.commit();
+      assert.equal(pr(sb).res.status, 'spec_not_shipped', 'the base version decides the tier');
+    } finally {
+      sb.done();
+    }
+    const m = tierS({ base: TIER_S('active', 'Not yet shipped.').replace('tier: S', 'tier: M').replace('issues: [328]\n', 'non_negotiable_anchors:\n  - NA-X-1: anchor\n') });
+    try {
+      m.edit('core/feature.mjs', '// code\n');
+      m.commit();
+      const r = pr(m);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.implicitTouches, [SPEC_PATH], 'implicit touches apply to every schema 2 spec');
+    } finally {
+      m.done();
+    }
+  });
+
+  it('a schema 1 issue has no implicit touches and no spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('active', 'Not yet shipped.') + '\nmore\n');
+      sb.commit();
+      const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract({ schema: '1', touches: ['core/**'], spec_refs: [`${SPEC_PATH}#Goal`] })]);
+      assert.equal(r.res.status, 'undeclared_touches');
+      assert.deepEqual(r.res.implicitTouches, []);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the start phase does not run spec_not_shipped', () => {
+    const sb = tierS();
+    try {
+      const r = run(sb.repo, ['--phase', 'start'], [issue()]);
+      assert.equal(r.code, 0, r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('the head side is the checked-out HEAD: there is no --head-ref to read the PR version from another ref (review R3-S3)', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Done.'));
+      sb.commit();
+      gitC(sb.repo, ['branch', 'shipped-head']);
+      gitC(sb.repo, ['checkout', '-q', '-b', 'later']);
+      sb.edit(SPEC_PATH, TIER_S('active', 'Not yet shipped.').replace('Do the thing.', 'Do the other thing.'));
+      sb.commit();
+      const flags = ['--phase', 'pr', '--no-test-id-check'];
+      assert.equal(run(sb.repo, flags, [issue()]).res.status, 'spec_not_shipped');
+      const e = sink();
+      assert.equal(main(['--repo-root', sb.repo, ...flags, '--head-ref', 'refs/heads/shipped-head'], { out: sink(), err: e }), 2, 'an unknown flag');
+      assert.match(e.chunks.join(''), /head-ref/);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('isOutcomeFilled: the one emptiness test for an Outcome section', () => {
+  const doc = (outcome) => `# T\n\n## Goal\n\nx\n\n## Outcome\n${outcome}`;
+  it('blank lines, the template placeholder line and an absent section are empty', () => {
+    for (const o of ['', '\n', '\nNot yet shipped.\n', '\nNot yet concluded\n', '\n  not yet shipped.  \n', '\n\nNot yet shipped.\n\n']) {
+      assert.equal(isOutcomeFilled(doc(o)), false, JSON.stringify(o));
+    }
+    assert.equal(isOutcomeFilled('# T\n\n## Goal\n\nx\n'), false);
+    assert.equal(isOutcomeFilled(undefined), false);
+  });
+  it('any other non-blank line is content, as the spec words it: a comment, a heading, an <angle> line (review R3-S4)', () => {
+    for (const o of ['\n<!-- todo -->\n', '\n<what shipped>\n', '\n### Notes\n']) assert.equal(isOutcomeFilled(doc(o)), true, JSON.stringify(o));
+  });
+  it('a fenced example of an Outcome is not the Outcome section (review G#7, R3-S4)', () => {
+    for (const fence of ['```', '~~~', '````md']) {
+      const close = fence.replace(/md$/, '');
+      const example = `# T\n\n## Template\n\n${fence}\n## Outcome\n\nShipped in #1.\n${close}\n\n`;
+      assert.equal(isOutcomeFilled(`${example}## Outcome\n\nNot yet shipped.\n`), false, `${fence}: the real Outcome is the placeholder`);
+      assert.equal(isOutcomeFilled(`${example}## Outcome\n\nShipped in #328.\n`), true, `${fence}: the real Outcome is filled`);
+      assert.equal(isOutcomeFilled(example), false, `${fence}: only a fenced Outcome`);
+    }
+    // A shorter or different marker does not close a fence.
+    assert.equal(isOutcomeFilled('````\n```\n## Outcome\nx\n````\n## Outcome\n\nNot yet shipped.\n'), false);
+    assert.equal(isOutcomeFilled('```\n~~~\n## Outcome\nx\n```\n## Outcome\n\nNot yet shipped.\n'), false);
+    // A fenced block inside the real Outcome is content.
+    assert.equal(isOutcomeFilled('## Outcome\n\n```text\nlog\n```\n'), true);
+  });
+  it('a <!-- that does not start a line opens no comment: code spans, mid-line text and table cells (review round 3 B1)', () => {
+    for (const before of ['Parse the `<!--` opener of the meta block.', 'The marker is <!-- engsys:issue-meta, unclosed.', '| `<!--` | opener |', '    <!-- four spaces: indented code', '`<!-- engsys:issue-meta`, then `-->`, nothing else']) {
+      const t = `# T\n\n## Goal\n\n${before}\n\n## Outcome\n\nShipped in #328.\n`;
+      assert.equal(isOutcomeFilled(t), true, before);
+      assert.equal(isOutcomeFilled(t.replace('Shipped in #328.', 'Not yet shipped.')), false, `${before} (placeholder)`);
+    }
+  });
+
+  it('this PR\'s own spec, with its Outcome filled, reads as filled (review round 3 B1)', () => {
+    const own = fs.readFileSync(path.resolve(HERE, '..', '..', 'docs', 'specs', 'intent-gradient-universal-specs.md'), 'utf8');
+    const withOutcome = (o) => own.replace(/^## Outcome\n[\s\S]*$/m, `## Outcome\n\n${o}\n`);
+    assert.notEqual(withOutcome('x'), own + 'x', 'the spec has an Outcome section to replace');
+    assert.equal(isOutcomeFilled(withOutcome('Shipped in P11.')), true);
+    assert.equal(isOutcomeFilled(withOutcome('Not yet shipped.')), false);
+  });
+
+  it('a commented-out Outcome is not the Outcome section; a comment inside the real one is content, as § 2 words it (round 2 G2-N3)', () => {
+    for (const draft of ['<!--\n## Outcome\n\nShipped in #1.\n-->', '<!-- draft:\n## Outcome\nShipped.\n-->', '   <!-- indented draft\n## Outcome\nShipped.\n-->']) {
+      assert.equal(isOutcomeFilled(`# T\n\n${draft}\n\n## Outcome\n\nNot yet shipped.\n`), false, draft);
+      assert.equal(isOutcomeFilled(`# T\n\n${draft}\n\n## Outcome\n\nShipped in #328.\n`), true, draft);
+    }
+    // A one-line comment closes on its own line: the heading after it is real.
+    assert.equal(isOutcomeFilled('<!-- note -->\n## Outcome\n\nShipped.\n'), true);
+    // As CommonMark: a comment block that closes on its opening line is over; what follows is structure.
+    assert.equal(isOutcomeFilled('<!-- a --> x <!-- b\n## Outcome\nShipped.\n-->\n## Outcome\n\nNot yet shipped.\n'), true, 'the block ended on its own line');
+    // § 2's wording: a non-blank line that is not the placeholder is content, a comment included.
+    assert.equal(isOutcomeFilled('## Outcome\n\n<!-- fill me -->\n'), true);
+  });
+  it('any real line is filled, and only the Outcome section counts', () => {
+    assert.equal(isOutcomeFilled(doc('\nShipped in #328.\n')), true);
+    assert.equal(isOutcomeFilled(doc('\n### Result\n\n- it works\n')), true);
+    assert.equal(isOutcomeFilled('## Outcome\n\nNot yet shipped.\n\n## Appendix\n\nSome text.\n'), false);
+    assert.equal(isOutcomeFilled(doc('\nNot yet shipped.\nPlus a real line.\n')), true);
+  });
+});
+
+describe('review #326 B-3: a schema 1 spec path is accepted as before P3', () => {
+  it('an empty segment after docs/specs/ (docs/specs//x.md) resolves, as the base slicer did; .., ., absolute and outside paths are still refused', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-326-b3-'));
+    try {
+      fs.mkdirSync(path.join(root, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'docs', 'specs', 'feature.md'), SPEC([]));
+      const body = (ref) => ['<!-- engsys:issue-meta', 'schema: 1', 'touches:', '  - src/**', 'spec_refs:', `  - ${ref}`, '-->'].join('\n');
+      const check = (ref) => verifyContract({ repoRoot: root, issueBodies: [body(ref)], changedFiles: ['src/a.ts'], checkTestIds: false });
+      for (const ref of ['docs/specs//feature.md#Testing Strategy', 'docs/specs/feature.md#Testing Strategy']) {
+        const res = check(ref);
+        assert.equal(res.status, 'ok', `${ref}: ${res.errors.join('; ')}`);
+        assert.equal(res.exitCode, 0, ref);
+        assert.deepEqual(res.warnings, ['legacy_meta'], ref);
+      }
+      for (const ref of ['docs/specs/../feature.md#X', 'docs/specs/./feature.md#X', '/docs/specs/feature.md#X', 'docs//specs/feature.md#X', 'docs/other/feature.md#X']) {
+        const res = check(ref);
+        assert.equal(res.status, 'invalid_spec_path', ref);
+        assert.equal(res.exitCode, 1, ref);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the same path reads through the git source and counts as the implicit touch of the file it names', () => {
+    const sb = sandbox();
+    try {
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      const r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/x.test.mjs,docs/specs/feat.md'], [contract(m2({ spec_refs: ['docs/specs//feat.md#Testing Strategy'] }))]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(r.res.implicitTouches, ['docs/specs/feat.md']);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('#329 CT-IG-24: body-only input', () => {
+  const body = (schema) => [
+    '<!-- engsys:issue-meta',
+    `schema: ${schema}`,
+    'track: feature',
+    'touches:',
+    '  - core/**',
+    'spec_refs:',
+    '  - docs/specs/intent-gradient-universal-specs.md#Goal',
+    '-->',
+  ].join('\n');
+
+  it('a schema: 2 body through verifyContract fails issue_json_required with exit 1', () => {
+    const res = verifyContract({ issueBodies: [body(2)], changedFiles: ['core/a.mjs'], checkTestIds: false });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'issue_json_required');
+    assert.equal(res.exitCode, 1);
+    assert.match(res.errors.join('\n'), /--issue-json tmp\/issue-<n>\.json/);
+  });
+
+  it('--issue-file with a schema: 2 body exits 1 and names issue_json_required on stdout and stderr', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-329-'));
+    const f = path.join(dir, 'body.md');
+    fs.writeFileSync(f, body(2));
+    try {
+      const o = sink();
+      const e = sink();
+      const code = main(['--repo-root', dir, '--issue-file', f, '--changed-files', 'core/a.mjs', '--no-test-id-check'], { out: o, err: e });
+      assert.equal(code, 1);
+      assert.equal(JSON.parse(o.chunks.join('')).status, 'issue_json_required');
+      assert.match(e.chunks.join(''), /issue-json/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a schema: 2 body is refused even next to a trusted --issue-json (no mixing a bare body in)', () => {
+    const res = verifyContract({
+      issueBodies: [body('2')],
+      issueContracts: [contract(m2()).contract],
+      changedFiles: ['core/a.mjs'],
+      checkTestIds: false,
+    });
+    assert.equal(res.status, 'issue_json_required');
+    assert.equal(res.exitCode, 1);
+  });
+
+  it('a schema: 1 body (or no schema key) is unchanged apart from the legacy_meta warning', () => {
+    // Hermetic (review G#6): the cited spec is a stub in a temp root, never the real repo found from the cwd.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-329-s1-'));
+    try {
+      fs.mkdirSync(path.join(root, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'docs', 'specs', 'intent-gradient-universal-specs.md'), '# Stub\n\n## Goal\n\nx\n');
+      for (const b of [body(1), body(1).replace('schema: 1\n', '')]) {
+        const res = verifyContract({ repoRoot: root, issueBodies: [b], changedFiles: ['core/a.mjs'], checkTestIds: false });
+        assert.equal(res.ok, true, res.errors.join('; '));
+        assert.equal(res.status, 'ok');
+        assert.equal(res.exitCode, 0);
+        assert.deepEqual(res.warnings, ['legacy_meta']);
+        assert.deepEqual(res.resolvedSpecSlices.map((x) => x.specPath), ['docs/specs/intent-gradient-universal-specs.md'], 'the ref resolved in the temp root');
+      }
+      const bad = verifyContract({ repoRoot: root, issueBodies: [body(1)], changedFiles: ['elsewhere/a.mjs'], checkTestIds: false });
+      assert.equal(bad.status, 'undeclared_touches', 'a schema 1 body is still checked for touches');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

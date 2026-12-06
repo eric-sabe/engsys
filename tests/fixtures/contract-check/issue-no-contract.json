@@ -1,0 +1,8 @@
+{
+  "schema": "engsys-issue-contract/1",
+  "repo": "acme/widget",
+  "number": 7,
+  "warnings": [],
+  "issue": { "where": "body", "body": "no contract object here" },
+  "comments": []
+}

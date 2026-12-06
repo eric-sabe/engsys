@@ -35,13 +35,64 @@ node .claude/scripts/worker-package.mjs --role implement --provider codex \
      --repo <owner/name> --worktree <path> --issues 244,250 \
      --hypothesis "the cause is X (unverified)" \
      --spec "docs/specs/foo.md#Section"
-node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
+node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
+     --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```
 
 `--repo` is required. Pass the repository you were started for, from your own
 task context or the fleet config. Never read it from the worktree at call
 time: a session can repoint the clone's `origin`. An `origin` that names
 another repository is refused.
+
+**Start gate first.** Before an implement run, run the start gate for every
+issue in the package, from the main checkout:
+`node .claude/scripts/start-gate.mjs <n> --repo <owner/name>` (stop on any
+non-zero exit and relay its message). worker-package freezes the resolved
+contract into the package. With `ENGSYS_ENFORCE_CONTRACT_CHECK=1` worker-run
+reads only that frozen copy (no package contract: exit 2,
+`issue_json_missing`); without enforcement a package that lacks it falls back
+to the start gate's `tmp/issue-<n>.json` in the main checkout, and the result
+is only reported.
+
+**Keep the package hash yourself.** The package lives in the worktree, where
+the worker can write. worker-package prints `EXPECT_PACKAGE_HASH=<64 hex>`;
+keep that value in your own context (never re-read it from the package) and
+pass it as `--expect-package-hash`. worker-run refuses a package whose hash
+differs (exit 2), and an enforced implement run without the flag does not run.
+Any write to a work package during a run is tampering (exit 2): delete that
+package and build a new one; never re-run it.
+
+**The base is the recorded default branch.** worker-package's `--base` defaults
+to `refs/remotes/origin/<default>`, `<default>` being the `base.default_branch`
+the start gate recorded for the package's issues; with no `--base` and no record
+it refuses to build rather than assume `main`.
+
+**Only this package is watched.** worker-run watches this package's files and
+the files of the packages already under `tmp/worker-package/`; a new file a
+worker drops into another, new `tmp/worker-package/<dir>/` is not reported. If it
+is ever committed, the Phase 3 check (`start-gate.mjs --phase pr`) sees it in
+the diff.
+
+**Run worker-run from the engsys root**, the main checkout's `.claude/scripts/` in the
+copy layout (`<engsys-root>/scripts/worker-run.mjs`), never from a path inside the
+worker's worktree: it loads `contract-check.mjs` from the `lib/` beside it, and
+under enforcement an implement run that cannot load it does not run (exit 2).
+
+**The package hash covers the manifest too.** `EXPECT_PACKAGE_HASH` is over every
+package file and every manifest field (role, issues, fix round, provider, base…),
+so a package changed in any way after it was built is refused, and worker-run
+re-checks `no_external` against the provider that actually runs.
+
+**The boundary is the provider sandbox.** A worker that can write the git
+common directory (hooks, objects, `refs/remotes/*`) or the conductor's own
+files defeats every check worker-run makes; keep the worker's writable roots
+to its worktree. **The provider sandbox must also end every worker process.**
+worker-run's own containment is best effort: it runs the adapter in its own
+process group, gives that group a grace period (`ENGSYS_WORKER_GRACE_SEC`,
+default 5 s) to empty once the adapter returns, then ends it and refuses the
+run (exit 2) if anything was still running; it also ends the group when
+worker-run is hung up, interrupted, terminated or killed. A process that leaves
+the group on purpose (`setsid`, `setpgid`, a detached spawn) escapes all of it.
 
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of
@@ -70,8 +121,9 @@ another repository is refused.
 
 ```bash
 node .claude/scripts/worker-package.mjs --role review --provider <reviewer> \
-     --repo <owner/name> --worktree <path> --issues 244,250 --base origin/main
-node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
+     --repo <owner/name> --worktree <path> --issues 244,250
+node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
+     --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```
 
 1. **Determine the author family** from the phase's `Worker:` trailers (absent
@@ -114,7 +166,9 @@ When a review returns FINDINGS:
 |---|---|---|
 | exit 2, "NOT READY" | binary/auth/env missing | fix or next provider; `engsys verify` prints the doctor matrix |
 | exit 2, no receipt / wrong hash | message didn't land as behavior | retry ONCE with a smaller package, then next provider |
-| exit 2, tree drift on a read-only role | reviewer mutated the tree | reset to the frozen commit, re-run |
+| exit 2, tree drift on a read-only role | reviewer mutated the tree | reset to the frozen commit, delete the package, rebuild it with worker-package and dispatch the new one with its hash; never re-run the old package |
+| exit 2, "left process(es) running after it finished" | something the worker started outlived the grace period | an honest CLI whose children are slow to stop: raise `ENGSYS_WORKER_GRACE_SEC`; otherwise treat it as tampering, reset the worktree, rebuild the package, and route to another provider if it repeats |
+| exit 2, "changed a work package", "wrote the issue contract" or a package hash mismatch | the worker (or something it left running) wrote its envelope | delete the package, rebuild it with worker-package, dispatch the new one with its new `--expect-package-hash`; never re-run the old one |
 | exit 2, alias trap (deepseek) | wrong model answered | fix the model id in providers config — do not accept the Flash run |
 | exit 1, STATUS: REFUSED with evidence | the premise was wrong | fix the premise; this run saved a round, treat it as a win |
 | repeated idle / timeout (anthropic lane) | channel failed open | fall back; never wait out a silent worker |

@@ -590,6 +590,61 @@ function formatAge(minutes) {
   return `${Math.floor(minutes / 1440)}d`;
 }
 
+// The placeholder line each `core/templates/spec-*.md.tmpl` leaves under `## Outcome`.
+const OUTCOME_PLACEHOLDER_RE = /^not yet (?:shipped|concluded)\.?$/i;
+
+/** A fenced code block's opening or closing line (CommonMark: up to 3 spaces, then 3+ backticks or tildes). */
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** The start of an HTML comment block (CommonMark HTML block type 2): `<!--` at the start of a line, up to 3 spaces in. */
+const COMMENT_OPEN_RE = /^ {0,3}<!--/;
+
+/**
+ * Is the `## Outcome` section of a spec filled? The one definition (Architecture § 2), word for word: the
+ * section has at least one non-blank line that is not the template's placeholder line ("Not yet shipped." or
+ * "Not yet concluded.", case and trailing period aside).
+ *
+ * Where the section is: the first `## Outcome` heading that is real Markdown structure, so one inside a fenced
+ * code block or inside an HTML comment block (`<!-- ... -->`, which renders as nothing) is an example or a
+ * commented-out draft and never stands in for the real one (review G#7 and round 2 G2-N3). As in CommonMark, a
+ * comment block starts only on a line that begins with `<!--` (up to three spaces of indent) and ends on the first
+ * line holding `-->`, the same line included. A `<!--` in a code span, mid-line or in a table cell is plain text and
+ * opens nothing (review round 3, B1). The section ends at the next level-2 heading.
+ *
+ * What counts inside it: § 2's wording, unchanged. Any non-blank line other than the placeholder is content, so a
+ * section whose only content is an HTML comment (`<!-- fill me -->`) counts as filled. That is the spec's call; a
+ * stricter reading would need § 2 amended. `spec_not_shipped` (contract-check) and `land-spec.mjs --from` both use
+ * this function. Accepts a whole spec or only its body. Pure.
+ */
+export function isOutcomeFilled(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let fence = null; // the opening marker while inside a fenced block
+  let comment = false; // inside an HTML comment that opened on an earlier line
+  let start = -1;
+  for (let i = 0; i < lines.length && start === -1; i++) {
+    const l = lines[i];
+    const f = FENCE_RE.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (comment) {
+      if (l.includes('-->')) comment = false;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+    } else if (/^##[ \t]+Outcome[ \t]*$/.test(l)) {
+      start = i;
+    } else if (COMMENT_OPEN_RE.test(l)) {
+      comment = !l.slice(l.indexOf('<!--') + 4).includes('-->'); // a block that does not close on its own line
+    }
+  }
+  if (start === -1) return false;
+  for (const raw of lines.slice(start + 1)) {
+    if (/^##(?!#)[ \t]/.test(raw)) break; // the next level-2 heading ends the section
+    const line = raw.trim();
+    if (!line || OUTCOME_PLACEHOLDER_RE.test(line)) continue;
+    return true; // a non-blank line that is not the placeholder (a fence or comment opening included)
+  }
+  return false;
+}
+
 // Overrun in whole minutes for an X/P `active` spec whose timebox is reached, else null.
 function overrunMinutes(fm, nowMs) {
   if (!fm || !['X', 'P'].includes(fm.tier) || fm.status !== 'active') return null;

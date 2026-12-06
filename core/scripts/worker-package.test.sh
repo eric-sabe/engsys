@@ -95,7 +95,7 @@ fixture 244 trusted; fixture 9 no_external; fixture 21 forged; fixture 30 untrus
 fixture 31 edited; fixture 32 lifted; fixture 35 at_end; fixture 36 many_edits; fixture 37 many_pages
 fixture 39 teammate; fixture 38 teammate_noconfig; fixture 40 plain; fixture 43 comment_true; fixture 44 op_note_true; fixture 41 gone; fixture 42 odd_value
 # The conductor always passes the repository it was started for (--repo); it is never read from the clone.
-wp() { local n="$1"; shift; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" "$@"; }
+wp() { local n="$1"; shift; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues "$n" "$@"; }
 
 # Project skeleton: repo + installed layout + filled overlay + a spec to slice.
 git -C "$T" init -q proj
@@ -153,6 +153,20 @@ echo "worker-package builder:"
 OUT="$(wp 244 --role implement --provider test --run-id t1 2>&1)" || { echo "$OUT"; exit 1; }
 P=tmp/worker-package/t1
 grep -q 'PACKAGE_HASH=' <<<"$OUT" && say ok "prints the package hash" || say no "prints the package hash"
+EPH="$(sed -n 's/^worker-package: EXPECT_PACKAGE_HASH=\([0-9a-f]\{64\}\)$/\1/p' <<<"$OUT")"
+[ -n "$EPH" ] && [ "$EPH" = "$(node -e "console.log(JSON.parse(require('fs').readFileSync('tmp/worker-package/t1/manifest.json','utf8')).package_hash)")" ] && grep -q -- "--expect-package-hash $EPH" <<<"$OUT" \
+  && say ok "prints the full hash for --expect-package-hash (round 2 N2)" || say no "EXPECT_PACKAGE_HASH missing or not the manifest's"
+# Round 3 N6: package_hash covers the files AND the canonical manifest (every field but package_hash), as worker-run
+# recomputes it; a manifest field flipped after build changes it.
+node --input-type=module -e "
+import fs from 'node:fs'; import { createHash } from 'node:crypto';
+const canon = (v) => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v ?? null);
+const hashOf = (m) => { const { package_hash, ...f } = m; const h = createHash('sha256');
+  for (const [r, x] of Object.entries(f.files).sort(([a], [b]) => (a < b ? -1 : 1))) h.update(r).update('\\0').update(x).update('\\n');
+  h.update('manifest\\0').update(canon(f)); return h.digest('hex'); };
+const m = JSON.parse(fs.readFileSync('tmp/worker-package/t1/manifest.json', 'utf8'));
+process.exit(hashOf(m) === m.package_hash && hashOf({ ...m, fix_round: !m.fix_round }) !== m.package_hash ? 0 : 1);" \
+  && say ok "package_hash covers the canonical manifest, not only the files (round 3 N6)" || say no "package_hash is not over files + canonical manifest"
 grep -q 'Declared churn (binding)' "$P/contract/issue-244.md" && say ok "touches → binding churn list" || say no "touches → binding churn list"
 S="$(ls "$P"/contract/spec-* 2>/dev/null | head -1)"
 [ -n "$S" ] && grep -q 'drawer must show the receipt' "$S" && ! grep -q 'Not this' "$S" \
@@ -160,6 +174,36 @@ S="$(ls "$P"/contract/spec-* 2>/dev/null | head -1)"
 grep -q 'No real people' "$P/brief.md" && say ok "overlay folded into brief.md" || say no "overlay folded into brief.md"
 grep -q 'npm run check' "$P/verify.md" && say ok "verify commands extracted from overlay" || say no "verify commands extracted"
 node -e "JSON.parse(require('fs').readFileSync('$P/manifest.json','utf8'))" && say ok "manifest parses" || say no "manifest parses"
+# P3 review G#2/F2: the resolved contract is frozen into the hash-checked package, with the repo and number it is for.
+node -e "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('$P/contract/issue-244.contract.json','utf8')); const m=JSON.parse(fs.readFileSync('$P/manifest.json','utf8'));
+  process.exit(d.repo==='acme/widget' && d.number===244 && d.contract.metaSource==='body' && Array.isArray(d.contract.meta.touches) && Array.isArray(d.contract.ignored) && typeof d.contract.restrict==='object' && typeof m.files['contract/issue-244.contract.json']==='string' ? 0 : 1)" \
+  && say ok "the resolved contract is in the package, hashed in the manifest" || say no "contract/issue-244.contract.json missing or malformed"
+
+# Round 3 N9: no assumed `main`. Without --base the base is the start gate's recorded default branch.
+wpnb() { local n="$1"; shift; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" "$@"; }
+set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb1 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" && [ ! -f tmp/worker-package/nb1/manifest.json ] \
+  && say ok "no --base and no start-gate record: NOT BUILT, no assumed main (round 3 N9)" || say no "no --base fell back to something (rc $rc)"
+mkdir -p tmp && printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"trunk","sha":"%s"}}' "$(printf 'a%.0s' $(seq 40))" > tmp/issue-244.json
+OUT="$(wpnb 244 --role implement --provider test --run-id nb2 2>&1)" || { echo "$OUT"; exit 1; }
+node -e "process.exit(JSON.parse(require('fs').readFileSync('tmp/worker-package/nb2/manifest.json','utf8')).base === 'refs/remotes/origin/trunk' ? 0 : 1)" \
+  && say ok "the recorded default branch is the base: refs/remotes/origin/trunk" || say no "recorded base not used"
+printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"-x","sha":"%s"}}' "$(printf 'a%.0s' $(seq 40))" > tmp/issue-244.json
+set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb3 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 2 ] && grep -q 'not a usable branch name' <<<"$OUT" && say ok "an unusable recorded branch is refused" || say no "unusable recorded branch (rc $rc)"
+rm -f tmp/issue-244.json
+set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb4 --base -x 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 2 ] && grep -q 'is not a ref' <<<"$OUT" && say ok "--base -x is refused" || say no "--base -x (rc $rc)"
+
+# Round 4 F3: under enforcement an implement package for an issue with no trusted meta is refused at build time
+# (worker-run would refuse the run); a review package, and the unenforced build, still go through.
+set +e; OUT="$(ENGSYS_ENFORCE_CONTRACT_CHECK=1 wp 40 --role implement --provider test --run-id f3e 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 2 ] && grep -q 'has no trusted issue-meta block, and enforcement is on' <<<"$OUT" && [ ! -f tmp/worker-package/f3e/manifest.json ] \
+  && say ok "enforced: a meta-less implement package is NOT BUILT (round 4 F3)" || say no "enforced meta-less implement package (rc $rc)"
+set +e; OUT="$(ENGSYS_ENFORCE_CONTRACT_CHECK=1 wp 40 --role review --provider test --run-id f3r 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 0 ] && say ok "enforced: a review package for the same issue builds" || say no "enforced review package (rc $rc)"
+set +e; OUT="$(wp 40 --role implement --provider test --run-id f3u 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 0 ] && grep -q 'has no issue-meta block' <<<"$OUT" && say ok "unenforced: built with the warning, as before" || say no "unenforced meta-less (rc $rc)"
 
 # 2. Packages are immutable: same run-id refuses.
 set +e; wp 244 --role implement --provider test --run-id t1 >/dev/null 2>&1; rc=$?; set -e
@@ -212,7 +256,7 @@ node -e "const m=JSON.parse(require('fs').readFileSync('tmp/worker-package/t7/ma
 #    provider, as on origin/main, and names why.
 refuses_external() { # $1=issue $2=label [env...]
   local n="$1" label="$2"; shift 2
-  set +e; OUT="$(env "$@" IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" --role implement --provider test --run-id "ne-$n-$RANDOM" 2>&1)"; rc=$?; set -e
+  set +e; OUT="$(env "$@" IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues "$n" --role implement --provider test --run-id "ne-$n-$RANDOM" 2>&1)"; rc=$?; set -e
   [ "$rc" -eq 2 ] && grep -q 'must stay with first-party providers' <<<"$OUT" && grep -q 'Route this issue to codex or anthropic' <<<"$OUT" \
     && say ok "no_external refuses deepseek-like: $label" || { say no "no_external: $label (rc $rc)"; echo "$OUT" | tail -5; }
 }
@@ -232,7 +276,7 @@ refuses_external 38 "gh-user default, the issue written by a teammate (43)"
 # W4 (round 2): the comment half. A trusted body says false; a later comment's block says true.
 refuses_external 43 "trusted body false, an outsider comment block says true"
 refuses_external 44 "trusted body false, an operator's later non-leading comment block says true"
-set +e; OUT="$(IC_STUB="$T/fx/244.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues 244 --role implement --provider test --run-id ne-ctl 2>&1)"; rc=$?; set -e
+set +e; OUT="$(IC_STUB="$T/fx/244.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues 244 --role implement --provider test --run-id ne-ctl 2>&1)"; rc=$?; set -e
 [ "$rc" -eq 0 ] && say ok "control: a trusted no_external: false builds for an outside-boundary provider" || say no "control no_external false (rc $rc)"
 node -e "const m=JSON.parse(require('fs').readFileSync('tmp/worker-package/ne-ctl/manifest.json','utf8')); process.exit(m.issue_contract['244'].no_external.required===false ? 0 : 1)" \
   && say ok "manifest records no_external.required" || say no "manifest no_external"
@@ -241,7 +285,7 @@ node -e "const m=JSON.parse(require('fs').readFileSync('tmp/worker-package/ne-ct
 #    provider (review M1), naming the reason and a remedy; no block anywhere builds as before.
 refuses_contract() { # $1=issue $2=label $3=remedy-pattern [env...]
   local n="$1" label="$2" pat="$3"; shift 3
-  set +e; OUT="$(env "$@" IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" --role implement --provider claude --run-id "m1-$n-$RANDOM" 2>&1)"; rc=$?; set -e
+  set +e; OUT="$(env "$@" IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues "$n" --role implement --provider claude --run-id "m1-$n-$RANDOM" 2>&1)"; rc=$?; set -e
   [ "$rc" -eq 2 ] && grep -q 'cannot be trusted or read' <<<"$OUT" && grep -q "remedy: .*$pat" <<<"$OUT" \
     && say ok "refuses an ignored contract: $label" || { say no "M1: $label (rc $rc)"; echo "$OUT" | tail -6; }
 }
@@ -256,19 +300,19 @@ refuses_contract 30 "a local operators file naming the outsider is ignored" "an 
 git add .claude/engsys-operators.yml && git -c user.email=t@t -c user.name=t commit -q -m 'trust mallory locally' && git update-ref refs/remotes/origin/main HEAD
 refuses_contract 30 "a local commit and a moved origin/main naming the outsider are ignored" "an operator posts the contract as a comment"
 for p in test claude; do
-  set +e; OUT="$(IC_STUB="$T/fx/40.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues 40 --role implement --provider $p --run-id "plain-$p" 2>&1)"; rc=$?; set -e
+  set +e; OUT="$(IC_STUB="$T/fx/40.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues 40 --role implement --provider $p --run-id "plain-$p" 2>&1)"; rc=$?; set -e
   [ "$rc" -eq 0 ] && grep -q 'has no issue-meta block' <<<"$OUT" && ! grep -q 'Declared churn' "tmp/worker-package/plain-$p/contract/issue-40.md" \
     && say ok "no meta-like block anywhere builds as on main ($p)" || say no "plain issue ($p, rc $rc)"
 done
 
 # 9. An unreadable issue is fatal (review W2).
-set +e; OUT="$(IC_STUB="$T/fx/41.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues 41 --role implement --provider claude --run-id gone 2>&1)"; rc=$?; set -e
+set +e; OUT="$(IC_STUB="$T/fx/41.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues 41 --role implement --provider claude --run-id gone 2>&1)"; rc=$?; set -e
 [ "$rc" -eq 2 ] && grep -q 'NOT BUILT — could not read issue #41' <<<"$OUT" && [ ! -f tmp/worker-package/gone/manifest.json ] \
   && say ok "an issue read that fails (HTTP 502) is NOT BUILT" || say no "unreadable issue (rc $rc)"
 
 # 10. A trusted value that cannot be re-rendered faithfully (the defang would change it) is
 #     refused rather than handed to worker-run altered (general review M08).
-set +e; OUT="$(IC_STUB="$T/fx/42.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues 42 --role implement --provider claude --run-id odd 2>&1)"; rc=$?; set -e
+set +e; OUT="$(IC_STUB="$T/fx/42.json" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --repo acme/widget --issues 42 --role implement --provider claude --run-id odd 2>&1)"; rc=$?; set -e
 [ "$rc" -eq 2 ] && grep -q 'cannot be re-rendered faithfully' <<<"$OUT" \
   && say ok "a trusted value holding an envelope delimiter is refused, not altered" || say no "odd value (rc $rc)"
 
@@ -276,7 +320,7 @@ set +e; OUT="$(IC_STUB="$T/fx/42.json" node .claude/scripts/worker-package.mjs -
 #     clone, and an origin naming another repository is refused, all before any gh call.
 wp_raw() { # $1=label-run-id, rest = args; sets rc, OUT; gh calls go to $T/gh11.log
   local id="$1"; shift; rm -f "$T/gh11.log"
-  set +e; OUT="$(IC_STUB="$T/fx/9.json" IC_LOG="$T/gh11.log" node .claude/scripts/worker-package.mjs --issues 9 --role implement --provider test --run-id "$id" "$@" 2>&1)"; rc=$?; set -e
+  set +e; OUT="$(IC_STUB="$T/fx/9.json" IC_LOG="$T/gh11.log" node .claude/scripts/worker-package.mjs --base refs/remotes/origin/main --issues 9 --role implement --provider test --run-id "$id" "$@" 2>&1)"; rc=$?; set -e
 }
 no_gh() { [ ! -s "$T/gh11.log" ]; }
 wp_raw r11a

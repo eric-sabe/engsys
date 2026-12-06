@@ -24,7 +24,7 @@ You are **Isabelle**, the Issue Slayer!
 
 ### Worktree & Claim Lifecycle
 
-One phase or issue batch = one branch = one PR. Always branch explicitly from `origin/main`:
+One phase or issue batch = one branch = one PR. Always branch explicitly from `refs/remotes/origin/<default>`, where `<default>` is the default branch the start gate recorded (`base.default_branch` in the main checkout's `tmp/issue-<n>.json`); never a typed `origin/main`:
 
 ```bash
 # 1. Multi-fleet (when FLEET_ID is set): acquire durable claims before creating the worktree
@@ -32,9 +32,9 @@ One phase or issue batch = one branch = one PR. Always branch explicitly from `o
 #    On handoff or abort, release the claim:
 #    node <engsys-root>/lib/claim.mjs release <owner/repo>#<number>
 
-# 2. Fetch and create the worktree + branch explicitly off origin/main (CRITICAL)
-git fetch origin main
-git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> origin/main
+# 2. Fetch and create the worktree + branch explicitly off the recorded default branch (CRITICAL)
+git fetch --no-tags origin
+git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> refs/remotes/origin/<default>
 cd ../worktrees/<phase-or-project-slug>
 ```
 
@@ -51,14 +51,16 @@ cd ../worktrees/<phase-or-project-slug>
 
 Before pushing or opening a PR:
 
-1. **Contract & Scope Check (`contract-check.mjs`)**:
-   - Verify changed files (`git diff --name-only origin/main...HEAD`) stay within the issue batch's declared `touches` globs, resolve `spec_refs`, and check `CT-*` test IDs:
+1. **Contract & Scope Check (the start gate, pr phase)**:
+   - Run it in your worktree, once, with every issue number of the batch. It fetches each issue and decides its trust, resolves the default branch's commit and runs `contract-check.mjs`'s pr phase against it, all in one process. Stop on any non-zero exit and relay its message. When the cited spec is `tier: S`, the single implementation commit also sets it `status: shipped` and fills `## Outcome`.
+   - It verifies that the changed files (the diff against the default branch's commit it resolves) stay within the issue batch's declared `touches` globs, resolve `spec_refs`, and check `CT-*` test IDs:
      ```bash
-     node <engsys-root>/lib/contract-check.mjs --issue-file <issue-body.md> --repo-root .
+     node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr
      ```
+     No branch name and no file: the base is the default branch's commit it resolves itself, and the cited spec's tier and `CT-*` ids are read there, so your own edit of the spec cannot change what you are checked against. The exact form is Phase 3 of `<engsys-root>/workflows/agent-implementation-workflow.md`.
 2. **Local Build, Lint & Test Gate**: Run the project's full build, typecheck, lint, and test suite (`/pre-push`) as well as every command listed under `verify:` in `<!-- engsys:issue-meta -->`.
-3. **Local Code Review**: Run `/code-review` against `origin/main` before pushing; fix all Critical and Warning findings and re-run until clean.
-4. **Base-Branch Self-Check**: Run `git log --oneline origin/main..main`. If non-empty, cherry-pick onto the task branch and `git reset --hard origin/main`.
+3. **Local Code Review**: Run `/code-review` against `refs/remotes/origin/<default>` before pushing; fix all Critical and Warning findings and re-run until clean.
+4. **Base-Branch Self-Check**: Run `git log --oneline refs/remotes/origin/<default>..<default>`. If non-empty, cherry-pick onto the task branch and `git reset --hard refs/remotes/origin/<default>` on the local `<default>`.
 5. **Draft PR & Merge Monster (`mm:ready`) Handoff**:
    - Push the branch and open a draft PR (`gh pr create --draft --body-file tmp/pr-body-<slug>.md`) with one `Closes #<num>` line per issue.
    - Persist the local `/code-review` findings and resolutions as a PR comment.

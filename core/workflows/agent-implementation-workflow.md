@@ -27,8 +27,15 @@ Still require a separate explicit human instruction before merging PRs, pushing 
 
 ## Phase 0: Scope the Batch
 
-Before creating the worktree:
+Before creating the worktree. The start gate is the first step; nothing else runs until it exits 0:
 
+- **First, run the start gate for every issue you were asked to start (the phase's issues, or the ones named), before any claim, worktree or branch.** The bullets after it only read state. From the main checkout:
+
+  ```bash
+  node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
+  ```
+
+  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. It also records the default branch it read from the GitHub API in that file as `base.default_branch`: below, `<default>` is that name, and `refs/remotes/origin/<default>` is what the worktree starts from and the reviewers compare against (never a typed `origin/main`; the default branch is not always `main`). Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.
 - Fetch the current issue/project state from the tracker via the skill's `get-issue` / `query-board` operations, not stale local notes.
 - Identify the implementation batch:
@@ -62,17 +69,17 @@ issue silently; report who holds it. A claim that is stale on both signals can b
 ## Phase 1: Setup
 
 ```bash
-# From the main repo root, ensure main is current
-git fetch origin && git checkout main && git pull --ff-only origin main
+# From the main repo root, ensure the default branch is current (<default>: the start gate's base.default_branch)
+git fetch --no-tags origin && git checkout <default> && git pull --ff-only origin <default>
 
-# If pull --ff-only fails (local main diverged from origin/main due to squash merges),
-# reset local main before creating the worktree:
-#   git reset --hard origin/main
-# OR create the worktree directly from origin/main (safest):
-#   git worktree add ../worktrees/<slug> -b agent/<slug> origin/main
+# If pull --ff-only fails (the local <default> diverged from refs/remotes/origin/<default> due to squash merges),
+# reset the local <default> before creating the worktree:
+#   git reset --hard refs/remotes/origin/<default>
+# OR create the worktree directly from refs/remotes/origin/<default> (safest):
+#   git worktree add ../worktrees/<slug> -b agent/<slug> refs/remotes/origin/<default>
 
 # Create the worktree AND branch in one command (-b flag is CRITICAL)
-git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> origin/main
+git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> refs/remotes/origin/<default>
 
 cd ../worktrees/<phase-or-project-slug>
 # install deps + run any codegen the project requires (see CLAUDE.md)
@@ -99,6 +106,7 @@ unchanged.
 - Extract any cited `spec_refs` from the issue's `<!-- engsys:issue-meta -->` block using `node <engsys-root>/lib/spec-slice.mjs <path#Heading>` so the section's `non_negotiable_anchors` and `Testing Strategy` (`CT-*` case IDs) are in context before editing.
 - Complete one issue at a time and commit it before moving to the next issue.
 - Each implementation commit must reference the issue it satisfies: `feat(<scope>): add invite endpoint (#131)`.
+- **Tier S flip:** when an issue cites a `tier: S` spec, that issue's single implementation commit also sets the cited spec to `status: shipped` and fills its `## Outcome` section. The cited spec file is an implicit touch; any other spec is not. Phase 3's contract check fails `spec_not_shipped` if the commit leaves the spec `active` or the Outcome empty.
 - **File-overlap & co-commit justification:** when two issues legitimately touch the same source files, co-commit those issues and cite all issue numbers in the subject. If implementation legitimately requires touching a file outside the issue's declared `touches` globs, include a non-empty `### Co-commit justification` section in the PR body (`NA-SDD-4`).
 - Keep review-fix commits (from the local review or later human review) as follow-ups after the issue commits.
 - Use the `tmp/` folder for commit messages and PR bodies — **never HEREDOC**.
@@ -112,15 +120,24 @@ git commit -F tmp/commit-msg-<issue-number>.txt
 
 ## Phase 3: Verify + Contract Gate + Review Before Push
 
-When all issue commits are complete, validate locally, **run `contract-check.mjs`**, and **run the local code review** before pushing or opening the PR. Go in clean: a clean local review means the first CI run is also the last.
+When all issue commits are complete, validate locally, **run the contract check** (the start gate, in its pr phase), and **run the local code review** before pushing or opening the PR. Go in clean: a clean local review means the first CI run is also the last.
 
 ```bash
 git fetch origin                       # local main is often stale in a worktree
 <the project's pre-push gate / precheck>   # build, lint, format, unit tests, path-gated gates
-node <engsys-root>/lib/contract-check.mjs --issue-file tmp/issue-<n>.md --base origin/main
-<the gate reviewer against origin/main>   # built-in /code-review skill, or the project's CLI reviewer
+node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr   # in the worktree; every issue of the batch, one run
+<the gate reviewer against refs/remotes/origin/<default>>   # built-in /code-review skill, or the project's CLI reviewer
 <the advisory reviewer, if configured>     # same diff; never blocks
 ```
+
+**The Phase 3 contract check, exactly** (the other callers point here):
+
+Run, in the worktree, **one command for the whole batch**: `node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr`, every issue number of the batch on one line (their `touches` add up).
+
+- It fetches `origin`, fetches every issue and decides its trust, reads the default branch from the GitHub API and resolves that branch's commit, and runs contract-check's pr phase against that commit (`--spec-source git`), **all in one process**. The contract and the base pass from step to step in memory, never through a file, so nothing a worker left behind in the worktree's `tmp/` can stand in for either.
+- No branch name is typed, so the default branch need not be `main`. Each cited spec's tier and `CT-*` ids are read at that commit, so the branch's own edit of a cited spec (an implicit touch) cannot change what it is checked against.
+- It prints contract-check's JSON result on stdout and exits with contract-check's code (0 pass; 1 a failed check or a failed fetch; 5, 7, 9 as at the start gate; 2 bad arguments). **Stop on any non-zero exit** and fix, then re-run it.
+- Do not run `contract-check.mjs` by hand at this step, and never hand-write or edit a `tmp/issue-<n>.json`.
 
 If any gate fails, fix locally and re-run. The project's pre-push gate (and the local pre-push hook, if it has one) is the contract; see `/pre-push`.
 
@@ -285,7 +302,7 @@ After the parent PR merges:
 ```bash
 cd ../worktrees/<child-slug>
 git fetch origin
-git rebase origin/main
+git rebase refs/remotes/origin/<default>
 ```
 
 Git may skip commits that are now on main. If it stops on a duplicate already-merged commit, skip it:
@@ -297,7 +314,7 @@ git rebase --skip
 After a clean rebase:
 
 ```bash
-git log --oneline origin/main..HEAD
+git log --oneline refs/remotes/origin/<default>..HEAD
 git push --force-with-lease origin agent/<child-slug>
 ```
 
@@ -323,7 +340,7 @@ git push --force-with-lease origin agent/<child-slug>
 ```text
 [ ] docs/agent-lessons/ reviewed before starting
 [ ] Batch scope selected: phase, unphased project, or single issue
-[ ] Worktree and branch created for the batch (from origin/main, -b flag)
+[ ] Worktree and branch created for the batch (from refs/remotes/origin/<default>, -b flag)
 [ ] Every issue assigned to the implementer
 [ ] Each issue has its own implementation commit referencing #N (or a single co-commit citing all overlapping issue numbers per the file-overlap exception)
 [ ] Pre-push gate passes (build, lint, tests, and path-gated gates)
@@ -348,7 +365,7 @@ git push --force-with-lease origin agent/<child-slug>
 
 ```bash
 git branch -d agent/<phase-or-project-slug>
-git worktree add ../worktrees/<phase-or-project-slug> -b agent/<phase-or-project-slug> origin/main
+git worktree add ../worktrees/<phase-or-project-slug> -b agent/<phase-or-project-slug> refs/remotes/origin/<default>
 ```
 
 **Worktree remove fails — "Directory not empty"** — Empty the worktree directory before `git worktree remove` (e.g. leftover `node_modules`, `dist`, build output). From the repo root:
@@ -361,10 +378,10 @@ git worktree prune
 
 **Build errors about generated code** — Codegen wasn't run. Re-run the project's codegen step inside the worktree.
 
-**Merge conflicts** — Rebase on main:
+**Merge conflicts** — Rebase on the default branch:
 
 ```bash
-git fetch origin && git rebase origin/main
+git fetch origin && git rebase refs/remotes/origin/<default>
 ```
 
 If the rebase stops on a commit that was already merged to main, skip it:
@@ -375,10 +392,10 @@ git rebase --skip
 
 Never `git rebase --abort` just because of "already applied" warnings; that is expected when rebasing stacked branches.
 
-**Local main diverged from origin/main** — Fix with rebase, not merge:
+**Local `<default>` diverged from `refs/remotes/origin/<default>`** — Fix with rebase, not merge:
 
 ```bash
-git fetch origin && git rebase origin/main
+git fetch origin && git rebase refs/remotes/origin/<default>
 ```
 
 **Batch feels too large** — Stop and ask the human before splitting. The default remains one PR per phase or unphased project, not one PR per issue.
