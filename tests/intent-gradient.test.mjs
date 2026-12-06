@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpecFrontmatter, sliceSpecHeading, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
+import { parseIssueMeta } from '../core/lib/contract-check.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { createRequire } from 'node:module';
 
@@ -716,9 +717,10 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     for (const ok of ['Refs #4', 'Never write Closes, Fixes or Resolves for the issue.']) assert.doesNotMatch(ok, CLOSING);
   });
 
-  it('CT-IG-30: spec-workflow.md is at most 338 lines, leaving 4 under its 342 budget for #335', () => {
+  it('CT-IG-30: spec-workflow.md is within its 342-line budget, which #335 spent on the schema flip', () => {
     const lines = lineCount(read(WF));
-    assert.ok(lines <= 338, `${lines} lines`);
+    assert.ok(lines <= 342, `${lines} lines`);
+    assert.ok(lines >= 330, `${lines} lines: the file is not supposed to shrink either`);
   });
 
   it('CT-IG-30: the Tier S route writes a spec, lands it with land-spec, prints R1, and merging the spec PR is the approval', () => {
@@ -861,5 +863,188 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     const t = tierS();
     assert.match(t, /may change only the cited spec's `status`, `updated` and `## Outcome`/);
     assert.doesNotMatch(t, /edit the (cited )?spec/i);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// #335: the meta templates flip to `schema: 2`, the last change of P5 (Infrastructure § 6: nothing is
+// backfilled, so a template written before this produced an issue no gate could implement). CT-IG-36
+// parses every fenced meta template instead of grepping for the string: a template left at `schema: 1`,
+// a marker quoted a second time, a `touches` example that widens into a control path or cites
+// `#Testing Strategy` all fail. W1 (CT-IG-38) is the manual Tier S walkthrough: its script is a fixture,
+// checked for shape and for the messages it quotes, and its result is logged by the operator.
+describe('SPEC-2026-INTENT-GRADIENT meta templates flip to schema: 2 (#335)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const JODY = 'core/agents/jody.md';
+  const WF = 'core/workflows/spec-workflow.md';
+  const BERT = 'core/agents/bert.md';
+  const TRACKING = 'core/workflows/issue-tracking.md';
+  const CLAUDE_TMPL = 'core/templates/CLAUDE.md.tmpl';
+  const SPEC_CMD = 'core/commands/spec.md';
+  const SKILLS = [
+    'stacks/tooling/issue-tracker-github/skills/issue-tracker-github/SKILL.md',
+    'stacks/tooling/issue-tracker-linear/skills/issue-tracker-linear/SKILL.md',
+  ];
+  const FLIPPED = [JODY, WF]; // every template in these files is `schema: 2`
+  const FIRST_IN_BODY = [JODY, WF, TRACKING, CLAUDE_TMPL, SPEC_CMD, ...SKILLS];
+  const NO_SPEC_PHRASE = /no_spec_reason|no spec doc required/i;
+  const META_PLACEMENT = /issue-meta[^\n]*(?:footer|ends the body|at the bottom|append)/i;
+  const META_LINE = /^[ \t]*<!--\s*engsys:issue-meta\b/;
+  // Clarification 1: the five issue types, the tracker's own label set. Only `bug` changes behaviour
+  // (contract-check `requiredSpec`).
+  const TRACKS = ['bug', 'feature', 'enhancement', 'content', 'infrastructure'];
+  // Architecture § 5 control paths: no example `touches` may reach one, and none may widen with `**`.
+  const CONTROL = [
+    /(^|\/)\.github\//, /(^|\/)\.husky\//, /(^|\/)\.githooks\//, /(^|\/)\.claude\//, /(^|\/)\.agents\//,
+    /(^|\/)\.mcp\.json$/, /(^|\/)CLAUDE\.md$/, /(^|\/)AGENTS\.md$/, /(^|\/)\.gitlab-ci\.yml$/, /(^|\/)\.circleci\//,
+  ];
+
+  /** The fenced blocks of `text` as `{ from, to, body }`; `from`/`to` are the fence lines. */
+  function fences(text) {
+    const lines = text.split('\n');
+    const out = [];
+    let open = null;
+    lines.forEach((line, i) => {
+      const m = line.match(/^[ \t]*(`{3,}|~{3,})/);
+      if (!open) {
+        if (m) open = { from: i, char: m[1][0], len: m[1].length };
+        return;
+      }
+      if (m && m[1][0] === open.char && m[1].length >= open.len) {
+        out.push({ from: open.from, to: i, body: lines.slice(open.from + 1, i).join('\n') });
+        open = null;
+      }
+    });
+    return out;
+  }
+
+  /** Everything wrong with a file's meta templates, as a list of reasons (empty = conforms). */
+  function metaTemplateProblems(text, { schema = '2', requireTrack = schema === '2', narrow = schema === '2' } = {}) {
+    const problems = [];
+    const fenced = fences(text);
+    const inside = new Set(fenced.flatMap((b) => Array.from({ length: b.to - b.from + 1 }, (_, k) => b.from + k)));
+    text.split('\n').forEach((line, i) => {
+      if (!inside.has(i) && META_LINE.test(line)) problems.push(`line ${i + 1}: prose outside a template block starts with the marker`);
+    });
+    for (const b of fenced.filter((x) => /<!--\s*engsys:issue-meta/.test(x.body))) {
+      const at = `the template at line ${b.from + 1}`;
+      const bodyLines = b.body.split('\n');
+      const first = bodyLines.find((l) => l.trim());
+      if (!first || !META_LINE.test(first)) problems.push(`${at}: the marker is not its first non-blank content`);
+      const opens = b.body.match(/<!--\s*engsys:issue-meta/g) ?? [];
+      if (opens.length !== 1) problems.push(`${at}: the marker appears ${opens.length} times, not once`);
+      const parsed = parseIssueMeta(b.body);
+      if (!parsed.present || !parsed.valid || !parsed.meta) {
+        problems.push(`${at}: ${parsed.error ?? 'the block does not parse'}`);
+        continue;
+      }
+      const meta = parsed.meta;
+      if (String(meta.schema ?? '1') !== schema) problems.push(`${at}: schema is ${meta.schema ?? 'absent'}, not ${schema}`);
+      if (requireTrack && !TRACKS.includes(meta.track)) problems.push(`${at}: track is ${JSON.stringify(meta.track ?? null)}, not one of ${TRACKS.join(', ')}`);
+      if (/#Testing Strategy/.test(b.body)) problems.push(`${at}: cites #Testing Strategy, which would demand every phase's CT ids from every issue`);
+      if (narrow) {
+        for (const t of [].concat(meta.touches ?? [])) {
+          if (t.includes('**')) problems.push(`${at}: touches ${t} widens with **`);
+          if (CONTROL.some((re) => re.test(t))) problems.push(`${at}: touches ${t} is a control path`);
+        }
+      }
+    }
+    return problems;
+  }
+
+  it('CT-IG-36: every meta template in jody.md and spec-workflow.md parses as schema: 2 with a known track', () => {
+    assert.equal(fences(read(JODY)).filter((b) => /<!--\s*engsys:issue-meta/.test(b.body)).length, 1, 'jody.md holds one template');
+    assert.equal(fences(read(WF)).filter((b) => /<!--\s*engsys:issue-meta/.test(b.body)).length, 3, 'spec-workflow.md holds § 4G, the Tier S issue and the contract comment');
+    for (const f of FLIPPED) assert.deepEqual(metaTemplateProblems(read(f)), [], f);
+  });
+
+  it('CT-IG-36: bert.md stays at schema: 1 and issue-tracking.md carries no schema: 2 (P6 flips bert)', () => {
+    assert.deepEqual(metaTemplateProblems(read(BERT), { schema: '1' }), [], BERT);
+    assert.deepEqual(metaTemplateProblems(read(TRACKING), { schema: '1', requireTrack: false }), [], TRACKING);
+    for (const f of [BERT, TRACKING, CLAUDE_TMPL]) assert.ok(!/schema:\s*2/.test(read(f)), `${f} has no schema: 2`);
+  });
+
+  it('CT-IG-36: the block is first in the body wherever it is documented, and never described as ending it', () => {
+    for (const f of FIRST_IN_BODY) for (const line of read(f).split('\n')) assert.doesNotMatch(line, META_PLACEMENT, `${f}: ${line.slice(0, 120)}`);
+    for (const f of [JODY, WF, TRACKING]) {
+      assert.match(read(f), /issue-meta[^\n]*first/, `${f} says the block is first in the body`);
+      assert.doesNotMatch(read(f), /\bends\b/i, `${f} never says "ends"`);
+    }
+  });
+
+  it('CT-IG-36: no no_spec_reason and no "no spec doc required" survives in the SDD prose', () => {
+    for (const f of [JODY, WF, CLAUDE_TMPL, TRACKING, SPEC_CMD, ...SKILLS]) assert.doesNotMatch(read(f), NO_SPEC_PHRASE, f);
+  });
+
+  it('CT-IG-36 control: a stale schema, a second marker, a wide touches, a control path or a Testing Strategy citation each fail', () => {
+    const jody = read(JODY);
+    const wf = read(WF);
+    assert.ok(jody.includes('schema: 2') && wf.includes('schema: 2'), 'the flip is there to break');
+    const mutants = {
+      'jody at schema: 1': [JODY, jody.replace('<!-- engsys:issue-meta\nschema: 2', '<!-- engsys:issue-meta\nschema: 1')],
+      'jody with no track': [JODY, jody.replace('track: feature\n', '')],
+      'jody with an unknown track': [JODY, jody.replace('track: feature', 'track: chore')],
+      'jody quoting the marker twice': [JODY, jody.replace('-->\nPart of', '-->\nWrite `<!-- engsys:issue-meta` once.\nPart of')],
+      'jody with the marker in prose': [JODY, `${jody}\n\n<!-- engsys:issue-meta\nschema: 2\n-->\n`],
+      'jody with the marker not first': [JODY, jody.replace('<!-- engsys:issue-meta\nschema: 2', 'File it now.\n\n<!-- engsys:issue-meta\nschema: 2')],
+      'jody citing Testing Strategy': [JODY, jody.replace('  - docs/specs/<slug>.md#Architecture Specification (Melvin)', '  - docs/specs/<slug>.md#Architecture Specification (Melvin)\n  - docs/specs/<slug>.md#Testing Strategy (Marcelo)')],
+      'jody with a ** touches': [JODY, jody.replace('  - src/example/file.ts', '  - src/**')],
+      'jody with a control-path touches': [JODY, jody.replace('  - src/example/file.ts', '  - .github/workflows/ci.yml')],
+      'wf at schema: 1': [WF, wf.replace('<!-- engsys:issue-meta\nschema: 2', '<!-- engsys:issue-meta\nschema: 1')],
+      'bert at schema: 2': [BERT, read(BERT).replace('schema: 1', 'schema: 2')],
+    };
+    for (const [label, [file, text]] of Object.entries(mutants)) {
+      const opts = file === BERT ? { schema: '1' } : undefined;
+      assert.notDeepEqual(metaTemplateProblems(text, opts), [], label);
+    }
+    // The same rules pass on the untouched files, so a mutant is caught by the rule it breaks.
+    assert.deepEqual(metaTemplateProblems(jody), [], JODY);
+  });
+});
+
+// #335: W1, the manual Tier S walkthrough (CT-IG-38). The script is a fixture: an agent never runs it (it
+// needs GitHub, a live session and a throwaway repository), the operator runs it and logs the result in
+// the phase PR body. What is checked here is its shape and the messages it quotes — not its outcome.
+describe('SPEC-2026-INTENT-GRADIENT W1 walkthrough script (#335)', () => {
+  const FIXTURE = 'tests/fixtures/intent-gradient-walkthroughs.md';
+  const text = fs.readFileSync(path.join(ROOT, FIXTURE), 'utf8');
+  const catalog = parseCatalog();
+  // The catalog's owned spans of a message, with `<placeholder>` substitutions the walkthrough makes.
+  const quoted = (id, subs = {}) => catalog.get(id).slice(0, OWNED_SPANS[id] ?? Infinity)
+    .map((s) => Object.entries(subs).reduce((acc, [k, v]) => acc.split(`<${k}>`).join(v), s));
+  const LEAKS = [/gh[pousr]_/, /:\/\/[^ ]*@/];
+
+  it('CT-IG-38: W1 names its case and keeps the shape P6 to P11 append W2 to W6 in', () => {
+    assert.match(text, /^## W1 — Tier S end to end \(`CT-IG-38`\)$/m);
+    for (const section of ['### Sandbox', '### Steps', '### Negative cases', '### Conditional: Merge Monster active', '### Log']) {
+      assert.ok(text.includes(`\n${section}\n`), `${FIXTURE} has a ${section} section`);
+    }
+    assert.match(text, /\*\*An agent never runs one\*\*/, 'the fixture says who runs it');
+    assert.ok(text.indexOf('### Steps') < text.indexOf('### Negative cases'), 'the happy path precedes the negatives');
+  });
+
+  it('CT-IG-38: W1 quotes A1, R1, G1 and G6 exactly as the catalog defines them', () => {
+    for (const [id, subs] of [['A1', { alias: 'design-change' }], ['R1'], ['G1'], ['G6', { n: '<n2>' }]]) {
+      const lines = quoted(id, subs);
+      assert.ok(lines.length >= 1, `${id} has text`);
+      for (const line of lines) assert.ok(text.includes(line), `${id}: ${line}`);
+    }
+  });
+
+  it('CT-IG-38: W1 walks the default path, the negative cases and the conditional Merge Monster block', () => {
+    for (const need of [
+      'private throwaway repository', 'no secrets and no deploy environments', 'operator_source_default',
+      '`G1`', '`G6`', '`R1`', '`A1`', 'spec_not_shipped', 'specEdits', 'mergeBy: "operator"',
+      'status: shipped', '`Refs #<n>`', 'not run: no Merge Monster in the sandbox', 'advisory',
+    ]) assert.ok(text.includes(need), `${FIXTURE} is missing ${need}`);
+    assert.match(text, /before any worktree/, 'the gate refuses ahead of the worktree');
+    for (const pattern of ['`gh[pousr]_`', '`://[^ ]*@`']) assert.ok(text.includes(pattern), `the leak check names ${pattern}`);
+  });
+
+  it('CT-IG-38: the script and its log template leak no token and no credential-bearing URL', () => {
+    for (const re of LEAKS) assert.ok(!re.test(text), `${FIXTURE} matches ${re}`);
+    for (const bad of ['token ghp_0000000000000000000000000000000000000', 'clone https://user:pass@example.test/x.git']) {
+      assert.ok(LEAKS.some((re) => re.test(bad)), `the grep would miss ${bad.slice(0, 20)}`);
+    }
   });
 });
