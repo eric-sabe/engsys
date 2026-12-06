@@ -138,9 +138,9 @@ Two patterns, both written up in the `github-actions` skill:
   PR that changes only docs, so a path-filtered CI never leaves a required check pending. A repo whose
   required checks are path-filtered **must** add it for spec PRs, which change only `docs/specs/*.md`
   and never start the filtered CI. `paths-ignore` here must mirror `paths` there exactly. The companion
-  does not trust `paths-ignore`: it lists the PR's files from the API (every page, both paths of a
-  rename) at the event's base and head SHAs, and fails unless **every** path matches its docs-only
-  pattern. Edit that pattern so it stays inside what your main CI ignores.
+  does not trust `paths-ignore`: it lists the PR's own files from the API (every page, both paths of a
+  rename; a list shorter than `changed_files`, or over 3000 files, fails), and fails unless **every** path
+  matches its docs-only pattern. Edit that pattern so it stays inside what your main CI ignores.
 - **Aggregator with `if: ${{ !cancelled() }}`.** One job, named like the required check, that `needs:`
   every gating leg and fails on any non-success result. Use `!cancelled()`, **not** `always()`: with
   `always()`, a run cancelled by concurrency supersession leaves the required context red on that SHA,

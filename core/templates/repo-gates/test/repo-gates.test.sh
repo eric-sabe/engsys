@@ -637,14 +637,18 @@ if command -v node >/dev/null 2>&1; then
 fi
 
 # The skip companion computes its own file list (amendment requirement 6): run its `run:` block against a
-# stub `gh` that serves a canned file list and logs argv.
-if command -v node >/dev/null 2>&1; then
+# stub `gh` that serves canned JSON pages of pulls/<n>/files and applies the block's own `--jq` filter to each page
+# with jq (as `gh api --paginate --jq` does), so the filter itself is tested; it logs argv.
+if command -v node >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   RS_FILE="$WF_DIR/required-check-skip.yml.example"
   wf_js "$RS_FILE" 'd.jobs["ci-summary"].steps[0].run' >"$T/companion-run.sh"
   docs_re="$(wf_js "$RS_FILE" 'd.jobs["ci-summary"].steps[0].env.DOCS_ONLY_REGEX')"
   has "skip companion: the run: block lists the API's files, paginated" "--paginate" "$(cat "$T/companion-run.sh")"
   has "skip companion: the run: block takes both paths of a rename" "previous_filename" "$(cat "$T/companion-run.sh")"
-  has "skip companion: the run: block compares the event's base and head SHAs" '${BASE_SHA}...${HEAD_SHA}' "$(cat "$T/companion-run.sh")"
+  has "skip companion: the run: block lists the PR's own files (the compare endpoint stops at 300)" 'repos/${REPO}/pulls/${PR_NUMBER}/files' "$(cat "$T/companion-run.sh")"
+  lacks "skip companion: no compare endpoint" '/compare/' "$(cat "$T/companion-run.sh")"
+  has "skip companion: PR_NUMBER comes through env:" 'github.event.pull_request.number' "$rs"
+  has "skip companion: CHANGED_FILES comes through env:" 'github.event.pull_request.changed_files' "$rs"
   lacks "skip companion: no \${{ in the run: block" '${{' "$(cat "$T/companion-run.sh")"
   lacks "skip companion: the false 'real outcome wins' claim is gone" "real outcome wins" "$rs"
   mkdir -p "$T/gh-stub"
@@ -652,35 +656,61 @@ if command -v node >/dev/null 2>&1; then
 #!/bin/sh
 printf '%s\n' "$*" >"$GH_ARGV"
 [ "${GH_FAIL:-0}" = 1 ] && exit 1
-printf '%s' "$FAKE_FILES"
+filter=""
+while [ $# -gt 0 ]; do
+  [ "$1" = --jq ] && { filter="$2"; shift; }
+  shift
+done
+jq -r "$filter" "$FAKE_PAGES"
 EOF
   chmod +x "$T/gh-stub/gh"
-  run_companion() { # <files, newline-separated> [extra env]
-    local files="$1"; shift
-    out="$(env REPO=o/r BASE_SHA=aaa HEAD_SHA=bbb GH_TOKEN=x DOCS_ONLY_REGEX="$docs_re" GH_ARGV="$T/gh.argv" \
-      PATH="$T/gh-stub:$PATH" FAKE_FILES="$files" "$@" "$SH" "$T/companion-run.sh" 2>&1)"
+  # pages <per-page> <entry>...: JSON pages of pulls/<n>/files; an entry is a path, or "new<-old" for a rename
+  pages() {
+    local per="$1"; shift
+    printf '%s\n' "$@" | jq -R 'select(length > 0) | if test("<-") then (split("<-") | {filename: .[0], previous_filename: .[1], status: "renamed"}) else {filename: ., status: "modified"} end' \
+      | jq -s -c --argjson per "$per" '[range(0; length; $per) as $i | .[$i:$i + $per]] | if length == 0 then [[]] else . end | .[]' >"$T/pages.json"
+  }
+  run_companion() { # <changed_files> [extra env]; the pages come from $T/pages.json
+    local n="$1"; shift
+    out="$(env REPO=o/r PR_NUMBER=7 CHANGED_FILES="$n" GH_TOKEN=x DOCS_ONLY_REGEX="$docs_re" GH_ARGV="$T/gh.argv" \
+      PATH="$T/gh-stub:$PATH" FAKE_PAGES="$T/pages.json" "$@" "$SH" "$T/companion-run.sh" 2>&1)"
     rc=$?
   }
+  many_docs() { local i; for ((i = 1; i <= $1; i++)); do printf 'docs/d%04d.md\n' "$i"; done; }
   for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
-    run_companion "docs/specs/x.md
-docs/guide.md"
+    pages 100 docs/specs/x.md docs/guide.md; run_companion 2
     eq "skip companion [$SH]: a docs-only list passes (rc 0)" 0 "$rc"
-    has "skip companion [$SH]: it asked the API for base...head" "o/r/compare/aaa...bbb" "$(cat "$T/gh.argv")"
-    run_companion "docs/specs/x.md
-src/a.ts"
+    has "skip companion [$SH]: it asked the API for the PR's files, every page" "api --paginate repos/o/r/pulls/7/files?per_page=100" "$(cat "$T/gh.argv")"
+    pages 100 docs/specs/x.md src/a.ts; run_companion 2
     eq "skip companion [$SH]: a mixed list fails (rc 1)" 1 "$rc"
     has "skip companion [$SH]: names the offending path" "src/a.ts" "$out"
-    run_companion "src/old.ts
-docs/new.md"
+    pages 100 "docs/new.md<-src/old.ts"; run_companion 1
     eq "skip companion [$SH]: the old path of a rename counts (rc 1)" 1 "$rc"
-    run_companion ""
+    has "  …naming it" "src/old.ts" "$out"
+    pages 100; run_companion 0
     eq "skip companion [$SH]: an empty list fails, never passes (rc 1)" 1 "$rc"
-    run_companion "docs/a.md" GH_FAIL=1
+    pages 100 docs/a.md; run_companion 1 GH_FAIL=1
     eq "skip companion [$SH]: an API failure fails (rc 1)" 1 "$rc"
-    run_companion "docs/a.md
-docs/b.md.sh"
+    pages 100 docs/a.md docs/b.md.sh; run_companion 2
     eq "skip companion [$SH]: the pattern is anchored (docs/b.md.sh is not docs-only, rc 1)" 1 "$rc"
+    pages 2 docs/a.md docs/b.md docs/c.md src/x.ts; run_companion 4
+    eq "skip companion [$SH]: code on page 2 is seen (rc 1)" 1 "$rc"
+    has "  …naming it" "src/x.ts" "$out"
+    # shellcheck disable=SC2046
+    pages 100 $(many_docs 300) src/x301.ts; run_companion 301
+    eq "skip companion [$SH]: 300 docs files then a code file on the next page is not skipped (rc 1)" 1 "$rc"
+    has "  …naming it" "src/x301.ts" "$out"
+    # shellcheck disable=SC2046
+    pages 100 $(many_docs 250); run_companion 250
+    eq "skip companion [$SH]: a docs-only list over three pages passes (rc 0)" 0 "$rc"
+    pages 100 docs/a.md; run_companion 2
+    eq "skip companion [$SH]: a list shorter than changed_files fails (rc 1)" 1 "$rc"
+    has "  …saying so" "the API listed 1 files, the PR changes 2" "$out"
+    pages 100 docs/a.md; run_companion 3001
+    eq "skip companion [$SH]: more than 3000 changed files fails (rc 1)" 1 "$rc"
   done
+else
+  echo "  skip companion: skipped (needs node and jq)"
 fi
 has "CT-IG-37: the README points path-filtered repos at the skip companion" "required-check-skip.yml.example" "$(cat "$GATES_DIR/README.md")"
 
