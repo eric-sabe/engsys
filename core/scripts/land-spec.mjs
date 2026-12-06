@@ -24,7 +24,8 @@
 // as shipped, concluded or archived is never landed again (spec_already_shipped).
 //
 // Idempotent: with an open PR on the branch it updates the branch and makes no second PR. It adopts only a PR that is
-// its own (same repository, head exactly the branch, base the default branch, no closing keyword in the body, and a
+// its own (same repository, head exactly the branch, base the default branch, no closing keyword in the body and no closing
+// issue at all (closingIssuesReferences, the sidebar included), and a
 // head commit of its own shape: one parent on the default branch, one changed path: the spec).
 //
 // Exit codes: 0 landed; 1 refused (the reason token comes first on stderr); 3 the lease failed or the PR / branch is
@@ -64,8 +65,12 @@ export const REFUSED_MARKERS = Object.freeze({
 
 /** A fleet id, as claim.mjs and federation.mjs read it (the test pins this to claim.mjs's export). */
 export const FLEET_ID_RE = /^[a-z][a-z0-9-]{1,20}$/;
-/** A closing keyword followed by an issue number: a PR body that has one is not land-spec's (Amendment, Requirement 5). */
-export const CLOSING_RE = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b\s*:?\s*#\d/i;
+/**
+ * A closing keyword followed by an issue reference: a PR body that has one is not land-spec's (Amendment, Requirement 5).
+ * Every form GitHub closes on: `#N`, `owner/repo#N` and an issue URL. A second check: the authoritative one is the PR's own
+ * `closingIssuesReferences`, which also covers an issue linked in the sidebar.
+ */
+export const CLOSING_RE = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b\s*:?\s*(#|[\w.-]+\/[\w.-]+#|https?:\/\/\S+\/issues\/)\d/i;
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SPEC_PATH_RE = /^docs\/specs\/([^/]+)\.md$/;
 /** A spec larger than this is not a spec. */
@@ -469,7 +474,7 @@ async function defaultBranchTip(ctx) {
 
 /** The open PRs whose head is this spec's branch (or a fleet's: isSpecHead), with the fields the adoption rule reads. */
 async function listSpecPrs(ctx) {
-  const r = await runTool(ctx.gh, ['pr', 'list', '-R', ctx.repo, '--state', 'open', '--limit', '1000', '--json', 'number,url,headRefName,baseRefName,isCrossRepository,headRefOid,body'], { cwd: ctx.top, env: ctx.toolEnv });
+  const r = await runTool(ctx.gh, ['pr', 'list', '-R', ctx.repo, '--state', 'open', '--limit', '1000', '--json', 'number,url,headRefName,baseRefName,isCrossRepository,headRefOid,body,closingIssuesReferences'], { cwd: ctx.top, env: ctx.toolEnv });
   if (r.code !== 0) throw failed('gh_failed', `gh pr list: ${oneLine(r.stderr) || `exit ${r.code}`}`);
   let list;
   try { list = JSON.parse(r.stdout); } catch { throw failed('gh_failed', 'gh pr list did not answer JSON'); }
@@ -485,6 +490,8 @@ function adoptablePr(ctx, prs, def) {
     if (p.headRefName !== ctx.branch) why.push(`its head is ${JSON.stringify(oneLine(p.headRefName, 80))}, not ${ctx.branch}`);
     if (p.baseRefName !== def) why.push(`its base is ${JSON.stringify(oneLine(p.baseRefName, 80))}, not ${def}`);
     if (CLOSING_RE.test(String(p.body ?? ''))) why.push('its body closes an issue (a spec PR says `Refs #N`)');
+    if (!Array.isArray(p.closingIssuesReferences)) why.push('its closing issues could not be read');
+    else if (p.closingIssuesReferences.length > 0) why.push(`it closes ${p.closingIssuesReferences.length} issue(s) (in its body or linked in the sidebar)`);
     if (!Number.isSafeInteger(p.number) || p.number < 1) why.push('it has no usable number');
     if (why.length) throw foreign('spec_pr_foreign', `open PR #${oneLine(p.number, 12)} on ${oneLine(p.headRefName, 80)} is not land-spec's: ${why.join('; ')}. Nothing was pushed.`);
   }
