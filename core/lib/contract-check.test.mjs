@@ -550,6 +550,10 @@ describe('P3 review round 2 H (N1): no assumed `main`; the base is --base or the
         const b = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'b.json', { ...contract(m2()), base: bad })]);
         assert.deepEqual([b.code, b.res.status], [1, 'invalid_issue_json'], JSON.stringify(bad));
       }
+      // Round 4 F6: one file with a base and one without is refused, as § 6 says (every file records the same base).
+      const mix = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'x.json', withBase(contract(m2()), trunk)), '--issue-json', write(sb.dir, 'z.json', contract(m2()))]);
+      assert.deepEqual([mix.code, mix.res.status], [1, 'contract_error']);
+      assert.match(mix.stderr, /1 of the --issue-json files record no base while the others do/);
       const two = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'x.json', withBase(contract(m2()), trunk)), '--issue-json', write(sb.dir, 'y.json', withBase(contract(m2()), 'f'.repeat(40)))]);
       assert.deepEqual([two.code, two.res.status], [1, 'contract_error']);
       assert.match(two.stderr, /record 2 different bases/);

@@ -624,8 +624,8 @@ When several apply, the lowest exit code above 1 wins.
 - **Base.** contract-check has no default `--base`. Without one it uses the base start-gate recorded in the
   `--issue-json` files, `base: { default_branch, sha }`. Before using it, contract-check checks it against
   the clone: `default_branch` passes the start gate's branch rule, `refs/remotes/origin/<default_branch>` is
-  a plain (not symbolic) ref whose commit is `sha`, and at `--phase pr` `sha` is not `HEAD`. All files must
-  record the same base. A failure is `contract_error` (exit 1); a malformed record is `invalid_issue_json`.
+  a plain (not symbolic) ref whose commit is `sha`, and at `--phase pr` `sha` is not `HEAD`. Every file must
+  record a base, and the same one (a file that records none, beside one that does, is refused). A failure is `contract_error` (exit 1); a malformed record is `invalid_issue_json`.
   When a git read or a diff needs a base and there is none, the result is a usage error (exit 2). An
   explicit `--base` is the caller's choice and is not cross-checked (the merge gate passes the PR's base
   SHA).

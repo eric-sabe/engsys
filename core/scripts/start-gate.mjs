@@ -192,6 +192,13 @@ async function prPhase({ issues, repo, root, env, out, err }) {
   if (!def) { err.write(`start-gate: cannot resolve the default branch of ${repo}: ${defError}\n`); return 1; }
   const base = await remoteTrackingSha(root, def, env);
   if (!base) { err.write(`start-gate: refs/remotes/origin/${def} was not fetched, or is a symbolic ref; check the clone's origin remote and its fetch refspec\n`); return 1; }
+  // A base equal to HEAD empties the diff and reads every cited spec from the branch's own edit, so it checks
+  // nothing: no commits on this branch yet, or refs/remotes/origin/<default> was moved to HEAD (review round 4 N10).
+  const head = await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], env);
+  if (head.code !== 0 || head.stdout.trim() === base) {
+    err.write(`start-gate: the base, refs/remotes/origin/${def} (${base.slice(0, 12)}), is the checked-out HEAD${head.code !== 0 ? ' or HEAD cannot be read' : ''}: there is nothing to check. Commit the work on this branch first; if it is committed, the remote-tracking ref was moved: fetch again\n`);
+    return 1;
+  }
   const saved = process.env.GIT_NO_REPLACE_OBJECTS;
   process.env.GIT_NO_REPLACE_OBJECTS = '1'; // verifyContract's diff and test-file scan run git in this process
   let res;
@@ -216,7 +223,10 @@ async function prPhase({ issues, repo, root, env, out, err }) {
 export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, phase: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options: { repo: { type: 'string' }, phase: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    // A repeated --phase would let the last one win silently: `--phase pr --phase start` would pass as the start gate
+    // (review round 4 N15).
+    if (parsed.tokens.filter((t) => t.kind === 'option' && t.name === 'phase').length > 1) throw new Error('--phase given more than once');
   } catch (e) {
     err.write(`start-gate: ${oneLine(e.message)}\n${USAGE}`);
     return 2;

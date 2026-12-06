@@ -268,6 +268,15 @@ for (const n of issues) {
 			'Apply the remedy above, then re-run worker-package.',
 		);
 	}
+	// Under enforcement worker-run checks every issue of an implement package against its frozen contract, and an
+	// issue with no trusted meta fails there (missing_issue_meta): refuse to build that package now, at build time
+	// (review round 4 F3). Unenforced, the warning below stands.
+	if (!r.meta && role === 'implement' && process.env.ENGSYS_ENFORCE_CONTRACT_CHECK === '1') {
+		fatal(
+			`issue #${n} has no trusted issue-meta block, and enforcement is on: worker-run would refuse the run (missing_issue_meta).`,
+			'An operator adds a meta block first in the body, or posts one as a contract comment; then run start-gate.mjs and worker-package again.',
+		);
+	}
 	if (!r.meta) console.warn(`worker-package: WARNING — issue #${n} has no issue-meta block; it declares no binding churn. Remedy: an operator adds a meta block first in the body, or posts one as a contract comment.`);
 	else if (r.ignored.length) console.warn(`worker-package: WARNING — issue #${n}: blocks ignored beside the trusted ${r.metaSource}:\n${listIgnored(r)}`);
 

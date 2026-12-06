@@ -615,7 +615,8 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   let values;
   try {
     // Strict: a mistyped flag (`--spec-sorce git`) must be a usage error, never a silent fall-back to the defaults.
-    ({ values } = parseArgs({
+    let tokens;
+    ({ values, tokens } = parseArgs({
       args: argv,
       options: {
         'repo-root': { type: 'string', default: '' },
@@ -634,7 +635,9 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       },
       strict: true,
       allowPositionals: false,
+      tokens: true,
     }));
+    if (tokens.filter((t) => t.kind === 'option' && t.name === 'phase').length > 1) throw new Error('--phase given more than once');
   } catch (e) {
     return usageFail(err, String(e?.message || e).split('\n')[0]);
   }
@@ -663,6 +666,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   const issueBodies = (values['issue-file'] || []).map((f) => fs.readFileSync(path.resolve(f), 'utf8'));
   const issueContracts = [];
   const recordedBases = new Map(); // sha -> the record
+  let unrecorded = 0; // --issue-json files that record no base
   for (const f of values['issue-json'] || []) {
     let parsed;
     try {
@@ -673,6 +677,8 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         const b = doc.base;
         if (!b || typeof b !== 'object' || typeof b.default_branch !== 'string' || !FULL_SHA_RE.test(String(b.sha ?? ''))) parsed = { error: '`base` must be { default_branch, sha } with a full commit SHA (re-run start-gate.mjs)' };
         else recordedBases.set(b.sha, b);
+      } else if (!parsed.error) {
+        unrecorded += 1;
       }
     } catch (e) {
       parsed = { error: `unreadable: ${e?.message || e}` };
@@ -704,6 +710,9 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     // A full SHA or refs/... name only, checked before any git call.
     const baseProblem = baseRefProblem(base);
     if (baseProblem) return contractError(`--base ${JSON.stringify(String(base).slice(0, 120))} refused: ${baseProblem}`);
+  } else if (recordedBases.size && unrecorded) {
+    // § 6: every file must record the same base; one that records none is not "the same" (review round 4 F6).
+    return contractError(`${unrecorded} of the --issue-json files record no base while the others do; re-run start-gate.mjs for every issue, or pass --base`);
   } else if (recordedBases.size > 1) {
     // The default branch moved between the start-gate runs (review round 3, n1).
     return contractError(`the --issue-json files record ${recordedBases.size} different bases: the default branch moved between the start-gate runs; re-run start-gate.mjs for every issue (or run start-gate.mjs <n>... --repo <owner/name> --phase pr, which checks them in one run)`);

@@ -575,6 +575,37 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
     }
   });
 
+  test('round 4 N10: a base equal to HEAD (no commits on the branch, or origin moved to HEAD) is exit 1, never a pass', () => {
+    const sb = prSandbox();
+    try {
+      const r = sb.gate(PR());
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /the base, refs\/remotes\/origin\/trunk \([0-9a-f]{12}\), is the checked-out HEAD/);
+      assert.equal(r.stdout, '', 'no verdict');
+      // The PR's own commit pushed to origin's default branch: the base is HEAD again.
+      sb.commit({ 'core/feature.mjs': '// code\n', 'evil/x.sh': 'echo\n' });
+      gitC(sb.repo, ['push', '-q', 'origin', 'HEAD:trunk']);
+      assert.equal(sb.gate(PR()).code, 1);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('round 4 N15: a repeated --phase is a usage error (exit 2), in start-gate and in contract-check', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      for (const args of [['12', '--repo', 'acme/widget', '--phase', 'pr', '--phase', 'start'], ['12', '--repo', 'acme/widget', '--phase=start', '--phase=start']]) {
+        const r = sb.gate(args);
+        assert.equal(r.code, 2, args.join(' '));
+        assert.match(r.stderr, /--phase given more than once/);
+      }
+      assert.deepEqual(sb.log(), [], 'refused before any gh call');
+      const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'pr', '--phase', 'start', '--base', 'refs/remotes/origin/trunk'], { cwd: sb.repo, env: sb.env, encoding: 'utf8' });
+      assert.equal(cc.status, 2);
+      assert.match(cc.stderr, /--phase given more than once/);
+    });
+  });
+
   test('review G#1/F3: the Phase 3 command each caller documents, run as written, fails a tier rewrite and passes a shipped spec', () => {
     const ROOT = path.resolve(HERE, '..', '..');
     for (const rel of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/workflows/implement-project-workflow.md', 'core/commands/implement-issue.md']) {

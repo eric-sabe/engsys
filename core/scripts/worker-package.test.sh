@@ -195,6 +195,16 @@ rm -f tmp/issue-244.json
 set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb4 --base -x 2>&1)"; rc=$?; set -e
 [ "$rc" -eq 2 ] && grep -q 'is not a ref' <<<"$OUT" && say ok "--base -x is refused" || say no "--base -x (rc $rc)"
 
+# Round 4 F3: under enforcement an implement package for an issue with no trusted meta is refused at build time
+# (worker-run would refuse the run); a review package, and the unenforced build, still go through.
+set +e; OUT="$(ENGSYS_ENFORCE_CONTRACT_CHECK=1 wp 40 --role implement --provider test --run-id f3e 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 2 ] && grep -q 'has no trusted issue-meta block, and enforcement is on' <<<"$OUT" && [ ! -f tmp/worker-package/f3e/manifest.json ] \
+  && say ok "enforced: a meta-less implement package is NOT BUILT (round 4 F3)" || say no "enforced meta-less implement package (rc $rc)"
+set +e; OUT="$(ENGSYS_ENFORCE_CONTRACT_CHECK=1 wp 40 --role review --provider test --run-id f3r 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 0 ] && say ok "enforced: a review package for the same issue builds" || say no "enforced review package (rc $rc)"
+set +e; OUT="$(wp 40 --role implement --provider test --run-id f3u 2>&1)"; rc=$?; set -e
+[ "$rc" -eq 0 ] && grep -q 'has no issue-meta block' <<<"$OUT" && say ok "unenforced: built with the warning, as before" || say no "unenforced meta-less (rc $rc)"
+
 # 2. Packages are immutable: same run-id refuses.
 set +e; wp 244 --role implement --provider test --run-id t1 >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" -eq 2 ] && say ok "same run-id refuses (immutable envelope)" || say no "same run-id refuses (got $rc)"
