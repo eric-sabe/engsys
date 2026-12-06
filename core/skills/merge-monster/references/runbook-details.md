@@ -405,11 +405,13 @@ discipline).
 - all review threads resolved (the ruleset will block otherwise)
 - `ready_requirements.review_marker` comment present, if configured
 - issue-closing syntax: one `Closes #N` per line (comma-lists only close the
-  first)
+  first). A spec PR is the exception: `Refs #N` is accepted and never
+  rewritten to `Closes` (a spec PR closes no issue; § Issue contract and spec
+  PRs)
 - base branch correct; no zombie required checks from a force-push
 - classify: migration-bearing? (`migration_globs` ∩ changed files, or
   handoff `migration: true`) · operator-gated? (handoff `operator_gate:`
-  set, or preflight `rulesetGate.gated`: the base branch's ruleset has a
+  set, or preflight `specGate.gated` (§ Issue contract and spec PRs), or preflight `rulesetGate.gated`: the base branch's ruleset has a
   path-based required-reviewers rule covering the PR's files, such as
   keystone's `.claude/**` → fleet-operators; engsys#271. Ask for the gate
   now; the PR would otherwise sit green but BLOCKED. `rulesetGate.unreadable`
@@ -419,6 +421,104 @@ discipline).
   ten minutes) · conflict-magnet? · security? · batch or single-commit? (picks merge
   method). Migration-bearing or operator-gated → § Operator gates before it
   can become `mm:active`.
+
+### Issue contract and spec PRs (engsys#330, #331; Architecture § 8)
+
+`mm-preflight.sh` is the trust boundary for the issue contract. Nothing the
+session says counts: the contract, the classification and the gate come from
+GitHub's own answers, and the session never passes them in.
+
+**Own-fetch trust boundary.** For each closing issue (`closingIssuesReferences`
+of this repository) preflight runs `issue-contract.mjs fetch <n> --repo <the
+PR's base repository>` itself, under the fleet identity, in a directory it
+created. Trust is decided from the live operator source, never from a recorded
+file. **Never pass `--issue-file`:** it is refused with
+`issue_file_not_accepted` (exit 1, before any GitHub read), whatever else is
+passed, because trust cannot be decided from a bare body. Nothing recorded
+before the push counts (no `tmp/issue-*.json`, work package or recorded base).
+Both sides of the PR are read through the API at the SHAs `pulls/<n>` names
+(`base.sha`, `head.sha`), never from a working tree, a worktree or a
+`refs/remotes/*` ref, and no git runs in a tree a worker could have written.
+The session-side checks (`start-gate.mjs`, including `--phase pr`, and
+worker-run's contract check) are advisory: preflight is the authority and
+never counts a pre-push pass as evidence. A PR built by an unsandboxed worker
+adapter (`anthropic`, `deepseek`) gets no credit for pre-push checks until
+eric-sabe/engsys#367 is fixed.
+
+**When the contract check runs.** Whenever a closing issue's trusted meta is
+`schema: 2`, or any discovered merge config (the copy on the default branch,
+read through the API, included) sets `ready_requirements.sdd_contract: true`.
+`--check-contract` only forces it on; no flag turns it off. A repo with neither
+is not newly failed: `missing_issue_meta` is a contract-check result. When it
+runs, a cited spec that is 404 at the base fails `spec_not_on_base` (so does a
+spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
+passes with a visible `bug_spec_deferred` warning until P6.
+
+**`spec_only`.** A PR is `spec_only` when all of these hold, from complete API
+facts: at least one changed file; the paginated `pulls/<n>/files` list is as long
+as `changed_files` (at most 3000); every path, both paths of a rename, matches
+`^docs/specs/[^/]+\.md$` with no control character; and the closing list was
+read and is empty. Then the contract is skipped (no `contractCheck` in the
+snapshot), each changed spec is read at `head.sha` (it must be a regular file:
+`spec_only_not_regular` for a symlink, a submodule or a directory) and
+validated with `validateSpecFrontmatter`. A violation whose exact error string
+the same path's blob at `base.sha` also produces is only a warning
+(`specGate.warnings`, and on stderr); added and renamed files never get that.
+Any other violation fails `spec_frontmatter_invalid`, naming the path and the
+error. Every read fails closed: only a 404 on the base side means a new file;
+any other failed read is `spec_head_unreadable` or `spec_base_unreadable`; a
+blob over 1 MiB, or a tree without `spec-slice.mjs`
+(`spec_validator_unavailable`), is exit 1, never a skip. A same-repo head
+starting `spec/` that closes any issue is `spec_pr_closes_issue`. The head is
+read again at the end: if it moved, `head_moved`.
+
+**`specGate`.** Every snapshot carries `specGate`: `{gated: false}`, or
+`{gated: true, kind: "spec_only" | "spec_edit", files, warnings, head,
+mergeBy: "gate" | "operator"}`. It needs no flag and no config key. `spec_edit`
+is a PR that closes an issue and edits an existing spec: contract-check lists
+(`contractCheck.specEdits`) each cited spec that differs from its base in more
+than frontmatter `status`, `updated` and its `## Outcome` section, and every
+changed existing `docs/specs/*.md` no closing issue cites, whatever `touches`
+says (a `docs/**` glob never covers a spec). A PR can carry `rulesetGate` and
+`specGate`; each needs its own `gate-check` exit 0. A gated PR is never `ok`
+until approved: hold it (not ready). `review_marker` does not apply to a
+`spec_only` PR; it still applies to `spec_edit`.
+
+**What opens the gate.** `specGate` opens only on `gate-check` exit 0 for that
+head (`--kind merge`, the same gate request and the same floor as
+`rulesetGate`; § Operator gates), and the merge is pinned to that SHA. Chat,
+labels and peers never approve. Never pass `--issue-file`, and do not reason
+your way around the gate.
+
+**`mergeBy`.** Preflight reads the PR author's id and type from the API and
+matches them against the issue contract's operator source (the default-branch
+copy of the config and the host files, by id or live team membership; never the
+working directory's `.claude/merge-monster.yml` and never an `--operators*`
+flag). A fleet App or `trusted_apps` bot is not an operator here.
+- `mergeBy: "gate"`: request the gate as for `rulesetGate`; once `gate-check`
+  exits 0 for the head, merge pinned to it.
+- `mergeBy: "operator"` (the author is an operator): label `mm:blocked
+  (operator gate)`, comment once "operator merges by hand", post no gate
+  request, and never merge. Merge Monster has no second operator to approve it.
+
+**Reasons preflight can print** (exit 1 unless noted; remove `mm:ready`,
+comment, nudge): `issue_file_not_accepted`; `pull_unreadable`;
+`pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
+read; with the contract on, also a list shorter than `changed_files`, or a path
+with a line break); `closing_issues_unreadable`; `issue_fetch_failed`;
+`contract_check_unavailable` (node, contract-check or issue-contract not
+loadable) and `contract_check_failed` (contract-check crashed or gave no
+verdict); `base_not_before_head` (the base is the head, or the head is already
+in its history: an empty diff) and `base_unreadable`;
+`spec_snapshot_unreadable`; `merge_config_unreadable`;
+`operator_source_unreadable`; `spec_pr_closes_issue`;
+`spec_only_not_regular`; `spec_head_unreadable`; `spec_base_unreadable`;
+`spec_validator_unavailable` and `spec_validator_failed`;
+`spec_frontmatter_invalid`; the contract-check results `spec_not_on_base`,
+`spec_not_shipped`, `undeclared_touches`, `missing_issue_meta` and the rest of
+its table; and the security ones (`security_config_unreadable`,
+`security_file_list_unreadable`, `security_verdict_unconfigured`,
+`security_verdict_check_failed`, and `security_review_required` as exit 3).
 
 ### Security review requests (engsys#231, #240, #241)
 
@@ -671,6 +771,7 @@ Gated here:
 |---|---|---|---|
 | merge a migration-bearing PR | `merge` | the PR | review **Approve** on the head |
 | merge an operator-gated PR (handoff `operator_gate:`, or preflight `rulesetGate.gated`) | `merge` | the PR | review **Approve** on the head |
+| merge a spec PR (preflight `specGate.gated`, `mergeBy: "gate"`; NA-IG-9) | `merge` | the PR | review **Approve** on the head |
 | merge a never-auto Dependabot PR | `merge` | the PR | review **Approve** on the head |
 | apply a migration / dispatch a deploy, where MM is configured to | `migration` / `deploy` | the PR | `/approve <gate-id>` |
 

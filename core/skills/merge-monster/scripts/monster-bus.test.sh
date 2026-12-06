@@ -28,6 +28,11 @@ key="${1:-}-${2:-}" all="$*"
 case "$key" in api-rate_limit) echo 5000; exit 0 ;; esac
 # mm-watch's one read of the mm:ready / mm:blocked lists (engsys#272) answers from resp/api-graphql-lists
 case "$all" in *"query mmLists"*) key=api-graphql-lists ;; esac
+# mm-preflight reads the PR's REST facts on every run (engsys#331): the file list and the issue-contract GETs (`api -i -X GET <path>`)
+case "$all" in
+  "api repos/"*"/pulls/"*"/files"*) key=api-pull-files ;;
+  "api -i -X GET "*) last="${all##* }"; key="api-i-$(printf '%s' "$last" | tr '/?=.' '____')" ;;
+esac
 jq_expr="" body_file=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -865,7 +870,15 @@ jq -n --arg big "$BIG" '{isDraft: true, mergeable: "MERGEABLE", mergeStateStatus
     {author: {login: "dave"}, createdAt: "t4", url: "u4", body: "Thanks!\nFINDING-ACK F1 fixed in abc123\n  FINDING-ACK F2 wontfix: by design"},
     {author: {login: "erin"}, createdAt: "t5", url: "u5", body: "looks good <!-- not-leading -->"},
     {author: {login: "alice"}, createdAt: "t6", url: "u6", body: "<!-- review-findings -->\nround 2"}
-  ]}' >"$T/resp/pr-view"
+  ], headRefOid: "'"$(printf 'a%.0s' $(seq 1 40))"'", closingIssuesReferences: []}' >"$T/resp/pr-view"
+# the PR as the REST API states it (no changed files, closes nothing), and no operator or merge config files on the default branch
+mkdir -p "$T/resp/api-repos/acme/app/pulls"
+jq -n -c --arg h "$(printf 'a%.0s' $(seq 1 40))" --arg b "$(printf 'c%.0s' $(seq 1 40))" \
+  '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/x", repo: {full_name: "acme/app"}}, changed_files: 0, user: {login: "alice", id: 5, type: "User"}}' >"$T/resp/api-repos/acme/app/pulls/12"
+echo '[]' >"$T/resp/api-pull-files"
+printf 'HTTP/2.0 200 X\r\n\r\n{"default_branch":"main"}' >"$T/resp/api-i-_repos_acme_app"
+printf 'HTTP/2.0 404 X\r\n\r\n{}' >"$T/resp/api-i-$(printf '%s' '/repos/acme/app/contents/.claude/merge-monster.yml?ref=main' | tr '/?=.' '____')"
+printf 'HTTP/2.0 404 X\r\n\r\n{}' >"$T/resp/api-i-$(printf '%s' '/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main' | tr '/?=.' '____')"
 echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"t","isResolved":true}]}}}}}' >"$T/resp/api-graphql"
 run bash "$HERE/mm-preflight.sh" --repo acme/app --pr 12
 rc_is "mm-preflight.sh exits 0" 0
@@ -883,7 +896,7 @@ run bash "$HERE/mm-preflight.sh" --repo acme/app --pr 12 --full
 [ "$(jq -r '.comments | type' <<<"$OUT")" = array ] && ok "--full keeps the raw comments" || bad "--full" "$(jq -c '.comments | type' <<<"$OUT")"
 grep -n 'review-findings\|mm-handoff' "$HERE/mm-preflight.sh" | grep -v '^[0-9]*:#' >/dev/null \
   && bad "no marker name is hardcoded in the script's code" "$(grep -n 'review-findings\|mm-handoff' "$HERE/mm-preflight.sh")" || ok "no marker name is hardcoded in the script's code"
-rm -f "$T/resp"/*
+rm -rf "$T/resp"/*
 
 echo "scripted baton rotation (engsys#116)"
 cat >"$T/bin/mock-release-ok" <<'SH'

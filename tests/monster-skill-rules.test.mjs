@@ -133,13 +133,15 @@ describe('monster SKILL.md carries every rule (no rule lives only in references/
     }
   });
 
-  test('merge-monster: SDD contract check is opt-in, off by default', () => {
+  test('merge-monster: the SDD contract check turns itself on and no flag turns it off (engsys#331)', () => {
     const text = skillText('merge-monster');
-    assert.match(text, /contract-check\.mjs[^\n]*is opt-in and off by default/);
-    // Every mention of the flag is conditional on the config opt-in.
+    // --check-contract is no longer the switch: it can only force the check on, and every mention says so.
+    assert.match(text, /contract check when a closing issue's trusted meta is `schema: 2` or any discovered merge config sets `ready_requirements\.sdd_contract: true`/);
+    assert.match(text, /`--check-contract` can only force it on, and no flag turns it off/);
     for (const line of text.split('\n').filter((l) => l.includes('--check-contract'))) {
-      assert.match(line, /only when the config sets `ready_requirements\.sdd_contract: true`/, line);
+      assert.match(line, /can only force it on/, line);
     }
+    assert.doesNotMatch(text, /every such PR fails `missing_issue_meta`/, 'a repo with the contract off is not newly failed, and spec PRs have their own path');
     const cfg = read('core/skills/merge-monster/config.example.yml');
     assert.match(cfg, /^\s+sdd_contract: false\b/m, 'config example must default sdd_contract to false');
   });
