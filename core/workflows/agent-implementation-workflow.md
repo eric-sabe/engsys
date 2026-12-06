@@ -69,14 +69,20 @@ issue silently; report who holds it. A claim that is stale on both signals can b
 ## Phase 1: Setup
 
 ```bash
-# From the main repo root: a spec draft land-spec kept is untracked, and once its spec PR merged it blocks the pull below
-# ("untracked working tree files would be overwritten"). If an untracked docs/specs/<slug>.md matches a spec the issue cites,
-# run land-spec once to remove it; if it does not print "removed the untracked draft", stop and ask the operator.
-git ls-files --others --exclude-standard -- docs/specs/
-node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md
+# From the main repo root (<default>: the start gate's base.default_branch)
+git fetch --no-tags origin
 
-# Ensure the default branch is current (<default>: the start gate's base.default_branch)
-git fetch --no-tags origin && git checkout <default> && git pull --ff-only origin <default>
+# A spec draft land-spec kept is untracked, and once its spec PR merged it blocks the pull below ("untracked working tree
+# files would be overwritten"). If an untracked docs/specs/<slug>.md matches a spec the issue cites and the default branch
+# already has that spec, move the draft aside and say so: nothing is lost and nothing is pushed. Never run land-spec here:
+# it would push a branch and open a PR when the draft differs from what merged.
+git ls-files --others --exclude-standard -- docs/specs/
+git cat-file -e refs/remotes/origin/<default>:docs/specs/<slug>.md \
+  && mkdir -p tmp/spec-drafts && mv docs/specs/<slug>.md tmp/spec-drafts/<slug>.md \
+  && echo "moved the untracked draft docs/specs/<slug>.md to tmp/spec-drafts/<slug>.md: <default> has the merged spec"
+
+# Ensure the default branch is current
+git checkout <default> && git pull --ff-only origin <default>
 
 # If pull --ff-only fails (the local <default> diverged from refs/remotes/origin/<default> due to squash merges),
 # reset the local <default> before creating the worktree:

@@ -747,7 +747,7 @@ async function land(ctx, argvPath) {
     throw foreign('spec_pr_moved', `PR #${number}'s head is ${typeof viewed === 'string' ? oneLine(viewed, 64) : `unreadable (${oneLine(view.stderr, 200) || `exit ${view.code}`})`}, not ${headSha} that land-spec ${pushed ? 'pushed' : 'found'}; ${ctx.branch} moved. Look at what changed it before merging anything.`);
   }
   ctx.out.write(`${url}\n`);
-  ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; after you merge the PR, re-run this same command once to remove the draft before you pull\n`);
+  ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; after the merge you may re-run this same command to remove the draft (/implement-issue moves it aside on its own)\n`);
   ctx.out.write(`landed ${ctx.branch} pr=${number} url=${url}\n`);
   return EXIT.LANDED;
 }

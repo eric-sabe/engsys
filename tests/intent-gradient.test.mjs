@@ -1068,6 +1068,17 @@ describe('SPEC-2026-INTENT-GRADIENT W1 walkthrough script (#335)', () => {
     for (const pattern of ['`gh[pousr]_`', '`://[^ ]*@`']) assert.ok(text.includes(pattern), `the leak check names ${pattern}`);
   });
 
+  it('CT-IG-38: after the merge the kept draft is the operator\'s to re-run, and /implement-issue Phase 1 moves it aside, never running land-spec (P5 verification, general N2 / Nyx V-N1)', () => {
+    const step5 = text.slice(text.indexOf('\n5. '), text.indexOf('\n6. '));
+    assert.match(step5, /operator may then re-run the same `land-spec\.mjs/);
+    assert.match(step5, /moves it aside to `tmp\/spec-drafts\/<slug>\.md` on its own/);
+    const wf = fs.readFileSync(path.join(ROOT, 'core/workflows/agent-implementation-workflow.md'), 'utf8');
+    const phase1 = wf.slice(wf.indexOf('## Phase 1: Setup'), wf.indexOf('\n## ', wf.indexOf('## Phase 1: Setup') + 5));
+    assert.match(phase1, /mv docs\/specs\/<slug>\.md tmp\/spec-drafts\/<slug>\.md/);
+    assert.match(phase1, /Never run land-spec here/);
+    assert.doesNotMatch(phase1, /^node .*land-spec\.mjs/m, 'Phase 1 runs no land-spec command');
+  });
+
   it('CT-IG-38: W1 step 7b runs /spec #<n2> on the outsider\'s issue and posts nothing (#334 Requirement 2; P5 review F3/F4)', () => {
     const step = text.slice(text.indexOf('\n7b. '), text.indexOf('\n8. '));
     assert.ok(step.length > 0 && text.indexOf('\n7. ') < text.indexOf('\n7b. '), 'step 7b follows step 7');

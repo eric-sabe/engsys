@@ -312,13 +312,13 @@ describe('CT-IG-33: land-spec lands a product spec (#332)', () => {
     });
   });
 
-  test('CT-IG-33: the landing output tells the operator to re-run once after the merge, before pulling; landed stays the last line', () => {
+  test('CT-IG-33: the landing output tells the operator a re-run after the merge removes the draft, and that /implement-issue moves it aside; landed stays the last line', () => {
     withSandbox((sb) => {
       sb.draft();
       const r = sb.run();
       assert.equal(r.code, 0, r.stderr);
       const lines = r.stdout.trim().split('\n');
-      assert.match(lines.at(-2), /after you merge the PR, re-run this same command once to remove the draft before you pull/);
+      assert.match(lines.at(-2), /after the merge you may re-run this same command to remove the draft \(\/implement-issue moves it aside on its own\)/);
       assert.match(lines.at(-1), /^landed spec\/demo pr=7 /);
     });
   });
