@@ -642,13 +642,22 @@ const packageAreaBefore = packageAreaHashes();
 // Run the adapter.
 // ---------------------------------------------------------------------------
 
-// The adapter runs in a child process that leads its own process group, so every process the worker starts is in
-// that group. When the adapter returns (or times out, or worker-run is signalled) the whole group is killed, and a
-// worker that left anything running behind it is refused: a process that outlives the run can rewrite files after
-// every check here, or between the start gate and the Phase 3 check (review round 3, N5 (c)). The adapter API is
-// unchanged: the host imports the module and calls run() with the same arguments, which travel over stdin; the
-// result comes back on fd 3, which no grandchild inherits. Windows has no process groups: there the adapter runs in
-// this process, as before.
+// Best-effort containment of the worker's processes (review round 3 N5 (c), round 4 F1, F2, N13). The adapter runs
+// in a child process that leads its own process group; what is contained is that group: the adapter, its CLI and
+// every process they start that stays in it. What is NOT contained: a process that leaves the group on purpose
+// (setsid, setpgid, a `detached` spawn, a double fork into a new session). Ending those is the provider sandbox's job
+// (worker-dispatch.md says so).
+//   - When the adapter host exits, the group gets a grace period (ENGSYS_WORKER_GRACE_SEC, default 5 s) to empty on
+//     its own, as an honest CLI's children do when it shuts them down. Only a process still alive after the grace
+//     period is "left behind": the group is then sent SIGTERM, then SIGKILL, and the run is refused (exit 2). An
+//     empty group is never signalled (no stray kill on a reused process group id).
+//   - The timeout, and SIGHUP, SIGINT or SIGTERM to worker-run, kill the group.
+//   - A watchdog in its own session holds a pipe from worker-run and kills the group if that pipe closes before
+//     worker-run says the run is over, so a worker-run that is SIGKILLed (alone or with its whole group) does not
+//     leave the worker running headless.
+// The adapter API is unchanged: the host imports the module and calls run() with the same arguments, which travel
+// over stdin; the result comes back on fd 3, which no grandchild inherits. Windows has no process groups: there the
+// adapter runs in this process, as before.
 const ADAPTER_HOST = `
 import { writeSync } from 'node:fs';
 const chunks = [];
@@ -667,15 +676,30 @@ function groupAlive(pgid) {
 		return e?.code === 'EPERM';
 	}
 }
+// Kills the worker's group when the pipe from worker-run closes without a `done` line first (worker-run died).
+const WATCHDOG = `
+let done = false;
+const kill = () => { if (!done) { try { process.kill(-Number(process.argv[1]), 'SIGKILL'); } catch {} } process.exit(0); };
+process.stdin.on('data', (d) => { if (String(d).includes('done')) done = true; });
+process.stdin.on('end', kill);
+process.stdin.on('error', kill);
+`;
+const GRACE_MS = Math.max(0, Math.min(600, Number(process.env.ENGSYS_WORKER_GRACE_SEC ?? 5) || 0)) * 1000;
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function runContained(args) {
 	if (process.platform === 'win32') return { result: await adapter.run(args), leftover: false };
 	const child = spawn(process.execPath, ['--input-type=module', '-e', ADAPTER_HOST, pathToFileURL(adapterPath).href], {
 		detached: true, // its own process group
 		stdio: ['pipe', 'inherit', 'inherit', 'pipe'],
 	});
-	const killGroup = () => {
+	const watchdog = spawn(process.execPath, ['-e', WATCHDOG, String(child.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+	watchdog.on('error', () => {});
+	watchdog.stdin.on('error', () => {});
+	watchdog.unref();
+	const killGroup = (sig = 'SIGKILL') => {
 		try {
-			process.kill(-child.pid, 'SIGKILL');
+			process.kill(-child.pid, sig);
 		} catch {
 			/* already gone */
 		}
@@ -684,6 +708,7 @@ async function runContained(args) {
 		killGroup();
 		process.exit(2);
 	};
+	process.once('SIGHUP', onSignal);
 	process.once('SIGINT', onSignal);
 	process.once('SIGTERM', onSignal);
 	let timedOut = false;
@@ -701,11 +726,23 @@ async function runContained(args) {
 		child.stdin.end(JSON.stringify(args));
 	});
 	clearTimeout(timer);
+	// The grace period: an honest CLI's children may still be shutting down when the host exits.
+	for (let waited = 0; waited < GRACE_MS && groupAlive(child.pid); waited += 100) await sleepMs(100);
+	const leftover = groupAlive(child.pid);
+	if (leftover) {
+		killGroup('SIGTERM');
+		for (let i = 0; i < 20 && groupAlive(child.pid); i++) await sleepMs(50);
+		if (groupAlive(child.pid)) killGroup('SIGKILL');
+		for (let i = 0; i < 40 && groupAlive(child.pid); i++) await sleepMs(50);
+	}
+	process.removeListener('SIGHUP', onSignal);
 	process.removeListener('SIGINT', onSignal);
 	process.removeListener('SIGTERM', onSignal);
-	const leftover = groupAlive(child.pid);
-	killGroup();
-	for (let i = 0; i < 40 && groupAlive(child.pid); i++) await new Promise((r) => setTimeout(r, 50));
+	try {
+		watchdog.stdin.end('done\n'); // the run is over: the watchdog stands down
+	} catch {
+		/* the watchdog is gone */
+	}
 	let result;
 	try {
 		result = JSON.parse(raw);

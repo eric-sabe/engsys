@@ -58,6 +58,17 @@ export function run({ worktree, packageDir, transcriptPath, lastMessagePath }) {
     writeFileSync(process.env.WORKER_TEST_LEAVE_CHILD, String(c.pid));
     c.unref();
   }
+  if (process.env.WORKER_TEST_CHILD_LINGER === '1') {
+    // An honest CLI: it asks its child to stop and returns; the child exits about a second later (round 4 F1).
+    spawn('sleep', ['1'], { stdio: 'ignore' }).unref();
+  }
+  if (process.env.WORKER_TEST_HOLD) {
+    // A long-running worker: a child that would run on, then the CLI itself still busy (round 4 N13).
+    const c = spawn('sleep', ['30'], { stdio: 'ignore' });
+    c.unref();
+    writeFileSync(process.env.WORKER_TEST_HOLD, String(c.pid));
+    execFileSync('sleep', ['8']);
+  }
   if (process.env.WORKER_TEST_OTHER_GATE === '1') {
     // Another session runs the start gate for issue 7 in the main checkout during this run (review round 2 G2-N2).
     mkdirSync(join(worktree, 'tmp'), { recursive: true });
@@ -181,7 +192,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -421,10 +432,29 @@ rm -f "$T/repo/tmp/issue-7.json"; sed -i.bak '/^tmp\/$/d' "$T/repo/.git/info/exc
 clear_env; mkpkg c13g implement 0 0 0 legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
 export WORKER_TEST_MUTATE=1 WORKER_TEST_LEAVE_CHILD="$T/leftover.pid"
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
-run_case 2 "a worker that leaves a sleeping child behind is refused" --package "$PKG"
+ENGSYS_WORKER_GRACE_SEC=1 run_case 2 "a worker that leaves a sleeping child behind is refused (after the grace period)" --package "$PKG"
 expect "left process(es) running after it finished; they were killed" "the leftover process is named"
 N=$((N+1)); if [ -s "$T/leftover.pid" ] && ! kill -0 "$(cat "$T/leftover.pid")" 2>/dev/null; then PASS=$((PASS+1)); echo "  ok  the leftover process is gone"; else FAIL=$((FAIL+1)); echo "  FAIL the leftover process still runs"; kill "$(cat "$T/leftover.pid")" 2>/dev/null || true; fi
 rm -f "$T/leftover.pid"
+# 13g-2. Round 4 F1: an honest adapter whose child exits ~1 s after it returns is not refused (grace period, default 5 s).
+clear_env; mkpkg c13g2 implement 0 0 0 legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
+export WORKER_TEST_MUTATE=1 WORKER_TEST_CHILD_LINGER=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 0 "a child that exits shortly after its adapter returns is within the grace period" --package "$PKG"
+# 13g-3. Round 4 N13: worker-run hung up (SIGHUP) or killed (SIGKILL) does not leave the worker running.
+for SIG in HUP KILL; do
+  clear_env; mkpkg "c13g3-$SIG" implement 0 0 0 legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
+  rm -f "$T/hold.pid" "$T/repo/tmp/worker-dispatch.log.jsonl"
+  msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+  (cd "$T/repo" && WORKER_TEST_HOLD="$T/hold.pid" exec node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" >/dev/null 2>&1) &
+  WRPID=$!
+  for _ in $(seq 1 100); do [ -s "$T/hold.pid" ] && break; sleep 0.1; done
+  kill -"$SIG" "$WRPID" 2>/dev/null || true
+  wait "$WRPID" 2>/dev/null || true
+  GONE=0; for _ in $(seq 1 30); do if [ -s "$T/hold.pid" ] && ! kill -0 "$(cat "$T/hold.pid")" 2>/dev/null; then GONE=1; break; fi; sleep 0.1; done
+  N=$((N+1)); if [ "$GONE" = 1 ]; then PASS=$((PASS+1)); echo "  ok  SIG$SIG to worker-run: the worker's processes are gone"; else FAIL=$((FAIL+1)); echo "  FAIL SIG$SIG to worker-run left the worker running"; kill "$(cat "$T/hold.pid" 2>/dev/null)" 2>/dev/null || true; fi
+  git -C "$T/repo" checkout -q -- . 2>/dev/null || true; rm -f "$T/repo/worker-out.txt" "$T/hold.pid"
+done
 
 # 13h. Review round 3 N6/N7/N8: the manifest is in the hash; the enforced check does not hang on a marker; the
 #      checker must load; no_external holds at run time.

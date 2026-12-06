@@ -86,7 +86,13 @@ re-checks `no_external` against the provider that actually runs.
 **The boundary is the provider sandbox.** A worker that can write the git
 common directory (hooks, objects, `refs/remotes/*`) or the conductor's own
 files defeats every check worker-run makes; keep the worker's writable roots
-to its worktree.
+to its worktree. **The provider sandbox must also end every worker process.**
+worker-run's own containment is best effort: it runs the adapter in its own
+process group, gives that group a grace period (`ENGSYS_WORKER_GRACE_SEC`,
+default 5 s) to empty once the adapter returns, then ends it and refuses the
+run (exit 2) if anything was still running; it also ends the group when
+worker-run is hung up, interrupted, terminated or killed. A process that leaves
+the group on purpose (`setsid`, `setpgid`, a detached spawn) escapes all of it.
 
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of
@@ -161,6 +167,7 @@ When a review returns FINDINGS:
 | exit 2, "NOT READY" | binary/auth/env missing | fix or next provider; `engsys verify` prints the doctor matrix |
 | exit 2, no receipt / wrong hash | message didn't land as behavior | retry ONCE with a smaller package, then next provider |
 | exit 2, tree drift on a read-only role | reviewer mutated the tree | reset to the frozen commit, delete the package, rebuild it with worker-package and dispatch the new one with its hash; never re-run the old package |
+| exit 2, "left process(es) running after it finished" | something the worker started outlived the grace period | an honest CLI whose children are slow to stop: raise `ENGSYS_WORKER_GRACE_SEC`; otherwise treat it as tampering, reset the worktree, rebuild the package, and route to another provider if it repeats |
 | exit 2, "changed a work package", "wrote the issue contract" or a package hash mismatch | the worker (or something it left running) wrote its envelope | delete the package, rebuild it with worker-package, dispatch the new one with its new `--expect-package-hash`; never re-run the old one |
 | exit 2, alias trap (deepseek) | wrong model answered | fix the model id in providers config — do not accept the Flash run |
 | exit 1, STATUS: REFUSED with evidence | the premise was wrong | fix the premise; this run saved a round, treat it as a win |
