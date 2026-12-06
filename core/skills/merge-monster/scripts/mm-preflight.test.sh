@@ -863,7 +863,11 @@ jq_is "the cited spec's closeout only (status) is covered by the implicit touch:
 jq_is "  …nothing listed" '.contractCheck.specEdits | length' 0
 spec_edit_pr docs/specs/new.md "$SPEC_VALID"; jq -n -c '[{filename:"docs/specs/new.md",status:"added"}]' >"$T/files.json"
 runj
-jq_is "a spec the PR adds is not an edit of an existing one" '.specGate.gated' false
+jq_is "a spec the PR adds is gated too: merging a spec is approving it (Nyx F6)" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + .specGate.files[0]' "spec_edit true docs/specs/new.md"
+pr_setup 2; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/new.md",status:"added"}]' >"$T/files.json"; ic_fixture trusted; view
+jq '.body = "Closes #1\n\n### Co-commit justification\n\nneeded\n"' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+blob "$HEAD_SHA" docs/specs/new.md "$SPEC_VALID"; runj
+jq_is "E3 / P6b: touches src/**, src/a.ts plus a new docs/specs/new.md with a co-commit justification: gated" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + .specGate.files[0]' "spec_edit true docs/specs/new.md"
 CLOSING='[]'; ic_fixture trusted
 
 echo "  spec edits are gated whatever CONTRACT_ON says (engsys#331 review, Nyx F1 / general 1)"

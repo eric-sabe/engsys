@@ -100,7 +100,7 @@
 # ^docs/specs/[^/]+\.md$ with no control character, and the closing list was read and is empty; the contract is then skipped and
 # each changed spec is validated (validateSpecFrontmatter) at head.sha, an error the same path's blob at base.sha also gives being
 # only a warning. Any other PR that changes a spec is spec_edit, whatever the contract says: with the contract on, contract-check's
-# specEdits (an edit beyond a cited spec's closeout, or any uncited spec); with it off, every changed docs/specs path; a file list that
+# specEdits (an edit beyond a cited spec's closeout, any uncited spec, any added spec); with it off, every changed docs/specs path; a file list that
 # is not the whole PR fails closed (file_list_unreadable). Every changed spec is validated at the head the same way. mergeBy is "operator" when the PR's author (id and type from the API) is an operator under issue-contract's operator
 # source (never the working directory's config, never a flag): Merge Monster holds it and never merges it. Preflight classifies
 # and never reads reviews: the gate opens on gate-check exit 0 for the head, decided by the merge session. The head is read once at
