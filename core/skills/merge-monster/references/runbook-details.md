@@ -454,7 +454,12 @@ eric-sabe/engsys#367 is fixed.
 `schema: 2`, or any discovered merge config (the copy on the default branch,
 read through the API, included) sets `ready_requirements.sdd_contract: true`.
 `--check-contract` only forces it on; no flag turns it off. A repo with neither
-is not newly failed: `missing_issue_meta` is a contract-check result. When it
+gets no `missing_issue_meta` (a contract-check result), but it can be newly
+failed in two cases: a PR of more than 3000 files (`file_list_unreadable`), and
+a Merge Monster on an App token (`GET /user` 403) in a repo with no
+`.claude/engsys-operators.yml` and no merge config, where every issue-closing PR
+fails `issue_trust_unreadable` (commit `.claude/engsys-operators.yml` on the
+default branch to fix it). When it
 runs, a cited spec that is 404 at the base fails `spec_not_on_base` (so does a
 spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
 passes with a visible `bug_spec_deferred` warning until P6.
