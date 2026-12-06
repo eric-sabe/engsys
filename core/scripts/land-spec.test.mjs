@@ -825,6 +825,10 @@ describe('land-spec.mjs pieces (#332)', () => {
     assert.deepEqual(hit(['a', `   ${M_NYX.replace('nyx-review', 'NYX-REVIEW')}`]), ['forged_marker@2']);
     assert.deepEqual(hit(['a', OPEN, 'gate-request id="x"']), ['forged_marker@2']);
     assert.deepEqual(hit(['a', `${OPEN}   `, `   ENGSYS:BUG-SPEC`]), ['forged_marker@2']);
+    // Blank or whitespace-only lines between a bare `<!--` and the marker do not hide it (parseIssueMeta reads it).
+    assert.deepEqual(hit(['a', OPEN, '', 'engsys:issue-meta', 'schema: 1', '-->']), ['forged_marker@2']);
+    assert.deepEqual(hit(['a', OPEN, '   ', '\u00a0', '', 'nyx-review']), ['forged_marker@2']);
+    assert.deepEqual(hit(['a', OPEN, '', 'plain text', 'engsys:issue-meta']), []);
     assert.deepEqual(hit(['a', '```', 'x', M_META]), ['unclosed_fence@2', 'forged_marker@4']);
     assert.deepEqual(hit(['~~~', '```', M_NYX]), ['unclosed_fence@1', 'forged_marker@3']);
     assert.deepEqual(hit(['```', M_NYX, '```']), []);
