@@ -12,7 +12,8 @@
 //       createFails: "<stderr>" (every `pr create` fails), createFailsOnce: "<stderr>" (the next one fails, then the flag clears),
 //       moveAfter: { on: "list"|"branch"|"create", branch, sha } (once the next `pr list --state open` ("list"), branch read
 //         ("branch") or `pr create` ("create") has been answered, the bare's branch is moved to sha: a push from elsewhere),
-//       apiDefault: "<name>" (the default branch GET /repos/<repo> reports; else `default`) }
+//       apiDefault: "<name>" (the default branch GET /repos/<repo> reports; else `default`),
+//       viewLag: { times, sha } (the next `times` `pr view` calls answer headRefOid `sha`: GitHub still processing a push) }
 //   LS_LOG    every invocation's argv, appended as one JSON line.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -91,6 +92,13 @@ if (argv[0] === 'pr' && argv[1] === 'view') {
   // `gh pr view <n> -R <repo> --json headRefOid`: the PR's head as GitHub reports it now (the branch's head, or a pinned one).
   const p = state.prs.find((x) => String(x.number) === argv[2]);
   if (!p) bail(`no pull request found for ${argv[2]}`);
+  // viewLag: { times, sha }: GitHub has not processed the push yet; the next `times` views answer `sha` (the old head)
+  if (state.viewLag && state.viewLag.times > 0) {
+    state.viewLag.times -= 1;
+    save();
+    out(`${JSON.stringify({ headRefOid: state.viewLag.sha })}\n`);
+    process.exit(0);
+  }
   out(`${JSON.stringify({ headRefOid: p.fixedOid ?? branchHead(p.headRefName) ?? p.headRefOid })}\n`);
   process.exit(0);
 }

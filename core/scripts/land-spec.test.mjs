@@ -292,6 +292,26 @@ describe('CT-IG-33: land-spec lands a product spec (#332)', () => {
     });
   });
 
+  test('CT-IG-33: a shipped spec is not re-landed through an open PR either: an adoptable PR on spec/<slug> is rc 1 spec_already_shipped, nothing pushed (P5 verification, Nyx V-N3)', () => {
+    withSandbox((sb) => {
+      sb.draft();
+      assert.equal(sb.run().code, 0); // PR #7 open on spec/demo, land-spec's shape
+      const head = sb.remote('spec/demo');
+      const o = sb.other();
+      gitC(o, ['pull', '-q', 'origin', 'trunk']);
+      fs.mkdirSync(path.join(o, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(o, 'docs/specs/demo.md'), ACTIVE(spec()).replace('status: active', 'status: shipped').replace('Not yet shipped.', 'Shipped in #13.'));
+      gitC(o, ['add', 'docs/specs/demo.md']);
+      gitC(o, ['commit', '-q', '-m', 'ship']);
+      gitC(o, ['push', '-q', 'origin', 'HEAD:trunk']);
+      const r = sb.run(); // the stale draft, with PR #7 still open
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('spec_already_shipped:'), r.stderr);
+      assert.equal(sb.remote('spec/demo'), head, 'nothing was pushed');
+      assert.doesNotMatch(r.stdout, /^landed /m);
+    });
+  });
+
   test('CT-IG-33: the landing output tells the operator to re-run once after the merge, before pulling; landed stays the last line', () => {
     withSandbox((sb) => {
       sb.draft();
@@ -550,6 +570,31 @@ describe('CT-IG-34: re-running land-spec is idempotent, and adopts only its own 
       assert.equal(r.code, 3, `${r.stdout}\n${r.stderr}`);
       assert.ok(r.stderr.startsWith('spec_pr_moved:'), r.stderr);
       assert.doesNotMatch(r.stdout, /^landed /m, 'no landed line');
+    });
+  });
+
+  test('CT-IG-34: GitHub answering the old head for a while after the push is waited out; a head that never catches up is rc 3 (P5 verification, general N3)', () => {
+    withSandbox((sb) => {
+      sb.draft();
+      assert.equal(sb.run().code, 0);
+      const old = sb.remote('spec/demo');
+      sb.draft(`${spec()}\nRevised.\n`);
+      sb.setState({ viewLag: { times: 2, sha: old } });
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(lastLine(r.stdout), /^landed spec\/demo pr=7 /);
+      assert.equal(prCalls(sb).filter((a) => a[1] === 'view').length >= 3, true, 'it asked again');
+    });
+    withSandbox((sb) => {
+      sb.draft();
+      assert.equal(sb.run().code, 0);
+      const old = sb.remote('spec/demo');
+      sb.draft(`${spec()}\nRevised.\n`);
+      sb.setState({ viewLag: { times: 99, sha: old } });
+      const r = sb.run();
+      assert.equal(r.code, 3, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('spec_pr_moved:'), r.stderr);
+      assert.doesNotMatch(r.stdout, /^landed /m);
     });
   });
 
@@ -881,8 +926,9 @@ describe('CT-IG-35: land-spec refusals (NA-IG-10) (#332)', () => {
       assertRefused(sb, r, { token: 'origin_mismatch' });
       assert.doesNotMatch(r.stderr, /gitleaks/);
     });
-    // The right owner/name on another host (P5 review, Nyx F2 / p2b).
-    for (const u of ['https://evil.example/acme/widget.git', 'git@evil.example:acme/widget.git']) {
+    // The right owner/name on another host (P5 review, Nyx F2 / p2b), including scp forms that start with `~` or `.`, which
+    // git still reads as ssh (P5 verification, Nyx V-N2).
+    for (const u of ['https://evil.example/acme/widget.git', 'git@evil.example:acme/widget.git', '~git@evil.example:acme/widget.git', '.evil.example:acme/widget.git']) {
       withSandbox((sb) => {
         sb.draft();
         gitC(sb.repo, ['remote', 'set-url', 'origin', u]);
@@ -893,11 +939,37 @@ describe('CT-IG-35: land-spec refusals (NA-IG-10) (#332)', () => {
     }
   });
 
+  test('CT-IG-35: an ssh host alias resolves through `ssh -G` before the host check (P5 verification, general N4)', () => {
+    const sshStub = (sb) => {
+      const d = path.join(sb.dir, 'ssh-stub');
+      fs.mkdirSync(d);
+      // -G <alias>: github-work is github.com, github-other is evil.example; anything else (a real connection) fails
+      fs.writeFileSync(path.join(d, 'ssh'), '#!/bin/sh\n[ "$1" = -G ] || exit 255\ncase "$2" in github-work) echo "hostname github.com" ;; github-other) echo "hostname evil.example" ;; *) echo "hostname $2" ;; esac\n', { mode: 0o755 });
+      return `${d}${path.delimiter}${sb.env.PATH}`;
+    };
+    withSandbox((sb) => {
+      sb.draft();
+      gitC(sb.repo, ['remote', 'set-url', 'origin', 'git@github-work:acme/widget.git']);
+      const r = sb.run('docs/specs/demo.md', { extraEnv: { PATH: sshStub(sb) } });
+      assert.ok(!r.stderr.startsWith('origin_mismatch'), `an alias for github.com passes the host check: ${r.stderr}`);
+      assert.equal(r.code, 4, `it got past the host check to the (stub) ssh transport, which fails: ${r.stderr}`);
+      assert.match(r.stderr, /^(fetch_failed|push_failed):/);
+    });
+    withSandbox((sb) => {
+      sb.draft();
+      gitC(sb.repo, ['remote', 'set-url', 'origin', 'git@github-other:acme/widget.git']);
+      const r = sb.run('docs/specs/demo.md', { extraEnv: { PATH: sshStub(sb) } });
+      assertRefused(sb, r, { token: 'origin_mismatch' });
+      assert.match(r.stderr, /"evil\.example"/);
+    });
+  });
+
   test('remoteHost: the host a remote names, or none for a local path', () => {
     const cases = {
       'git@github.com:acme/widget.git': 'github.com', 'https://github.com/acme/widget.git': 'github.com', 'ssh://git@GitHub.com:22/acme/widget': 'github.com',
       'https://evil.example/acme/widget.git': 'evil.example', 'ssh://git@evil.example:2222/x/acme/widget': 'evil.example', 'ext::sh -c touch% /tmp/pwn% #/acme/widget': 'ext',
       '/tmp/anything/acme/widget.git': '', 'file:///tmp/acme/widget.git': '', '../acme/widget.git': '',
+      '~git@evil.example:acme/widget.git': 'evil.example', '.evil.example:acme/widget.git': '.evil.example', './acme/widget.git': '', '~/acme/widget.git': '',
     };
     for (const [u, host] of Object.entries(cases)) assert.equal(remoteHost(u), host, u);
   });

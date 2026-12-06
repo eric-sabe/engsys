@@ -649,6 +649,8 @@ if command -v node >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   lacks "skip companion: no compare endpoint" '/compare/' "$(cat "$T/companion-run.sh")"
   has "skip companion: PR_NUMBER comes through env:" 'github.event.pull_request.number' "$rs"
   has "skip companion: CHANGED_FILES comes through env:" 'github.event.pull_request.changed_files' "$rs"
+  eq "skip companion: the token can read pull requests (pulls/<n>/files needs pull-requests: read)" read "$(wf_js "$RS_FILE" 'd.permissions["pull-requests"]')"
+  eq "  …and contents stays read" read "$(wf_js "$RS_FILE" 'd.permissions.contents')"
   lacks "skip companion: no \${{ in the run: block" '${{' "$(cat "$T/companion-run.sh")"
   lacks "skip companion: the false 'real outcome wins' claim is gone" "real outcome wins" "$rs"
   mkdir -p "$T/gh-stub"
