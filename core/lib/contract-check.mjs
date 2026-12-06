@@ -355,6 +355,58 @@ export function readIssueContract(doc) {
   return { contract: c };
 }
 
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const COMMENT_OPEN_LINE_RE = /^ {0,3}<!--/;
+
+/**
+ * A spec's text with what a closeout may change taken out: the frontmatter keys `status` and `updated`, and the body of
+ * the `## Outcome` section (Architecture § 8, "Implicit touches"). Two versions of a spec that give the same view differ
+ * only in that closeout. The Outcome section is found as `isOutcomeFilled` finds it (the first `## Outcome` that is real
+ * Markdown structure: not in a fenced block, not in an HTML comment) and ends where it ends (the next level-2 heading,
+ * fences ignored), so anything after it is compared. The heading itself stays, so a second or a moved Outcome section is a
+ * difference. Pure.
+ */
+export function specEditView(text) {
+  const lines = String(text ?? '').split('\n');
+  const out = [];
+  let i = 0;
+  if (/^---\r?$/.test(lines[0] ?? '')) {
+    let close = -1;
+    for (let k = 1; k < lines.length; k++) if (lines[k].startsWith('---')) { close = k; break; }
+    if (close > 0) {
+      out.push(lines[0]);
+      for (let k = 1; k < close; k++) if (!/^(?:status|updated)\s*:/.test(lines[k])) out.push(lines[k]);
+      i = close;
+    }
+  }
+  let fence = null;
+  let comment = false;
+  let done = false;
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    out.push(l);
+    if (done) continue;
+    const f = FENCE_LINE_RE.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (comment) {
+      if (l.includes('-->')) comment = false;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+    } else if (/^##[ \t]+Outcome[ \t]*\r?$/.test(l)) {
+      // the body is dropped up to the next level-2 heading
+      let j = i + 1;
+      while (j < lines.length && !/^##(?!#)[ \t]/.test(lines[j])) j++;
+      out.push('<outcome section omitted>');
+      i = j - 1;
+      done = true;
+    } else if (COMMENT_OPEN_LINE_RE.test(l)) {
+      comment = !l.slice(l.indexOf('<!--') + 4).includes('-->');
+    }
+  }
+  return out.join('\n');
+}
+
 /**
  * Verify issue metadata contracts (`touches`, `spec_refs`, and `CT-*` test obligations) against a worktree/PR.
  *
@@ -396,6 +448,7 @@ export function verifyContract({
       phase,
       undeclaredTouches: [],
       implicitTouches: [],
+      specEdits: [],
       missingCaseIds: [],
       resolvedSpecSlices: [],
       errors,
@@ -569,6 +622,36 @@ export function verifyContract({
     }
   }
 
+  // Spec edits (Architecture § 8, "Implicit touches"): an implicit touch covers a cited spec's closeout only. Any other
+  // difference between a cited spec's base and head, and every changed existing spec no issue cites (whatever `touches`
+  // says), is listed here, and mm-preflight gates the PR on it. A spec the PR adds is not an edit of an existing one.
+  const specEdits = [];
+  if (!start) {
+    const citedPaths = new Set();
+    for (const r of allRefs) {
+      try { citedPaths.add(lexicalSpecPath(parseSpecRef(r).specPath)); } catch { /* reported as invalid_spec_path above */ }
+    }
+    const seen = new Set();
+    for (const f of files) {
+      let sp;
+      try { sp = lexicalSpecPath(String(f).replace(/\\/g, '/').replace(/^\.\//, '')); } catch { continue; }
+      if (seen.has(sp)) continue;
+      seen.add(sp);
+      let before;
+      try {
+        before = readSpec(source, sp);
+      } catch (e) {
+        if (e?.code === 'spec_not_on_base') continue; // new in this PR
+        before = null; // unreadable: an edit until shown otherwise
+      }
+      if (!citedPaths.has(sp) || before === null) { specEdits.push(sp); continue; }
+      let after;
+      try { after = readSpec(head, sp); } catch { specEdits.push(sp); continue; } // deleted or unreadable
+      if (specEditView(before) !== specEditView(after)) specEdits.push(sp);
+    }
+    specEdits.sort();
+  }
+
   const missingCaseIds = [];
   if (!start && checkTestIds && requiredCaseIds.size > 0) {
     const testFiles = collectRepoTestFiles(repoRoot);
@@ -604,6 +687,7 @@ export function verifyContract({
   return result(status, {
     undeclaredTouches,
     implicitTouches: start ? [] : implicitTouches,
+    specEdits,
     missingCaseIds,
     resolvedSpecSlices: resolvedSpecSlices.map((s) => ({
       specPath: s.specPath,

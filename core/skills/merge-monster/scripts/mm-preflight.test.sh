@@ -30,6 +30,8 @@ IC_STUB_JS="$HERE/../../../../tests/fixtures/issue-contract/gh-stub.mjs"
 cat >"$T/bin/gh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE/gh.log"
+# the one test that runs against another repository name sees the same PR
+set -- "$1" "${2/repos\/other\/repo\//repos/acme/app/}" "${@:3}"
 case "$1 $2" in
   "pr view") cat "$FAKE/view.json" ;;
   "api repos/acme/app/rules/branches/main")
@@ -43,11 +45,23 @@ case "$1 $2" in
   "api repos/acme/app/pulls/7/files"*) [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }; cat "$FAKE/files.json" ;;
   "api repos/acme/app/pulls/7")
     [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }
-    case "$*" in *--jq*) echo "$(cat "$FAKE/changed") $(cat "$FAKE/headsha")" ;; *) cat "$FAKE/pull.json" ;; esac ;;
-  "api repos/acme/app/compare/"*) cat "$FAKE/compare" ;;
+    case "$*" in
+      *--jq*) echo "$(cat "$FAKE/changed") $(cat "$FAKE/headsha")" ;;
+      *) if [ -f "$FAKE/pull.json" ]; then
+           cat "$FAKE/pull.json"
+           # a push after this read: the next read is another document
+           [ ! -f "$FAKE/pull.next.json" ] || mv "$FAKE/pull.next.json" "$FAKE/pull.json"
+         else
+           # no PR set up: the API's view of the PR the early tests describe (head = headsha, as many files as `changed` says)
+           jq -n -c --arg b "$BASE_SHA" --arg h "$(cat "$FAKE/headsha")" --argjson n "$(cat "$FAKE/changed")" \
+             '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/1-x", repo: {full_name: "acme/app"}}, changed_files: $n, user: {login: "app[bot]", id: 99, type: "Bot"}}'
+         fi ;;
+    esac ;;
+  "api repos/acme/app/compare/"*) cat "$FAKE/compare" 2>/dev/null || echo ahead ;;
   "api repos/acme/app/contents/"*)
     c="${2#repos/acme/app/contents/}"; ref="${c##*\?ref=}"; c="${c%%\?*}"
     [ ! -f "$FAKE/contents-fail" ] || { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; }
+    [ ! -f "$FAKE/tree/$ref/$c.fail" ] || { echo "gh: HTTP $(cat "$FAKE/tree/$ref/$c.fail") (https://api.github.com)" >&2; exit 1; }
     [ -f "$FAKE/tree/$ref/$c" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     t=file; [ ! -f "$FAKE/tree/$ref/$c.type" ] || t="$(cat "$FAKE/tree/$ref/$c.type")"
     jq -n -c --arg p "$c" --arg t "$t" --arg c "$(base64 <"$FAKE/tree/$ref/$c")" --argjson n "$(wc -c <"$FAKE/tree/$ref/$c" | tr -d ' ')" \
@@ -56,10 +70,48 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/bin/gh"
-export FAKE="$T" FLEET_GH="$T/bin/gh" IC_STUB_JS
+BASE_SHA="$(printf 'c%.0s' $(seq 1 40))"
+export FAKE="$T" FLEET_GH="$T/bin/gh" IC_STUB_JS BASE_SHA
 printf '%s\n' "$HEAD_SHA" >"$T/headsha"
+# the defaults of every test below until a PR is set up: one changed file, as the API lists it
+printf '[{"filename":"src/a.ts","status":"modified"}]\n' >"$T/files.json"; printf '1\n' >"$T/changed"
 mkdir -p "$T/cfg0" "$T/home"; export CLAUDE_CONFIG_DIR="$T/cfg0" HOME="$T/home"; unset FLEET_CLAUDE_CONFIG_DIR ENGSYS_CONFIG_DIR_SESSIONS ENGSYS_MM_CONFIG   # hermetic: no real plugin install is looked at for a fleet config
 unset FLEET_STATE GH_APP_ENV_FILE
+
+# ic_fixture <kind>: the gh stub's fixture for issue 1 of acme/app. The operator is `op` (id 42); `mallory` (66) is an outsider.
+# Kinds: trusted (schema 2, spec_refs feat.md#Goal, touches src/**), forged (the same block written by the outsider), bug (a trusted
+# schema 2 bug with no spec_refs), gone (the issue read fails), docsonly (touches docs/**), legacy (a trusted schema 1 block).
+# $IC_OPS: file (default: operators [op:42] in .claude/engsys-operators.yml on the default branch), none (no file: the gh user, op, is
+# the sole operator), nouser (no file, and GET /user fails), team (operators_team acme/ops, op active), empty (operators: []).
+# $IC_MM: the text of .claude/merge-monster.yml on the default branch, if any.
+ic_fixture() {
+  node - "$1" "$T/ic.json" <<'JS'
+const fs = require('fs');
+const [kind, out] = process.argv.slice(2);
+const OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
+const meta = (track, refs, touches) => [OPEN, `schema: ${kind === 'legacy' ? 1 : 2}`, `track: ${track}`, 'touches:', `  - ${touches}`, ...(refs ? ['spec_refs:', `  - ${refs}`] : []), '-->'].join('\n');
+const user = (login, id) => ({ __typename: 'User', login, databaseId: id });
+const author = kind === 'forged' ? user('mallory', 66) : user('op', 42);
+const body = `${kind === 'bug' ? meta('bug', null, 'src/**') : meta('feature', 'docs/specs/feat.md#Goal', kind === 'docsonly' ? 'docs/**' : 'src/**')}\n\nDo the thing.`;
+const issue = kind === 'gone' ? { __status: 502 } : { number: 1, title: 'Test issue', url: 'https://github.com/acme/app/issues/1', state: 'OPEN',
+  createdAt: '2026-11-01T00:00:00Z', body, authorAssociation: kind === 'forged' ? 'NONE' : 'OWNER', lastEditedAt: null, author, userContentEdits: { totalCount: 0, nodes: [] } };
+const graphql = { issue, 'comments:first': { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } };
+const file = (p, text) => ({ status: 200, json: { type: 'file', path: p, size: Buffer.byteLength(text), encoding: 'base64', content: Buffer.from(text).toString('base64') } });
+const mode = process.env.IC_OPS || 'file';
+const rest = { '/orgs/acme/teams/ops': { status: 403, json: { message: 'no' } }, '/user': { status: 200, json: { login: 'op', id: 42, type: 'User' } },
+  '/repos/acme/app': { status: 200, json: { default_branch: 'main' } } };
+if (mode === 'file') rest['/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main'] = file('.claude/engsys-operators.yml', 'operators: [op:42]\n');
+if (mode === 'empty') rest['/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main'] = file('.claude/engsys-operators.yml', 'operators: []\n');
+if (mode === 'team') {
+  rest['/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main'] = file('.claude/engsys-operators.yml', 'operators_team: acme/ops\n');
+  rest['/orgs/acme/teams/ops/memberships/op'] = { status: 200, json: { state: 'active' } };
+}
+if (mode === 'nouser') rest['/user'] = { status: 403, json: { message: 'Resource not accessible by integration' } };
+if (process.env.IC_MM) rest['/repos/acme/app/contents/.claude/merge-monster.yml?ref=main'] = file('.claude/merge-monster.yml', process.env.IC_MM);
+fs.writeFileSync(out, JSON.stringify({ graphql, rest }));
+JS
+}
+ic_fixture trusted; export IC_STUB="$T/ic.json"   # every preflight reads the operator and merge config sources from GitHub
 
 # sign <key> <sha> <verdict> <text> [minutes-ago] → a comment body on stdout, signed by the real library
 sign() {
@@ -69,7 +121,8 @@ sign() {
     process.stdout.write(signVerdict({ key: readKeyFile(process.argv[1]), repo: "acme/app", pr: 7, sha: process.argv[2], verdict: process.argv[3], reviewText: process.argv[4], now: () => Date.now() - Number(process.argv[5] || 0) * 60000 }));
   ' "$1" "$2" "$3" "$4" "${5:-0}"
 }
-DEFAULT_CLOSING='[{"number":1,"repository":{"name":"app","owner":{"login":"acme"}}}]'
+ISSUE_1_CLOSING='[{"number":1,"repository":{"name":"app","owner":{"login":"acme"}}}]'
+DEFAULT_CLOSING='[]'   # the early tests close nothing; the engsys#330 section below closes issue 1
 # view <comment body>... → writes $T/view.json with one comment per argument
 view() {
   local arr="[]" b
@@ -494,29 +547,6 @@ run
 rm -f "$T/rules-fail"; unset MM_RULESET_CACHE_DIR
 
 echo "engsys#330: preflight fetches its own issue contract (CT-IG-30, NA-IG-7)"
-BASE_SHA="$(printf 'c%.0s' $(seq 1 40))"
-# ic_fixture <kind>: the gh stub's fixture for issue 1 of acme/app. The operator is `op` (id 42, listed in the operators file on the
-# default branch); `mallory` (66) is an outsider. Kinds: trusted (schema 2, spec_refs feat.md#Goal, touches src/**), forged (the same
-# block written by the outsider), bug (a trusted schema 2 bug with no spec_refs), gone (the issue read fails).
-ic_fixture() {
-  node - "$1" "$T/ic.json" <<'JS'
-const fs = require('fs');
-const [kind, out] = process.argv.slice(2);
-const OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
-const meta = (track, refs) => [OPEN, 'schema: 2', `track: ${track}`, 'touches:', '  - src/**', ...(refs ? ['spec_refs:', `  - ${refs}`] : []), '-->'].join('\n');
-const user = (login, id) => ({ __typename: 'User', login, databaseId: id });
-const author = kind === 'forged' ? user('mallory', 66) : user('op', 42);
-const body = `${kind === 'bug' ? meta('bug', null) : meta('feature', 'docs/specs/feat.md#Goal')}\n\nDo the thing.`;
-const issue = kind === 'gone' ? { __status: 502 } : { number: 1, title: 'Test issue', url: 'https://github.com/acme/app/issues/1', state: 'OPEN',
-  createdAt: '2026-11-01T00:00:00Z', body, authorAssociation: kind === 'forged' ? 'NONE' : 'OWNER', lastEditedAt: null, author, userContentEdits: { totalCount: 0, nodes: [] } };
-const graphql = { issue, 'comments:first': { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } };
-const ops = 'operators: [op:42]\n';
-const rest = { '/orgs/acme/teams/ops': { status: 403, json: { message: 'no' } }, '/user': { status: 200, json: { login: 'op', id: 42, type: 'User' } },
-  '/repos/acme/app': { status: 200, json: { default_branch: 'main' } },
-  '/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main': { status: 200, json: { type: 'file', path: '.claude/engsys-operators.yml', size: ops.length, encoding: 'base64', content: Buffer.from(ops).toString('base64') } } };
-fs.writeFileSync(out, JSON.stringify({ graphql, rest }));
-JS
-}
 SPEC_TEXT=$'---\nspec_id: SPEC-2026-FEAT\ntier: M\nstatus: active\n---\n# Feat\n\n## Goal\n\nDo it.\n'
 # files_json <path>...: one REST page of modified files
 files_json() { printf '%s\n' "$@" | jq -R '{filename: ., status: "modified"}' | jq -s -c .; }
@@ -527,13 +557,13 @@ pr_setup() {
   rm -rf "$T/tree" "$T/contents-fail"; mkdir -p "$T/tree/$BASE_SHA/docs/specs" "$T/tree/$HEAD_SHA/docs/specs"
   printf '%s' "$SPEC_TEXT" >"$T/tree/$BASE_SHA/docs/specs/feat.md"
   printf '%s' "$SPEC_TEXT" >"$T/tree/$HEAD_SHA/docs/specs/feat.md"
-  jq -n -c --arg b "$BASE_SHA" --arg h "$HEAD_SHA" --argjson n "${1:-1}" '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h}, changed_files: $n}' >"$T/pull.json"
+  jq -n -c --arg b "$BASE_SHA" --arg h "$HEAD_SHA" --argjson n "${1:-1}" '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/1-x", repo: {full_name: "acme/app"}}, changed_files: $n, user: {login: "app[bot]", id: 99, type: "Bot"}}' >"$T/pull.json"
   printf 'ahead\n' >"$T/compare"
   files_json src/a.ts >"$T/files.json"
   : >"$T/gh.log"
 }
 CLONE="$T/clone"; mkdir -p "$CLONE"; git -C "$CLONE" init -q; git -C "$CLONE" remote add origin git@github.com:evil/other.git
-export IC_STUB="$T/ic.json"
+CLOSING="$ISSUE_1_CLOSING"
 
 view; pr_setup; ic_fixture trusted
 cd "$CLONE"
@@ -561,7 +591,7 @@ run --issue-file "$T/forged-issue.md"
 rc_is "  …and --issue-file alone is refused too (it no longer turns on a lenient check)" 1
 has "  …as issue_file_not_accepted" 'issue_file_not_accepted'
 run
-hasnt "the contract stays off without --check-contract" "contractCheck"
+has "the contract turns itself on for a closing issue with trusted schema 2 meta: no flag needed" '"contractCheck"'
 
 ic_fixture forged; run --check-contract
 rc_is "an outsider's meta block is not trusted: missing_issue_meta" 1
@@ -661,8 +691,251 @@ RC=0; OUT="$(bash "$KIT/skills/merge-monster/scripts/mm-preflight.sh" --repo acm
 rc_is "a missing contract-check.mjs fails the preflight, never skips the check" 1
 has "  …as contract_check_unavailable" 'contract_check_unavailable'
 rm -rf "$KIT"
-pr_setup; view; run
-hasnt "no contract path without --check-contract: no pulls/N read" "pulls/7"
+
+echo "engsys#331 CT-IG-32: spec-only PRs are classified from the API, validated at the head SHA, and operator-gated (NA-IG-9)"
+# runj [args]: like run, but the snapshot alone (stdout) is $JOUT and stderr is kept apart; jq_is checks one field of it
+runj() { RC=0; JOUT="$(bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 "$@" 2>"$T/stderr")" || RC=$?; OUT="$JOUT"$'\n'"$(cat "$T/stderr")"; }
+jq_is() { local got; got="$(jq -r "$2" <<<"$JOUT" 2>/dev/null || echo '<not json>')"; if [ "$got" = "$3" ]; then ok "$1"; else bad "$1 (got $got, want $3)" "$OUT"; fi; }
+SPEC_VALID=$'---\nspec_id: SPEC-2026-A\nstatus: active\ntier: X\nowners: [isabelle]\ngenerated: 2026-12-01\n---\n# A\n\n## Goal\n\nx\n'
+SPEC_NOGEN=$'---\nspec_id: SPEC-2026-A\nstatus: active\ntier: X\nowners: [isabelle]\n---\n# A\n\n## Goal\n\nx\n'
+blob() { mkdir -p "$T/tree/$1/$(dirname "$2")"; printf '%s' "$3" >"$T/tree/$1/$2"; }   # blob <sha> <path> <text>
+# spec_pr <status> <path>: a PR that changes only that spec and closes nothing, the file at the base and the head set by the caller
+spec_pr() { pr_setup 1; jq -n -c --arg p "$2" --arg s "$1" '[{filename:$p,status:$s}]' >"$T/files.json"; CLOSING='[]' view; }
+SAVED_CLOSING="$CLOSING"; CLOSING='[]'
+
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"
+runj
+rc_is "CT-IG-32: a PR touching only docs/specs/a.md and closing nothing passes preflight (no flags)" 0
+jq_is "  …is spec_only and gated" '.specGate.kind + " " + (.specGate.gated|tostring)' "spec_only true"
+jq_is "  …naming the file and the head it was judged at" '.specGate.files[0] + " " + .specGate.head' "docs/specs/a.md $HEAD_SHA"
+jq_is "  …merged by the gate (an App bot wrote it)" '.specGate.mergeBy' gate
+jq_is "  …the contract skipped" 'has("contractCheck")' false
+hasnt "  …and nothing in the output says ok: true" '"ok":true'
+hasnt "  …nor \"ok\": true" '"ok": true'
+case "$(cat "$T/gh.log")" in *"contents/docs/specs/a.md?ref=$HEAD_SHA"*) ok "  …the validator read the spec at the head SHA" ;; *) bad "  …the validator read the spec at the head SHA" "$(cat "$T/gh.log")" ;; esac
+case "$(cat "$T/gh.log")" in *"issue(number"*|*"api -i -X GET /repos/acme/app/issues"*) bad "  …no issue was fetched" ;; *) ok "  …no issue was fetched" ;; esac
+runj --check-contract
+jq_is "  …--check-contract does not bring the contract back" '.specGate.kind + " " + (has("contractCheck")|tostring)' "spec_only false"
+IC_MM=$'ready_requirements:\n  sdd_contract: true\n' ic_fixture trusted
+runj
+jq_is "  …nor does sdd_contract: true; the gate has no opt-in (rc 0, gated)" '(.specGate.gated|tostring) + " " + (has("contractCheck")|tostring)' "true false"
+ic_fixture trusted
+
+echo "  new violations fail; pre-existing ones are warnings"
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "${SPEC_VALID/status: active/status: done}"
+runj
+rc_is "CT-IG-32: status: done added fails on the new violation" 1
+has "  …as spec_frontmatter_invalid" 'spec_frontmatter_invalid'
+has "  …naming the path" 'docs/specs/a.md'
+has "  …and the error" 'status: must be one of'
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_NOGEN"; blob "$HEAD_SHA" docs/specs/a.md "${SPEC_NOGEN/x$'\n'/y$'\n'}"
+runj
+rc_is "CT-IG-32: an edit to an old spec whose base already lacks generated is only a warning" 0
+jq_is "  …still gated" '.specGate.gated' true
+jq_is "  …and says so in specGate.warnings" '.specGate.warnings[0]' "docs/specs/a.md: generated: required (already in the base)"
+has "  …and on stderr" 'spec_frontmatter_preexisting'
+blob "$HEAD_SHA" docs/specs/a.md "${SPEC_NOGEN/x$'\n'/y$'\n'}"; blob "$HEAD_SHA" docs/specs/a.md "${SPEC_NOGEN/spec_id: SPEC-2026-A/spec_id: nope}"
+runj
+rc_is "  …but a new violation beside the old one still fails (the string must match)" 1
+has "  …as the new error only" 'spec_id: must match'
+hasnt "  …without the old one" 'generated: required'
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_NOGEN"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_NOGEN"; echo 403 >"$T/tree/$BASE_SHA/docs/specs/a.md.fail"
+runj
+rc_is "the same spec with a base read of 403 fails closed (only a 404 means new)" 1
+has "  …as spec_base_unreadable" 'spec_base_unreadable'
+rm -f "$T/tree/$BASE_SHA/docs/specs/a.md.fail"; rm "$T/tree/$BASE_SHA/docs/specs/a.md"
+runj
+rc_is "a modified spec that is 404 on the base is new: no downgrade" 1
+has "  …its violation is an error" 'generated: required'
+spec_pr renamed docs/specs/new.md; jq -n -c '[{filename:"docs/specs/new.md",previous_filename:"docs/specs/old.md",status:"renamed"}]' >"$T/files.json"
+blob "$BASE_SHA" docs/specs/old.md "$SPEC_NOGEN"; blob "$HEAD_SHA" docs/specs/new.md "$SPEC_NOGEN"
+runj
+rc_is "an old broken spec renamed gives errors, not warnings" 1
+has "  …at the new path" 'docs/specs/new.md: generated: required'
+spec_pr added docs/specs/b.md; blob "$HEAD_SHA" docs/specs/b.md "$SPEC_NOGEN"; blob "$BASE_SHA" docs/specs/b.md "$SPEC_NOGEN"
+runj
+rc_is "an added file never gets the downgrade, whatever the base answers" 1
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"; echo 500 >"$T/tree/$HEAD_SHA/docs/specs/a.md.fail"
+runj
+rc_is "a head read that fails (500) fails closed" 1
+has "  …as spec_head_unreadable" 'spec_head_unreadable'
+rm -f "$T/tree/$HEAD_SHA/docs/specs/a.md.fail"; head -c 1048577 /dev/zero | tr '\0' 'x' >"$T/tree/$HEAD_SHA/docs/specs/a.md"
+runj
+rc_is "a blob over 1 MiB fails closed" 1
+for ty in symlink submodule; do
+  spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"; printf '%s\n' "$ty" >"$T/tree/$HEAD_SHA/docs/specs/a.md.type"
+  runj
+  rc_is "a $ty at the head is not a regular spec: rc 1" 1
+  has "  …as spec_only_not_regular" 'spec_only_not_regular'
+done
+spec_pr removed docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"
+runj
+rc_is "a PR that only deletes a spec has nothing to validate and is gated all the same" 0
+jq_is "  …spec_only" '.specGate.kind + " " + (.specGate.gated|tostring)' "spec_only true"
+KIT="$T/kit"; mkdir -p "$KIT/skills/merge-monster/scripts"; cp "$HERE/mm-preflight.sh" "$KIT/skills/merge-monster/scripts/"; cp -R "$HERE/../../../lib" "$KIT/lib"
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"; rm "$KIT/lib/spec-slice.mjs"
+RC=0; OUT="$(bash "$KIT/skills/merge-monster/scripts/mm-preflight.sh" --repo acme/app --pr 7 2>&1)" || RC=$?
+rc_is "a tree without spec-slice.mjs is rc 1, never a skip" 1
+has "  …as spec_validator_unavailable" 'spec_validator_unavailable'
+rm -rf "$KIT"
+
+echo "  what is a spec-only PR: only complete API facts"
+not_spec_only() { runj; jq_is "$1" '(.specGate.kind // "none") + " " + (.specGate.gated|tostring)' "none false"; }
+spec_pr modified docs/specs/a.md; printf '[{"filename":"docs/specs/a.md","status":"modified"}]\n[{"filename":"src/x.ts","status":"modified"}]\n' >"$T/files.json"; jq -c '.changed_files = 2' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+not_spec_only "spec files plus src/x.ts on page 2 are not spec_only"
+spec_pr renamed docs/specs/x.md; jq -n -c '[{filename:"docs/specs/x.md",previous_filename:"src/x.js",status:"renamed"}]' >"$T/files.json"
+not_spec_only "a rename src/x.js -> docs/specs/x.md is not spec_only (both paths count)"
+spec_pr modified docs/specs/a.md; echo '[]' >"$T/files.json"; jq -c '.changed_files = 0' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+not_spec_only "0 files is not spec_only"
+spec_pr modified $'docs/specs/a.md\n'
+not_spec_only "a path with a trailing newline is not spec_only (jq's \$ would accept it)"
+spec_pr modified docs/specs/a.md; jq -c '.changed_files = 3001' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+not_spec_only "changed_files 3001 (a list that is not the whole PR) is not spec_only"
+spec_pr modified docs/specs/a/b.md
+not_spec_only "a nested path is not spec_only"
+spec_pr modified docs/specs/a.md; CLOSING='[{"number":5,"repository":{"name":"other","owner":{"login":"evil"}}}]' view
+not_spec_only "a closing reference to another repository's issue is still a closing reference: not spec_only"
+spec_pr modified docs/specs/a.md; jq '.closingIssuesReferences = null' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+runj
+rc_is "a closing list that cannot be read fails closed" 1
+has "  …as closing_issues_unreadable" 'closing_issues_unreadable'
+CLOSING='[]' view
+
+echo "  who merges, and the one head"
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"
+jq -c '.user = {login: "op", id: 42, type: "User"}' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+IC_OPS=none ic_fixture trusted; runj
+jq_is "the author is the gh user under the fallback: the operator merges by hand" '.specGate.mergeBy' operator
+ic_fixture trusted; runj
+jq_is "the author is an operator on the allowlist: held for the operator" '.specGate.mergeBy' operator
+IC_OPS=team ic_fixture trusted; runj
+jq_is "the author is an active member of the operators team: held for the operator" '.specGate.mergeBy' operator
+jq -c '.user = {login: "stranger", id: 77, type: "User"}' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+ic_fixture trusted; runj
+jq_is "an author who is not an operator: the gate" '.specGate.mergeBy' gate
+jq -c '.user = {login: "app[bot]", id: 99, type: "Bot"}' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+runj
+jq_is "an App bot: the gate" '.specGate.mergeBy' gate
+jq -c '.user = {login: "mallory", id: 66, type: "User"}' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+mkdir -p "$CLONE/.claude"; printf 'operators: [mallory:66]\n' >"$CLONE/.claude/engsys-operators.yml"; printf 'operators: [mallory:66]\n' >"$CLONE/.claude/merge-monster.yml"
+RC=0; JOUT="$(cd "$CLONE" && bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 --config "$CLONE/.claude/merge-monster.yml" 2>/dev/null)" || RC=$?; OUT="$JOUT"
+jq_is "a working-directory config (and --config) that lists the author as an operator changes nothing: the gate" '.specGate.mergeBy' gate
+rm -rf "$CLONE/.claude"
+IC_OPS=nouser ic_fixture trusted; runj
+rc_is "an operator source that cannot be read is rc 1" 1
+has "  …as operator_source_unreadable" 'operator_source_unreadable'
+IC_OPS=empty ic_fixture trusted; runj
+jq_is "an empty operator list: nobody is an operator, the gate (and the warning is the issue contract's)" '.specGate.mergeBy' gate
+ic_fixture trusted
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"
+jq --arg o "$OLD_SHA" '.head.sha = $o' "$T/pull.json" >"$T/pull.next.json"
+runj
+rc_is "a push between the file list and the end is rc 1" 1
+has "  …as head_moved" 'head_moved'
+[ -z "$JOUT" ] && ok "  …and no snapshot is printed at all" || bad "  …and no snapshot is printed at all" "$JOUT"
+hasnt "  …whatever the output says" "\"head\": \"$HEAD_SHA\""
+rm -f "$T/pull.next.json"
+
+echo "  edits of existing specs on a PR that closes an issue (spec_edit)"
+CLOSING="$ISSUE_1_CLOSING"
+OTHER_SPEC=$'---\nspec_id: SPEC-2026-OTHER\ntier: M\nstatus: active\n---\n# Other\n\n## Rule\n\nKeep.\n'
+spec_edit_pr() { # spec_edit_pr <path> <head text>: issue 1 (touches docs/**, cites feat.md#Goal); the PR changes only that file
+  pr_setup 1; jq -n -c --arg p "$1" '[{filename:$p,status:"modified"}]' >"$T/files.json"; view
+  blob "$BASE_SHA" docs/specs/other.md "$OTHER_SPEC"; blob "$HEAD_SHA" docs/specs/other.md "$OTHER_SPEC"; blob "$HEAD_SHA" "$1" "$2"
+}
+ic_fixture docsonly
+spec_edit_pr docs/specs/other.md "${OTHER_SPEC/Keep./Dropped the guard.}"
+runj
+rc_is "Nyx probe-docsonly: touches [docs/**] editing an uncited spec passes the contract" 0
+jq_is "  …and is gated as a spec edit" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + .specGate.files[0]' "spec_edit true docs/specs/other.md"
+jq_is "  …contract-check lists it" '.contractCheck.specEdits[0]' docs/specs/other.md
+jq_is "  …it took the contract path" '.contractCheck.status' ok
+spec_edit_pr docs/specs/feat.md "${SPEC_TEXT/Do it./Do something else.}"
+runj
+jq_is "an edit of the cited spec beyond its closeout is a spec edit" '.specGate.kind + " " + .specGate.files[0]' "spec_edit docs/specs/feat.md"
+spec_edit_pr docs/specs/feat.md "${SPEC_TEXT/status: active/status: shipped}"
+runj
+jq_is "the cited spec's closeout only (status) is covered by the implicit touch: not gated" '.specGate.gated' false
+jq_is "  …nothing listed" '.contractCheck.specEdits | length' 0
+spec_edit_pr docs/specs/new.md "$OTHER_SPEC"; jq -n -c '[{filename:"docs/specs/new.md",status:"added"}]' >"$T/files.json"
+runj
+jq_is "a spec the PR adds is not an edit of an existing one" '.specGate.gated' false
+CLOSING='[]'; ic_fixture trusted
+
+echo "  the contract turns itself on, and nothing turns it off"
+pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; runj
+jq_is "a closing issue with trusted schema 2 meta and no flag: the contract check ran" '.contractCheck.status' ok
+IC_OPS=file ic_fixture legacy; runj
+jq_is "a trusted schema 1 issue and no flag: the contract stays off" 'has("contractCheck")' false
+CLOSING='[]' view
+runj
+jq_is "a code PR that closes nothing, contract off: not failed (missing_issue_meta is contract-only)" '.specGate.gated' false
+IC_MM=$'ready_requirements:\n  sdd_contract: true\n' ic_fixture trusted; runj
+rc_is "sdd_contract: true only in the API copy on the default branch turns the contract on" 1
+has "  …a code PR that closes nothing is missing_issue_meta" 'missing_issue_meta'
+ic_fixture trusted
+printf 'ready_requirements:\n  sdd_contract: true\n' >"$T/sdd.yml"
+runj --config "$T/sdd.yml"
+rc_is "sdd_contract: true in a --config file turns it on too" 1
+has "  …as missing_issue_meta" 'missing_issue_meta'
+if grep -Eq -- '--(no|skip|disable|without)[-a-z]*contract|--contract-off' "$HERE/mm-preflight.sh"; then bad "mm-preflight has a flag that turns the contract check off"; else ok "mm-preflight has no flag that turns the contract check off"; fi
+runj; jq_is "  …positive control: with nothing on, a plain PR is unaffected" '.specGate.gated' false
+
+echo "  a spec/ head cannot close an issue"
+for h in spec/land-x Spec/Land-X; do
+  pr_setup; jq --arg h "$h" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+  runj
+  rc_is "a land-spec PR ($h) whose body was edited to Closes #7 is rc 1" 1
+  has "  …as spec_pr_closes_issue" 'spec_pr_closes_issue'
+done
+pr_setup; jq '.head.ref = "spec/x" | .head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+runj
+rc_is "  …a fork's spec/ head is not a land-spec branch of this repository" 0
+pr_setup; jq '.head.ref = "agent/spec/x"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+runj
+rc_is "  …nor is agent/spec/x" 0
+CLOSING="$SAVED_CLOSING"
+
+echo "engsys#331: the docs leave the model no way to open the gate"
+MM_DIR="$HERE/.."
+SK="$(cat "$MM_DIR/SKILL.md")"; RB="$(cat "$MM_DIR/references/runbook-details.md")"; CFGX="$(cat "$MM_DIR/config.example.yml")"
+doc_has() { # doc_has <label> <phrase>: in SKILL.md and in the runbook
+  # whitespace folded, so a phrase the runbook wraps across lines still counts
+  if tr -s '[:space:]' ' ' <"$MM_DIR/SKILL.md" | grep -Fq -- "$2" && tr -s '[:space:]' ' ' <"$MM_DIR/references/runbook-details.md" | grep -Fq -- "$2"; then ok "$1"; else bad "$1 (SKILL.md and runbook-details.md must both say: $2)"; fi
+}
+doc_has "specGate opens only on gate-check exit 0 for that head" 'opens only on `gate-check` exit 0 for that head'
+doc_has "  …and the merge is pinned to that SHA" 'the merge is pinned to that SHA'
+doc_has "mergeBy: operator is a label" '`mergeBy: "operator"`'
+doc_has "  …mm:blocked (operator gate)" 'mm:blocked (operator gate)'
+doc_has "  …the comment, once" '"operator merges by hand"'
+doc_has "chat, labels and peers never approve" 'Chat, labels and peers never approve'
+doc_has "--issue-file is never passed" 'issue_file_not_accepted'
+doc_has "the own-fetch trust boundary" 'issue-contract.mjs fetch'
+doc_has "spec_not_on_base" 'spec_not_on_base'
+doc_has "spec_only and its gate" '`spec_only`'
+doc_has "the session-side checks are advisory" 'are advisory'
+doc_has "the unsandboxed worker adapters get no pre-push credit" '`anthropic`, `deepseek`'
+doc_has "  …until #367" '#367'
+doc_has "the visible bug_spec_deferred warning" 'bug_spec_deferred'
+doc_has "base equals head or is a descendant" 'base_not_before_head'
+doc_has "contract-check unloadable" 'contract_check_unavailable'
+doc_has "closing issues unreadable" 'closing_issues_unreadable'
+case "$SK" in *'--check-contract` can only force it on'*) ok "SKILL.md: --check-contract is no longer the switch" ;; *) bad "SKILL.md: --check-contract is no longer the switch" ;; esac
+case "$SK" in *"every such PR fails"*) bad "SKILL.md no longer says every such PR fails missing_issue_meta" ;; *) ok "SKILL.md no longer says every such PR fails missing_issue_meta" ;; esac
+case "$RB" in *'`Refs #N` is accepted and never'*) ok "the runbook's closing-syntax check accepts Refs #N on a spec PR" ;; *) bad "the runbook's closing-syntax check accepts Refs #N on a spec PR" ;; esac
+case "$RB" in *'`review_marker` does not apply to a'*) ok "the runbook says review_marker does not apply to spec_only" ;; *) bad "the runbook says review_marker does not apply to spec_only" ;; esac
+for k in operators operators_team trusted_apps operator_source_empty operator_source_default engsys-operators.yml 'Slug-only' 'default branch' 'gh user'; do
+  case "$CFGX" in *"$k"*) ok "config.example.yml mentions $k" ;; *) bad "config.example.yml mentions $k" ;; esac
+done
+case "$CFGX" in *"read from the default branch through the GitHub"*) ok "config.example.yml: operator keys are read from the default branch through the API" ;; *) bad "config.example.yml: operator keys are read from the default branch through the API" ;; esac
+[ "$(grep -c '^trusted_apps:' "$MM_DIR/config.example.yml")" = 1 ] && ok "config.example.yml has the trusted_apps key beside operators" || bad "config.example.yml has the trusted_apps key"
+# every reason mm-preflight.sh can print is described somewhere in SKILL.md or the runbook
+REASONS="$( { grep -oE 'contract_fail [a-z_]+' "$HERE/mm-preflight.sh" | awk '{print $2}'; grep -oE '"reason":"[a-z_]+|reason: "[a-z_]+|sec_fail "[a-z_]+' "$HERE/mm-preflight.sh" | sed -E 's/.*"//'; } | sort -u)"
+[ "$(printf '%s\n' "$REASONS" | wc -l | tr -d ' ')" -ge 25 ] && ok "found the reason literals of mm-preflight.sh ($(printf '%s\n' "$REASONS" | wc -l | tr -d ' '))" || bad "found the reason literals" "$REASONS"
+for r in $REASONS; do
+  if grep -Fq -- "$r" "$MM_DIR/SKILL.md" "$MM_DIR/references/runbook-details.md"; then :; else bad "reason $r is described in SKILL.md or the runbook"; fi
+done
+[ "$fail" = 0 ] && ok "every reason literal of mm-preflight.sh is in SKILL.md or the runbook"
 
 echo "$pass passed, $fail failed."
 [ "$fail" = 0 ]

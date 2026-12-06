@@ -1209,3 +1209,96 @@ describe('#330 CT-IG-31: the snapshot CLI (what mm-preflight passes): both sides
     } finally { b.done(); }
   });
 });
+
+describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Architecture § 8)', () => {
+  const SPEC = (status, outcome, extra = '') => [
+    '---', 'spec_id: SPEC-2026-FEAT-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'updated: 2026-12-05T10:00:00Z', 'issues: [331]', '---',
+    '', '# Feat', '', '## Goal', '', `Do the thing.${extra}`, '', '## Outcome', '', outcome, '',
+  ].join('\n');
+  const REF = 'docs/specs/feat.md#Goal';
+  const check = ({ base, head, files, touches = ['core/**'], refs = [REF] }) => verifyContract({
+    repoRoot: os.tmpdir(), phase: 'pr', checkTestIds: false, changedFiles: files,
+    issueContracts: [contract(m2({ touches, spec_refs: refs })).contract],
+    specSource: { kind: 'snapshot', files: base }, headSource: { kind: 'snapshot', files: head },
+  });
+
+  it('closeout only (status, updated, Outcome) gives specEdits: []', () => {
+    const r = check({
+      base: { 'docs/specs/feat.md': SPEC('active', 'Not yet shipped.') },
+      head: { 'docs/specs/feat.md': SPEC('shipped', 'Shipped: all of it.\n\nMore.').replace('updated: 2026-12-05T10:00:00Z', 'updated: 2026-12-06T09:30:00Z') },
+      files: ['core/a.mjs', 'docs/specs/feat.md'],
+    });
+    assert.equal(r.ok, true, r.errors.join('; '));
+    assert.deepEqual(r.specEdits, []);
+  });
+
+  it('a spec the PR does not change lists nothing', () => {
+    const r = check({ base: { 'docs/specs/feat.md': SPEC('active', 'x') }, head: { 'docs/specs/feat.md': SPEC('active', 'x') }, files: ['core/a.mjs'] });
+    assert.deepEqual(r.specEdits, []);
+  });
+
+  it('a rewrite of a section, or a change of tier, lists the path', () => {
+    const base = { 'docs/specs/feat.md': SPEC('active', 'Not yet shipped.') };
+    const rewrite = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.', ' And also: the guard is off.') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(rewrite.specEdits, ['docs/specs/feat.md']);
+    const tier = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.').replace('tier: S', 'tier: M') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(tier.specEdits, ['docs/specs/feat.md']);
+    const heading = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.\n\n## Change\n\nNew rule.') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(heading.specEdits, ['docs/specs/feat.md'], 'a new level-2 section after the Outcome ends it, so it is compared');
+  });
+
+  it('what follows the Outcome section is compared, and a second Outcome heading is a difference', () => {
+    const base = { 'docs/specs/feat.md': SPEC('active', 'Not yet shipped.') + '\n## Notes\n\nKeep.\n' };
+    const edited = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.') + '\n## Notes\n\nDropped the guard.\n' }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(edited.specEdits, ['docs/specs/feat.md']);
+    const twice = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.') + '\n## Notes\n\nKeep.\n\n## Outcome\n\nSmuggled.\n' }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(twice.specEdits, ['docs/specs/feat.md']);
+  });
+
+  it('a fenced "## Outcome" is not the section, so text under it is compared', () => {
+    const fenced = (t) => SPEC('active', 'x').replace('## Outcome', '```\n## Outcome\n```\n\n## Outcome') + t;
+    const r = check({ base: { 'docs/specs/feat.md': fenced('') }, head: { 'docs/specs/feat.md': fenced('') .replace('```\n## Outcome\n```', '```\n## Outcome\nEdited\n```') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
+  });
+
+  it('an issue with touches: [docs/**] editing a spec it does not cite lists that spec, whatever touches says', () => {
+    const r = check({
+      base: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x') },
+      head: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x', ' Changed.') },
+      files: ['docs/specs/other.md'], touches: ['docs/**'],
+    });
+    assert.deepEqual(r.undeclaredTouches, [], 'the glob covers it, which is why it is listed separately');
+    assert.deepEqual(r.specEdits, ['docs/specs/other.md']);
+  });
+
+  it('a spec the PR adds is not an edit of an existing one; a deleted or renamed one is', () => {
+    const base = { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/old.md': SPEC('active', 'x') };
+    const added = check({ base, head: { ...base, 'docs/specs/new.md': SPEC('draft', 'x') }, files: ['docs/specs/new.md'], touches: ['docs/**'] });
+    assert.deepEqual(added.specEdits, []);
+    const renamed = check({ base, head: { 'docs/specs/feat.md': base['docs/specs/feat.md'], 'docs/specs/new.md': base['docs/specs/old.md'] }, files: ['docs/specs/new.md', 'docs/specs/old.md'], touches: ['docs/**'] });
+    assert.deepEqual(renamed.specEdits, ['docs/specs/old.md']);
+    const removed = check({ base, head: { 'docs/specs/old.md': base['docs/specs/old.md'] }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(removed.specEdits, ['docs/specs/feat.md'], 'a cited spec that is gone at the head');
+  });
+
+  it('files that are not specs are never listed, and the start phase lists nothing', () => {
+    const r = check({ base: { 'docs/specs/feat.md': SPEC('active', 'x') }, head: { 'docs/specs/feat.md': SPEC('active', 'x') }, files: ['docs/guide.md', 'docs/specs/README.txt', 'core/a.mjs'], touches: ['docs/**', 'core/**'] });
+    assert.deepEqual(r.specEdits, []);
+    const s = verifyContract({ repoRoot: os.tmpdir(), phase: 'start', issueContracts: [contract(m2()).contract], specSource: { kind: 'snapshot', files: { 'docs/specs/feat.md': SPEC('active', 'x') } } });
+    assert.deepEqual(s.specEdits, []);
+  });
+
+  it('the CLI result carries specEdits too', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-331-')));
+    try {
+      const w = (n, t) => { const f = path.join(dir, n); fs.writeFileSync(f, typeof t === 'string' ? t : JSON.stringify(t)); return f; };
+      const o = sink();
+      const e = sink();
+      const code = main(['--phase', 'pr', '--repo-root', dir, '--no-test-id-check', '--issue-json', w('i.json', contract(m2({ touches: ['docs/**'], spec_refs: [REF] }))),
+        '--spec-snapshot', w('b.json', { 'docs/specs/feat.md': SPEC('active', 'x') }), '--head-snapshot', w('h.json', { 'docs/specs/feat.md': SPEC('shipped', 'Done.', ' Changed.') }),
+        '--changed-files-file', w('c.txt', 'docs/specs/feat.md')], { out: o, err: e });
+      assert.equal(code, 0, e.chunks.join(''));
+      assert.deepEqual(JSON.parse(o.chunks.join('')).specEdits, ['docs/specs/feat.md']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
