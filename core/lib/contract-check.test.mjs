@@ -756,6 +756,20 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
     }
   });
 
+  it('a shipped spec that quotes `<!--` in its text is shipped, not spec_not_shipped (review round 3 B1)', () => {
+    const sb = tierS();
+    try {
+      sb.edit(SPEC_PATH, TIER_S('shipped', 'Shipped in #328.').replace('Do the thing.', 'Parse the `<!--` opener of the meta block.'));
+      sb.edit('core/feature.mjs', '// code\n');
+      sb.commit();
+      const r = pr(sb);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.res.status, 'ok');
+    } finally {
+      sb.done();
+    }
+  });
+
   it('a shipped spec whose frontmatter is invalid still fails', () => {
     const sb = tierS();
     try {
@@ -900,14 +914,31 @@ describe('isOutcomeFilled: the one emptiness test for an Outcome section', () =>
     // A fenced block inside the real Outcome is content.
     assert.equal(isOutcomeFilled('## Outcome\n\n```text\nlog\n```\n'), true);
   });
+  it('a <!-- that does not start a line opens no comment: code spans, mid-line text and table cells (review round 3 B1)', () => {
+    for (const before of ['Parse the `<!--` opener of the meta block.', 'The marker is <!-- engsys:issue-meta, unclosed.', '| `<!--` | opener |', '    <!-- four spaces: indented code', '`<!-- engsys:issue-meta`, then `-->`, nothing else']) {
+      const t = `# T\n\n## Goal\n\n${before}\n\n## Outcome\n\nShipped in #328.\n`;
+      assert.equal(isOutcomeFilled(t), true, before);
+      assert.equal(isOutcomeFilled(t.replace('Shipped in #328.', 'Not yet shipped.')), false, `${before} (placeholder)`);
+    }
+  });
+
+  it('this PR\'s own spec, with its Outcome filled, reads as filled (review round 3 B1)', () => {
+    const own = fs.readFileSync(path.resolve(HERE, '..', '..', 'docs', 'specs', 'intent-gradient-universal-specs.md'), 'utf8');
+    const withOutcome = (o) => own.replace(/^## Outcome\n[\s\S]*$/m, `## Outcome\n\n${o}\n`);
+    assert.notEqual(withOutcome('x'), own + 'x', 'the spec has an Outcome section to replace');
+    assert.equal(isOutcomeFilled(withOutcome('Shipped in P11.')), true);
+    assert.equal(isOutcomeFilled(withOutcome('Not yet shipped.')), false);
+  });
+
   it('a commented-out Outcome is not the Outcome section; a comment inside the real one is content, as § 2 words it (round 2 G2-N3)', () => {
-    for (const draft of ['<!--\n## Outcome\n\nShipped in #1.\n-->', '<!-- draft:\n## Outcome\nShipped.\n-->', 'Text <!-- a\n## Outcome\nShipped.\n-->']) {
+    for (const draft of ['<!--\n## Outcome\n\nShipped in #1.\n-->', '<!-- draft:\n## Outcome\nShipped.\n-->', '   <!-- indented draft\n## Outcome\nShipped.\n-->']) {
       assert.equal(isOutcomeFilled(`# T\n\n${draft}\n\n## Outcome\n\nNot yet shipped.\n`), false, draft);
       assert.equal(isOutcomeFilled(`# T\n\n${draft}\n\n## Outcome\n\nShipped in #328.\n`), true, draft);
     }
     // A one-line comment closes on its own line: the heading after it is real.
     assert.equal(isOutcomeFilled('<!-- note -->\n## Outcome\n\nShipped.\n'), true);
-    assert.equal(isOutcomeFilled('<!-- a --> x <!-- b\n## Outcome\nShipped.\n-->\n## Outcome\n\nNot yet shipped.\n'), false, 'the last opener on a line decides');
+    // As CommonMark: a comment block that closes on its opening line is over; what follows is structure.
+    assert.equal(isOutcomeFilled('<!-- a --> x <!-- b\n## Outcome\nShipped.\n-->\n## Outcome\n\nNot yet shipped.\n'), true, 'the block ended on its own line');
     // § 2's wording: a non-blank line that is not the placeholder is content, a comment included.
     assert.equal(isOutcomeFilled('## Outcome\n\n<!-- fill me -->\n'), true);
   });
