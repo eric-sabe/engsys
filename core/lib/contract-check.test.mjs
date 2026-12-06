@@ -1080,3 +1080,132 @@ describe('#329 CT-IG-24: body-only input', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// #330 (P4): the inputs the merge gate's preflight passes: snapshots on both sides, a file list in a file, a capped parse
+// ---------------------------------------------------------------------------------------------
+
+describe('#330 parseIssueMeta reads at most 65,536 characters (P2 Nyx L1)', () => {
+  const BLOCK = (pad = '') => ['<!-- engsys:issue-meta', 'schema: 1', `touches: [a/**]${pad}`, '-->'].join('\n');
+
+  it('a body longer than the cap parses as before when the block is inside it', () => {
+    const r = parseIssueMeta(`${BLOCK()}\n\n${'x'.repeat(200000)}`);
+    assert.equal(r.valid, true);
+    assert.deepEqual(r.meta.touches, ['a/**']);
+  });
+
+  it('a block that is still open at character 65,536 is unclosed, and a marker beyond it is not seen', () => {
+    const open = parseIssueMeta(`<!-- engsys:issue-meta\n${'# note\n'.repeat(20000)}schema: 1\n-->`);
+    assert.equal(open.present, true);
+    assert.equal(open.valid, false);
+    assert.match(open.error, /unclosed/);
+    const far = parseIssueMeta(`${'x'.repeat(65536)}${BLOCK()}`);
+    assert.equal(far.present, false, 'a marker starting at character 65,537 is not read');
+    const edge = parseIssueMeta(`${'#'.repeat(5)}\n${BLOCK()}`);
+    assert.equal(edge.present, true, 'control: the same block near the start is read');
+  });
+
+  it('a long run of blanks inside the cap is handled in bounded time', () => {
+    const t0 = Date.now();
+    const r = parseIssueMeta(`<!-- engsys:issue-meta${' '.repeat(300000)}`);
+    assert.equal(r.valid, false);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  });
+});
+
+describe('#330 CT-IG-31: the snapshot CLI (what mm-preflight passes): both sides named, the working tree never read', () => {
+  const TIER_S = (status, outcome) => [
+    '---', 'spec_id: SPEC-2026-FEAT-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'issues: [330]', '---',
+    '', '# Feat', '', '## Goal', '', 'Do the thing.', '', '## Outcome', '', outcome, '',
+  ].join('\n');
+  const REF = 'docs/specs/feat.md#Goal';
+
+  function box() {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-330-')));
+    const w = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, typeof text === 'string' ? text : JSON.stringify(text)); return f; };
+    // the "working tree" a caller could be standing in: a spec that would pass, which must never be consulted
+    fs.mkdirSync(path.join(dir, 'tree', 'docs', 'specs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tree', 'docs', 'specs', 'feat.md'), TIER_S('shipped', 'Shipped it all.'));
+    return { dir, tree: path.join(dir, 'tree'), w, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  }
+  function go(b, { base, head, files, flags = [], touches = ['core/**'] } = {}) {
+    const args = ['--phase', 'pr', '--repo-root', b.tree, '--no-test-id-check', '--issue-json', b.w('issue.json', contract(m2({ touches, spec_refs: [REF] })))];
+    if (base !== undefined) args.push('--spec-snapshot', b.w('base.json', base));
+    if (head !== undefined) args.push('--head-snapshot', b.w('head.json', head));
+    if (files !== undefined) args.push('--changed-files-file', b.w('changed.txt', files.join('\n')));
+    const o = sink();
+    const e = sink();
+    const code = main([...args, ...flags], { out: o, err: e });
+    const out = o.chunks.join('');
+    return { code, res: out ? JSON.parse(out) : null, stderr: e.chunks.join('') };
+  }
+  const active = TIER_S('active', 'Not yet shipped.');
+  const shipped = TIER_S('shipped', 'Shipped: the thing is done.');
+
+  it('--phase pr with --spec-snapshot and no --head-snapshot is a usage error, never the working tree', () => {
+    const b = box();
+    try {
+      const r = go(b, { base: { 'docs/specs/feat.md': active }, files: ['core/a.mjs'] });
+      assert.equal(r.code, 2, r.stderr);
+      assert.match(r.stderr, /--head-snapshot/);
+      assert.equal(r.res, null, 'no verdict is printed for a usage error');
+    } finally { b.done(); }
+  });
+
+  it('the head side decides spec_not_shipped; a shipped spec in the working tree changes nothing', () => {
+    const b = box();
+    try {
+      const files = ['core/a.mjs', 'docs/specs/feat.md'];
+      const notShipped = go(b, { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': active }, files });
+      assert.equal(notShipped.code, 1, notShipped.stderr);
+      assert.equal(notShipped.res.status, 'spec_not_shipped');
+      const ok = go(b, { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': shipped }, files });
+      assert.equal(ok.code, 0, ok.stderr);
+      assert.deepEqual(ok.res.implicitTouches, ['docs/specs/feat.md']);
+      const absent = go(b, { base: { 'docs/specs/feat.md': active }, head: {}, files });
+      assert.equal(absent.res.status, 'spec_not_shipped', 'a spec the head lacks is not shipped');
+    } finally { b.done(); }
+  });
+
+  it('a spec missing from the base snapshot is spec_not_on_base (exit 5), whatever the head holds', () => {
+    const b = box();
+    try {
+      const r = go(b, { base: {}, head: { 'docs/specs/feat.md': shipped }, files: ['core/a.mjs', 'docs/specs/feat.md'] });
+      assert.equal(r.code, 5, r.stderr);
+      assert.equal(r.res.status, 'spec_not_on_base');
+    } finally { b.done(); }
+  });
+
+  it('--changed-files-file: one path per line, a comma is part of a name, and all 150 paths arrive', () => {
+    const b = box();
+    try {
+      const snaps = { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': shipped } };
+      const many = Array.from({ length: 149 }, (_, i) => `core/f${i}.mjs`);
+      const r = go(b, { ...snaps, files: [...many, 'lib/last.mjs', 'docs/specs/feat.md'] });
+      assert.equal(r.res.status, 'undeclared_touches');
+      assert.deepEqual(r.res.undeclaredTouches, ['lib/last.mjs'], 'the 150th path was read, and only it is outside the globs');
+      const comma = go(b, { ...snaps, files: ['core/a.mjs,docs/specs/feat.md'], touches: ['core/a.mjs'] });
+      assert.deepEqual(comma.res.undeclaredTouches, ['core/a.mjs,docs/specs/feat.md'], 'one file named with a comma is not two files');
+    } finally { b.done(); }
+  });
+
+  it('no base is needed with a snapshot and a file list; two file lists, a head snapshot without a snapshot base, or an unreadable list are usage errors', () => {
+    const b = box();
+    try {
+      const snaps = { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': shipped } };
+      assert.equal(go(b, { ...snaps, files: ['core/a.mjs', 'docs/specs/feat.md'] }).code, 0);
+      const both = go(b, { ...snaps, files: ['core/a.mjs'], flags: ['--changed-files', 'core/a.mjs'] });
+      assert.equal(both.code, 2);
+      assert.match(both.stderr, /two file lists/);
+      const lone = go(b, { head: snaps.head, files: ['core/a.mjs'] });
+      assert.equal(lone.code, 2, 'the working-tree source has no head snapshot');
+      assert.match(lone.stderr, /--head-snapshot goes with --spec-snapshot/);
+      const o = sink();
+      const e = sink();
+      const code = main(['--phase', 'pr', '--repo-root', b.tree, '--spec-snapshot', b.w('b2.json', snaps.base), '--head-snapshot', b.w('h2.json', snaps.head),
+        '--changed-files-file', path.join(b.dir, 'nope.txt'), '--issue-json', b.w('i2.json', contract(m2()))], { out: o, err: e });
+      assert.equal(code, 2);
+      assert.match(e.chunks.join(''), /--changed-files-file unreadable/);
+    } finally { b.done(); }
+  });
+});

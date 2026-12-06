@@ -19,11 +19,18 @@ import {
 } from './spec-slice.mjs';
 
 /**
- * Parse `<!-- engsys:issue-meta ... -->` from an issue body.
+ * GitHub's own limit on an issue or comment body. `parseIssueMeta` reads no further than this (Architecture § 8, P2
+ * review L1): its patterns scan the whole text, and a body of any length would make that cost grow with it.
+ */
+export const MAX_META_INPUT = 65536;
+
+/**
+ * Parse `<!-- engsys:issue-meta ... -->` from an issue body. The input is cut at MAX_META_INPUT characters first, so a
+ * block that does not close within them is `unclosed` and a marker beyond them is not seen.
  * Returns `{ present: boolean, valid: boolean, meta: object | null, error: string | null }`.
  */
 export function parseIssueMeta(body) {
-  const text = String(body ?? '');
+  const text = String(body ?? '').slice(0, MAX_META_INPUT);
   if (!/<!--\s*engsys:issue-meta\b/.test(text)) {
     return { present: false, valid: true, meta: null, error: null };
   }
@@ -629,6 +636,8 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         phase: { type: 'string', default: 'pr' },
         'spec-source': { type: 'string', default: '' },
         'spec-snapshot': { type: 'string', default: '' },
+        'head-snapshot': { type: 'string', default: '' },
+        'changed-files-file': { type: 'string', default: '' },
         'no-test-id-check': { type: 'boolean', default: false },
         // Removed (Architecture § 6): still accepted so an old caller's `--tier S` is ignored (CT-IG-23), never a bypass.
         tier: { type: 'string' },
@@ -649,13 +658,28 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   if (values['spec-source'] && values['spec-snapshot']) return usageFail(err, `--spec-snapshot and --spec-source ${values['spec-source']} name two spec sources; pass one`);
   const kind = values['spec-snapshot'] ? 'snapshot' : values['spec-source'] || 'fs';
 
+  // A snapshot file: { "<path>": "<text>", ... } or { "files": { ... } }.
+  const readSnapshot = (flag) => {
+    const snap = JSON.parse(fs.readFileSync(path.resolve(String(values[flag])), 'utf8'));
+    const files = snap && typeof snap.files === 'object' && !Array.isArray(snap.files) ? snap.files : snap;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('not an object of path -> text');
+    return { kind: 'snapshot', files };
+  };
+  // The PR's own side. A snapshot base has no git or working tree behind it, so at the pr phase the head must be named
+  // too: falling back to the working tree would read whatever the caller's cwd holds (Architecture § 8, P3 review).
+  let headSnapshot = null;
+  if (values['head-snapshot']) {
+    if (kind !== 'snapshot') return usageFail(err, '--head-snapshot goes with --spec-snapshot only');
+    try { headSnapshot = readSnapshot('head-snapshot'); } catch (e) { return usageFail(err, `--head-snapshot unreadable: ${e?.message || e}`); }
+  } else if (kind === 'snapshot' && phase === 'pr') {
+    return usageFail(err, '--phase pr with --spec-snapshot needs --head-snapshot: the head is never read from the working tree');
+  }
+  if (values['changed-files'] && values['changed-files-file']) return usageFail(err, '--changed-files and --changed-files-file name two file lists; pass one');
+
   let specSource;
   if (kind === 'snapshot') {
     try {
-      const snap = JSON.parse(fs.readFileSync(path.resolve(String(values['spec-snapshot'])), 'utf8'));
-      const files = snap && typeof snap.files === 'object' && !Array.isArray(snap.files) ? snap.files : snap;
-      if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('not an object of path -> text');
-      specSource = { kind: 'snapshot', files };
+      specSource = readSnapshot('spec-snapshot');
     } catch (e) {
       return usageFail(err, `--spec-snapshot unreadable: ${e?.message || e}`);
     }
@@ -723,19 +747,28 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     if (problem) return contractError(`the base recorded in the --issue-json file cannot be used: ${problem}; re-run start-gate.mjs <n> --repo <owner/name> in this checkout`);
     base = sha;
   }
-  const needBase = kind === 'git' || (phase === 'pr' && !values['changed-files']);
+  const needBase = kind === 'git' || (phase === 'pr' && !values['changed-files'] && !values['changed-files-file']);
   if (needBase && !base) return usageFail(err, 'no base: pass --base <full SHA or refs/remotes/origin/<default>>, or an --issue-json that start-gate.mjs wrote (it records the default branch\'s commit)');
   if (kind === 'git') specSource = { kind: 'git', root: repoRoot, ref: base };
 
   const prBody = values['pr-body-file']
     ? fs.readFileSync(path.resolve(String(values['pr-body-file'])), 'utf8')
     : '';
-  const changedFiles = values['changed-files']
+  // --changed-files-file: one path per line, read whole. A caller with a long list passes it this way (a single
+  // argument is capped, and a comma-joined list cannot carry a path that holds a comma).
+  let changedFiles = values['changed-files']
     ? String(values['changed-files'])
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
     : null;
+  if (values['changed-files-file']) {
+    try {
+      changedFiles = fs.readFileSync(path.resolve(String(values['changed-files-file'])), 'utf8').split('\n').filter(Boolean);
+    } catch (e) {
+      return usageFail(err, `--changed-files-file unreadable: ${e?.message || e}`);
+    }
+  }
 
   const res = verifyContract({
     repoRoot,
@@ -747,7 +780,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     checkTestIds: !values['no-test-id-check'],
     phase,
     specSource,
-    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: 'HEAD' } : null,
+    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: 'HEAD' } : headSnapshot,
   });
 
   out.write(JSON.stringify(res, null, 2) + '\n');

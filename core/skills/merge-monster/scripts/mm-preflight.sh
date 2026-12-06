@@ -65,10 +65,33 @@
 # fail the preflight. The file list is the view's (gh caps it at 100; at the cap the full list is read over REST, with
 # renames' old paths).
 #
+# The issue contract (engsys#330, Architecture § 8; OFF unless --check-contract): preflight is the trust boundary, so it
+# never takes the contract from the session. For each closing issue of the PR (`closingIssuesReferences` of the view) it
+# runs `issue-contract.mjs fetch <n> --repo <the PR's base repository>` under the fleet identity, in a fresh directory
+# the script owns (never the session's clone), and hands the resulting files to contract-check as --issue-json. A
+# session-supplied --issue-file is refused (exit 1, reason issue_file_not_accepted): trust cannot be decided from a bare
+# body. Nothing recorded before the push counts: no tmp/issue-*.json, work package or recorded base, and no git runs at
+# all: both sides of the PR are read through the GitHub API, as SHAs the API itself names (pulls/N: base.sha, head.sha).
+#   - the changed-file list is the paginated REST list (pulls/N/files, renames' old paths included), never the
+#     100-file-capped `gh pr view --json files`; it must be as long as the PR's changed_files, else the preflight fails;
+#   - each cited spec is read at base.sha through the contents API into a --spec-snapshot (a 404 is absent, so
+#     contract-check says spec_not_on_base; so does a spec the PR itself adds) and at head.sha into a --head-snapshot
+#     (what the PR makes of it, for spec_not_shipped); the working tree is never read;
+#   - the head must be the view's head, a base equal to the head or with the head as an ancestor (compare status
+#     `identical` or `behind`: an empty diff) is refused;
+#   - fail closed: no node, no contract-check or issue-contract, an unreadable fetch, snapshot or file list, a result
+#     that is not a JSON verdict: exit 1 with the reason on stderr. A recorded base in a fetched file is dropped, so
+#     contract-check's fall-back to one is unreachable from here.
+# The CT-* test-id check stays OFF (--no-test-id-check): it needs the head commit's test files, which only a git object
+# source can give, and preflight reads no working tree and runs no git in a tree a worker could have written. It returns
+# with the fleet-owned mirror (P9). A trusted schema 2 bug with no spec_refs is a visible `bug_spec_deferred` warning
+# (stderr, and `warnings` in contractCheck) until P6.
+#
 # Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs and security-review-request,
 #                                           exit 0; unknown flag = old kit)
 #        mm-preflight.sh --repo owner/name --pr N [--full] [--config FILE]
-#                        [--security-verdict [--require-security-verdict] [--security-key-file PATH]]
+#                        [--check-contract] [--security-verdict [--require-security-verdict] [--security-key-file PATH]]
+#        (--issue-file is refused: the contract is fetched here, never read from the session)
 set -euo pipefail
 # --capabilities (engsys#229): one token per line, no GitHub, no config. An older kit has no such flag and exits 2
 # ("unknown arg"), which is how a caller tells the two apart without grepping source text.
@@ -77,13 +100,13 @@ if [ "${1:-}" = --capabilities ] && [ $# -eq 1 ]; then printf 'security-verdict\
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/fleet-gh.sh"
 fleet_gh_resolve
 
-REPO="" PR="" FULL=0 ISSUE_FILE="" CHECK_CONTRACT=0 SEC_VERDICT=0 SEC_REQUIRE=0 SEC_KEY_FILE="" MM_CONFIG_FILE=""
+REPO="" PR="" FULL=0 ISSUE_FILE_GIVEN=0 CHECK_CONTRACT=0 SEC_VERDICT=0 SEC_REQUIRE=0 SEC_KEY_FILE="" MM_CONFIG_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO="$2"; shift 2 ;;
     --pr) PR="$2"; shift 2 ;;
     --full) FULL=1; shift ;;
-    --issue-file) ISSUE_FILE="$2"; shift 2 ;;
+    --issue-file) [ $# -ge 2 ] || { echo "unknown arg: $1 needs a value" >&2; exit 2; }; ISSUE_FILE_GIVEN=1; shift 2 ;;
     --check-contract) CHECK_CONTRACT=1; shift ;;
     --security-verdict) SEC_VERDICT=1; shift ;;
     --require-security-verdict) SEC_VERDICT=1; SEC_REQUIRE=1; shift ;;
@@ -92,13 +115,25 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$REPO" ] && [ -n "$PR" ] || { echo "usage: mm-preflight.sh --repo owner/name --pr N [--full] [--issue-file <path>] [--check-contract]" >&2; exit 2; }
+[ -n "$REPO" ] && [ -n "$PR" ] || { echo "usage: mm-preflight.sh --repo owner/name --pr N [--full] [--check-contract]" >&2; exit 2; }
+
+# Everything this script creates is removed on exit; CC_WORK is the contract check's own directory (below).
+CC_WORK="" SS_FILES_TMP="" PR_BODY_TMP=""
+cleanup() { rm -rf "${CC_WORK:-}"; rm -f "${SS_FILES_TMP:-}" "${PR_BODY_TMP:-}"; }
+trap cleanup EXIT
+# contract_fail <reason> <detail>: the contract check cannot be trusted or run, so the PR does not pass (exit 1).
+contract_fail() {
+  jq -n -c --arg r "$1" --arg d "${2:-}" '{ok: false, state: "error", reason: $r, detail: $d}' >&2
+  exit 1
+}
+# A session-supplied issue file is never the contract, whatever else is passed (engsys#330, NA-IG-7).
+[ "$ISSUE_FILE_GIVEN" -eq 0 ] || contract_fail issue_file_not_accepted "mm-preflight fetches each closing issue itself; --issue-file is not accepted"
 
 OWNER="${REPO%%/*}"
 NAME="${REPO##*/}"
 
 VIEW=$("$FLEET_GH" pr view "$PR" -R "$REPO" \
-  --json isDraft,mergeable,mergeStateStatus,baseRefName,headRefOid,body,comments,files,commits,labels)
+  --json isDraft,mergeable,mergeStateStatus,baseRefName,headRefName,headRefOid,body,comments,files,commits,labels,closingIssuesReferences)
 
 THREADS=$("$FLEET_GH" api graphql -f owner="$OWNER" -f name="$NAME" -F number="$PR" -f query='
   query($owner: String!, $name: String!, $number: Int!) {
@@ -128,22 +163,126 @@ if command -v node >/dev/null && [ -f "$RG_SCRIPT" ]; then
 fi
 
 CONTRACT_JSON="null"
-if [ "$CHECK_CONTRACT" -eq 1 ] || [ -n "$ISSUE_FILE" ]; then
-  CHANGED_FILES=$(jq -r '[.files[]?.path // empty] | join(",")' <<<"$VIEW")
+if [ "$CHECK_CONTRACT" -eq 1 ]; then
+  # Fail closed: a missing node or script is a failure of the check, never a reason to skip it.
+  LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib"
+  CC_SCRIPT="$LIB_DIR/contract-check.mjs" IC_SCRIPT="$LIB_DIR/issue-contract.mjs"
+  command -v node >/dev/null && [ -f "$CC_SCRIPT" ] && [ -f "$IC_SCRIPT" ] \
+    || contract_fail contract_check_unavailable "node, contract-check.mjs or issue-contract.mjs not found"
+  CC_WORK="$(mktemp -d)"
+  mkdir "$CC_WORK/run"   # where fetch writes tmp/issue-<n>.json and contract-check runs: a directory only this script wrote to
+
+  # The PR as the API states it (never the session's word for it): the two commits, the base repository, the file count.
+  "$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/pull.json" 2>"$CC_WORK/err" \
+    || contract_fail pull_unreadable "reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
+  BASE_SHA="$(jq -r '.base.sha // ""' "$CC_WORK/pull.json" 2>/dev/null)" || contract_fail pull_unreadable "pulls/$PR is not JSON"
+  PR_HEAD_SHA="$(jq -r '.head.sha // ""' "$CC_WORK/pull.json")"
+  BASE_REPO="$(jq -r '.base.repo.full_name // ""' "$CC_WORK/pull.json")"
+  CHANGED_N="$(jq -r '.changed_files // ""' "$CC_WORK/pull.json")"
+  for sha in "$BASE_SHA" "$PR_HEAD_SHA"; do
+    case "${#sha}" in 40|64) ;; *) contract_fail pull_unreadable "pulls/$PR has no usable base or head commit" ;; esac
+    case "$sha" in *[!0-9a-f]*) contract_fail pull_unreadable "pulls/$PR has no usable base or head commit" ;; esac
+  done
+  case "$BASE_REPO" in */*/*|/*|*/|"") contract_fail pull_unreadable "pulls/$PR names no base repository" ;; esac
+  case "$BASE_REPO" in *[!A-Za-z0-9._/-]*) contract_fail pull_unreadable "pulls/$PR names an unusable base repository" ;; esac
+  case "$CHANGED_N" in ""|*[!0-9]*) contract_fail file_list_unreadable "pulls/$PR has no changed_files count" ;; esac
+  # The head the view (and so any signed verdict) describes is the head this check reads; if it moved, the next tick sees the new one.
+  [ "$PR_HEAD_SHA" = "$(jq -r '.headRefOid // ""' <<<"$VIEW")" ] || contract_fail pr_head_moved "the PR head moved while it was read"
+  # An empty diff would pass anything: refuse a base that is the head or has the head in its history.
+  [ "$BASE_SHA" != "$PR_HEAD_SHA" ] || contract_fail base_not_before_head "the PR's base is its head"
+  CMP="$("$FLEET_GH" api "repos/$REPO/compare/$BASE_SHA...$PR_HEAD_SHA?per_page=1" --jq '.status' 2>"$CC_WORK/err")" \
+    || contract_fail base_unreadable "comparing the base with the head failed: $(head -c 300 "$CC_WORK/err")"
+  case "$CMP" in
+    ahead|diverged) ;;
+    identical|behind) contract_fail base_not_before_head "the PR's head is already in its base's history ($CMP): the diff is empty" ;;
+    *) contract_fail base_unreadable "comparing the base with the head gave '$CMP'" ;;
+  esac
+
+  # The file list: paginated REST, renames' old paths included, complete or the check fails.
+  "$FLEET_GH" api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate 2>"$CC_WORK/err" \
+    | jq -s -c 'add // [] | map({filename, previous_filename, status})' >"$CC_WORK/files.json" \
+    || contract_fail file_list_unreadable "listing the PR files failed: $(head -c 300 "$CC_WORK/err")"
+  [ "$(jq 'length' "$CC_WORK/files.json")" = "$CHANGED_N" ] \
+    || contract_fail file_list_unreadable "the file list has $(jq 'length' "$CC_WORK/files.json") entries, the PR changes $CHANGED_N (GitHub lists at most 3000)"
+  jq -e '[.[] | .filename, (.previous_filename // empty) | (type == "string") and ((contains("\n") or contains("\r") or contains("\u0000")) | not)] | all' "$CC_WORK/files.json" >/dev/null \
+    || contract_fail file_list_unreadable "a changed path has a line break or is not text"
+  jq -r '.[] | .filename, (.previous_filename // empty)' "$CC_WORK/files.json" >"$CC_WORK/changed.txt"
+
+  # The closing issues of this repository, each fetched here under the fleet identity (jq has made them numbers).
+  ISSUE_NUMS="$(jq -r --arg repo "$BASE_REPO" '[.closingIssuesReferences[]?
+    | select((.number | type) == "number" and .number > 0 and .number == (.number | floor))
+    | select(.repository == null or ((((.repository.owner.login // "") + "/" + (.repository.name // "")) | ascii_downcase) == ($repo | ascii_downcase)))
+    | .number] | unique | .[]' <<<"$VIEW")" || contract_fail issue_fetch_failed "closingIssuesReferences is unreadable"
+  CC_ARGS=()
+  for n in $ISSUE_NUMS; do
+    # cwd is the script's own directory, not a clone; the ceiling stops git looking above it for one
+    ( cd "$CC_WORK/run" && GIT_CEILING_DIRECTORIES="$CC_WORK" node "$IC_SCRIPT" fetch "$n" --repo "$BASE_REPO" ) >"$CC_WORK/fetch.out" 2>"$CC_WORK/fetch.err" \
+      || contract_fail issue_fetch_failed "issue #$n of $BASE_REPO could not be read: $(head -c 400 "$CC_WORK/fetch.err")"
+    cat "$CC_WORK/fetch.err" >&2   # its warnings (operator_source_default, unreadable parts) stay visible
+    # drop any recorded base: contract-check's fall-back to one must not be reachable from the merge gate
+    jq -e 'type == "object"' "$CC_WORK/run/tmp/issue-$n.json" >/dev/null 2>&1 \
+      && jq 'del(.base)' "$CC_WORK/run/tmp/issue-$n.json" >"$CC_WORK/issue-$n.json" \
+      || contract_fail issue_fetch_failed "issue #$n: the fetched record is unreadable"
+    CC_ARGS+=(--issue-json "$CC_WORK/issue-$n.json")
+  done
+
+  # Each cited spec, at the base and at the head, through the contents API.
+  # fetch_spec <sha> <path> <outfile>: 0 written, 3 absent (404), 1 anything else (including a directory, a symlink,
+  # a submodule, a path the API resolved elsewhere, or a file over the contents API's 1 MB).
+  fetch_spec() {
+    "$FLEET_GH" api "repos/$BASE_REPO/contents/$2?ref=$1" >"$CC_WORK/spec.json" 2>"$CC_WORK/spec.err" </dev/null || {
+      grep -q 'HTTP 404' "$CC_WORK/spec.err" && return 3
+      return 1
+    }
+    jq -e --arg p "$2" 'type == "object" and .type == "file" and .path == $p and .encoding == "base64"
+      and (.content | type) == "string" and (.size | type) == "number" and .size <= 1048576' "$CC_WORK/spec.json" >/dev/null 2>&1 || return 1
+    jq -j '.content | gsub("\\s"; "") | @base64d' "$CC_WORK/spec.json" >"$3" 2>/dev/null || return 1
+    [ "$(wc -c <"$3" | tr -d ' ')" = "$(jq -r '.size' "$CC_WORK/spec.json")" ] || return 1
+  }
+  echo '{}' >"$CC_WORK/base-snap.json"; echo '{}' >"$CC_WORK/head-snap.json"
+  SPEC_PATHS=""
+  for n in $ISSUE_NUMS; do
+    SPEC_PATHS="$SPEC_PATHS
+$(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] | gsub("^\\s+|\\s+$"; "")' "$CC_WORK/issue-$n.json")"
+  done
+  SPEC_PATHS="$(printf '%s\n' "$SPEC_PATHS" | tr -s '/' | sort -u)"   # contract-check collapses repeated slashes the same way
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    # only a path contract-check would accept is fetched; any other is left out, and it reports it (invalid_spec_path, or spec_not_on_base)
+    case "$p" in docs/specs/*.md) ;; *) continue ;; esac
+    case "$p" in *[!A-Za-z0-9._/-]*) continue ;; esac
+    case "/$p/" in */../*|*/./*) continue ;; esac
+    [ "${#p}" -le 200 ] || continue
+    # a file the PR adds is not "on the base", whatever the base's answer
+    ADDED="$(jq -r --arg p "$p" 'any(.[]; .filename == $p and (.status == "added" or .status == "renamed" or .status == "copied"))' "$CC_WORK/files.json")"
+    for side in base head; do
+      if [ "$side" = base ]; then ref="$BASE_SHA"; else ref="$PR_HEAD_SHA"; fi
+      rc=0; fetch_spec "$ref" "$p" "$CC_WORK/spec.txt" || rc=$?
+      case "$rc" in
+        0) if [ "$side" = head ] || [ "$ADDED" != true ]; then
+             jq --arg p "$p" --rawfile c "$CC_WORK/spec.txt" '. + {($p): $c}' "$CC_WORK/$side-snap.json" >"$CC_WORK/snap.new" && mv "$CC_WORK/snap.new" "$CC_WORK/$side-snap.json" \
+               || contract_fail spec_snapshot_unreadable "could not record $p at the $side"
+           fi ;;
+        3) ;;   # absent there
+        *) contract_fail spec_snapshot_unreadable "$p at the $side ($ref) could not be read as a regular file: $(head -c 300 "$CC_WORK/spec.err")" ;;
+      esac
+    done
+  done <<<"$SPEC_PATHS"
+
   PR_BODY_TMP="$(mktemp)"
   jq -r '.body // ""' <<<"$VIEW" >"$PR_BODY_TMP"
-  CC_ARGS=(--pr-body-file "$PR_BODY_TMP" --changed-files "$CHANGED_FILES" --no-test-id-check)
-  [ -n "$ISSUE_FILE" ] && CC_ARGS+=(--issue-file "$ISSUE_FILE")
-  CC_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/contract-check.mjs"
-  CONTRACT_JSON=$(node "$CC_SCRIPT" "${CC_ARGS[@]}" 2>/dev/null) || {
-    rm -f "$PR_BODY_TMP"
-    if [ "$CHECK_CONTRACT" -eq 1 ]; then
-      echo "$CONTRACT_JSON" >&2
-      exit 1
-    fi
-    [ -n "$CONTRACT_JSON" ] || CONTRACT_JSON="null"
-  }
-  rm -f "$PR_BODY_TMP"
+  CC_RC=0
+  CONTRACT_JSON="$(cd "$CC_WORK/run" && GIT_NO_REPLACE_OBJECTS=1 node "$CC_SCRIPT" --repo-root "$CC_WORK/run" --phase pr --pr-body-file "$PR_BODY_TMP" \
+    --changed-files-file "$CC_WORK/changed.txt" --spec-snapshot "$CC_WORK/base-snap.json" --head-snapshot "$CC_WORK/head-snap.json" --no-test-id-check \
+    ${CC_ARGS[@]+"${CC_ARGS[@]}"} 2>"$CC_WORK/cc.err")" || CC_RC=$?
+  rm -f "$PR_BODY_TMP"; PR_BODY_TMP=""
+  if [ "$CC_RC" -ne 0 ] || ! jq -e 'type == "object" and .ok == true' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then
+    # a verdict is printed as is; anything else (a usage error, a crash) is its own failure
+    if jq -e 'type == "object" and .ok == false' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then echo "$CONTRACT_JSON" >&2; exit 1; fi
+    contract_fail contract_check_failed "contract-check exited $CC_RC: $(head -c 400 "$CC_WORK/cc.err")"
+  fi
+  cat "$CC_WORK/cc.err" >&2   # warnings (legacy_meta, bug_spec_deferred) stay visible
+  rm -rf "$CC_WORK"; CC_WORK=""
 fi
 
 # Whether this PR needs a signed security verdict, decided from the config (engsys#229), never from the session's flags.
@@ -207,7 +346,7 @@ if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
   if [ "$SEC_VERDICT" -eq 1 ]; then
     # the list is projected to the two path fields (the API also returns each file's patch text) and handed to jq as a
     # file, never as an argument: a large PR would otherwise exceed the argument size limit (E2BIG)
-    SS_FILES_TMP="$(mktemp)"; trap 'rm -f "$SS_FILES_TMP"' EXIT
+    SS_FILES_TMP="$(mktemp)"
     echo "[]" >"$SS_FILES_TMP"; SS_COUNT="null"
     if [ "$SS_GLOBS" -gt 0 ]; then
       "$FLEET_GH" api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate | jq -s -c 'add // [] | map({filename, previous_filename})' >"$SS_FILES_TMP" || sec_fail "security_file_list_unreadable: listing the PR files failed"

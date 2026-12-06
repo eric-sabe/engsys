@@ -21,23 +21,42 @@ OTHER_KEY="$T/other.key"
 node "$SV" keygen --key-file "$KEY"
 node "$SV" keygen --key-file "$OTHER_KEY"
 
-# The fake gh: `pr view` prints $T/view.json; `api graphql` prints the empty thread list.
+# The fake gh: `pr view` prints $T/view.json; `api graphql` prints the empty thread list, except for the issue queries of
+# issue-contract.mjs fetch, which (with `api -i`) go to the shared gh stub (tests/fixtures/issue-contract/gh-stub.mjs, fixture
+# $IC_STUB). The contract path's REST reads (engsys#330): `pulls/7` (no --jq) is $FAKE/pull.json, compare is $FAKE/compare, and
+# the contents API serves $FAKE/tree/<ref>/<path> (404 when absent, a `.type` file beside it names a non-file type).
+# Every call is logged to $FAKE/gh.log.
+IC_STUB_JS="$HERE/../../../../tests/fixtures/issue-contract/gh-stub.mjs"
 cat >"$T/bin/gh" <<'SH'
 #!/usr/bin/env bash
+echo "$*" >>"$FAKE/gh.log"
 case "$1 $2" in
   "pr view") cat "$FAKE/view.json" ;;
   "api repos/acme/app/rules/branches/main")
     echo "rules" >>"$FAKE/rules.calls"
     [ -f "$FAKE/rules.json" ] && [ ! -f "$FAKE/rules-fail" ] || { echo "gh: HTTP 403 Resource not accessible" >&2; exit 1; }
     jq -c '.[]' "$FAKE/rules.json" ;;
-  "api graphql") echo '{"nodes":[]}' ;;
+  "api graphql")
+    case "$*" in *"issue(number"*) exec node "$IC_STUB_JS" "$@" ;; esac
+    echo '{"nodes":[]}' ;;
+  "api -i") exec node "$IC_STUB_JS" "$@" ;;
   "api repos/acme/app/pulls/7/files"*) [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }; cat "$FAKE/files.json" ;;
-  "api repos/acme/app/pulls/7") [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }; echo "$(cat "$FAKE/changed") $(cat "$FAKE/headsha")" ;;
+  "api repos/acme/app/pulls/7")
+    [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+    case "$*" in *--jq*) echo "$(cat "$FAKE/changed") $(cat "$FAKE/headsha")" ;; *) cat "$FAKE/pull.json" ;; esac ;;
+  "api repos/acme/app/compare/"*) cat "$FAKE/compare" ;;
+  "api repos/acme/app/contents/"*)
+    c="${2#repos/acme/app/contents/}"; ref="${c##*\?ref=}"; c="${c%%\?*}"
+    [ ! -f "$FAKE/contents-fail" ] || { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; }
+    [ -f "$FAKE/tree/$ref/$c" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    t=file; [ ! -f "$FAKE/tree/$ref/$c.type" ] || t="$(cat "$FAKE/tree/$ref/$c.type")"
+    jq -n -c --arg p "$c" --arg t "$t" --arg c "$(base64 <"$FAKE/tree/$ref/$c")" --argjson n "$(wc -c <"$FAKE/tree/$ref/$c" | tr -d ' ')" \
+      '{type: $t, path: $p, size: $n, encoding: "base64", content: $c}' ;;
   *) echo "fake gh: unexpected $*" >&2; exit 2 ;;
 esac
 SH
 chmod +x "$T/bin/gh"
-export FAKE="$T" FLEET_GH="$T/bin/gh"
+export FAKE="$T" FLEET_GH="$T/bin/gh" IC_STUB_JS
 printf '%s\n' "$HEAD_SHA" >"$T/headsha"
 mkdir -p "$T/cfg0" "$T/home"; export CLAUDE_CONFIG_DIR="$T/cfg0" HOME="$T/home"; unset FLEET_CLAUDE_CONFIG_DIR ENGSYS_CONFIG_DIR_SESSIONS ENGSYS_MM_CONFIG   # hermetic: no real plugin install is looked at for a fleet config
 unset FLEET_STATE GH_APP_ENV_FILE
@@ -50,11 +69,15 @@ sign() {
     process.stdout.write(signVerdict({ key: readKeyFile(process.argv[1]), repo: "acme/app", pr: 7, sha: process.argv[2], verdict: process.argv[3], reviewText: process.argv[4], now: () => Date.now() - Number(process.argv[5] || 0) * 60000 }));
   ' "$1" "$2" "$3" "$4" "${5:-0}"
 }
+DEFAULT_CLOSING='[{"number":1,"repository":{"name":"app","owner":{"login":"acme"}}}]'
 # view <comment body>... → writes $T/view.json with one comment per argument
 view() {
   local arr="[]" b
   for b in "$@"; do arr="$(jq -c --arg b "$b" '. + [{body:$b, createdAt:"2026-10-19T10:00:00Z", author:{login:"app[bot]"}}]' <<<"$arr")"; done
-  jq -n --argjson c "$arr" --arg h "$HEAD_SHA" --argjson LBL "${LABELS:-[]}" '{isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",baseRefName:"main",headRefOid:$h,body:"Closes #1",comments:$c,files:[],commits:[],labels:$LBL}' >"$T/view.json"
+  # headRefName (default agent/1-x) and closingIssuesReferences (default: issue 1) are what the contract path reads (engsys#330)
+  jq -n --argjson c "$arr" --arg h "$HEAD_SHA" --argjson LBL "${LABELS:-[]}" --arg br "${HEAD_REF:-agent/1-x}" \
+    --argjson cl "${CLOSING:-$DEFAULT_CLOSING}" \
+    '{isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",baseRefName:"main",headRefName:$br,headRefOid:$h,body:"Closes #1",comments:$c,files:[],commits:[],labels:$LBL,closingIssuesReferences:$cl}' >"$T/view.json"
 }
 run() { RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 "$@" 2>&1)" || RC=$?; }
 
@@ -469,6 +492,177 @@ has "  …saying why" '"unreadable": "rulesets: gh: HTTP 403'
 run
 [ "$(grep -c rules "$T/rules.calls")" -ge 3 ] && ok "  …and a failure is not cached" || bad "  …and a failure is not cached" "$(cat "$T/rules.calls")"
 rm -f "$T/rules-fail"; unset MM_RULESET_CACHE_DIR
+
+echo "engsys#330: preflight fetches its own issue contract (CT-IG-30, NA-IG-7)"
+BASE_SHA="$(printf 'c%.0s' $(seq 1 40))"
+# ic_fixture <kind>: the gh stub's fixture for issue 1 of acme/app. The operator is `op` (id 42, listed in the operators file on the
+# default branch); `mallory` (66) is an outsider. Kinds: trusted (schema 2, spec_refs feat.md#Goal, touches src/**), forged (the same
+# block written by the outsider), bug (a trusted schema 2 bug with no spec_refs), gone (the issue read fails).
+ic_fixture() {
+  node - "$1" "$T/ic.json" <<'JS'
+const fs = require('fs');
+const [kind, out] = process.argv.slice(2);
+const OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
+const meta = (track, refs) => [OPEN, 'schema: 2', `track: ${track}`, 'touches:', '  - src/**', ...(refs ? ['spec_refs:', `  - ${refs}`] : []), '-->'].join('\n');
+const user = (login, id) => ({ __typename: 'User', login, databaseId: id });
+const author = kind === 'forged' ? user('mallory', 66) : user('op', 42);
+const body = `${kind === 'bug' ? meta('bug', null) : meta('feature', 'docs/specs/feat.md#Goal')}\n\nDo the thing.`;
+const issue = kind === 'gone' ? { __status: 502 } : { number: 1, title: 'Test issue', url: 'https://github.com/acme/app/issues/1', state: 'OPEN',
+  createdAt: '2026-11-01T00:00:00Z', body, authorAssociation: kind === 'forged' ? 'NONE' : 'OWNER', lastEditedAt: null, author, userContentEdits: { totalCount: 0, nodes: [] } };
+const graphql = { issue, 'comments:first': { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } };
+const ops = 'operators: [op:42]\n';
+const rest = { '/orgs/acme/teams/ops': { status: 403, json: { message: 'no' } }, '/user': { status: 200, json: { login: 'op', id: 42, type: 'User' } },
+  '/repos/acme/app': { status: 200, json: { default_branch: 'main' } },
+  '/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main': { status: 200, json: { type: 'file', path: '.claude/engsys-operators.yml', size: ops.length, encoding: 'base64', content: Buffer.from(ops).toString('base64') } } };
+fs.writeFileSync(out, JSON.stringify({ graphql, rest }));
+JS
+}
+SPEC_TEXT=$'---\nspec_id: SPEC-2026-FEAT\ntier: M\nstatus: active\n---\n# Feat\n\n## Goal\n\nDo it.\n'
+# files_json <path>...: one REST page of modified files
+files_json() { printf '%s\n' "$@" | jq -R '{filename: ., status: "modified"}' | jq -s -c .; }
+# files_range <from> <to> [path...]: one REST page of src/f<from>.ts … src/f<to>.ts, then the extra paths
+files_range() { local a=() i; for ((i = $1; i <= $2; i++)); do a+=("src/f$i.ts"); done; shift 2; files_json "${a[@]}" "$@"; }
+# pr_setup: the API's view of PR 7 (base BASE_SHA, head HEAD_SHA), one changed file, the spec on the base and the head
+pr_setup() {
+  rm -rf "$T/tree" "$T/contents-fail"; mkdir -p "$T/tree/$BASE_SHA/docs/specs" "$T/tree/$HEAD_SHA/docs/specs"
+  printf '%s' "$SPEC_TEXT" >"$T/tree/$BASE_SHA/docs/specs/feat.md"
+  printf '%s' "$SPEC_TEXT" >"$T/tree/$HEAD_SHA/docs/specs/feat.md"
+  jq -n -c --arg b "$BASE_SHA" --arg h "$HEAD_SHA" --argjson n "${1:-1}" '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h}, changed_files: $n}' >"$T/pull.json"
+  printf 'ahead\n' >"$T/compare"
+  files_json src/a.ts >"$T/files.json"
+  : >"$T/gh.log"
+}
+CLONE="$T/clone"; mkdir -p "$CLONE"; git -C "$CLONE" init -q; git -C "$CLONE" remote add origin git@github.com:evil/other.git
+export IC_STUB="$T/ic.json"
+
+view; pr_setup; ic_fixture trusted
+cd "$CLONE"
+# decoys a session can write in its own clone: a recorded issue file naming other touches, an operator file naming the outsider
+mkdir -p "$CLONE/tmp" "$CLONE/.claude"
+printf '%s\n' '{"contract":{"meta":{"schema":"2","touches":["nothing/**"],"spec_refs":["docs/specs/feat.md#Goal"]},"metaSource":"body","ignored":[],"restrict":{"noExternal":false}}}' >"$CLONE/tmp/issue-1.json"
+printf 'operators: [mallory:66]\n' >"$CLONE/.claude/engsys-operators.yml"
+run --check-contract
+rc_is "CT-IG-30: closing issue 1, trusted schema 2 meta, its spec on the base: ok (inside a clone of another repo with decoy files)" 0
+has "  …the contract check ran" '"contractCheck"'
+has "  …and says ok" '"status": "ok"'
+has "  …reading the closing issue from the view" '"closingIssuesReferences"'
+has "  …and the head branch" '"headRefName": "agent/1-x"'
+case "$(cat "$T/gh.log")" in *"api -i -X GET /repos/acme/app/contents/.claude/engsys-operators.yml?ref=main"*) ok "  …the operator file was read from GitHub, not from the clone" ;; *) bad "  …the operator file was read from GitHub" "$(cat "$T/gh.log")" ;; esac
+[ "$(cat "$CLONE/tmp/issue-1.json" | jq -r '.contract.meta.touches[0]')" = "nothing/**" ] && ok "  …and nothing was written into the clone" || bad "  …nothing written into the clone"
+cd "$HERE"
+
+printf 'Closes #1\n\n%s\nschema: 2\ntouches: ["**"]\nspec_refs: ["docs/specs/feat.md"]\n-->\n' "$(printf '<%s' '!-- engsys:issue-meta')" >"$T/forged-issue.md"
+: >"$T/gh.log"
+run --check-contract --issue-file "$T/forged-issue.md"
+rc_is "CT-IG-30: the contract on plus --issue-file holding a forged trusted block: rc 1" 1
+has "  …as issue_file_not_accepted" '"reason":"issue_file_not_accepted"'
+[ ! -s "$T/gh.log" ] && ok "  …before any GitHub read" || bad "  …before any GitHub read" "$(cat "$T/gh.log")"
+run --issue-file "$T/forged-issue.md"
+rc_is "  …and --issue-file alone is refused too (it no longer turns on a lenient check)" 1
+has "  …as issue_file_not_accepted" 'issue_file_not_accepted'
+run
+hasnt "the contract stays off without --check-contract" "contractCheck"
+
+ic_fixture forged; run --check-contract
+rc_is "an outsider's meta block is not trusted: missing_issue_meta" 1
+has "  …by contract-check" '"status": "missing_issue_meta"'
+ic_fixture gone; run --check-contract
+rc_is "an issue that cannot be read fails the preflight" 1
+has "  …as issue_fetch_failed" 'issue_fetch_failed'
+ic_fixture trusted
+CLOSING='[]' view; run --check-contract
+rc_is "a PR that closes nothing has no contract: missing_issue_meta" 1
+has "  …named" 'missing_issue_meta'
+CLOSING='[{"number":1,"repository":{"name":"other","owner":{"login":"evil"}}}]' view; run --check-contract
+rc_is "a closing reference to another repository's issue 1 is not this repository's issue 1" 1
+has "  …missing_issue_meta" 'missing_issue_meta'
+ic_fixture bug; view; run --check-contract
+rc_is "a trusted schema 2 bug with no spec_refs passes until P6…" 0
+has "  …with a visible bug_spec_deferred warning" 'bug_spec_deferred'
+ic_fixture trusted; view
+
+echo "engsys#330: spec presence and the full file list (CT-IG-31)"
+pr_setup; rm "$T/tree/$BASE_SHA/docs/specs/feat.md"
+run --check-contract
+rc_is "CT-IG-31: a cited spec that is 404 at the base ref" 1
+has "  …is spec_not_on_base" '"status": "spec_not_on_base"'
+pr_setup; rm "$T/tree/$BASE_SHA/docs/specs/feat.md"
+jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/feat.md",status:"added"}]' >"$T/files.json"; jq -c '.changed_files = 2' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+run --check-contract
+rc_is "CT-IG-31: a PR that adds a file cited in its own spec_refs (present at the head, absent at the base)" 1
+has "  …is spec_not_on_base" '"status": "spec_not_on_base"'
+pr_setup; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/feat.md",status:"added"}]' >"$T/files.json"; jq -c '.changed_files = 2' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+run --check-contract
+rc_is "  …and when the base answers that it has the file, the PR's own 'added' still wins" 1
+has "  …spec_not_on_base" '"status": "spec_not_on_base"'
+pr_setup; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/feat.md",status:"modified"}]' >"$T/files.json"; jq -c '.changed_files = 2' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+run --check-contract
+rc_is "  …positive control: the same PR editing an existing cited spec is fine (an implicit touch)" 0
+
+pr_setup 150
+{ files_range 1 100; files_range 101 149 lib/page2-last.ts; } >"$T/files.json"
+run --check-contract
+rc_is "CT-IG-31: 150 changed files over 2 REST pages, the last on page 2 outside touches" 1
+has "  …contract-check received the 150th path" '"lib/page2-last.ts"'
+hasnt "  …and reports only that one" '"src/f100.ts"'
+{ files_range 1 100; files_range 101 150; } >"$T/files.json"
+run --check-contract
+rc_is "  …positive control: 150 files, all declared" 0
+case "$(cat "$T/gh.log")" in *"pulls/7/files?per_page=100 --paginate"*) ok "  …listed through the paginated REST endpoint" ;; *) bad "  …listed through the REST endpoint" "$(cat "$T/gh.log")" ;; esac
+jq -c '.changed_files = 151' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+run --check-contract
+rc_is "a file list shorter than the PR's changed_files fails closed" 1
+has "  …as file_list_unreadable" 'file_list_unreadable'
+pr_setup; jq -n -c '[{filename:"src/new.ts",previous_filename:"lib/old.ts",status:"renamed"}]' >"$T/files.json"; run --check-contract
+rc_is "a rename's old path counts as touched (it leaves lib/)" 1
+has "  …undeclared_touches names it" '"lib/old.ts"'
+pr_setup; jq -n -c '[{filename:"src/a\nb.ts",status:"modified"}]' >"$T/files.json"; run --check-contract
+rc_is "a changed path with a line break fails closed (a newline-separated list could not carry it)" 1
+has "  …as file_list_unreadable" 'file_list_unreadable'
+touch "$T/files-fail"; pr_setup; touch "$T/files-fail"; run --check-contract
+rc_is "an unreadable file list fails closed" 1
+rm -f "$T/files-fail"
+
+echo "engsys#330: the base and head come from the API; nothing else counts"
+pr_setup; jq -c '.head.sha = "'"$OLD_SHA"'"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+run --check-contract
+rc_is "a head that moved since the view fails closed" 1
+has "  …as pr_head_moved" 'pr_head_moved'
+pr_setup; jq -c '.base.sha = .head.sha' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+run --check-contract
+rc_is "a base equal to the head is refused (an empty diff)" 1
+has "  …as base_not_before_head" 'base_not_before_head'
+for st in behind identical; do
+  pr_setup; printf '%s\n' "$st" >"$T/compare"
+  run --check-contract
+  rc_is "a head already in the base's history ($st) is refused" 1
+  has "  …as base_not_before_head" 'base_not_before_head'
+done
+pr_setup; printf 'diverged\n' >"$T/compare"; run --check-contract
+rc_is "  …positive control: a diverged head is fine" 0
+pr_setup; printf 'surprise\n' >"$T/compare"; run --check-contract
+rc_is "a compare status it does not know fails closed" 1
+pr_setup; jq -c 'del(.base.sha)' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; run --check-contract
+rc_is "a pull request with no base commit fails closed" 1
+pr_setup; touch "$T/contents-fail"; run --check-contract
+rc_is "a spec read that fails for any reason but 404 fails closed" 1
+has "  …as spec_snapshot_unreadable" 'spec_snapshot_unreadable'
+pr_setup; printf 'symlink\n' >"$T/tree/$BASE_SHA/docs/specs/feat.md.type"; run --check-contract
+rc_is "a cited spec that is a symlink at the base fails closed" 1
+has "  …as spec_snapshot_unreadable" 'spec_snapshot_unreadable'
+pr_setup; printf 'Z' >"$T/tree/$HEAD_SHA/docs/specs/feat.md"; run --check-contract
+rc_is "the head's own copy of a spec is read at the head commit (a tier M edit passes)" 0
+case "$(cat "$T/gh.log")" in *"contents/docs/specs/feat.md?ref=$BASE_SHA"*"contents/docs/specs/feat.md?ref=$HEAD_SHA"*) ok "  …both sides read by commit SHA, never a branch name" ;; *) bad "  …both sides read by SHA" "$(cat "$T/gh.log")" ;; esac
+
+echo "engsys#330: fail closed when contract-check cannot run"
+KIT="$T/kit"; mkdir -p "$KIT/skills/merge-monster/scripts"; cp "$HERE/mm-preflight.sh" "$KIT/skills/merge-monster/scripts/"; cp -R "$HERE/../../../lib" "$KIT/lib"
+pr_setup; rm "$KIT/lib/contract-check.mjs"
+RC=0; OUT="$(bash "$KIT/skills/merge-monster/scripts/mm-preflight.sh" --repo acme/app --pr 7 --check-contract 2>&1)" || RC=$?
+rc_is "a missing contract-check.mjs fails the preflight, never skips the check" 1
+has "  …as contract_check_unavailable" 'contract_check_unavailable'
+rm -rf "$KIT"
+pr_setup; view; run
+hasnt "no contract path without --check-contract: no pulls/N read" "pulls/7"
 
 echo "$pass passed, $fail failed."
 [ "$fail" = 0 ]
