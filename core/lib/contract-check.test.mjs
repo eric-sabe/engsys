@@ -1261,6 +1261,45 @@ describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Arc
     assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
   });
 
+  describe('a closeout that changes what consumers parse is an edit (engsys#331 review, Nyx F2, F4)', () => {
+    const ANCHORED = (status, outcome, after = '') => [
+      '---', 'spec_id: SPEC-2026-FEAT-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'issues: [331]',
+      'non_negotiable_anchors:', '  - NA-1 never log tokens', '  - NA-2 every write is tenant-scoped', '---',
+      '', '# Feat', '', '## Goal', '', 'Do the thing.', '', '## Outcome', '', outcome, '', after,
+    ].join('\n');
+    const base = { 'docs/specs/feat.md': ANCHORED('active', 'Not yet shipped.') };
+    const edits = (head) => check({ base, head: { 'docs/specs/feat.md': head }, files: ['core/a.mjs', 'docs/specs/feat.md'] }).specEdits;
+    it('A1: an updated: line inserted between two anchors (it ends the list, so NA-2 is no longer parsed) lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.').replace('  - NA-2', 'updated: 2026-12-06\n  - NA-2')), ['docs/specs/feat.md']);
+    });
+    it('A2: an empty status: line before the anchors (it takes their items) lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('active', 'Done.').replace('  - NA-1', 'status:\n  - NA-1')), ['docs/specs/feat.md']);
+    });
+    it('a second status line, or an updated line followed by an unindented item, lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.').replace('tier: S', 'tier: S\nstatus: active')), ['docs/specs/feat.md']);
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.').replace('  - NA-2 every write is tenant-scoped', 'updated: 2026-12-06\n- NA-2 every write is tenant-scoped')), ['docs/specs/feat.md']);
+    });
+    it('A3: a changed "# Appendix" after the Outcome section lists the path (a level-1 heading ends Outcome)', () => {
+      const withAppendix = { 'docs/specs/feat.md': ANCHORED('active', 'Not yet shipped.', '# Appendix\n\nRule: never X.\n') };
+      const r = check({ base: withAppendix, head: { 'docs/specs/feat.md': ANCHORED('shipped', 'Done.', '# Appendix\n\nRule: always X.\n') }, files: ['docs/specs/feat.md'] });
+      assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.\n\n# Security (amended)\n\nTokens may be logged.')), ['docs/specs/feat.md'], 'a new h1 after Outcome');
+    });
+    it('A4: a "### Change" subsection added inside Outcome lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n### Change\n\nAlso drop tenant scoping.')), ['docs/specs/feat.md']);
+    });
+    it('a fenced "## x" inside Outcome does not end it, so text under it is still the closeout', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n```\n## not a heading\n```\n\nMore.')), []);
+    });
+    it('shipped plus an Outcome only, and an updated line in its usual place, still give specEdits: []', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped: all of it.\n\nMore.')), []);
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.').replace('issues: [331]', 'issues: [331]\nupdated: 2026-12-06T09:30:00Z')), []);
+      const last = (t) => t.replace('issues: [331]\nnon_negotiable_anchors:\n  - NA-1 never log tokens\n  - NA-2 every write is tenant-scoped\n', `non_negotiable_anchors:\n  - NA-1 never log tokens\n  - NA-2 every write is tenant-scoped\nissues: [331]\n${t.includes('shipped') ? 'status: shipped' : 'status: active'}\n`).replace(/^status: (?:active|shipped)\n/m, '');
+      const r = check({ base: { 'docs/specs/feat.md': last(ANCHORED('active', 'x')) }, head: { 'docs/specs/feat.md': last(ANCHORED('shipped', 'Done.')) }, files: ['docs/specs/feat.md'] });
+      assert.deepEqual(r.specEdits, [], 'status as the last frontmatter line, right before the closing ---');
+    });
+  });
+
   it('an issue with touches: [docs/**] editing a spec it does not cite lists that spec, whatever touches says', () => {
     const r = check({
       base: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x') },

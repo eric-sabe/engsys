@@ -361,13 +361,21 @@ const COMMENT_OPEN_LINE_RE = /^ {0,3}<!--/;
 /**
  * A spec's text with what a closeout may change taken out: the frontmatter keys `status` and `updated`, and the body of
  * the `## Outcome` section (Architecture § 8, "Implicit touches"). Two versions of a spec that give the same view differ
- * only in that closeout. The Outcome section is found as `isOutcomeFilled` finds it (the first `## Outcome` that is real
- * Markdown structure: not in a fenced block, not in an HTML comment) and ends where it ends (the next level-2 heading,
- * fences ignored), so anything after it is compared. The heading itself stays, so a second or a moved Outcome section is a
- * difference. Pure.
+ * only in that closeout. The view compares what consumers parse as well as the lines (engsys#331 review, Nyx F2, F4):
+ * - a `status` or `updated` line is dropped only when it is a plain one-line value: the only line of its key, with a
+ *   value, and not followed by an indented line or a list item (otherwise it changes how the next lines parse: it ends a
+ *   block list, or takes its items), so any other such line stays and is compared;
+ * - the parsed frontmatter (spec-slice's `parseSpecFrontmatter`, `status` and `updated` deleted) and its warnings are
+ *   part of the view, so a line that makes an anchor or an owner disappear from the parse is a difference;
+ * - the Outcome section is found as `isOutcomeFilled` finds it (the first `## Outcome` that is real Markdown structure:
+ *   not in a fenced block, not in an HTML comment) and ends at the next ATX heading of level 1 or 2, fences skipped.
+ *   Headings inside it stay in the view, so a new subsection is a difference; everything after it is compared, and so a
+ *   second `## Outcome` is a difference too. The heading itself stays, so a moved Outcome section is a difference.
+ * Pure.
  */
 export function specEditView(text) {
-  const lines = String(text ?? '').split('\n');
+  const src = String(text ?? '');
+  const lines = src.split('\n');
   const out = [];
   let i = 0;
   if (/^---\r?$/.test(lines[0] ?? '')) {
@@ -375,29 +383,54 @@ export function specEditView(text) {
     for (let k = 1; k < lines.length; k++) if (lines[k].startsWith('---')) { close = k; break; }
     if (close > 0) {
       out.push(lines[0]);
-      for (let k = 1; k < close; k++) if (!/^(?:status|updated)\s*:/.test(lines[k])) out.push(lines[k]);
+      const closeoutKey = (l) => /^(status|updated)\s*:/.exec(l)?.[1] ?? null;
+      const count = { status: 0, updated: 0 };
+      for (let k = 1; k < close; k++) { const key = closeoutKey(lines[k]); if (key) count[key]++; }
+      for (let k = 1; k < close; k++) {
+        const l = lines[k];
+        const key = closeoutKey(l);
+        const droppable = key !== null && count[key] === 1
+          && l.slice(l.indexOf(':') + 1).replace(/\s#.*$/, '').trim() !== ''
+          && !(k + 1 < close && /^(?:\s|-(?:\s|$))/.test(lines[k + 1]));
+        if (!droppable) out.push(l);
+      }
       i = close;
     }
   }
+  const { frontmatter, warnings } = parseSpecFrontmatter(src);
+  const fm = { ...frontmatter };
+  delete fm.status;
+  delete fm.updated;
+  out.push(`<parsed frontmatter ${JSON.stringify(fm)} ${JSON.stringify(warnings.filter((w) => !/^(?:status|updated):/.test(w)))}>`);
   let fence = null;
   let comment = false;
   let done = false;
+  const opensFence = (f) => f && !(f[1][0] === '`' && f[2].includes('`'));
+  const closesFence = (f, open) => f && f[1][0] === open[0] && f[1].length >= open.length && !f[2].trim();
   for (; i < lines.length; i++) {
     const l = lines[i];
     out.push(l);
     if (done) continue;
     const f = FENCE_LINE_RE.exec(l);
     if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+      if (closesFence(f, fence)) fence = null;
     } else if (comment) {
       if (l.includes('-->')) comment = false;
-    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+    } else if (opensFence(f)) {
       fence = f[1];
     } else if (/^##[ \t]+Outcome[ \t]*\r?$/.test(l)) {
-      // the body is dropped up to the next level-2 heading
-      let j = i + 1;
-      while (j < lines.length && !/^##(?!#)[ \t]/.test(lines[j])) j++;
+      // the body is dropped up to the next heading of level 1 or 2 (fences skipped); headings inside it are kept
       out.push('<outcome section omitted>');
+      let j = i + 1;
+      let inner = null;
+      for (; j < lines.length; j++) {
+        const m = lines[j];
+        const g = FENCE_LINE_RE.exec(m);
+        if (inner) { if (closesFence(g, inner)) inner = null; continue; }
+        if (opensFence(g)) { inner = g[1]; continue; }
+        if (/^ {0,3}#{1,2}(?:[ \t]|\r?$)/.test(m)) break;
+        if (/^ {0,3}#{3,6}(?:[ \t]|\r?$)/.test(m)) out.push(m);
+      }
       i = j - 1;
       done = true;
     } else if (COMMENT_OPEN_LINE_RE.test(l)) {
