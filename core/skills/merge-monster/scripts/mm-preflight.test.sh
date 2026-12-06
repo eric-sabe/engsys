@@ -60,6 +60,7 @@ case "$1 $2" in
   "api repos/acme/app/compare/"*) cat "$FAKE/compare" 2>/dev/null || echo ahead ;;
   "api repos/acme/app/contents/"*)
     c="${2#repos/acme/app/contents/}"; ref="${c##*\?ref=}"; c="${c%%\?*}"
+    c="$(printf '%b' "${c//%/\\x}")"   # the path arrives percent-encoded, one segment at a time
     [ ! -f "$FAKE/contents-fail" ] || { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; }
     [ ! -f "$FAKE/tree/$ref/$c.fail" ] || { echo "gh: HTTP $(cat "$FAKE/tree/$ref/$c.fail") (https://api.github.com)" >&2; exit 1; }
     [ -f "$FAKE/tree/$ref/$c" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -923,6 +924,29 @@ has "  …naming the membership" 'membership:op'
 IC_OPS=team ic_fixture trusted; jq '.rest["/orgs/acme/teams/ops"] = {status: 200, json: {slug: "ops"}}' "$T/ic.json" >"$T/ic.new" && mv "$T/ic.new" "$T/ic.json"; runj
 rc_is "  …positive control: the membership read answers active: the contract runs (rc 0)" 0
 ic_fixture trusted; CLOSING='[]'
+
+echo "  every spec path is fetched, percent-encoded (engsys#331 review, Nyx F3 / general 2)"
+LONG_NAME="docs/specs/$(printf 'a%.0s' $(seq 1 195)).md"   # 209 characters
+ic_fixture docsonly; CLOSING="$ISSUE_1_CLOSING"
+for p in "docs/specs/my spec.md" "docs/specs/v2+auth.md" "$LONG_NAME"; do
+  spec_edit_pr "$p" "${OTHER_SPEC/Keep./Dropped the guard.}"; blob "$BASE_SHA" "$p" "$OTHER_SPEC"
+  runj
+  jq_is "an edit of the existing uncited '${p:0:40}' (${#p} chars) is gated" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + (.specGate.files|join(","))' "spec_edit true $p"
+  enc="$(jq -rn --arg p "$p" '$p | split("/") | map(@uri) | join("/")')"
+  grep -Fq -- "contents/$enc?ref=$BASE_SHA" "$T/gh.log" && ok "  …read at the base, percent-encoded" || bad "  …read at the base, percent-encoded" "$(cat "$T/gh.log")"
+done
+ic_fixture trusted
+QREF="docs/specs/a?ref=$BASE_SHA#.md"
+spec_pr modified "$QREF"; blob "$BASE_SHA" "$QREF" "$SPEC_VALID"; blob "$HEAD_SHA" "$QREF" "$SPEC_VALID"; blob "$BASE_SHA" docs/specs/a.md "$SPEC_NOGEN"
+runj
+jq_is "a spec named a?ref=<base>#.md is read as that one path: gated spec_only" '.specGate.kind + " " + (.specGate.gated|tostring)' "spec_only true"
+grep -F -- "contents/" "$T/gh.log" | grep -Fq -- "a?ref=" && bad "  …no contents read carries the name's ?ref= unencoded" "$(cat "$T/gh.log")" || ok "  …no contents read carries the name's ?ref= unencoded"
+grep -Fq -- "contents/docs/specs/a.md" "$T/gh.log" && bad "  …and no other path is read" "$(cat "$T/gh.log")" || ok "  …and no other path is read"
+spec_pr modified "$QREF"; blob "$BASE_SHA" "$QREF" "$SPEC_VALID"
+runj
+rc_is "  …and with no such file at the head it is rc 1 (the encoded read is 404), never another ref's file" 1
+has "  …as spec_head_unreadable" 'spec_head_unreadable'
+CLOSING='[]'
 
 echo "  the contract turns itself on, and nothing turns it off"
 pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; runj
