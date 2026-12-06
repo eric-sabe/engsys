@@ -69,7 +69,7 @@ depends_on: []
 touches:
   - src/example/file.ts
 spec_refs:
-  - docs/specs/<slug>.md#Architecture Specification (Melvin)
+  - docs/specs/<slug>.md#Architecture Specification
 verify:
   - npm test
 -->

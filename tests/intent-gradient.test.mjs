@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSpecFrontmatter, sliceSpecHeading, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
+import { parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { createRequire } from 'node:module';
@@ -962,6 +962,29 @@ describe('SPEC-2026-INTENT-GRADIENT meta templates flip to schema: 2 (#335)', ()
     for (const f of FLIPPED) assert.deepEqual(metaTemplateProblems(read(f)), [], f);
   });
 
+  // Each template file and the spec template its issues cite (P5 review, general F6): once a template writes schema: 2, a
+  // spec_refs anchor the spec template does not have fails every issue at the pr phase (heading_not_found).
+  const SPEC_TEMPLATE_OF = { [JODY]: 'core/templates/spec-full.md.tmpl', [WF]: 'core/templates/spec-small.md.tmpl' };
+  /** The spec_refs anchors of a file's meta templates that do not slice against `tmpl`. `foo.md` refs are examples, not template refs. */
+  function unslicedAnchors(text, tmpl) {
+    const bad = [];
+    for (const b of fences(text).filter((x) => /<!--\s*engsys:issue-meta/.test(x.body))) {
+      const parsed = parseIssueMeta(b.body);
+      for (const ref of [].concat(parsed.meta?.spec_refs ?? [])) {
+        const [p, anchor] = String(ref).split('#');
+        if (!anchor || !p.includes('<slug>')) continue;
+        try { sliceSpecText(tmpl, anchor.trim()); } catch (e) { bad.push(`${ref}: ${e.code ?? e.message}`); }
+      }
+    }
+    return bad;
+  }
+
+  it('CT-IG-36: every spec_refs anchor in a meta template slices against the spec template it names', () => {
+    for (const [f, tmpl] of Object.entries(SPEC_TEMPLATE_OF)) assert.deepEqual(unslicedAnchors(read(f), read(tmpl)), [], `${f} against ${tmpl}`);
+    assert.match(read(JODY), /docs\/specs\/<slug>\.md#Architecture Specification\n/, 'jody cites the heading spec-full.md.tmpl has');
+    assert.notDeepEqual(unslicedAnchors(read(JODY).replace('#Architecture Specification\n', '#Architecture Specification (Melvin)\n'), read(SPEC_TEMPLATE_OF[JODY])), [], 'control: the old anchor fails');
+  });
+
   it('CT-IG-36: bert.md stays at schema: 1 and issue-tracking.md carries no schema: 2 (P6 flips bert)', () => {
     assert.deepEqual(metaTemplateProblems(read(BERT), { schema: '1' }), [], BERT);
     assert.deepEqual(metaTemplateProblems(read(TRACKING), { schema: '1', requireTrack: false }), [], TRACKING);
@@ -991,7 +1014,7 @@ describe('SPEC-2026-INTENT-GRADIENT meta templates flip to schema: 2 (#335)', ()
       'jody quoting the marker twice': [JODY, jody.replace('-->\nPart of', '-->\nWrite `<!-- engsys:issue-meta` once.\nPart of')],
       'jody with the marker in prose': [JODY, `${jody}\n\n<!-- engsys:issue-meta\nschema: 2\n-->\n`],
       'jody with the marker not first': [JODY, jody.replace('<!-- engsys:issue-meta\nschema: 2', 'File it now.\n\n<!-- engsys:issue-meta\nschema: 2')],
-      'jody citing Testing Strategy': [JODY, jody.replace('  - docs/specs/<slug>.md#Architecture Specification (Melvin)', '  - docs/specs/<slug>.md#Architecture Specification (Melvin)\n  - docs/specs/<slug>.md#Testing Strategy (Marcelo)')],
+      'jody citing Testing Strategy': [JODY, jody.replace('  - docs/specs/<slug>.md#Architecture Specification\n', '  - docs/specs/<slug>.md#Architecture Specification\n  - docs/specs/<slug>.md#Testing Strategy (Marcelo)\n')],
       'jody with a ** touches': [JODY, jody.replace('  - src/example/file.ts', '  - src/**')],
       'jody with a control-path touches': [JODY, jody.replace('  - src/example/file.ts', '  - .github/workflows/ci.yml')],
       'wf at schema: 1': [WF, wf.replace('<!-- engsys:issue-meta\nschema: 2', '<!-- engsys:issue-meta\nschema: 1')],
