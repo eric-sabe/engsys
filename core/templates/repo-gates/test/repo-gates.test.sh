@@ -24,6 +24,8 @@ PRUNE="$CORE/scripts/git-prune-merged-branches.sh"
 # Hermetic git: this test may itself run from inside a git hook (which exports
 # GIT_DIR and friends), and must never read or write the caller's git config.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+# A CI runner's own pull_request event must never reach a scratch repo's precheck; the event cases set these themselves.
+unset GITHUB_EVENT_NAME GITHUB_EVENT_PATH GITHUB_BASE_REF GITHUB_HEAD_REF
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
