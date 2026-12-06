@@ -481,7 +481,8 @@ cat >"$T/bin/preflight-stub.sh" <<'SH'
 #!/usr/bin/env bash
 echo "preflight $*" >>"$FAKE/pf.log"
 rc=$(cat "$FAKE/pf-rc" 2>/dev/null || echo 3)
-echo '{"headRefOid":"cccccccccccccccccccccccccccccccccccccccc"}'
+if [ -f "$FAKE/pf-gated" ]; then echo '{"headRefOid":"cccccccccccccccccccccccccccccccccccccccc","specGate":{"gated":true,"kind":"spec_only"}}'
+else echo '{"headRefOid":"cccccccccccccccccccccccccccccccccccccccc"}'; fi
 [ "$rc" = 0 ] || printf '{"ok":false,"reason":"%s","head":"cccccccccccccccccccccccccccccccccccccccc"}\n' "$(cat "$FAKE/pf-why" 2>/dev/null || echo security_review_required)" >&2
 exit "$rc"
 SH
@@ -553,6 +554,14 @@ run "${VTICK[@]}"
 has "a PASS while the label is still on → one wake" "VERDICT_WAKE #17 preflight_pass"
 run "${VTICK[@]}"
 [ "$OUT" = NOOP ] && ok "  …latched per head" || bad "  …latched per head" "$OUT"
+# exit 0 with specGate.gated is not a pass (engsys#331 review): the tick says preflight_gated, never preflight_pass
+printf '[%s]\n' "$(labeled_pr 23)" >"$T/resp/pr-list"; echo 3 >"$T/pf-rc"
+run "${VTICK[@]}"
+echo 0 >"$T/pf-rc"; touch "$T/pf-gated"
+run "${VTICK[@]}"
+has "an exit 0 whose specGate is gated wakes as preflight_gated" "VERDICT_WAKE #23 preflight_gated"
+hasnt "  …never as preflight_pass" "VERDICT_WAKE #23 preflight_pass"
+rm -f "$T/pf-gated"
 # a bounce that leaves only mm:blocked stops costing a preflight per tick (engsys#244)
 printf '[%s]\n' "$(labeled_pr 22)" >"$T/resp/pr-list"; echo 3 >"$T/pf-rc"
 run "${VTICK[@]}"

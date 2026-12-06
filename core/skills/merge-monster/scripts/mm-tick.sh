@@ -13,7 +13,8 @@
 #        VERDICT_WAKE #N <cause> head=<sha12>  engsys#241: the security-verdict backstop re-ran mm-preflight.sh for a PR
 #                                     that carries the review request label or was parked waiting on a verdict, and
 #                                     its outcome moved: preflight_pass (the verdict landed: continue, and re-check an
-#                                     existing gate request for this head), preflight_fail:<reason> (re-run preflight
+#                                     existing gate request for this head), preflight_gated (exit 0, but specGate.gated:
+#                                     the operator gate, never the queue), preflight_fail:<reason> (re-run preflight
 #                                     yourself, as for every VERDICT_WAKE; bounce only if YOUR run fails too: the
 #                                     tick's run may have hit a transient gh error), label_removed_no_verdict (the
 #                                     label is gone but no valid verdict is there: request the review again). Once
@@ -186,7 +187,9 @@ verdict_lines() {
     case "$rc" in
       3) rm -f "$W/verdict-fail.$n"; printf '%s\n' "$n" >>"$wait_new"
          if [ "$labeled" = 0 ]; then key="label_removed_no_verdict"; else rm -f "$W/verdict.$n"; printf '%s\n' "$n" >>"$W/secstale-due"; continue; fi ;;
-      0) rm -f "$W/verdict-fail.$n"; key="preflight_pass" ;;
+      # exit 0 with specGate.gated is not a pass: the PR waits for its operator gate (engsys#331 review)
+      0) rm -f "$W/verdict-fail.$n"; key="preflight_pass"
+         if printf '%s' "$out" | jq -e '.specGate.gated == true' >/dev/null 2>&1; then key="preflight_gated"; fi ;;
       # a failure keeps the PR watched: it may be a transient gh error, and a real one (FINDINGS for this head) ends
       # the watch by itself once the model bounces the PR (no mm: label) or the lane removes the request label
       # engsys#244: ...but not forever. A bounce can leave only mm:blocked (which a verdict-pending PR with an operator
