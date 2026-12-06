@@ -212,6 +212,12 @@ function parseInlineList(v) {
 }
 
 /**
+ * Where `parseSpecFrontmatter` records the keys that more than one frontmatter line set (an array, present only
+ * when there are any). A symbol key survives `{ ...fm }` and stays out of `Object.keys` and `JSON.stringify`.
+ */
+export const DUPLICATE_KEYS = Symbol.for('engsys.spec-slice.duplicate-frontmatter-keys');
+
+/**
  * Parse YAML-subset frontmatter from a spec Markdown document.
  *
  * Values are scalars or inline `[a, b]` lists; a block list (`key:` then `  - item` lines) is read for
@@ -233,6 +239,8 @@ export function parseSpecFrontmatter(markdown) {
     non_negotiable_anchors: [],
   };
   const warnings = [];
+  const seenKeys = new Set();
+  const duplicateKeys = [];
 
   let listKey = null;
   for (const line of fmBlock.split(/\r?\n/)) {
@@ -264,6 +272,11 @@ export function parseSpecFrontmatter(markdown) {
       continue;
     }
     const [, key, rawVal] = kv;
+    if (seenKeys.has(key)) {
+      if (!duplicateKeys.includes(key)) duplicateKeys.push(key);
+    } else {
+      seenKeys.add(key);
+    }
     if (UNSAFE_KEYS.has(key)) {
       warnings.push(`${key}: key ignored`);
       listKey = '\0ignored'; // swallow a block list that may follow
@@ -293,6 +306,9 @@ export function parseSpecFrontmatter(markdown) {
     fm[key] = value;
   }
 
+  // A key set by two lines is not a parse warning (the view contract-check compares must not change); it rides on
+  // the frontmatter object, under a symbol so the key list and JSON never show it, for validateSpecFrontmatter.
+  if (duplicateKeys.length > 0) fm[DUPLICATE_KEYS] = duplicateKeys;
   return { frontmatter: fm, body, warnings };
 }
 
@@ -325,6 +341,11 @@ export function validateSpecFrontmatter(fm) {
 
   for (const k of Object.keys(fm)) {
     if (!KNOWN_KEYS.has(k)) warnings.push(`${k}: unknown key (ignored)`);
+  }
+  // Two lines setting one key: the last would win in this parser and the first in another, so no reader may be left
+  // to pick (preflight and land-spec both refuse it through here).
+  if (Array.isArray(fm[DUPLICATE_KEYS])) {
+    for (const k of fm[DUPLICATE_KEYS]) err(k, 'duplicate_frontmatter_key (more than one line sets this key)');
   }
 
   // spec_id
@@ -594,7 +615,7 @@ function formatAge(minutes) {
 const OUTCOME_PLACEHOLDER_RE = /^not yet (?:shipped|concluded)\.?$/i;
 
 /** A fenced code block's opening or closing line (CommonMark: up to 3 spaces, then 3+ backticks or tildes). */
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+export const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 /** The start of an HTML comment block (CommonMark HTML block type 2): `<!--` at the start of a line, up to 3 spaces in. */
 const COMMENT_OPEN_RE = /^ {0,3}<!--/;
 
