@@ -65,7 +65,11 @@ case "$1 $2" in
     [ ! -f "$FAKE/tree/$ref/$c.fail" ] || { echo "gh: HTTP $(cat "$FAKE/tree/$ref/$c.fail") (https://api.github.com)" >&2; exit 1; }
     [ -f "$FAKE/tree/$ref/$c" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     t=file; [ ! -f "$FAKE/tree/$ref/$c.type" ] || t="$(cat "$FAKE/tree/$ref/$c.type")"
-    jq -n -c --arg p "$c" --arg t "$t" --arg c "$(base64 <"$FAKE/tree/$ref/$c")" --argjson n "$(wc -c <"$FAKE/tree/$ref/$c" | tr -d ' ')" \
+    # a `.path` file beside it names the path the answer gives: GitHub answers a symlink to a regular file with the TARGET's object
+    pp="$c"; [ ! -f "$FAKE/tree/$ref/$c.path" ] || pp="$(cat "$FAKE/tree/$ref/$c.path")"
+    # the content goes to jq from a file, never as an argument (a blob over 1 MiB would exceed the argument size limit)
+    base64 <"$FAKE/tree/$ref/$c" >"$FAKE/contents.b64"
+    jq -n -c --arg p "$pp" --arg t "$t" --rawfile c "$FAKE/contents.b64" --argjson n "$(wc -c <"$FAKE/tree/$ref/$c" | tr -d ' ')" \
       '{type: $t, path: $p, size: $n, encoding: "base64", content: $c}' ;;
   *) echo "fake gh: unexpected $*" >&2; exit 2 ;;
 esac
@@ -765,12 +769,20 @@ has "  …as spec_head_unreadable" 'spec_head_unreadable'
 rm -f "$T/tree/$HEAD_SHA/docs/specs/a.md.fail"; head -c 1048577 /dev/zero | tr '\0' 'x' >"$T/tree/$HEAD_SHA/docs/specs/a.md"
 runj
 rc_is "a blob over 1 MiB fails closed" 1
+has "  …because of its size (the fake served it from a file)" "over the contents API's 1 MiB"
+head -c 1048576 /dev/zero | tr '\0' 'x' >"$T/tree/$HEAD_SHA/docs/specs/a.md"; runj
+has "  …while exactly 1 MiB is read (and fails only as a spec)" 'spec_frontmatter_invalid'
 for ty in symlink submodule; do
   spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"; printf '%s\n' "$ty" >"$T/tree/$HEAD_SHA/docs/specs/a.md.type"
   runj
   rc_is "a $ty at the head is not a regular spec: rc 1" 1
   has "  …as spec_only_not_regular" 'spec_only_not_regular'
 done
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/b.md "$SPEC_VALID"
+printf 'docs/specs/b.md' >"$T/tree/$HEAD_SHA/docs/specs/a.md.path"
+runj
+rc_is "a symlink to a regular file (GitHub answers type file with the target's path) is not a regular spec: rc 1" 1
+has "  …as spec_only_not_regular (the validator never ran on the target)" 'spec_only_not_regular'
 spec_pr removed docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"
 runj
 rc_is "a PR that only deletes a spec has nothing to validate and is gated all the same" 0

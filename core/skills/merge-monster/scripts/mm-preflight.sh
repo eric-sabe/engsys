@@ -475,7 +475,8 @@ fetch_blob() {
   if jq -e 'type == "array"' "$CC_WORK/spec.json" >/dev/null 2>&1; then return 4; fi
   jq -e 'type == "object"' "$CC_WORK/spec.json" >/dev/null 2>&1 || return 1
   jq -e --arg p "$2" '.type == "file" and .path == $p' "$CC_WORK/spec.json" >/dev/null 2>&1 || return 4
-  jq -e '.encoding == "base64" and (.content | type) == "string" and (.size | type) == "number" and .size <= 1048576' "$CC_WORK/spec.json" >/dev/null 2>&1 || return 1
+  jq -e '.encoding == "base64" and (.content | type) == "string" and (.size | type) == "number"' "$CC_WORK/spec.json" >/dev/null 2>&1 || return 1
+  jq -e '.size <= 1048576' "$CC_WORK/spec.json" >/dev/null 2>&1 || { echo "the file is over the contents API's 1 MiB" >"$CC_WORK/spec.err"; return 1; }
   jq -j '.content | gsub("\\s"; "") | @base64d' "$CC_WORK/spec.json" >"$3" 2>/dev/null || return 1
   [ "$(wc -c <"$3" | tr -d ' ')" = "$(jq -r '.size' "$CC_WORK/spec.json")" ] || return 1
 }
