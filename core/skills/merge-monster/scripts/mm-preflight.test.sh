@@ -1065,6 +1065,17 @@ doc_has "post no gate request (mergeBy operator)" 'post no gate request'
 doc_has "  …and never merge" 'never merge'
 grep -Fq -- 'preflight_gated' "$MM_DIR/SKILL.md" && ok "SKILL.md names the tick's preflight_gated" || bad "SKILL.md names the tick's preflight_gated"
 for r in file_list_unreadable issue_trust_unreadable spec_snapshot_unreadable; do doc_has "the new reason $r is described" "$r"; done
+# the parallel sites (engsys#331 verification, general N3): the runbook's VERDICT_WAKE row and the three exit-3 "post the gate request now" lines
+folded "$MM_DIR/references/runbook-details.md" | grep -Fq -- 'or the tick → re-run preflight. Pass → `mm:queued` unless `specGate.gated` or `rulesetGate.gated`' \
+  && ok "runbook VERDICT_WAKE row: Pass → mm:queued carves out gated PRs" || bad "runbook VERDICT_WAKE row carve-out"
+EXIT3='Operator-gated includes `specGate.gated` and `rulesetGate.gated`, except `specGate.mergeBy: "operator"`: post no gate request and never merge.'
+folded "$MM_DIR/SKILL.md" | grep -Fq -- "bound to this head. $EXIT3" && ok "SKILL.md exit 3: no gate request for mergeBy operator" || bad "SKILL.md exit 3 carve-out"
+[ "$(folded "$MM_DIR/references/runbook-details.md" | grep -oF -- "$EXIT3" | wc -l | tr -d ' ')" = 2 ] \
+  && ok "runbook exit 3 (table step 1, early request): no gate request for mergeBy operator" || bad "runbook exit 3 carve-outs (want 2)"
+# general N2: the "not newly failed" claim names the two new failures and the remedy
+case "$SK" in *"is not newly failed"*) bad "SKILL.md no longer says such a repo is not newly failed" ;; *) ok "SKILL.md no longer says such a repo is not newly failed" ;; esac
+folded "$MM_DIR/SKILL.md" | grep -Fq -- 'fails `issue_trust_unreadable`; the fix is to commit `.claude/engsys-operators.yml`' \
+  && ok "SKILL.md: an App-token Merge Monster with no operator source fails issue-closing PRs, and the fix" || bad "SKILL.md: the App-token operator-source note"
 case "$SK" in *'--check-contract` can only force it on'*) ok "SKILL.md: --check-contract is no longer the switch" ;; *) bad "SKILL.md: --check-contract is no longer the switch" ;; esac
 case "$SK" in *"every such PR fails"*) bad "SKILL.md no longer says every such PR fails missing_issue_meta" ;; *) ok "SKILL.md no longer says every such PR fails missing_issue_meta" ;; esac
 case "$RB" in *'`Refs #N` is accepted and never'*) ok "the runbook's closing-syntax check accepts Refs #N on a spec PR" ;; *) bad "the runbook's closing-syntax check accepts Refs #N on a spec PR" ;; esac
