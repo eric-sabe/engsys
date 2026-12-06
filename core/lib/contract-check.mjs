@@ -657,7 +657,8 @@ export function verifyContract({
 
   // Spec edits (Architecture § 8, "Implicit touches"): an implicit touch covers a cited spec's closeout only. Any other
   // difference between a cited spec's base and head, and every changed existing spec no issue cites (whatever `touches`
-  // says), is listed here, and mm-preflight gates the PR on it. A spec the PR adds is not an edit of an existing one.
+  // says), is listed here, and mm-preflight gates the PR on it. So is a spec the PR adds (engsys#331 review, Nyx F6: merging a spec
+  // is approving it, and once on the base a later issue could cite it as approved).
   const specEdits = [];
   if (!start) {
     const citedPaths = new Set();
@@ -674,8 +675,7 @@ export function verifyContract({
       try {
         before = readSpec(source, sp);
       } catch (e) {
-        if (e?.code === 'spec_not_on_base') continue; // new in this PR
-        before = null; // unreadable: an edit until shown otherwise
+        before = null; // new in this PR (spec_not_on_base), or unreadable: an edit either way
       }
       if (!citedPaths.has(sp) || before === null) { specEdits.push(sp); continue; }
       let after;

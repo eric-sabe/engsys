@@ -799,9 +799,9 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   ("operator merges by hand", `mergeBy: "operator"`): Merge Monster never merges it. Any other PR with no
   closing issue keeps `missing_issue_meta` (contract-only).
 - **Spec edits on every PR that is not `spec_only`.** Implicit touches cover only a cited spec's frontmatter
-  `status` and `updated` and its `## Outcome` section. Any other edit to an existing `docs/specs/*.md`, cited or
-  not (a broad `touches` glob never covers a spec), is reported by contract-check in `specEdits` and gated as
-  `spec_edit`, through the same gate. With the contract check off, every changed spec path is `spec_edit`, with
+  `status` and `updated` and its `## Outcome` section. Any other edit to an existing or added `docs/specs/*.md`,
+  cited or not (a broad `touches` glob never covers a spec), is reported by contract-check in `specEdits` and
+  gated as `spec_edit`, through the same gate: merging a spec is approving it. With the contract check off, every changed spec path is `spec_edit`, with
   no closeout exemption; a file list that is not the whole PR fails closed (`file_list_unreadable`). Every
   changed spec is validated at the head, as for `spec_only`.
 - **Spec presence.** Preflight fetches each cited spec at the base ref; a 404 is `spec_not_on_base`. A PR

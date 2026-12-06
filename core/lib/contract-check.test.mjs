@@ -1310,12 +1310,12 @@ describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Arc
     assert.deepEqual(r.specEdits, ['docs/specs/other.md']);
   });
 
-  it('a spec the PR adds is not an edit of an existing one; a deleted or renamed one is', () => {
+  it('a spec the PR adds is listed (merging a spec is approving it), and so is a deleted or renamed one', () => {
     const base = { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/old.md': SPEC('active', 'x') };
     const added = check({ base, head: { ...base, 'docs/specs/new.md': SPEC('draft', 'x') }, files: ['docs/specs/new.md'], touches: ['docs/**'] });
-    assert.deepEqual(added.specEdits, []);
+    assert.deepEqual(added.specEdits, ['docs/specs/new.md']);
     const renamed = check({ base, head: { 'docs/specs/feat.md': base['docs/specs/feat.md'], 'docs/specs/new.md': base['docs/specs/old.md'] }, files: ['docs/specs/new.md', 'docs/specs/old.md'], touches: ['docs/**'] });
-    assert.deepEqual(renamed.specEdits, ['docs/specs/old.md']);
+    assert.deepEqual(renamed.specEdits, ['docs/specs/new.md', 'docs/specs/old.md']);
     const removed = check({ base, head: { 'docs/specs/old.md': base['docs/specs/old.md'] }, files: ['docs/specs/feat.md'] });
     assert.deepEqual(removed.specEdits, ['docs/specs/feat.md'], 'a cited spec that is gone at the head');
   });
