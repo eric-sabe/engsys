@@ -579,8 +579,9 @@ async function land(ctx, argvPath) {
   }
   const { text: landed, frontmatter } = activate(text);
   const blobBytes = Buffer.from(landed, 'utf8');
-  await scanSecrets(ctx, blobBytes, slug);
+  // origin first: a refusal's token is the first thing on stderr, before any gitleaks warning (Requirement 9)
   await checkOrigin(ctx);
+  await scanSecrets(ctx, blobBytes, slug);
   const { title, body } = prText({ slug, frontmatter });
 
   // --- 2. the base and the PR, from the API ---
