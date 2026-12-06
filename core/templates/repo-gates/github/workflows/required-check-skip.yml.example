@@ -66,6 +66,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read # pulls/<n>/files needs it; any permission not listed is none
 
 jobs:
   ci-summary:

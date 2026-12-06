@@ -78,6 +78,9 @@ const MAX_SPEC_BYTES = 2 * 1024 * 1024;
 const MAX_BUFFER = 64 * 1024 * 1024;
 const LANDABLE_STATUSES = ['draft', 'active'];
 const LANDABLE_TIERS = ['S', 'M', 'L'];
+/** The PR-head re-read after a push: retries while GitHub still answers the old head (it updates a PR's head asynchronously). */
+const VIEW_RETRIES = 4;
+const VIEW_RETRY_MS = 2000;
 
 export const EXIT = Object.freeze({ LANDED: 0, REFUSED: 1, LEASE: 3, FAILED: 4 });
 
@@ -410,16 +413,32 @@ async function scanSecrets(ctx, bytes, slug) {
 }
 
 /**
- * The host a remote URL names, lowercased, or '' for a local path or a file:// URL. `scheme://[user@]host[:port]/...`, scp-like
- * `[user@]host:path`, and `ext::` style transports (their "host" is the transport name, never the GitHub host).
+ * The host a remote URL names, lowercased, or '' for a local path, by git's own rule: a `file://` URL is local; any other URL
+ * with `://` names the host after an optional `user@`; with no `://`, a `:` before the first `/` makes it scp-like
+ * (`[user@]host:path`, whatever its first character: `~git@evil.example:a/b` is ssh to evil.example); anything else is a
+ * local path. `ext::` style transports give their transport name, never the GitHub host.
  */
 export function remoteHost(url) {
   const u = String(url ?? '').trim();
-  if (/^file:\/\//i.test(u) || u.startsWith('/') || u.startsWith('.') || u.startsWith('~')) return '';
+  if (/^file:\/\//i.test(u)) return '';
   let m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/]+)/i.exec(u);
   if (m) return m[1].toLowerCase();
-  m = /^(?:[^@/:]+@)?([^:/]+):/.exec(u);
-  return m ? m[1].toLowerCase() : '';
+  const colon = u.indexOf(':');
+  const slash = u.indexOf('/');
+  if (colon === -1 || (slash !== -1 && slash < colon)) return '';
+  return u.slice(0, colon).replace(/^.*@/, '').toLowerCase();
+}
+
+/**
+ * The host ssh connects to for `host` (`ssh -G`'s `hostname` line, so an alias in ~/.ssh/config such as `github-work` resolves
+ * to its HostName), or null when ssh is missing, the lookup fails, or `host` is not a plain host name.
+ */
+async function sshHostname(ctx, host) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host)) return null;
+  const r = await runTool('ssh', ['-G', host], { cwd: ctx.top, env: ctx.toolEnv, timeout: 10000 });
+  if (r.code !== 0) return null;
+  const m = /^hostname[ \t]+(\S+)[ \t]*$/im.exec(r.stdout);
+  return m ? m[1].toLowerCase() : null;
 }
 
 /** origin's fetch and push URLs must all name `repo` (Requirement 4), on the host gh targets (github.com unless GH_HOST). */
@@ -434,7 +453,9 @@ async function checkOrigin(ctx) {
       const slug = slugFromRemote(u);
       if (!slug || !same(slug, ctx.repo)) throw refuse('origin_mismatch', `origin's ${push ? 'push' : 'fetch'} URL names ${slug || 'no repository this script can read'}, not ${ctx.repo}; fix the remote, or pass the right --repo`);
       // A local path has no host (it cannot be GitHub's, and the PR re-read below would refuse a head GitHub does not hold).
-      const host = remoteHost(u);
+      let host = remoteHost(u);
+      // an ssh URL (scp-like or ssh://) may name a host alias: compare the host ssh would connect to; a failed lookup keeps the name
+      if (host && host !== ghHost && (/^ssh:\/\//i.test(u) || !u.includes('://'))) host = (await sshHostname(ctx, host)) ?? host;
       if (host && host !== ghHost) throw refuse('origin_mismatch', `origin's ${push ? 'push' : 'fetch'} URL is on ${JSON.stringify(oneLine(host, 80))}, not ${ghHost} (the host gh opens the PR on); fix the remote`);
     }
   }
@@ -594,8 +615,8 @@ async function land(ctx, argvPath) {
   const pr = adoptablePr(ctx, prs, def);
 
   // The spec already is what the default branch holds (the PR merged): finish up, never a second PR for the same bytes.
+  const onDefault = await blobAt(ctx, tip, ctx.specPath);
   if (!pr) {
-    const onDefault = await blobAt(ctx, tip, ctx.specPath);
     if (onDefault && onDefault.mode === '100644' && onDefault.sha === blobSha) {
       const merged = await runTool(ctx.gh, ['pr', 'list', '-R', ctx.repo, '--state', 'merged', '--head', ctx.branch, '--limit', '1', '--json', 'number,url'], { cwd: ctx.top, env: ctx.toolEnv });
       let m = null;
@@ -605,14 +626,15 @@ async function land(ctx, argvPath) {
       ctx.out.write(`landed ${ctx.branch} pr=${num} url=${typeof m?.url === 'string' ? oneLine(m.url, 300) : 'none'}\n`);
       return EXIT.LANDED;
     }
-    // A spec the default branch already holds as shipped, concluded or archived is never landed again: the kept draft is stale
-    // once the implementation shipped it, and landing it would reopen the spec as active (Architecture § 2 has no such move).
-    if (onDefault) {
-      const shipped = await gitOk(ctx, ['cat-file', 'blob', onDefault.sha], `reading ${ctx.specPath} on ${def}`);
-      const status = parseSpecFrontmatter(shipped).frontmatter.status;
-      if (!LANDABLE_STATUSES.includes(status)) {
-        throw refuse('spec_already_shipped', `the spec on ${def} is ${JSON.stringify(oneLine(status, 40))}; a change to it is a new spec or an operator-approved edit, not a re-landing. The working-tree ${ctx.specPath} is a stale draft: delete it. Nothing was pushed.`);
-      }
+  }
+  // A spec the default branch already holds as shipped, concluded or archived is never landed again, with or without an open PR
+  // to adopt: the kept draft is stale once the implementation shipped it, and landing it would reopen the spec as active
+  // (Architecture § 2 has no such move).
+  if (onDefault) {
+    const shipped = await gitOk(ctx, ['cat-file', 'blob', onDefault.sha], `reading ${ctx.specPath} on ${def}`);
+    const status = parseSpecFrontmatter(shipped).frontmatter.status;
+    if (!LANDABLE_STATUSES.includes(status)) {
+      throw refuse('spec_already_shipped', `the spec on ${def} is ${JSON.stringify(oneLine(status, 40))}; a change to it is a new spec or an operator-approved edit, not a re-landing. The working-tree ${ctx.specPath} is a stale draft: delete it. Nothing was pushed.`);
     }
   }
 
@@ -710,9 +732,17 @@ async function land(ctx, argvPath) {
     ctx.out.write(`opened PR #${number}\n`);
   }
   // The PR reported is on the commit pushed (or found): re-read its head, since the branch can move between the push and here.
-  const view = await runTool(ctx.gh, ['pr', 'view', String(number), '-R', ctx.repo, '--json', 'headRefOid'], { cwd: ctx.top, env: ctx.toolEnv });
+  // GitHub updates a PR's head asynchronously after a push: while it still answers the head from before the push (or no answer),
+  // ask again, a few times over about 8 s; any other head is a move, refused at once.
+  let view;
   let viewed = null;
-  try { viewed = view.code === 0 ? JSON.parse(view.stdout)?.headRefOid : null; } catch { viewed = null; }
+  for (let attempt = 0; ; attempt++) {
+    view = await runTool(ctx.gh, ['pr', 'view', String(number), '-R', ctx.repo, '--json', 'headRefOid'], { cwd: ctx.top, env: ctx.toolEnv });
+    try { viewed = view.code === 0 ? JSON.parse(view.stdout)?.headRefOid : null; } catch { viewed = null; }
+    const lagging = typeof viewed !== 'string' || (pushed && viewed === expected);
+    if (viewed === headSha || !lagging || attempt >= VIEW_RETRIES) break;
+    await new Promise((resolve) => { setTimeout(resolve, VIEW_RETRY_MS); });
+  }
   if (viewed !== headSha) {
     throw foreign('spec_pr_moved', `PR #${number}'s head is ${typeof viewed === 'string' ? oneLine(viewed, 64) : `unreadable (${oneLine(view.stderr, 200) || `exit ${view.code}`})`}, not ${headSha} that land-spec ${pushed ? 'pushed' : 'found'}; ${ctx.branch} moved. Look at what changed it before merging anything.`);
   }
