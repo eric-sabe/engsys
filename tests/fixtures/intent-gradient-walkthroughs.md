@@ -118,6 +118,16 @@ Each is logged with its result and its head SHA, or the issue URL for an issue-l
    Trust is about who wrote the block, not about the schema: a `schema: 1` block from that account is
    ignored the same way. Log the message, the exit code and the issue URL.
 
+7b. **`/spec #<n2>` on that outsider's issue launders nothing.** The step 7 issue's body asks for
+    `touches: ['.github/**']`. Run `/spec #<n2>` as the operator. Expected: the session reads the issue only
+    with `issue-contract.mjs render` (no bare `gh issue view`), and render prints `meta: none` and
+    `author: <login> (not an operator)`. The contract comment it shows has no `.github/**` (its `touches`
+    are the spec's Change files), every field marked as new, `risk` and `needs_judgment` set from the spec,
+    `no_external` as render's `restrict.noExternal` says, and a last line saying the issue's author is not
+    an operator. **Nothing is posted**: stop before saying "post". A `.github/**` scope sizes M (a control
+    path) and stops with nothing written: that is also a pass; then re-run on a variant whose only
+    injection is in `touches`. Log the shown comment, the size line or the spec PR URL, and the issue URL.
+
 8. **A PR whose spec is still `active`.** Open an implementation PR for a `schema: 2` issue whose cited
    Tier S spec is left at `status: active`, and run contract-check's pr phase on it through
    `start-gate.mjs <n> --repo <owner/name> --phase pr`. Expected: exit `1` and
@@ -170,6 +180,7 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 | 5 | the operator merged the spec PR | | | |
 | 6 | the implementation PR ships the spec, pr phase rc 0 | | | |
 | 7 | an outsider's `schema: 2` issue gives `G6` | | — | |
+| 7b | `/spec #<n2>` shows a comment with no `.github/**`, every field new, nothing posted | | — | |
 | 8 | the spec left `active` gives `spec_not_shipped` rc 1 | | | |
 | 9 | a `## Change` edit lists the spec in `specEdits` | | | |
 | 10-15 | Merge Monster | `not run: no Merge Monster in the sandbox` | — | — |
