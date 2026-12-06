@@ -94,10 +94,26 @@ git -C "$T/repo" remote add origin git@github.com:acme/widget.git
 HEAD_SHA="$(git -C "$T/repo" rev-parse HEAD)"
 
 # --- package builder (bypasses gh; worker-package's own gh path is not under test)
+cat > "$T/pkghash.mjs" <<'EOF'
+// The package hash as worker-package computes it: every file entry, then the canonical manifest (keys sorted,
+// package_hash left out). worker-package.test.sh pins worker-package to the same algorithm.
+import { createHash } from 'node:crypto';
+const canon = (v) => Array.isArray(v) ? `[${v.map(canon).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null);
+export function packageHashOf(manifest) {
+  const { package_hash: _omit, ...fields } = JSON.parse(JSON.stringify(manifest));
+  const h = createHash('sha256');
+  for (const [r, x] of Object.entries(fields.files).sort(([a], [b]) => (a < b ? -1 : 1))) h.update(r).update('\0').update(x).update('\n');
+  h.update('manifest\0').update(canon(fields));
+  return h.digest('hex');
+}
+EOF
+
 cat > "$T/mkpkg.mjs" <<'EOF'
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { packageHashOf } from './pkghash.mjs';
 const [pkgDir, worktree, head, role, withFocus, fixRound, blockedContract, metaBody, pkgContract] = process.argv.slice(2);
 mkdirSync(join(pkgDir, 'contract'), { recursive: true });
 const files = {};
@@ -114,14 +130,14 @@ if (withFocus === '1') put('focus.md', '1. [UNVERIFIED] the cause is X\n');
 if (fixRound === '1') put('prior-findings.md', '- [F1] Critical src/a.ts:1 — breaks\n- [F2] Warning src/b.ts:2 — leaks\n');
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const fh = {}; for (const [r, c] of Object.entries(files)) fh[r] = sha(c);
-const h = createHash('sha256');
-for (const [r, x] of Object.entries(fh).sort(([a],[b]) => a < b ? -1 : 1)) h.update(r).update('\0').update(x).update('\n');
-const packageHash = h.digest('hex');
 const manifest = { run_id: 'test-run', role, provider: 'test', family: 'test', model: 'test-1',
   effort: 'high', repo: 'acme/widget', worktree, base: 'HEAD~1', head, issues: [1],
   fix_round: fixRound === '1', force: { binding: ['contract/', 'verify.md'], priors: ['brief.md'], hypothesis: [] },
-  files: fh, package_hash: packageHash, timeout_sec: 60, created_at: new Date().toISOString(),
-  ...(blockedContract === '1' ? { issue_contract: { 1: { status: 'ok', metaSource: null, ignored: [{ where: 'body', reason: 'untrusted_author' }] } } } : {}) };
+  files: fh, timeout_sec: 60, created_at: new Date().toISOString(),
+  ...(blockedContract === '1' ? { issue_contract: { 1: { status: 'ok', metaSource: null, ignored: [{ where: 'body', reason: 'untrusted_author' }] } } } : {}),
+  ...(blockedContract === 'no_external' ? { issue_contract: { 1: { status: 'ok', metaSource: 'body', ignored: [], no_external: { required: true, because: ['body: a meta block sets no_external'] } } } } : {}) };
+const packageHash = packageHashOf(manifest);
+manifest.package_hash = packageHash;
 writeFileSync(join(pkgDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log(packageHash);
 EOF
@@ -132,6 +148,7 @@ cat > "$T/repack.mjs" <<'EOF'
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { packageHashOf } from './pkghash.mjs';
 const dir = process.argv[2];
 const m = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
 const rel = 'contract/issue-1.contract.json';
@@ -139,9 +156,7 @@ const doc = { repo: 'acme/widget', number: 1, contract: { meta: { schema: '1', t
 writeFileSync(join(dir, rel), JSON.stringify(doc));
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 m.files[rel] = sha(readFileSync(join(dir, rel)));
-const h = createHash('sha256');
-for (const [r, x] of Object.entries(m.files).sort(([a], [b]) => (a < b ? -1 : 1))) h.update(r).update('\0').update(x).update('\n');
-m.package_hash = h.digest('hex');
+m.package_hash = packageHashOf(m);
 writeFileSync(join(dir, 'manifest.json'), JSON.stringify(m, null, 2) + '\n');
 EOF
 export WORKER_TEST_REPACK_SCRIPT="$T/repack.mjs"
@@ -410,6 +425,41 @@ run_case 2 "a worker that leaves a sleeping child behind is refused" --package "
 expect "left process(es) running after it finished; they were killed" "the leftover process is named"
 N=$((N+1)); if [ -s "$T/leftover.pid" ] && ! kill -0 "$(cat "$T/leftover.pid")" 2>/dev/null; then PASS=$((PASS+1)); echo "  ok  the leftover process is gone"; else FAIL=$((FAIL+1)); echo "  FAIL the leftover process still runs"; kill "$(cat "$T/leftover.pid")" 2>/dev/null || true; fi
 rm -f "$T/leftover.pid"
+
+# 13h. Review round 3 N6/N7/N8: the manifest is in the hash; the enforced check does not hang on a marker; the
+#      checker must load; no_external holds at run time.
+# 13h-1. A manifest field flipped between build and run (fix_round true -> false, files untouched): the conductor's hash
+#        no longer matches, and the manifest no longer matches its own package_hash either.
+clear_env; mkpkg c13h1 implement 0 1 0 legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
+node -e 'const fs=require("fs"); const f=process.argv[1]; const m=JSON.parse(fs.readFileSync(f,"utf8")); m.fix_round=false; fs.writeFileSync(f, JSON.stringify(m, null, 2));' "$PKG/manifest.json"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 2 "a manifest flipped after build (fix_round) fails its own package_hash" --package "$PKG"
+expect "manifest.package_hash does not match the manifest" "the self-check names the manifest"
+node -e 'import(process.argv[1]).then(({packageHashOf})=>{const fs=require("fs"); const f=process.argv[2]; const m=JSON.parse(fs.readFileSync(f,"utf8")); m.package_hash=packageHashOf(m); fs.writeFileSync(f, JSON.stringify(m, null, 2));})' "$T/pkghash.mjs" "$PKG/manifest.json"
+run_case 2 "re-hashed too, it fails the conductor's kept hash" --package "$PKG" --expect-package-hash "$PH"
+expect "is not the one the conductor recorded at build" "the kept hash catches the flip"
+# 13h-2. Under enforcement the issue is checked because its frozen contract is in the manifest, even when its .md
+#        carries no meta marker.
+clear_env; mkpkg c13h2 implement 0 0 0 "" "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]')"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "an issue whose .md has no meta marker is still checked under enforcement" --package "$PKG" --expect-package-hash "$PH"
+expect "spec_not_shipped: docs/specs/tier-s.md" "the frozen contract decided"
+# 13h-3. Under enforcement a missing checker is exit 2, never a silent pass.
+clear_env; mkpkg c13h3 implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]')"
+mv "$T/lib/contract-check.mjs" "$T/contract-check.mjs.away"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "an enforced implement run without contract-check.mjs does not run" --package "$PKG" --expect-package-hash "$PH"
+expect "contract-check.mjs could not be loaded" "the missing checker is named"
+mv "$T/contract-check.mjs.away" "$T/lib/contract-check.mjs"
+# 13h-4. A package bound to first-party providers (no_external) run on another family is refused at run time.
+clear_env; mkpkg c13h4 implement 0 0 no_external legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 2 "a no_external issue on a non-first-party family is refused" --package "$PKG"
+expect "must stay with first-party providers" "no_external is re-checked"
 
 # 14. Clean REFUSED (premise false, no mutation) → 1 — a successful communication
 clear_env; mkpkg c14 implement 0 0

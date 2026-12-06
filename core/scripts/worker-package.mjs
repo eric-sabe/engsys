@@ -444,11 +444,16 @@ for (const [rel, content] of Object.entries(files)) {
 	writeFileSync(join(pkgDir, rel), content);
 	fileHashes[rel] = sha256(content);
 }
-const hasher = createHash('sha256');
-for (const [rel, h] of Object.entries(fileHashes).sort(([a], [b]) => (a < b ? -1 : 1))) {
-	hasher.update(rel).update('\0').update(h).update('\n');
+/**
+ * The canonical form of a JSON value: object keys sorted, no whitespace. worker-package and worker-run hash the
+ * manifest's own fields (every field except package_hash) in this form, so the hash the conductor keeps covers the
+ * role, issues, fix_round, provider, base and the rest, not only the files (review round 3 N6/M1).
+ */
+function canonicalJson(v) {
+	if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+	if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`;
+	return JSON.stringify(v ?? null);
 }
-const packageHash = hasher.digest('hex');
 
 const manifest = {
 	run_id: runId,
@@ -471,10 +476,17 @@ const manifest = {
 		hypothesis: 'focus.md' in files ? ['focus.md'] : [],
 	},
 	files: fileHashes,
-	package_hash: packageHash,
 	timeout_sec: timeoutSec,
 	created_at: new Date().toISOString(),
 };
+// package_hash: every file entry, then the canonical manifest itself (everything except package_hash).
+const hasher = createHash('sha256');
+for (const [rel, h] of Object.entries(fileHashes).sort(([a], [b]) => (a < b ? -1 : 1))) {
+	hasher.update(rel).update('\0').update(h).update('\n');
+}
+hasher.update('manifest\0').update(canonicalJson(JSON.parse(JSON.stringify(manifest))));
+const packageHash = hasher.digest('hex');
+manifest.package_hash = packageHash;
 writeFileSync(join(pkgDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
 console.log(`worker-package: built ${pkgDir}`);

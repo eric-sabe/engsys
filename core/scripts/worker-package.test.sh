@@ -156,6 +156,17 @@ grep -q 'PACKAGE_HASH=' <<<"$OUT" && say ok "prints the package hash" || say no 
 EPH="$(sed -n 's/^worker-package: EXPECT_PACKAGE_HASH=\([0-9a-f]\{64\}\)$/\1/p' <<<"$OUT")"
 [ -n "$EPH" ] && [ "$EPH" = "$(node -e "console.log(JSON.parse(require('fs').readFileSync('tmp/worker-package/t1/manifest.json','utf8')).package_hash)")" ] && grep -q -- "--expect-package-hash $EPH" <<<"$OUT" \
   && say ok "prints the full hash for --expect-package-hash (round 2 N2)" || say no "EXPECT_PACKAGE_HASH missing or not the manifest's"
+# Round 3 N6: package_hash covers the files AND the canonical manifest (every field but package_hash), as worker-run
+# recomputes it; a manifest field flipped after build changes it.
+node --input-type=module -e "
+import fs from 'node:fs'; import { createHash } from 'node:crypto';
+const canon = (v) => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v ?? null);
+const hashOf = (m) => { const { package_hash, ...f } = m; const h = createHash('sha256');
+  for (const [r, x] of Object.entries(f.files).sort(([a], [b]) => (a < b ? -1 : 1))) h.update(r).update('\\0').update(x).update('\\n');
+  h.update('manifest\\0').update(canon(f)); return h.digest('hex'); };
+const m = JSON.parse(fs.readFileSync('tmp/worker-package/t1/manifest.json', 'utf8'));
+process.exit(hashOf(m) === m.package_hash && hashOf({ ...m, fix_round: !m.fix_round }) !== m.package_hash ? 0 : 1);" \
+  && say ok "package_hash covers the canonical manifest, not only the files (round 3 N6)" || say no "package_hash is not over files + canonical manifest"
 grep -q 'Declared churn (binding)' "$P/contract/issue-244.md" && say ok "touches → binding churn list" || say no "touches → binding churn list"
 S="$(ls "$P"/contract/spec-* 2>/dev/null | head -1)"
 [ -n "$S" ] && grep -q 'drawer must show the receipt' "$S" && ! grep -q 'Not this' "$S" \

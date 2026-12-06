@@ -62,6 +62,16 @@ differs (exit 2), and an enforced implement run without the flag does not run.
 Any write to a work package during a run is tampering (exit 2): delete that
 package and build a new one; never re-run it.
 
+**Run worker-run from the engsys root**, the main checkout's `.claude/scripts/` in the
+copy layout (`<engsys-root>/scripts/worker-run.mjs`), never from a path inside the
+worker's worktree: it loads `contract-check.mjs` from the `lib/` beside it, and
+under enforcement an implement run that cannot load it does not run (exit 2).
+
+**The package hash covers the manifest too.** `EXPECT_PACKAGE_HASH` is over every
+package file and every manifest field (role, issues, fix round, provider, base…),
+so a package changed in any way after it was built is refused, and worker-run
+re-checks `no_external` against the provider that actually runs.
+
 **The boundary is the provider sandbox.** A worker that can write the git
 common directory (hooks, objects, `refs/remotes/*`) or the conductor's own
 files defeats every check worker-run makes; keep the worker's writable roots
@@ -95,7 +105,8 @@ to its worktree.
 ```bash
 node .claude/scripts/worker-package.mjs --role review --provider <reviewer> \
      --repo <owner/name> --worktree <path> --issues 244,250 --base origin/main
-node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id>
+node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
+     --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```
 
 1. **Determine the author family** from the phase's `Worker:` trailers (absent
@@ -138,7 +149,7 @@ When a review returns FINDINGS:
 |---|---|---|
 | exit 2, "NOT READY" | binary/auth/env missing | fix or next provider; `engsys verify` prints the doctor matrix |
 | exit 2, no receipt / wrong hash | message didn't land as behavior | retry ONCE with a smaller package, then next provider |
-| exit 2, tree drift on a read-only role | reviewer mutated the tree | reset to the frozen commit, re-run |
+| exit 2, tree drift on a read-only role | reviewer mutated the tree | reset to the frozen commit, delete the package, rebuild it with worker-package and dispatch the new one with its hash; never re-run the old package |
 | exit 2, "changed a work package", "wrote the issue contract" or a package hash mismatch | the worker (or something it left running) wrote its envelope | delete the package, rebuild it with worker-package, dispatch the new one with its new `--expect-package-hash`; never re-run the old one |
 | exit 2, alias trap (deepseek) | wrong model answered | fix the model id in providers config — do not accept the Flash run |
 | exit 1, STATUS: REFUSED with evidence | the premise was wrong | fix the premise; this run saved a round, treat it as a win |

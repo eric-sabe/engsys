@@ -172,11 +172,27 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 // otherwise leave no trace of what the worker actually saw.
 const fileEntries = Object.entries(manifest.files || {}).sort(([a], [b]) => (a < b ? -1 : 1));
 if (!fileEntries.length) unavailable('manifest lists no files.', 'Rebuild the package.');
+/**
+ * The canonical form of a JSON value: object keys sorted, no whitespace. worker-package and worker-run hash the
+ * manifest's own fields (every field except package_hash) in this form, so the hash the conductor keeps covers the
+ * role, issues, fix_round, provider, base and the rest, not only the files (review round 3 N6/M1).
+ */
+function canonicalJson(v) {
+	if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+	if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`;
+	return JSON.stringify(v ?? null);
+}
+
+// Each file is read ONCE, here; its hash is checked on that buffer, and everything after uses the buffer, never the
+// file again, so a write between the check and a later read cannot slip in (review round 3 N7).
+const pkgBuffers = new Map();
 const hasher = createHash('sha256');
 for (const [rel, expected] of fileEntries) {
 	const abs = join(packageDir, rel);
 	if (!existsSync(abs)) unavailable(`package file missing: ${rel}`, 'Rebuild the package.');
-	const actual = sha256(readFileSync(abs));
+	const buf = readFileSync(abs);
+	pkgBuffers.set(rel, buf);
+	const actual = sha256(buf);
 	if (actual !== expected) {
 		unavailable(
 			`package file was modified after build: ${rel}`,
@@ -185,9 +201,13 @@ for (const [rel, expected] of fileEntries) {
 	}
 	hasher.update(rel).update('\0').update(expected).update('\n');
 }
+{
+	const { package_hash: _omit, ...fields } = manifest;
+	hasher.update('manifest\0').update(canonicalJson(fields));
+}
 const packageHash = hasher.digest('hex');
 if (packageHash !== manifest.package_hash) {
-	unavailable('manifest.package_hash does not match the files it lists.', 'Rebuild the package.');
+	unavailable('manifest.package_hash does not match the manifest and the files it lists.', 'Rebuild the package.');
 }
 const hash8 = packageHash.slice(0, 8);
 
@@ -219,7 +239,7 @@ if ((role === 'implement' || role === 'review') && !contractFiles.length) {
 	unavailable(`a ${role} package has no contract/ files.`, 'Materialize the issue bodies — the contract is not optional.');
 }
 
-const readPkg = (rel) => readFileSync(join(packageDir, rel), 'utf8');
+const readPkg = (rel) => pkgBuffers.get(rel).toString('utf8');
 
 // A brief with no letters is the degrade-to-green shape: the run would still
 // produce a verdict, but the worker was never told what to look for. `.trim()`
@@ -269,6 +289,20 @@ if (!model) {
 	unavailable(`no model configured for ${provider}/${role}.`, 'Set providers.workers.' + provider + '.models.' + role + ' or pass --model.');
 }
 const effort = arg('effort', manifest.effort || 'high');
+
+// no_external is decided when the package is built, for the provider it was built for. The provider (and so the
+// family) can change at run time (--provider, or a manifest edited before the hash check existed), so it is checked
+// again against the family that will actually run (review round 3 N6). First-party families only.
+{
+	const family = pconf.family || provider;
+	const bound = Object.entries(manifest.issue_contract || {}).filter(([, c]) => c?.no_external?.required === true);
+	if (bound.length && family !== 'anthropic' && family !== 'openai') {
+		unavailable(
+			`issue(s) ${bound.map(([n]) => `#${n}`).join(', ')} must stay with first-party providers, and provider "${provider}" (family ${family}) is outside that boundary.`,
+			'Route this package to codex or anthropic, or rebuild it for one.',
+		);
+	}
+}
 const timeoutSec = Number(manifest.timeout_sec || (providers.timeouts || {})[role] || 3600);
 
 // ---------------------------------------------------------------------------
@@ -413,12 +447,25 @@ if (role === 'implement' && existsSync(contractCheckPath)) {
 		checkerError = err;
 	}
 }
-// The issues whose package body carries a trusted meta block: the ones the contract check runs on.
-const bodyIssues = contractFiles
-	.map((r) => /^contract\/issue-(\d+)\.md$/.exec(r))
-	.filter(Boolean)
-	.map((m) => ({ n: Number(m[1]), body: readPkg(m[0]) }))
-	.filter(({ body }) => /<!--\s*engsys:issue-meta\b/.test(body));
+// Under enforcement an implement run never proceeds without its checker: a layout that does not ship lib/ beside
+// scripts/, or a worker-run started from a worktree path, must not turn the check into a silent pass (review round 3
+// N8). Run worker-run from the engsys root.
+if (ENFORCE && role === 'implement' && !checker) {
+	unavailable(
+		`contract-check.mjs could not be loaded from ${contractCheckPath}${checkerError ? ` (${String(checkerError?.message || checkerError).split('\n')[0]})` : ' (absent)'}, and enforcement is on.`,
+		'Run worker-run.mjs from the engsys root (<engsys-root>/scripts/worker-run.mjs), whose lib/ holds contract-check.mjs; never from a worktree path.',
+	);
+}
+// The issues the contract check runs on. Under enforcement: every issue of the manifest, each of which must have its
+// frozen contract in the package; a marker in the .md decides nothing (a .md that lost its marker would otherwise
+// drop the issue from the check; review round 3 N7). Unenforced: the issues whose body carries a meta block.
+const bodyIssues = ENFORCE
+	? issues.map((n) => ({ n }))
+	: contractFiles
+			.map((r) => /^contract\/issue-(\d+)\.md$/.exec(r))
+			.filter(Boolean)
+			.map((m) => ({ n: Number(m[1]), body: readPkg(m[0]) }))
+			.filter(({ body }) => /<!--\s*engsys:issue-meta\b/.test(body));
 const issueContracts = [];
 const issueJsonErrors = [];
 if (checker) {
@@ -426,16 +473,17 @@ if (checker) {
 		const pkgRel = `contract/issue-${n}.contract.json`;
 		// Under enforcement the package's frozen contract only (worker-package always writes it): a tmp/issue-<n>.json
 		// can be written after the post-run hash by a process the worker left behind (review round 2, N2/W2).
-		const found = manifest.files[pkgRel] ? join(packageDir, pkgRel) : !ENFORCE && mainRoot ? join(mainRoot, 'tmp', `issue-${n}.json`) : null;
+		const inPkg = Boolean(manifest.files[pkgRel]);
+		const found = inPkg ? join(packageDir, pkgRel) : !ENFORCE && mainRoot ? join(mainRoot, 'tmp', `issue-${n}.json`) : null;
 		const rerun = `re-run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` (or rebuild the package with worker-package)`;
-		if (!found || !existsSync(found)) {
+		if (!found || (!inPkg && !existsSync(found))) {
 			issueJsonErrors.push(ENFORCE
 				? `issue_json_missing: the package carries no ${pkgRel}, and under enforcement nothing else is read; rebuild the package with worker-package (it freezes the contract), after \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\``
 				: `issue_json_missing: tmp/issue-${n}.json not found in the main checkout${mainRoot ? ` (${mainRoot})` : ''} and the package carries no ${pkgRel}; run \`node <engsys-root>/scripts/start-gate.mjs ${n} --repo ${manifest.repo}\` before dispatching the worker (worker-run never fetches it)`);
 			continue;
 		}
 		try {
-			const doc = JSON.parse(readFileSync(found, 'utf8'));
+			const doc = JSON.parse(inPkg ? readPkg(pkgRel) : readFileSync(found, 'utf8'));
 			// A file recorded for another repository or issue is not this issue's contract (review G#4, R4-S1).
 			if (doc?.number !== n || String(doc?.repo ?? '').toLowerCase() !== String(manifest.repo ?? '').toLowerCase()) {
 				issueJsonErrors.push(`invalid_issue_json: ${found} records ${JSON.stringify(String(doc?.repo ?? '?').slice(0, 120))}#${JSON.stringify(doc?.number ?? null)}, not ${manifest.repo}#${n}; ${rerun}`);
