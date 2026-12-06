@@ -553,9 +553,9 @@ or config) stays exit 1 and is a bounce.
 
 | Step | Who | What |
 |---|---|---|
-| 1 | merge (you) | exit 3 and the rest of the preflight clean → add the review request label (`securityVerdict.reviewLabel`; config `security_review_label`, default `security-review-requested`) once, fenced; comment once (`<!-- security-review-request head="<sha>" -->` then "security review requested for `<head>`"); keep `mm:ready`; do not queue. Operator-gated or migration-bearing → post the `merge` gate request now (§ Operator gates). |
+| 1 | merge (you) | exit 3 and the rest of the preflight clean → add the review request label (`securityVerdict.reviewLabel`; config `security_review_label`, default `security-review-requested`) once, fenced; comment once (`<!-- security-review-request head="<sha>" -->` then "security review requested for `<head>`"); keep `mm:ready`; do not queue. Operator-gated or migration-bearing → post the `merge` gate request now (§ Operator gates). Operator-gated includes `specGate.gated` and `rulesetGate.gated`, except `specGate.mergeBy: "operator"`: post no gate request and never merge. |
 | 2 | security lane (maintenance monster with the signing key) | lists labeled PRs (`mnt-security-reviews.sh`), runs Nyx at the head, posts the signed verdict, removes the label (maintenance-monster SKILL.md § Security review requests). It never reviews a PR it authored: those stay labeled for an operator. |
-| 3 | merge (you) | `VERDICT_WAKE #N` from the bus (label removed, or a new `<!-- nyx-review -->` comment on a labeled PR) or the tick → re-run preflight. Pass → `mm:queued`, and a gate request already posted for this head is re-checked as is. Exit 3 with the label gone (`label_removed_no_verdict`) → label it again once. FINDINGS → bounce. |
+| 3 | merge (you) | `VERDICT_WAKE #N` from the bus (label removed, or a new `<!-- nyx-review -->` comment on a labeled PR) or the tick → re-run preflight. Pass → `mm:queued` unless `specGate.gated` or `rulesetGate.gated` (then the operator gate, or for `mergeBy: "operator"` post no gate request and never merge), and a gate request already posted for this head is re-checked as is. Exit 3 with the label gone (`label_removed_no_verdict`) → label it again once. FINDINGS → bounce. |
 
 The label is a request, not a trust signal: anyone who can label can add or
 remove it, but removing it never lets a PR through (preflight still needs
@@ -874,7 +874,9 @@ waited (keystone#4668: three) was older than the floor. So:
   as usual, with `--what` saying the approval counts now (e.g. "merge #N
   (operator gate). Approve now: your approval counts from this request; it
   merges once the signed security PASS lands."), and the nudge worded the
-  same way (step 2).
+  same way (step 2). Operator-gated includes `specGate.gated` and
+  `rulesetGate.gated`, except `specGate.mergeBy: "operator"`: post no gate
+  request and never merge.
 - When the verdict lands, re-run preflight, then `gate-check.sh` against
   **that same request** (same id, requester, target). Do not post a new one
   for the same head: that would move the floor past the approvals again.
