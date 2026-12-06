@@ -974,6 +974,12 @@ export function renderIssue(n, repo, doc, config) {
     `restrict: ${JSON.stringify(safe({ noExternal: r.restrict.noExternal, because: r.restrict.because }))}`,
   ];
   if (r.source) head.push(`meta written by: ${oneLine(r.source.login ?? 'unknown', 60)} (${r.source.where})`);
+  // Whether the issue's author is an operator, from the same trust rule (Rule 1): with no trusted meta, every field of a
+  // contract comment is new, and the comment says so (#334, P5 review F5).
+  const author = doc.issue.author;
+  const t = authorTrust(author, config, config?.membership ?? {});
+  const who = author?.login ? oneLine(author.login, 60) : 'a deleted account';
+  head.push(`author: ${who} (${t.trusted ? (author?.type === 'User' ? 'operator' : 'a trusted App, not an operator') : t.reason === 'unreadable' ? `operator status unreadable: ${oneLine(t.detail, 160)}` : 'not an operator'})`);
   for (const w of doc.warnings ?? []) head.push(`warning: ${oneLine(w, 160)}`);
   const by = (t) => `${t.author?.login ? oneLine(t.author.login, 60) : 'a deleted account'}${t.authorAssociation ? ` (${oneLine(t.authorAssociation, 30)})` : ''}`;
   const texts = [`Title: ${oneLine(doc.issue.title)}`, `State: ${oneLine(doc.issue.state, 20)}`];

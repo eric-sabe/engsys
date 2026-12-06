@@ -1490,6 +1490,7 @@ describe('issue-contract render: trusted fields first, the issue text in one env
       assert.match(head, /^meta: none/m);
       assert.match(head, /^restrict: \{"noExternal":true/m, 'an untrusted meta-like block makes the issue restricted');
       assert.ok(!/\.github/.test(head), 'nothing from the issue text reaches the trusted fields');
+      assert.match(head, /^author: mallory \(not an operator\)$/m, 'the trusted fields say the author is not an operator');
       assert.ok(/untrusted_author/.test(out.slice(out.indexOf(ENV_BEGIN))), 'the ignored block is listed inside the envelope');
       assert.equal(fs.existsSync(path.join(sb.repo, 'tmp')), false, 'render writes nothing');
     } finally {
@@ -1505,6 +1506,7 @@ describe('issue-contract render: trusted fields first, the issue text in one env
       assert.equal(r.code, 0, r.stderr);
       const head = r.stdout.slice(0, r.stdout.indexOf(ENV_BEGIN));
       assert.match(head, /^metaSource: body$/m);
+      assert.match(head, /^author: solo \(operator\)$/m, 'the operator (the gh user under the fallback) is named as one');
       const line = head.split('\n').find((l) => l.startsWith('meta: '));
       const m = JSON.parse(line.slice('meta: '.length));
       assert.deepEqual([m.touches, m.risk, m.no_external], [['src/a/**'], 'med', true]);
