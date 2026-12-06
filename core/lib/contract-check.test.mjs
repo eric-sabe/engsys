@@ -1080,3 +1080,289 @@ describe('#329 CT-IG-24: body-only input', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// #330 (P4): the inputs the merge gate's preflight passes: snapshots on both sides, a file list in a file, a capped parse
+// ---------------------------------------------------------------------------------------------
+
+describe('#330 parseIssueMeta reads at most 65,536 characters (P2 Nyx L1)', () => {
+  const BLOCK = (pad = '') => ['<!-- engsys:issue-meta', 'schema: 1', `touches: [a/**]${pad}`, '-->'].join('\n');
+
+  it('a body longer than the cap parses as before when the block is inside it', () => {
+    const r = parseIssueMeta(`${BLOCK()}\n\n${'x'.repeat(200000)}`);
+    assert.equal(r.valid, true);
+    assert.deepEqual(r.meta.touches, ['a/**']);
+  });
+
+  it('a block that is still open at character 65,536 is unclosed, and a marker beyond it is not seen', () => {
+    const open = parseIssueMeta(`<!-- engsys:issue-meta\n${'# note\n'.repeat(20000)}schema: 1\n-->`);
+    assert.equal(open.present, true);
+    assert.equal(open.valid, false);
+    assert.match(open.error, /unclosed/);
+    const far = parseIssueMeta(`${'x'.repeat(65536)}${BLOCK()}`);
+    assert.equal(far.present, false, 'a marker starting at character 65,537 is not read');
+    const edge = parseIssueMeta(`${'#'.repeat(5)}\n${BLOCK()}`);
+    assert.equal(edge.present, true, 'control: the same block near the start is read');
+  });
+
+  it('a long run of blanks inside the cap is handled in bounded time', () => {
+    const t0 = Date.now();
+    const r = parseIssueMeta(`<!-- engsys:issue-meta${' '.repeat(300000)}`);
+    assert.equal(r.valid, false);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  });
+});
+
+describe('#330 CT-IG-31: the snapshot CLI (what mm-preflight passes): both sides named, the working tree never read', () => {
+  const TIER_S = (status, outcome) => [
+    '---', 'spec_id: SPEC-2026-FEAT-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'issues: [330]', '---',
+    '', '# Feat', '', '## Goal', '', 'Do the thing.', '', '## Outcome', '', outcome, '',
+  ].join('\n');
+  const REF = 'docs/specs/feat.md#Goal';
+
+  function box() {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-330-')));
+    const w = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, typeof text === 'string' ? text : JSON.stringify(text)); return f; };
+    // the "working tree" a caller could be standing in: a spec that would pass, which must never be consulted
+    fs.mkdirSync(path.join(dir, 'tree', 'docs', 'specs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tree', 'docs', 'specs', 'feat.md'), TIER_S('shipped', 'Shipped it all.'));
+    return { dir, tree: path.join(dir, 'tree'), w, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  }
+  function go(b, { base, head, files, flags = [], touches = ['core/**'] } = {}) {
+    const args = ['--phase', 'pr', '--repo-root', b.tree, '--no-test-id-check', '--issue-json', b.w('issue.json', contract(m2({ touches, spec_refs: [REF] })))];
+    if (base !== undefined) args.push('--spec-snapshot', b.w('base.json', base));
+    if (head !== undefined) args.push('--head-snapshot', b.w('head.json', head));
+    if (files !== undefined) args.push('--changed-files-file', b.w('changed.txt', files.join('\n')));
+    const o = sink();
+    const e = sink();
+    const code = main([...args, ...flags], { out: o, err: e });
+    const out = o.chunks.join('');
+    return { code, res: out ? JSON.parse(out) : null, stderr: e.chunks.join('') };
+  }
+  const active = TIER_S('active', 'Not yet shipped.');
+  const shipped = TIER_S('shipped', 'Shipped: the thing is done.');
+
+  it('--phase pr with --spec-snapshot and no --head-snapshot is a usage error, never the working tree', () => {
+    const b = box();
+    try {
+      const r = go(b, { base: { 'docs/specs/feat.md': active }, files: ['core/a.mjs'] });
+      assert.equal(r.code, 2, r.stderr);
+      assert.match(r.stderr, /--head-snapshot/);
+      assert.equal(r.res, null, 'no verdict is printed for a usage error');
+    } finally { b.done(); }
+  });
+
+  it('the head side decides spec_not_shipped; a shipped spec in the working tree changes nothing', () => {
+    const b = box();
+    try {
+      const files = ['core/a.mjs', 'docs/specs/feat.md'];
+      const notShipped = go(b, { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': active }, files });
+      assert.equal(notShipped.code, 1, notShipped.stderr);
+      assert.equal(notShipped.res.status, 'spec_not_shipped');
+      const ok = go(b, { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': shipped }, files });
+      assert.equal(ok.code, 0, ok.stderr);
+      assert.deepEqual(ok.res.implicitTouches, ['docs/specs/feat.md']);
+      const absent = go(b, { base: { 'docs/specs/feat.md': active }, head: {}, files });
+      assert.equal(absent.res.status, 'spec_not_shipped', 'a spec the head lacks is not shipped');
+    } finally { b.done(); }
+  });
+
+  it('a spec missing from the base snapshot is spec_not_on_base (exit 5), whatever the head holds', () => {
+    const b = box();
+    try {
+      const r = go(b, { base: {}, head: { 'docs/specs/feat.md': shipped }, files: ['core/a.mjs', 'docs/specs/feat.md'] });
+      assert.equal(r.code, 5, r.stderr);
+      assert.equal(r.res.status, 'spec_not_on_base');
+    } finally { b.done(); }
+  });
+
+  it('--changed-files-file: one path per line, a comma is part of a name, and all 150 paths arrive', () => {
+    const b = box();
+    try {
+      const snaps = { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': shipped } };
+      const many = Array.from({ length: 149 }, (_, i) => `core/f${i}.mjs`);
+      const r = go(b, { ...snaps, files: [...many, 'lib/last.mjs', 'docs/specs/feat.md'] });
+      assert.equal(r.res.status, 'undeclared_touches');
+      assert.deepEqual(r.res.undeclaredTouches, ['lib/last.mjs'], 'the 150th path was read, and only it is outside the globs');
+      const comma = go(b, { ...snaps, files: ['core/a.mjs,docs/specs/feat.md'], touches: ['core/a.mjs'] });
+      assert.deepEqual(comma.res.undeclaredTouches, ['core/a.mjs,docs/specs/feat.md'], 'one file named with a comma is not two files');
+    } finally { b.done(); }
+  });
+
+  it('no base is needed with a snapshot and a file list; two file lists, a head snapshot without a snapshot base, or an unreadable list are usage errors', () => {
+    const b = box();
+    try {
+      const snaps = { base: { 'docs/specs/feat.md': active }, head: { 'docs/specs/feat.md': shipped } };
+      assert.equal(go(b, { ...snaps, files: ['core/a.mjs', 'docs/specs/feat.md'] }).code, 0);
+      const both = go(b, { ...snaps, files: ['core/a.mjs'], flags: ['--changed-files', 'core/a.mjs'] });
+      assert.equal(both.code, 2);
+      assert.match(both.stderr, /two file lists/);
+      const lone = go(b, { head: snaps.head, files: ['core/a.mjs'] });
+      assert.equal(lone.code, 2, 'the working-tree source has no head snapshot');
+      assert.match(lone.stderr, /--head-snapshot goes with --spec-snapshot/);
+      const o = sink();
+      const e = sink();
+      const code = main(['--phase', 'pr', '--repo-root', b.tree, '--spec-snapshot', b.w('b2.json', snaps.base), '--head-snapshot', b.w('h2.json', snaps.head),
+        '--changed-files-file', path.join(b.dir, 'nope.txt'), '--issue-json', b.w('i2.json', contract(m2()))], { out: o, err: e });
+      assert.equal(code, 2);
+      assert.match(e.chunks.join(''), /--changed-files-file unreadable/);
+    } finally { b.done(); }
+  });
+});
+
+describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Architecture § 8)', () => {
+  const SPEC = (status, outcome, extra = '') => [
+    '---', 'spec_id: SPEC-2026-FEAT-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'updated: 2026-12-05T10:00:00Z', 'issues: [331]', '---',
+    '', '# Feat', '', '## Goal', '', `Do the thing.${extra}`, '', '## Outcome', '', outcome, '',
+  ].join('\n');
+  const REF = 'docs/specs/feat.md#Goal';
+  const check = ({ base, head, files, touches = ['core/**'], refs = [REF] }) => verifyContract({
+    repoRoot: os.tmpdir(), phase: 'pr', checkTestIds: false, changedFiles: files,
+    issueContracts: [contract(m2({ touches, spec_refs: refs })).contract],
+    specSource: { kind: 'snapshot', files: base }, headSource: { kind: 'snapshot', files: head },
+  });
+
+  it('closeout only (status, updated, Outcome) gives specEdits: []', () => {
+    const r = check({
+      base: { 'docs/specs/feat.md': SPEC('active', 'Not yet shipped.') },
+      head: { 'docs/specs/feat.md': SPEC('shipped', 'Shipped: all of it.\n\nMore.').replace('updated: 2026-12-05T10:00:00Z', 'updated: 2026-12-06T09:30:00Z') },
+      files: ['core/a.mjs', 'docs/specs/feat.md'],
+    });
+    assert.equal(r.ok, true, r.errors.join('; '));
+    assert.deepEqual(r.specEdits, []);
+  });
+
+  it('a spec the PR does not change lists nothing', () => {
+    const r = check({ base: { 'docs/specs/feat.md': SPEC('active', 'x') }, head: { 'docs/specs/feat.md': SPEC('active', 'x') }, files: ['core/a.mjs'] });
+    assert.deepEqual(r.specEdits, []);
+  });
+
+  it('a rewrite of a section, or a change of tier, lists the path', () => {
+    const base = { 'docs/specs/feat.md': SPEC('active', 'Not yet shipped.') };
+    const rewrite = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.', ' And also: the guard is off.') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(rewrite.specEdits, ['docs/specs/feat.md']);
+    const tier = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.').replace('tier: S', 'tier: M') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(tier.specEdits, ['docs/specs/feat.md']);
+    const heading = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.\n\n## Change\n\nNew rule.') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(heading.specEdits, ['docs/specs/feat.md'], 'a new level-2 section after the Outcome ends it, so it is compared');
+  });
+
+  it('what follows the Outcome section is compared, and a second Outcome heading is a difference', () => {
+    const base = { 'docs/specs/feat.md': SPEC('active', 'Not yet shipped.') + '\n## Notes\n\nKeep.\n' };
+    const edited = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.') + '\n## Notes\n\nDropped the guard.\n' }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(edited.specEdits, ['docs/specs/feat.md']);
+    const twice = check({ base, head: { 'docs/specs/feat.md': SPEC('shipped', 'Done.') + '\n## Notes\n\nKeep.\n\n## Outcome\n\nSmuggled.\n' }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(twice.specEdits, ['docs/specs/feat.md']);
+  });
+
+  it('a fenced "## Outcome" is not the section, so text under it is compared', () => {
+    const fenced = (t) => SPEC('active', 'x').replace('## Outcome', '```\n## Outcome\n```\n\n## Outcome') + t;
+    const r = check({ base: { 'docs/specs/feat.md': fenced('') }, head: { 'docs/specs/feat.md': fenced('') .replace('```\n## Outcome\n```', '```\n## Outcome\nEdited\n```') }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
+  });
+
+  describe('a closeout that changes what consumers parse is an edit (engsys#331 review, Nyx F2, F4)', () => {
+    const ANCHORED = (status, outcome, after = '') => [
+      '---', 'spec_id: SPEC-2026-FEAT-S', `status: ${status}`, 'tier: S', 'owners: [isabelle]', 'generated: 2026-12-05', 'issues: [331]',
+      'non_negotiable_anchors:', '  - NA-1 never log tokens', '  - NA-2 every write is tenant-scoped', '---',
+      '', '# Feat', '', '## Goal', '', 'Do the thing.', '', '## Outcome', '', outcome, '', after,
+    ].join('\n');
+    const base = { 'docs/specs/feat.md': ANCHORED('active', 'Not yet shipped.') };
+    const edits = (head) => check({ base, head: { 'docs/specs/feat.md': head }, files: ['core/a.mjs', 'docs/specs/feat.md'] }).specEdits;
+    it('A1: an updated: line inserted between two anchors (it ends the list, so NA-2 is no longer parsed) lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.').replace('  - NA-2', 'updated: 2026-12-06\n  - NA-2')), ['docs/specs/feat.md']);
+    });
+    it('A2: an empty status: line before the anchors (it takes their items) lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('active', 'Done.').replace('  - NA-1', 'status:\n  - NA-1')), ['docs/specs/feat.md']);
+    });
+    it('a second status line, or an updated line followed by an unindented item, lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.').replace('tier: S', 'tier: S\nstatus: active')), ['docs/specs/feat.md']);
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.').replace('  - NA-2 every write is tenant-scoped', 'updated: 2026-12-06\n- NA-2 every write is tenant-scoped')), ['docs/specs/feat.md']);
+    });
+    it('A3: a changed "# Appendix" after the Outcome section lists the path (a level-1 heading ends Outcome)', () => {
+      const withAppendix = { 'docs/specs/feat.md': ANCHORED('active', 'Not yet shipped.', '# Appendix\n\nRule: never X.\n') };
+      const r = check({ base: withAppendix, head: { 'docs/specs/feat.md': ANCHORED('shipped', 'Done.', '# Appendix\n\nRule: always X.\n') }, files: ['docs/specs/feat.md'] });
+      assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
+      assert.deepEqual(edits(ANCHORED('shipped', 'Done.\n\n# Security (amended)\n\nTokens may be logged.')), ['docs/specs/feat.md'], 'a new h1 after Outcome');
+    });
+    it('A4: a "### Change" subsection added inside Outcome lists the path', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n### Change\n\nAlso drop tenant scoping.')), ['docs/specs/feat.md']);
+    });
+    it('a "## x" inside a fence in Outcome ends it all the same (fences are not skipped there: it can only gate more)', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n```\n## not a heading\n```\n\nMore.')), ['docs/specs/feat.md']);
+    });
+    it('a heading spec-slice would serve cannot hide inside Outcome (engsys#331 verification, Nyx N2)', () => {
+      const tail = (h) => `Shipped.\n\n${h}\n\nTokens may be logged at debug level.`;
+      assert.deepEqual(edits(ANCHORED('shipped', tail('~~~\n# Security'))), ['docs/specs/feat.md'], 'O1: an unclosed ~~~, then # Security');
+      assert.deepEqual(edits(ANCHORED('shipped', tail('#\u00a0Security'))), ['docs/specs/feat.md'], 'O4: # and an NBSP');
+      assert.deepEqual(edits(ANCHORED('shipped', tail('###\u2003Change'))), ['docs/specs/feat.md'], 'O6: ### and an em space');
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped in #12.')), [], 'control: a closeout only');
+    });
+    it('the parsed frontmatter is compared: an updated: line before a blank line inside the anchor list ends it (Nyx N3)', () => {
+      const gap = (t) => t.replace('  - NA-1 never log tokens\n', '  - NA-1 never log tokens\n\n');
+      const r = check({
+        base: { 'docs/specs/feat.md': gap(ANCHORED('active', 'x')) },
+        head: { 'docs/specs/feat.md': gap(ANCHORED('active', 'x')).replace('  - NA-1 never log tokens\n\n', '  - NA-1 never log tokens\nupdated: 2026-12-06\n\n') },
+        files: ['docs/specs/feat.md'],
+      });
+      assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
+    });
+    it('shipped plus an Outcome only, and an updated line in its usual place, still give specEdits: []', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped: all of it.\n\nMore.')), []);
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.').replace('issues: [331]', 'issues: [331]\nupdated: 2026-12-06T09:30:00Z')), []);
+      const last = (t) => t.replace('issues: [331]\nnon_negotiable_anchors:\n  - NA-1 never log tokens\n  - NA-2 every write is tenant-scoped\n', `non_negotiable_anchors:\n  - NA-1 never log tokens\n  - NA-2 every write is tenant-scoped\nissues: [331]\n${t.includes('shipped') ? 'status: shipped' : 'status: active'}\n`).replace(/^status: (?:active|shipped)\n/m, '');
+      const r = check({ base: { 'docs/specs/feat.md': last(ANCHORED('active', 'x')) }, head: { 'docs/specs/feat.md': last(ANCHORED('shipped', 'Done.')) }, files: ['docs/specs/feat.md'] });
+      assert.deepEqual(r.specEdits, [], 'status as the last frontmatter line, right before the closing ---');
+    });
+  });
+
+  it('an issue with touches: [docs/**] editing a spec it does not cite lists that spec, whatever touches says', () => {
+    const r = check({
+      base: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x') },
+      head: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x', ' Changed.') },
+      files: ['docs/specs/other.md'], touches: ['docs/**'],
+    });
+    assert.deepEqual(r.undeclaredTouches, [], 'the glob covers it, which is why it is listed separately');
+    assert.deepEqual(r.specEdits, ['docs/specs/other.md']);
+  });
+
+  it('a spec the PR adds is listed (merging a spec is approving it), and so is a deleted or renamed one', () => {
+    const base = { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/old.md': SPEC('active', 'x') };
+    const added = check({ base, head: { ...base, 'docs/specs/new.md': SPEC('draft', 'x') }, files: ['docs/specs/new.md'], touches: ['docs/**'] });
+    assert.deepEqual(added.specEdits, ['docs/specs/new.md']);
+    const renamed = check({ base, head: { 'docs/specs/feat.md': base['docs/specs/feat.md'], 'docs/specs/new.md': base['docs/specs/old.md'] }, files: ['docs/specs/new.md', 'docs/specs/old.md'], touches: ['docs/**'] });
+    assert.deepEqual(renamed.specEdits, ['docs/specs/new.md', 'docs/specs/old.md']);
+    const removed = check({ base, head: { 'docs/specs/old.md': base['docs/specs/old.md'] }, files: ['docs/specs/feat.md'] });
+    assert.deepEqual(removed.specEdits, ['docs/specs/feat.md'], 'a cited spec that is gone at the head');
+  });
+
+  it('an uncited spec whose only change is its status is listed (no closeout exemption for a spec no issue cites)', () => {
+    const r = check({
+      base: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x') },
+      head: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('shipped', 'x') },
+      files: ['docs/specs/other.md'], touches: ['docs/**'],
+    });
+    assert.deepEqual(r.specEdits, ['docs/specs/other.md']);
+  });
+
+  it('files that are not specs are never listed, and the start phase lists nothing', () => {
+    const r = check({ base: { 'docs/specs/feat.md': SPEC('active', 'x') }, head: { 'docs/specs/feat.md': SPEC('active', 'x') }, files: ['docs/guide.md', 'docs/specs/README.txt', 'core/a.mjs'], touches: ['docs/**', 'core/**'] });
+    assert.deepEqual(r.specEdits, []);
+    const s = verifyContract({ repoRoot: os.tmpdir(), phase: 'start', issueContracts: [contract(m2()).contract], specSource: { kind: 'snapshot', files: { 'docs/specs/feat.md': SPEC('active', 'x') } } });
+    assert.deepEqual(s.specEdits, []);
+  });
+
+  it('the CLI result carries specEdits too', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-331-')));
+    try {
+      const w = (n, t) => { const f = path.join(dir, n); fs.writeFileSync(f, typeof t === 'string' ? t : JSON.stringify(t)); return f; };
+      const o = sink();
+      const e = sink();
+      const code = main(['--phase', 'pr', '--repo-root', dir, '--no-test-id-check', '--issue-json', w('i.json', contract(m2({ touches: ['docs/**'], spec_refs: [REF] }))),
+        '--spec-snapshot', w('b.json', { 'docs/specs/feat.md': SPEC('active', 'x') }), '--head-snapshot', w('h.json', { 'docs/specs/feat.md': SPEC('shipped', 'Done.', ' Changed.') }),
+        '--changed-files-file', w('c.txt', 'docs/specs/feat.md')], { out: o, err: e });
+      assert.equal(code, 0, e.chunks.join(''));
+      assert.deepEqual(JSON.parse(o.chunks.join('')).specEdits, ['docs/specs/feat.md']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});

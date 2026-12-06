@@ -19,11 +19,18 @@ import {
 } from './spec-slice.mjs';
 
 /**
- * Parse `<!-- engsys:issue-meta ... -->` from an issue body.
+ * GitHub's own limit on an issue or comment body. `parseIssueMeta` reads no further than this (Architecture § 8, P2
+ * review L1): its patterns scan the whole text, and a body of any length would make that cost grow with it.
+ */
+export const MAX_META_INPUT = 65536;
+
+/**
+ * Parse `<!-- engsys:issue-meta ... -->` from an issue body. The input is cut at MAX_META_INPUT characters first, so a
+ * block that does not close within them is `unclosed` and a marker beyond them is not seen.
  * Returns `{ present: boolean, valid: boolean, meta: object | null, error: string | null }`.
  */
 export function parseIssueMeta(body) {
-  const text = String(body ?? '');
+  const text = String(body ?? '').slice(0, MAX_META_INPUT);
   if (!/<!--\s*engsys:issue-meta\b/.test(text)) {
     return { present: false, valid: true, meta: null, error: null };
   }
@@ -348,6 +355,91 @@ export function readIssueContract(doc) {
   return { contract: c };
 }
 
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const COMMENT_OPEN_LINE_RE = /^ {0,3}<!--/;
+
+/**
+ * A spec's text with what a closeout may change taken out: the frontmatter keys `status` and `updated`, and the body of
+ * the `## Outcome` section (Architecture § 8, "Implicit touches"). Two versions of a spec that give the same view differ
+ * only in that closeout. The view compares what consumers parse as well as the lines (engsys#331 review, Nyx F2, F4):
+ * - a `status` or `updated` line is dropped only when it is a plain one-line value: the only line of its key, with a
+ *   value, and not followed by an indented line or a list item (otherwise it changes how the next lines parse: it ends a
+ *   block list, or takes its items), so any other such line stays and is compared;
+ * - the parsed frontmatter (spec-slice's `parseSpecFrontmatter`, `status` and `updated` deleted) and its warnings are
+ *   part of the view, so a line that makes an anchor or an owner disappear from the parse is a difference;
+ * - the Outcome section is found as `isOutcomeFilled` finds it (the first `## Outcome` that is real Markdown structure:
+ *   not in a fenced block, not in an HTML comment) and ends at the next heading of level 1 or 2 as spec-slice reads one
+ *   (any whitespace after the `#`s, fences not skipped, so a heading cannot hide from the view and still be sliced).
+ *   Headings inside it stay in the view, so a new subsection is a difference; everything after it is compared, and so a
+ *   second `## Outcome` is a difference too. The heading itself stays, so a moved Outcome section is a difference.
+ * Pure.
+ */
+export function specEditView(text) {
+  const src = String(text ?? '');
+  const lines = src.split('\n');
+  const out = [];
+  let i = 0;
+  if (/^---\r?$/.test(lines[0] ?? '')) {
+    let close = -1;
+    for (let k = 1; k < lines.length; k++) if (lines[k].startsWith('---')) { close = k; break; }
+    if (close > 0) {
+      out.push(lines[0]);
+      const closeoutKey = (l) => /^(status|updated)\s*:/.exec(l)?.[1] ?? null;
+      const count = { status: 0, updated: 0 };
+      for (let k = 1; k < close; k++) { const key = closeoutKey(lines[k]); if (key) count[key]++; }
+      for (let k = 1; k < close; k++) {
+        const l = lines[k];
+        const key = closeoutKey(l);
+        const droppable = key !== null && count[key] === 1
+          && l.slice(l.indexOf(':') + 1).replace(/\s#.*$/, '').trim() !== ''
+          && !(k + 1 < close && /^(?:\s|-(?:\s|$))/.test(lines[k + 1]));
+        if (!droppable) out.push(l);
+      }
+      i = close;
+    }
+  }
+  const { frontmatter, warnings } = parseSpecFrontmatter(src);
+  const fm = { ...frontmatter };
+  delete fm.status;
+  delete fm.updated;
+  out.push(`<parsed frontmatter ${JSON.stringify(fm)} ${JSON.stringify(warnings.filter((w) => !/^(?:status|updated):/.test(w)))}>`);
+  let fence = null;
+  let comment = false;
+  let done = false;
+  const opensFence = (f) => f && !(f[1][0] === '`' && f[2].includes('`'));
+  const closesFence = (f, open) => f && f[1][0] === open[0] && f[1].length >= open.length && !f[2].trim();
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    out.push(l);
+    if (done) continue;
+    const f = FENCE_LINE_RE.exec(l);
+    if (fence) {
+      if (closesFence(f, fence)) fence = null;
+    } else if (comment) {
+      if (l.includes('-->')) comment = false;
+    } else if (opensFence(f)) {
+      fence = f[1];
+    } else if (/^##[ \t]+Outcome[ \t]*\r?$/.test(l)) {
+      // the body is dropped up to the next heading of level 1 or 2; headings inside it are kept. A heading is what spec-slice
+      // takes for one (`#` to `######` then any JS whitespace, NBSP included), and fences are not skipped here: a heading-looking
+      // line inside a fence ends the region early or stays in the view, which can only gate more (engsys#331 verification, N2).
+      out.push('<outcome section omitted>');
+      let j = i + 1;
+      for (; j < lines.length; j++) {
+        const h = /^\s{0,3}(#{1,6})(?:\s|$)/.exec(lines[j]);
+        if (!h) continue;
+        if (h[1].length <= 2) break;
+        out.push(lines[j]);
+      }
+      i = j - 1;
+      done = true;
+    } else if (COMMENT_OPEN_LINE_RE.test(l)) {
+      comment = !l.slice(l.indexOf('<!--') + 4).includes('-->');
+    }
+  }
+  return out.join('\n');
+}
+
 /**
  * Verify issue metadata contracts (`touches`, `spec_refs`, and `CT-*` test obligations) against a worktree/PR.
  *
@@ -389,6 +481,7 @@ export function verifyContract({
       phase,
       undeclaredTouches: [],
       implicitTouches: [],
+      specEdits: [],
       missingCaseIds: [],
       resolvedSpecSlices: [],
       errors,
@@ -562,6 +655,36 @@ export function verifyContract({
     }
   }
 
+  // Spec edits (Architecture § 8, "Implicit touches"): an implicit touch covers a cited spec's closeout only. Any other
+  // difference between a cited spec's base and head, and every changed existing spec no issue cites (whatever `touches`
+  // says), is listed here, and mm-preflight gates the PR on it. So is a spec the PR adds (engsys#331 review, Nyx F6: merging a spec
+  // is approving it, and once on the base a later issue could cite it as approved).
+  const specEdits = [];
+  if (!start) {
+    const citedPaths = new Set();
+    for (const r of allRefs) {
+      try { citedPaths.add(lexicalSpecPath(parseSpecRef(r).specPath)); } catch { /* reported as invalid_spec_path above */ }
+    }
+    const seen = new Set();
+    for (const f of files) {
+      let sp;
+      try { sp = lexicalSpecPath(String(f).replace(/\\/g, '/').replace(/^\.\//, '')); } catch { continue; }
+      if (seen.has(sp)) continue;
+      seen.add(sp);
+      let before;
+      try {
+        before = readSpec(source, sp);
+      } catch (e) {
+        before = null; // new in this PR (spec_not_on_base), or unreadable: an edit either way
+      }
+      if (!citedPaths.has(sp) || before === null) { specEdits.push(sp); continue; }
+      let after;
+      try { after = readSpec(head, sp); } catch { specEdits.push(sp); continue; } // deleted or unreadable
+      if (specEditView(before) !== specEditView(after)) specEdits.push(sp);
+    }
+    specEdits.sort();
+  }
+
   const missingCaseIds = [];
   if (!start && checkTestIds && requiredCaseIds.size > 0) {
     const testFiles = collectRepoTestFiles(repoRoot);
@@ -597,6 +720,7 @@ export function verifyContract({
   return result(status, {
     undeclaredTouches,
     implicitTouches: start ? [] : implicitTouches,
+    specEdits,
     missingCaseIds,
     resolvedSpecSlices: resolvedSpecSlices.map((s) => ({
       specPath: s.specPath,
@@ -629,6 +753,8 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         phase: { type: 'string', default: 'pr' },
         'spec-source': { type: 'string', default: '' },
         'spec-snapshot': { type: 'string', default: '' },
+        'head-snapshot': { type: 'string', default: '' },
+        'changed-files-file': { type: 'string', default: '' },
         'no-test-id-check': { type: 'boolean', default: false },
         // Removed (Architecture § 6): still accepted so an old caller's `--tier S` is ignored (CT-IG-23), never a bypass.
         tier: { type: 'string' },
@@ -649,13 +775,28 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   if (values['spec-source'] && values['spec-snapshot']) return usageFail(err, `--spec-snapshot and --spec-source ${values['spec-source']} name two spec sources; pass one`);
   const kind = values['spec-snapshot'] ? 'snapshot' : values['spec-source'] || 'fs';
 
+  // A snapshot file: { "<path>": "<text>", ... } or { "files": { ... } }.
+  const readSnapshot = (flag) => {
+    const snap = JSON.parse(fs.readFileSync(path.resolve(String(values[flag])), 'utf8'));
+    const files = snap && typeof snap.files === 'object' && !Array.isArray(snap.files) ? snap.files : snap;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('not an object of path -> text');
+    return { kind: 'snapshot', files };
+  };
+  // The PR's own side. A snapshot base has no git or working tree behind it, so at the pr phase the head must be named
+  // too: falling back to the working tree would read whatever the caller's cwd holds (Architecture § 8, P3 review).
+  let headSnapshot = null;
+  if (values['head-snapshot']) {
+    if (kind !== 'snapshot') return usageFail(err, '--head-snapshot goes with --spec-snapshot only');
+    try { headSnapshot = readSnapshot('head-snapshot'); } catch (e) { return usageFail(err, `--head-snapshot unreadable: ${e?.message || e}`); }
+  } else if (kind === 'snapshot' && phase === 'pr') {
+    return usageFail(err, '--phase pr with --spec-snapshot needs --head-snapshot: the head is never read from the working tree');
+  }
+  if (values['changed-files'] && values['changed-files-file']) return usageFail(err, '--changed-files and --changed-files-file name two file lists; pass one');
+
   let specSource;
   if (kind === 'snapshot') {
     try {
-      const snap = JSON.parse(fs.readFileSync(path.resolve(String(values['spec-snapshot'])), 'utf8'));
-      const files = snap && typeof snap.files === 'object' && !Array.isArray(snap.files) ? snap.files : snap;
-      if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('not an object of path -> text');
-      specSource = { kind: 'snapshot', files };
+      specSource = readSnapshot('spec-snapshot');
     } catch (e) {
       return usageFail(err, `--spec-snapshot unreadable: ${e?.message || e}`);
     }
@@ -723,19 +864,28 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     if (problem) return contractError(`the base recorded in the --issue-json file cannot be used: ${problem}; re-run start-gate.mjs <n> --repo <owner/name> in this checkout`);
     base = sha;
   }
-  const needBase = kind === 'git' || (phase === 'pr' && !values['changed-files']);
+  const needBase = kind === 'git' || (phase === 'pr' && !values['changed-files'] && !values['changed-files-file']);
   if (needBase && !base) return usageFail(err, 'no base: pass --base <full SHA or refs/remotes/origin/<default>>, or an --issue-json that start-gate.mjs wrote (it records the default branch\'s commit)');
   if (kind === 'git') specSource = { kind: 'git', root: repoRoot, ref: base };
 
   const prBody = values['pr-body-file']
     ? fs.readFileSync(path.resolve(String(values['pr-body-file'])), 'utf8')
     : '';
-  const changedFiles = values['changed-files']
+  // --changed-files-file: one path per line, read whole. A caller with a long list passes it this way (a single
+  // argument is capped, and a comma-joined list cannot carry a path that holds a comma).
+  let changedFiles = values['changed-files']
     ? String(values['changed-files'])
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
     : null;
+  if (values['changed-files-file']) {
+    try {
+      changedFiles = fs.readFileSync(path.resolve(String(values['changed-files-file'])), 'utf8').split('\n').filter(Boolean);
+    } catch (e) {
+      return usageFail(err, `--changed-files-file unreadable: ${e?.message || e}`);
+    }
+  }
 
   const res = verifyContract({
     repoRoot,
@@ -747,7 +897,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     checkTestIds: !values['no-test-id-check'],
     phase,
     specSource,
-    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: 'HEAD' } : null,
+    headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: 'HEAD' } : headSnapshot,
   });
 
   out.write(JSON.stringify(res, null, 2) + '\n');

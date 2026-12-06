@@ -120,7 +120,7 @@ WORKTREE_BRANCHES="$(
 )"
 
 is_in_list() { # <needle> <newline-separated list>
-  [[ -n "$2" ]] && printf '%s\n' "$2" | grep -Fxq -- "$1"
+  [[ -n "$2" ]] && grep -Fxq -- "$1" <<<"$2"
 }
 
 CANDIDATES=()

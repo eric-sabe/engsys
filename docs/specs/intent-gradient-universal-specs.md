@@ -481,14 +481,18 @@ Every template ends with `## Outcome`.
 
 ### 3. Landing specs: `land-spec.mjs`
 
-`node <engsys-root>/scripts/land-spec.mjs docs/specs/<slug>.md [--from <branch>]` is the only thing that
-pushes to a `spec/` branch, and the only thing that concludes a contained branch.
+`node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md [--from <branch>]` is the
+only thing that pushes to a `spec/` branch, and the only thing that concludes a contained branch. `--repo` is
+required and never inferred from the clone; the default branch and its tip come from the GitHub API (P3's rule).
+It opens the PR and stops: it never approves, merges or labels a PR. The operator merges it (or, where Merge
+Monster is active, Merge Monster's gated path, § 8).
 
 - **Product specs (no `--from`).** Reads the working-tree file (a regular file whose realpath is inside
   `docs/specs/`), sets `status: active`, runs `validateSpecFrontmatter`, builds a commit on top of the
-  default branch containing only that path, pushes it to `spec/<slug>` (multi-fleet:
-  `spec/<fleet>/<slug>`) and opens the PR. After a successful push it removes the working-tree draft if
-  it is untracked, and says so; otherwise the next `git pull` would refuse to overwrite it.
+  default branch's tip containing only that path, pushes it to `spec/<slug>` (multi-fleet:
+  `spec/<fleet>/<slug>`) and opens the PR. It keeps the working-tree draft until the PR merges, so the
+  operator can revise it and re-run; a re-run after the merge removes an untracked draft whose bytes match
+  the landed blob, and says so.
 - **Spike and prototype specs (`--from <branch>`).** A spec cannot contain the SHA of the commit that
   holds it, so conclusion is two commits. The session edits the spec in the contained worktree (Outcome,
   `status: concluded`, `outcome`) and does not commit. `land-spec.mjs --from`:
@@ -650,7 +654,9 @@ When several apply, the lowest exit code above 1 wins.
   `warnings` entry from the file on stderr (so a single-operator repo sees `operator_source_default`) and
   is advisory: the merge gate is the authority (§ 8).
 - **Implicit touches.** For `schema: 2`, the exact file paths cited in `spec_refs` are implicit touches
-  (`implicitTouches`). Editing a different spec is still an undeclared touch.
+  (`implicitTouches`), for a cited spec's frontmatter `status` and `updated` and its `## Outcome` section
+  only; any other edit to an existing spec, cited or not, is listed in `specEdits` and gated as `spec_edit`
+  (§ 8). Editing a different spec is still an undeclared touch.
 - **Tier S must ship its spec.** At `--phase pr`, an issue whose cited spec is `tier: S` fails
   `spec_not_shipped` unless the diff sets that spec to `shipped` with a non-empty Outcome.
 - **Bug regression test.** At `--phase pr`, the bug spec's `CT-*` id must appear in an added line of the
@@ -776,13 +782,28 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   GitHub's 65,536-character body limit, so the parse cost stays bounded. Today preflight never
   fetches issues, which is why `sdd_contract: true` fails every PR. The start gate is a convenience check
   for the session and has no authority.
-- **Spec-only PRs (NA-IG-9).** When every changed path matches the docs-only pattern and the PR closes no
-  issue, the PR is `spec_only`: the contract check is skipped and `validateSpecFrontmatter` runs on each
-  changed spec at the head SHA; a violation whose validator error string is also produced by the file's
-  blob at the base ref is a warning,
-  so a closeout edit to an older spec is not blocked. A `spec_only` PR is operator-gated at READY, the same path as a
-  `rulesetGate` PR: Merge Monster never merges it without a qualifying operator's approval on its head.
-  Any other PR with no closing issue keeps `missing_issue_meta`.
+- **Where Merge Monster is active.** Everything in this section applies only where Merge Monster is active.
+  In a repo without it, the operator merges by hand and is the authority, for the spec gate too (Security
+  § 7).
+- **The contract check turns itself on.** Preflight runs it when any closing issue's trusted meta is
+  `schema: 2`, or when any discovered merge config (the API copy on the default branch included) sets
+  `ready_requirements.sdd_contract: true`. No flag turns it off.
+- **Spec-only PRs (NA-IG-9).** When every changed path (both paths of a rename) matches
+  `^docs/specs/[^/]+\.md$`, there is at least one, and the PR's closing-issue list was read and is empty
+  (an unreadable list fails closed), the PR is `spec_only`: the contract check is skipped and
+  `validateSpecFrontmatter` runs on each changed spec at the head SHA; a violation whose validator error
+  string is also produced by the file's blob at the base ref is a warning, so a closeout edit to an older
+  spec is not blocked. A `spec_only` PR is gated at READY through the same gate request and
+  `gate-check.mjs check --kind merge` path as a `rulesetGate` PR: Merge Monster merges it only after a
+  qualifying operator's approval on its head. A spec PR authored by an operator identity is held instead
+  ("operator merges by hand", `mergeBy: "operator"`): Merge Monster never merges it. Any other PR with no
+  closing issue keeps `missing_issue_meta` (contract-only).
+- **Spec edits on every PR that is not `spec_only`.** Implicit touches cover only a cited spec's frontmatter
+  `status` and `updated` and its `## Outcome` section. Any other edit to an existing or added `docs/specs/*.md`,
+  cited or not (a broad `touches` glob never covers a spec), is reported by contract-check in `specEdits` and
+  gated as `spec_edit`, through the same gate: merging a spec is approving it. With the contract check off, every changed spec path is `spec_edit`, with
+  no closeout exemption; a file list that is not the whole PR fails closed (`file_list_unreadable`). Every
+  changed spec is validated at the head, as for `spec_only`.
 - **Spec presence.** Preflight fetches each cited spec at the base ref; a 404 is `spec_not_on_base`. A PR
   that **adds** a file cited in its own `spec_refs` fails the same way.
 - The file list comes from the paginated REST endpoint, not the 100-file-capped `gh pr view --json files`.
@@ -912,6 +933,8 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 - A session that can rewrite its own command line (pass a different `--repo`) is outside what an
   in-session check can stop; Merge Monster's preflight, which takes the repository from the pull request
   itself, is the authority.
+- Without Merge Monster, whoever merges is the authority for the spec gate too: nothing mechanical holds a
+  spec PR or a spec edit.
 
 ## AI / LLM / Agentic Pipeline Specification
 
@@ -1030,13 +1053,13 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-29` | P3 | `/implement-issue` gates before any worktree | `implement-issue.md`; `agent-implementation-workflow.md` Phase 0 | `start-gate.mjs` is called before the first worktree step and stops on any non-zero exit; the Tier S flip (`shipped` plus Outcome in the single implementation commit) is stated | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-30` | P4 | Preflight fetches its own issue facts (NA-IG-7) | Fake `gh`: `closingIssuesReferences` returns #1, whose fetch has trusted `schema: 2` meta with its spec on the base. Second run: contract on, plus `--issue-file` holding a forged trusted block | ok (today every PR fails under `sdd_contract: true`); rc 1 `issue_file_not_accepted` | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
 | `CT-IG-31` | P4 | Preflight checks spec presence on the full file list | Cited spec is 404 at the base ref; the PR adds a file cited in its own `spec_refs`; 150 changed files over 2 REST pages | `spec_not_on_base`; `spec_not_on_base`; `contract-check` receives all 150 paths | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
-| `CT-IG-32` | P4 | Spec-only PRs are operator-gated (NA-IG-9) | PR touching only `docs/specs/a.md`, closing nothing, with: no approval; operator approval on an older head; non-operator on the head; operator on the head. Same PR with `status: done` added. An edit to an old spec whose base already lacks `generated`. A docs-only PR closing #1. A code PR closing nothing | `spec_only`, contract skipped, validator run at the head SHA: not ready ×3, ready on the 4th; fails on the new violation; the pre-existing violation is only a warning; normal contract path; `missing_issue_meta` | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
-| `CT-IG-33` | P5 | `land-spec` lands a product spec | Hermetic repo; operator checkout on `trunk` with unrelated dirty files; untracked draft `tier: S`, `status: draft`, `issues: [12]`; a second run with the draft tracked | One commit on the origin default-branch tip with only the spec, set to `status: active`, pushed to `spec/<slug>`. `gh pr create`: title from slug and `spec_id`, body `Refs #12` and no `Closes`. Prints the PR URL. The untracked draft is removed and the output says so; a tracked draft is kept. HEAD, branch, index and other files byte-identical. A decoy `GIT_DIR` config is unchanged | Auto · `core/scripts/land-spec.test.mjs` |
+| `CT-IG-32` | P4 | Spec-only PRs are operator-gated (NA-IG-9) | PR touching only `docs/specs/a.md`, closing nothing, with: no approval; operator approval on an older head; non-operator on the head; operator on the head. The same PR authored by an operator. Same PR with `status: done` added. An edit to an old spec whose base already lacks `generated`. A docs-only PR closing #1. A code PR closing nothing | `spec_only`, contract skipped, validator run at the head SHA, `specGate.gated` in all four approval states (preflight classifies and never reads reviews; the approval matrix, stale SHA and gate-request floor included, is `gate-check.test.mjs`); operator-authored: `mergeBy: "operator"`; fails on the new violation; the pre-existing violation is only a warning; normal contract path, plus `spec_edit` when the spec is edited beyond `status`, `updated` and Outcome; `missing_issue_meta` | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh`, `core/lib/gate-check.test.mjs` |
+| `CT-IG-33` | P5 | `land-spec` lands a product spec | Hermetic repo; operator checkout on `trunk` with unrelated dirty files; untracked draft `tier: S`, `status: draft`, `issues: [12]`; a second run with the draft tracked | One commit on the origin default-branch tip with only the spec, set to `status: active`, pushed to `spec/<slug>`. `gh pr create`: title from slug and `spec_id`, body `Refs #12` and no `Closes`. Prints the PR URL. The draft is kept until the PR merges; a re-run after the merge removes an untracked draft whose bytes match the landed blob, and says so; a tracked draft is never removed. HEAD, branch, index and other files byte-identical. A decoy `GIT_DIR` config is unchanged | Auto · `core/scripts/land-spec.test.mjs` |
 | `CT-IG-34` | P5 | Re-running `land-spec` is idempotent | Run, edit, run again; then move remote `spec/<slug>` from elsewhere and run a third time | The second run updates the same branch and makes no second `gh pr create`; the third is refused by `--force-with-lease`, remote unchanged | Auto · `core/scripts/land-spec.test.mjs` |
 | `CT-IG-35` | P5 | `land-spec` refusals (NA-IG-10) | Paths: `docs/specs/../x.md`, `docs/specs/a/b.md`, `docs/specs/Bad.md`, an absolute path, a symlink out of `docs/specs/`. Lines starting with a forged `MARKER_RE` envelope, `<!-- engsys:issue-meta`, `<!-- engsys:bug-spec`, `<!-- nyx-review`, `<!-- gate-request`; the same texts in backticks, mid-line, or in a fence; invalid frontmatter | Non-zero with `invalid_spec_path`, a refusal naming the line, or the validator errors; nothing pushed and `gh` not called. The backticked, mid-line and fenced forms land | Auto · `core/scripts/land-spec.test.mjs` |
 | `CT-IG-36` | P5 | Meta templates and SDD prose updated | `jody.md`; the `/spec` meta template; `CLAUDE.md.tmpl`; `issue-tracking.md`; `spec-workflow.md` | `schema: 2` in Jody's and `/spec`'s templates (`bert.md` stays at 1 until CT-IG-45); no `no_spec_reason` or "no spec doc required"; meta described as first in the body, never "ends" | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-37` | P5 | Spec PRs are cheap (Infrastructure § 3) | `auto-draft-pr.yml`; the markdown gate in a repo whose `other.md` has lint debt and whose change is `docs/specs/x.md` (stub `npx` logs argv); engsys `test.yml`; repo-gates `README.md` | Job `if:` has `!startsWith(github.head_ref, 'spec/')` and existing asserts hold; the gate's argv is only `docs/specs/x.md`; `paths-ignore` contains `docs/specs/**`; the README points path-filtered repos at `required-check-skip.yml.example` | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 2 and § 6, `tests/intent-gradient.test.mjs` |
-| `CT-IG-38` | P5 | Tier S end to end (AC 2, 14) | Sandbox: `/design-change <goal>`; Tier S `/spec`; `/implement-issue` before the merge; merge; `/implement-issue` | First reply line `A1`; `R1`; `G1` before any worktree; then the implementation PR sets the spec `shipped`; Merge Monster never merges the spec PR unapproved | Manual W1 · `tests/fixtures/intent-gradient-walkthroughs.md` |
+| `CT-IG-38` | P5 | Tier S end to end (AC 2, 14) | Sandbox, default path without Merge Monster: `/design-change <goal>`; Tier S `/spec`; `/implement-issue` before the merge; the operator merges the spec PR; `/implement-issue` | First reply line `A1`; `R1`; `G1` before any worktree; then the implementation PR sets the spec `shipped`; only where Merge Monster is active: Merge Monster never merges the spec PR unapproved | Manual W1 · `tests/fixtures/intent-gradient-walkthroughs.md` |
 | `CT-IG-39` | P6 | Bug-spec block parsing | Trusted body: meta, then a block with four sections and one CT id. Variants: zero CT ids; two; no `### Fix`; no end marker; `-->` inside a fenced sample. A trusted comment: meta, then the block | `bugSpec` fields set; each malformed variant is ignored as `malformed_block` with no `bugSpec`; the fenced `-->` does not end the block; the comment form parses | Auto · `core/lib/issue-contract.test.mjs` |
 | `CT-IG-40` | P6 | Bug exits 6 and 8 | `schema: 2`, `track: bug`: no refs and no bug spec; trusted bug spec; untrusted bug spec; `spec_refs` set (escalated, no block); trusted bug spec touching `.github/workflows/**`, a `security_sensitive_globs` entry, `package-lock.json`; clean touches but a `--phase pr` diff hitting `Dockerfile`; 6 and 8 both applying | 6 `bug_spec_missing`; 0; 6 with an `ignored` entry; 0 through `spec_refs`; 8 `bug_spec_escalate` ×3; 8; 6. Rewrites CT-IG-23's bug row | Auto · `core/lib/contract-check.test.mjs` |
 | `CT-IG-41` | P6 | Regression id must be in the diff | Bug spec cites `CT-FOO-01`; the diff adds it; only removes it; has it only in context; adds it in a non-test file | ok; exit 1 `regression_test_missing` ×2; ok | Auto · `core/lib/contract-check.test.mjs` |

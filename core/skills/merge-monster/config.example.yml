@@ -42,10 +42,14 @@ ready_requirements:
                              # readable by any process of the fleet's OS user); the boundary is a separate
                              # GitHub identity for the security lane (eric-sabe/engsys#220).
   security_verdict_key_file: ""  # absolute path to the verdict key; empty = $FLEET_STATE/security-verdict.key
-  sdd_contract: false        # opt-in: true only when this repo's PRs carry SDD
-                             # `<!-- engsys:issue-meta -->` contracts; preflight then
-                             # runs with --check-contract. Off by default: on a repo
-                             # without SDD contracts every PR would fail missing_issue_meta.
+  sdd_contract: false        # true: preflight runs the issue contract check (contract-check.mjs) on
+                             # every PR, so a PR with no trusted `<!-- engsys:issue-meta -->` contract
+                             # fails missing_issue_meta. Off by default. It needs no flag: preflight
+                             # also turns the check on itself when a closing issue's trusted meta is
+                             # `schema: 2`, and it reads this key from every discovered config, the copy
+                             # on the default branch (through the API) included. Nothing turns it off.
+                             # Spec PRs (docs/specs only, closing nothing) and edits of existing specs
+                             # are operator-gated whatever this says (`specGate`; Architecture § 8).
 
 # Paths whose PRs need a signed security verdict (engsys#229), decided by mm-preflight.sh itself, which finds this
 # file (in-repo, the fleet config dir, $ENGSYS_MM_CONFIG or --config): `*` and `?` stay inside one path segment, `**` crosses segments, `**/x` also matches a root-level `x`;
@@ -108,6 +112,18 @@ operators_team: ""           # e.g. acme/fleet-operators
 # closed. Use a closed, owner-managed team with no child teams: members of child
 # teams count as team members.
 operators: []                # e.g. [alice:1234567, bob:7654321]
+
+# These keys, with `trusted_apps` below, are also the operator source of the issue contract (core/lib/issue-contract.mjs,
+# NA-IG-7): who may write an `engsys:issue-meta` block or a bug spec, and, for `specGate`, who counts as an operator author (such
+# a spec PR is held for the operator to merge by hand). The operator keys are read from the default branch through the GitHub
+# API, never from the working directory or the PR's branch: a PR cannot change who is trusted by editing this file. Both lists
+# empty gives the warning `operator_source_empty` (nobody is an operator); no merge config and no
+# .claude/engsys-operators.yml at all means the authenticated gh user, by numeric id, is the sole operator
+# (`operator_source_default`). A repo WITHOUT Merge Monster can hold just these keys in `.claude/engsys-operators.yml`
+# (same keys, same rules) so the issue contract has an operator source.
+# trusted_apps: GitHub App slugs allowed to write contract text besides the fleet's own Apps. Slug-only entries, no `[bot]`
+# suffix (github-actions and dependabot are never trusted, whatever is listed). A trusted App is never an operator.
+trusted_apps: []             # e.g. [keystone-fleet]
 
 fix_attempts_max: 2          # fix-agent dispatches per PR before escalating
 ci_reruns_max: 1             # flake re-runs per PR per cause
