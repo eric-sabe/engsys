@@ -673,6 +673,15 @@ export function resolveIssueContract(issue, config) {
   return res;
 }
 
+/**
+ * The `contract` object written beside `warnings` in tmp/issue-<n>.json: the trust decision of
+ * `resolveIssueContract(doc, config)` minus `source`. `--issue-json` consumers read this and never re-resolve.
+ */
+export function contractRecord(doc, config) {
+  const { meta, metaSource, bugSpec, ignored, restrict } = resolveIssueContract(doc, config);
+  return { meta, metaSource, bugSpec, ignored, restrict };
+}
+
 function decideContract(issue, config) {
   const ignored = [];
   const res = { meta: null, metaSource: null, bugSpec: null, ignored, source: null };
@@ -960,7 +969,10 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`issue-contract: --repo must be owner/name, got ${JSON.stringify(values.repo.slice(0, 120))}\n`); return 2; }
   let doc;
   try {
-    ({ doc } = await fetchIssue({ number: n, repo: values.repo, cwd, env, gh }));
+    let config;
+    ({ doc, config } = await fetchIssue({ number: n, repo: values.repo, cwd, env, gh }));
+    // Trust is decided here, in the process that holds the live config; contract-check reads `contract` only.
+    doc = { ...doc, contract: contractRecord(doc, config) };
   } catch (e) {
     err.write(`issue-contract: ${errMsg(e)}\n`);
     return 2;

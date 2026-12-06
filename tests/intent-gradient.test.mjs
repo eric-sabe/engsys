@@ -115,7 +115,14 @@ const OWNERS = {
   T3: 'core/lib/spec-slice.mjs',
   T4: 'core/lib/spec-slice.mjs',
   S1: 'core/lib/spec-slice.mjs',
+  G1: 'core/scripts/start-gate.mjs',
+  G1b: 'core/scripts/start-gate.mjs',
+  G4: 'core/scripts/start-gate.mjs',
+  G6: 'core/scripts/start-gate.mjs',
 };
+// Catalog IDs whose owner prints only the first N code spans so far. G6's second span (the bugs-phase clause,
+// ` If it is a bug, run /file-issue #<n>.`) is P6's: start-gate.mjs prints it from P6 on, and the entry goes then.
+const OWNED_SPANS = { G6: 1 };
 
 // Split a Markdown table row on unescaped pipes; `\|` becomes `|` inside a cell.
 function cells(row) {
@@ -147,7 +154,7 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
   const catalog = parseCatalog();
 
   it('CT-IG-11: the catalog parses: every ID once, every row has text', () => {
-    for (const id of ['A1', 'C1', 'K0', 'K5', 'T1', 'T2', 'T3', 'T4', 'S1', 'P8', 'R1', 'F2', 'G1', 'G1b', 'G6', 'M1']) {
+    for (const id of ['A1', 'C1', 'K0', 'K5', 'T1', 'T2', 'T3', 'T4', 'S1', 'P8', 'R1', 'F2', 'G1', 'G1b', 'G4', 'G6', 'M1']) {
       assert.ok(catalog.get(id)?.length, `catalog row ${id}`);
     }
     assert.equal(catalog.get('S1')[0], 'stale: <branch>, <age> past timebox. /<cmd> <slug> to resume, /promote <slug> kill to close.');
@@ -167,7 +174,7 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
   it('CT-IG-11: every literal fragment of each owned message appears verbatim in its owner', () => {
     for (const [id, owners] of Object.entries(OWNERS)) {
       assert.ok(catalog.has(id), `${id} is in the catalog`);
-      const frags = catalog.get(id).flatMap(fragments);
+      const frags = catalog.get(id).slice(0, OWNED_SPANS[id] ?? Infinity).flatMap(fragments);
       assert.ok(frags.length > 0, `${id}: has literal text`);
       for (const owner of [].concat(owners)) {
         const source = fs.readFileSync(path.join(ROOT, owner), 'utf8');
@@ -419,5 +426,141 @@ describe('SPEC-2026-INTENT-GRADIENT argv only (#323)', () => {
     };
     for (const [name, src] of Object.entries(cases)) assert.notDeepEqual(argvProblems(src), [], name);
     assert.deepEqual(argvProblems("const m = /x/.exec(s);\nexecFile('git', ['status'], { env: scrubbedGitEnv(env) }, (e) => f(')'));"), [], 'RegExp#exec and a scrubbed git call are fine');
+  });
+});
+
+// #329: the start gate ahead of the worktree, and every body-only caller on --issue-json.
+describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const contractCheckLines = (text) => text.split('\n').filter((l) => /contract-check\.mjs/.test(l) && /--(issue-file|issue-json)\b/.test(l));
+  // Phase 0 of the workflow, up to Phase 1 (the worktree).
+  const phase = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
+
+  it('CT-IG-24: Phase 3, isabelle.md, implement-project-workflow.md and implement-issue.md run the pr-phase check as start-gate.mjs --phase pr, in their pre-push step', () => {
+    // Each call is anchored to the section that runs it before push (review #329 B-8). Round 3 (N5): the check runs
+    // inside start-gate.mjs --phase pr, which decides trust and resolves the base in the same process, so no caller
+    // hands a tmp/issue-<n>.json (or a base) to contract-check.mjs any more.
+    const prLines = (text) => text.split('\n').filter((l) => /start-gate\.mjs [^\n`]*--phase pr\b/.test(l));
+    for (const [file, n, from, to] of [
+      ['core/workflows/agent-implementation-workflow.md', '<n>', '## Phase 3:', '## Phase 4:'],
+      ['core/agents/isabelle.md', '<n>', '### Verification, Contract Check & PR Handoff', '### Your Team'],
+      ['core/workflows/implement-project-workflow.md', '<num>', '6. Run the project\'s pre-push gate', '7. **Run a local code review'],
+      ['core/commands/implement-issue.md', '\\$ARGUMENTS', '4. **Pre-push gate**', '5. **Local code review**'],
+    ]) {
+      const text = read(file);
+      const section = phase(text, from, to);
+      assert.ok(text.includes(from) && text.indexOf(to) > text.indexOf(from), `${file}: the section ${from} exists`);
+      const calls = prLines(section);
+      assert.ok(calls.length >= 1, `${file} runs start-gate.mjs --phase pr inside ${from}`);
+      assert.equal(prLines(text).length, calls.length, `${file}: every --phase pr call is inside ${from}`);
+      for (const line of calls) {
+        assert.match(line, new RegExp(`start-gate\\.mjs ${n}( \\[[^\\]]*\\])? --repo <owner/name> --phase pr`), `${file}: ${line.trim().slice(0, 140)}`);
+        assert.doesNotMatch(line, /--base[ =]|origin\/main|refs\/remotes\/|--issue-json|--issue-file/, `${file} names no base and no file: ${line.trim().slice(0, 140)}`);
+      }
+      assert.doesNotMatch(text, /contract-check\.mjs[^\n]*--issue-(json|file)/, `${file} no longer calls contract-check.mjs with an issue file`);
+    }
+  });
+
+  it('CT-IG-24: no prompt or workflow under core/ still tells a caller to pass --issue-file', () => {
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+    const offenders = walk(path.join(ROOT, 'core'))
+      .filter((f) => f.endsWith('.md'))
+      .filter((f) => /contract-check\.mjs[^\n]*--issue-file/.test(fs.readFileSync(f, 'utf8')))
+      .map((f) => path.relative(ROOT, f));
+    assert.deepEqual(offenders, []);
+  });
+
+  it('CT-IG-24: worker-run.mjs hands the issue JSON to verifyContract, never a bare body, and fails closed naming start-gate.mjs', () => {
+    const src = read('core/scripts/worker-run.mjs');
+    assert.match(src, /tmp['"], `issue-\$\{n\}\.json`/, 'reads tmp/issue-<n>.json');
+    assert.match(src, /verifyContract\(\{[^}]*issueContracts/s);
+    assert.doesNotMatch(src, /verifyContract\(\{[^}]*issueBodies/s, 'no body-only call');
+    assert.match(src, /start-gate\.mjs \$\{n\} --repo/);
+    assert.match(src, /issue_json_missing/, 'an absent file has its own status (review G#8), not issue_json_required');
+  });
+
+  it('CT-IG-29: /implement-issue runs start-gate.mjs before the first worktree step and stops on any non-zero exit', () => {
+    const text = read('core/commands/implement-issue.md');
+    const gate = text.search(/start-gate\.mjs \$ARGUMENTS --repo <owner\/name>/);
+    const worktree = text.search(/git worktree add/);
+    const claim = text.search(/\*\*Claim\*\*/);
+    const isabelle = text.search(/\*\*Before invoking Isabelle\*\*/);
+    assert.ok(gate > 0 && worktree > 0, 'both present');
+    assert.ok(gate < worktree, 'start-gate precedes git worktree add');
+    assert.ok(gate < claim, 'start-gate precedes the claim');
+    assert.ok(gate < isabelle, 'start-gate precedes the dispatch of Isabelle');
+    assert.match(text, /\*\*Stop on any non-zero exit\*\*/);
+    assert.match(text, /relay the script's stderr/);
+    assert.match(text, /never from `origin`/);
+  });
+
+  it('CT-IG-29: agent-implementation-workflow.md Phase 0 runs start-gate.mjs before any claim or worktree and stops on any non-zero exit', () => {
+    const text = read('core/workflows/agent-implementation-workflow.md');
+    const p0 = phase(text, '## Phase 0', '## Phase 1');
+    const gate = p0.search(/start-gate\.mjs <number> --repo <owner\/name>/);
+    assert.ok(gate > 0, 'Phase 0 names start-gate.mjs with --repo');
+    assert.ok(gate < p0.search(/update-issue/), 'before the claim');
+    assert.ok(gate < p0.search(/claim\.mjs acquire/), 'before the fleet claim');
+    assert.match(p0, /\*\*Stop on any non-zero exit\*\*/);
+    assert.match(p0, /relay its stderr/);
+    assert.doesNotMatch(p0, /git worktree add/, 'the worktree step is in Phase 1, after the gate');
+    assert.ok(text.indexOf('start-gate.mjs') < text.indexOf('git worktree add'), 'the gate precedes the first worktree step');
+  });
+
+  it('review G#3, round 2 N2: no worktree step carries a copy of the start gate file over (the pre-push step re-runs the gate)', () => {
+    for (const [file, from, to] of [
+      ['core/commands/implement-issue.md', 'git worktree add', '3. **Implement**'],
+      ['core/workflows/agent-implementation-workflow.md', '## Phase 1', '## Phase 2'],
+      ['core/workflows/implement-project-workflow.md', '3. Create the worktree', '4. Set the board'],
+    ]) {
+      const text = read(file);
+      const step = text.slice(text.indexOf(from), text.indexOf(to));
+      assert.ok(step.length > 0, `${file}: the worktree step`);
+      assert.doesNotMatch(step, /cp [^\n]*tmp\/issue-/, `${file}: the worktree step copies no tmp/issue-<n>.json`);
+    }
+  });
+
+  it('review G#5/G#9: worker-dispatch.md runs the start gate before an implement run; Phase 0 lists the start gate first', () => {
+    const dispatch = read('core/workflows/worker-dispatch.md');
+    const impl = dispatch.slice(dispatch.indexOf('## Dispatching an implement run'), dispatch.indexOf('## Dispatching the objective review'));
+    assert.match(impl, /start-gate\.mjs <n> --repo <owner\/name>/);
+    // Round 2 N2: the conductor passes back the hash it kept; the package cannot vouch for itself.
+    assert.match(impl, /worker-run\.mjs --package [^\n]*\\\n\s*--expect-package-hash <EXPECT_PACKAGE_HASH>/);
+    // Round 3 n2: the review dispatch passes it too.
+    const rev = dispatch.slice(dispatch.indexOf('## Dispatching the objective review'));
+    assert.match(rev, /worker-run\.mjs --package [^\n]*\\\n\s*--expect-package-hash <EXPECT_PACKAGE_HASH>/);
+    const p0 = phase(read('core/workflows/agent-implementation-workflow.md'), '## Phase 0', '## Phase 1');
+    const firstBullet = p0.split('\n').find((l) => l.startsWith('- '));
+    assert.match(firstBullet, /start gate/, `the first Phase 0 bullet is the start gate: ${firstBullet}`);
+  });
+
+  it('review round 3 N9: worktree creation, review targets and worker-package name the recorded default branch, never origin/main', () => {
+    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
+      const bad = read(file).split('\n').filter((l) => /git worktree add|gate reviewer|code review|code-review|worker-package\.mjs|--base/.test(l) && /origin\/main\b/.test(l));
+      assert.deepEqual(bad, [], `${file} still types origin/main`);
+    }
+    assert.match(read('core/workflows/agent-implementation-workflow.md'), /git worktree add [^\n]*refs\/remotes\/origin\/<default>/);
+    assert.match(read('core/workflows/agent-implementation-workflow.md'), /`base\.default_branch`/, 'where <default> comes from is said');
+  });
+
+  it('review round 4 F5/F7: no typed origin/main left in the worktree, rebase and pre-push prose; § 4 names --phase pr', () => {
+    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/agents/aaron.md', 'core/commands/pre-push.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
+      const bad = read(file).split('\n').filter((l) => /origin\/main\b/.test(l) && !/never a typed `origin\/main`/.test(l));
+      assert.deepEqual(bad, [], `${file} still types origin/main`);
+    }
+    const spec = read('docs/specs/intent-gradient-universal-specs.md');
+    assert.match(spec, /^\| `core\/scripts\/start-gate\.mjs <n> --repo <owner\/name> \[--phase pr\]` \|[^\n]*--phase pr` is the Phase 3 check/m);
+    assert.doesNotMatch(spec, /move every caller to --issue-json|body-only callers switched to `--issue-json`/);
+    assert.doesNotMatch(read('core/workflows/implement-project-workflow.md'), /files are what the phase's contract check consumes/);
+  });
+
+  it('CT-IG-29: the Tier S flip is stated: shipped plus a filled Outcome in the single implementation commit', () => {
+    for (const file of ['core/commands/implement-issue.md', 'core/workflows/agent-implementation-workflow.md']) {
+      const text = read(file);
+      assert.match(text, /Tier S flip/, file);
+      assert.match(text, /status: shipped/, file);
+      assert.match(text, /## Outcome/, file);
+      assert.match(text, /single implementation commit/, file);
+    }
   });
 });
