@@ -463,8 +463,12 @@ fi
 # fetch_blob <sha> <path> <outfile>: a file of the base repository through the contents API at a commit SHA.
 # 0 written, 3 absent (404), 4 not a regular file (a directory, a symlink, a submodule, a path the API resolved elsewhere),
 # 1 anything else (a failed read, a file over the contents API's 1 MiB).
+# Each path segment is percent-encoded, so a name with a space, `+`, `?`, `#`, `%` or any other character reaches the API as
+# that one path at that one ref (engsys#331 review, Nyx F3); the answer must still name exactly that path.
 fetch_blob() {
-  "$FLEET_GH" api "repos/$BASE_REPO/contents/$2?ref=$1" >"$CC_WORK/spec.json" 2>"$CC_WORK/spec.err" </dev/null || {
+  local enc
+  enc="$(jq -rn --arg p "$2" '$p | split("/") | map(@uri) | join("/")')" || return 1
+  "$FLEET_GH" api "repos/$BASE_REPO/contents/$enc?ref=$1" >"$CC_WORK/spec.json" 2>"$CC_WORK/spec.err" </dev/null || {
     grep -q 'HTTP 404' "$CC_WORK/spec.err" && return 3
     return 1
   }
@@ -506,11 +510,10 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
   ALL_SPECS="$(printf '%s\n%s\n' "$CITED" "$CHANGED_SPECS" | sort -u)"
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    # only a path contract-check would accept is fetched; any other is left out, and it reports it (invalid_spec_path, or spec_not_on_base)
+    # every path contract-check's lexicalSpecPath accepts is fetched, whatever its characters or length (fetch_blob percent-encodes
+    # it); any other is left out, and contract-check reports it (invalid_spec_path). A read that fails is spec_snapshot_unreadable.
     case "$p" in docs/specs/*.md) ;; *) continue ;; esac
-    case "$p" in *[!A-Za-z0-9._/-]*) continue ;; esac
     case "/$p/" in */../*|*/./*) continue ;; esac
-    [ "${#p}" -le 200 ] || continue
     # a file the PR adds is not "on the base", whatever the base's answer
     ADDED="$(jq -r --arg p "$p" 'any(.[]; .filename == $p and (.status == "added" or .status == "renamed" or .status == "copied"))' "$CC_WORK/files.json")"
     CITED_HERE="$(printf '%s\n' "$CITED" | grep -Fxq -- "$p" && echo 1 || echo 0)"
