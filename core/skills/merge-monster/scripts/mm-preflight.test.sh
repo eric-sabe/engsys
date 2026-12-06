@@ -1033,6 +1033,20 @@ doc_has "the visible bug_spec_deferred warning" 'bug_spec_deferred'
 doc_has "base equals head or is a descendant" 'base_not_before_head'
 doc_has "contract-check unloadable" 'contract_check_unavailable'
 doc_has "closing issues unreadable" 'closing_issues_unreadable'
+# the gated carve-outs (engsys#331 review, general 6): a gated PR is never queued, and mergeBy operator gets no gate request
+folded() { tr -s '[:space:]' ' ' <"$1"; }
+[ "$(folded "$MM_DIR/SKILL.md" | grep -o 'Pass → `mm:queued` unless `specGate.gated` or `rulesetGate.gated`' | wc -l | tr -d ' ')" = 2 ] \
+  && ok "SKILL.md: both 'Pass → mm:queued' lines (READY, VERDICT_WAKE) carve out gated PRs" || bad "SKILL.md: both 'Pass → mm:queued' lines carve out gated PRs"
+folded "$MM_DIR/SKILL.md" | grep -Fq -- '`rulesetGate.gated` included) → `mm:blocked (operator gate)` + a gate request, unless `specGate.mergeBy` is `"operator"` (then post no gate request and never merge' \
+  && ok "SKILL.md queue item (5): operator-gated includes both gates, and mergeBy operator gets no gate request" || bad "SKILL.md queue item (5) carve-out"
+folded "$MM_DIR/references/runbook-details.md" | grep -Fq -- 'Operator-gated includes `specGate.gated` and `rulesetGate.gated`. The exception is `specGate.mergeBy` set to `"operator"`: post no gate request and never merge' \
+  && ok "runbook queue item 5: mergeBy operator gets no gate request" || bad "runbook queue item 5 carve-out"
+folded "$MM_DIR/references/runbook-details.md" | grep -Fq -- 'Pass → `mm:queued` + position comment, unless `specGate.gated` or `rulesetGate.gated`' \
+  && ok "runbook READY: Pass → mm:queued carves out gated PRs" || bad "runbook READY carve-out"
+doc_has "post no gate request (mergeBy operator)" 'post no gate request'
+doc_has "  …and never merge" 'never merge'
+grep -Fq -- 'preflight_gated' "$MM_DIR/SKILL.md" && ok "SKILL.md names the tick's preflight_gated" || bad "SKILL.md names the tick's preflight_gated"
+for r in file_list_unreadable issue_trust_unreadable spec_snapshot_unreadable; do doc_has "the new reason $r is described" "$r"; done
 case "$SK" in *'--check-contract` can only force it on'*) ok "SKILL.md: --check-contract is no longer the switch" ;; *) bad "SKILL.md: --check-contract is no longer the switch" ;; esac
 case "$SK" in *"every such PR fails"*) bad "SKILL.md no longer says every such PR fails missing_issue_meta" ;; *) ok "SKILL.md no longer says every such PR fails missing_issue_meta" ;; esac
 case "$RB" in *'`Refs #N` is accepted and never'*) ok "the runbook's closing-syntax check accepts Refs #N on a spec PR" ;; *) bad "the runbook's closing-syntax check accepts Refs #N on a spec PR" ;; esac

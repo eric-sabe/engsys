@@ -166,13 +166,18 @@ engsys (spec travels with the skill; the config travels with the repo).
    4. conflict-magnet touchers before wide quiet PRs (churn minimization)
    5. migration-bearing and operator-gated PRs → `mm:blocked (operator gate)`
       + a gate request (§ Operator gates); they wait for a verified GitHub
-      approval, never block others
+      approval, never block others. Operator-gated includes `specGate.gated`
+      and `rulesetGate.gated`. The exception is `specGate.mergeBy` set to
+      `"operator"`: post no gate request and never merge (the operator merges
+      by hand)
    6. tiebreak: FIFO by ready-time, small-and-old before big-and-fresh
    7. Dependabot only when the human queue is empty
    8. exactly one PR in `mm:active` at a time
 2. **Act on events:**
    - `READY #N` → run **preflight** (below). Pass → `mm:queued` + position
-     comment. Fail → remove `mm:ready`, comment exactly what's missing, then
+     comment, unless `specGate.gated` or `rulesetGate.gated` (then item 5:
+     the operator gate, or for `mergeBy: "operator"` post no gate request and
+     never merge). Fail → remove `mm:ready`, comment exactly what's missing, then
      **nudge the author** (§ Cross-session messaging) — a bounce is the case
      where notification latency costs the most. Exit 3
      (`security_review_required`) with nothing else failing is not a bounce:
@@ -475,11 +480,15 @@ read again at the end: if it moved, `head_moved`.
 **`specGate`.** Every snapshot carries `specGate`: `{gated: false}`, or
 `{gated: true, kind: "spec_only" | "spec_edit", files, warnings, head,
 mergeBy: "gate" | "operator"}`. It needs no flag and no config key. `spec_edit`
-is a PR that closes an issue and edits an existing spec: contract-check lists
-(`contractCheck.specEdits`) each cited spec that differs from its base in more
-than frontmatter `status`, `updated` and its `## Outcome` section, and every
-changed existing `docs/specs/*.md` no closing issue cites, whatever `touches`
-says (a `docs/**` glob never covers a spec). A PR can carry `rulesetGate` and
+is any other PR that changes a spec, whatever the contract says. With the
+contract on, contract-check lists (`contractCheck.specEdits`) each cited spec
+that differs from its base in more than frontmatter `status`, `updated` and its
+`## Outcome` section (compared as parsed, too), every changed existing
+`docs/specs/*.md` no closing issue cites, whatever `touches` says (a `docs/**`
+glob never covers a spec), and every spec the PR adds. With it off, every
+changed `docs/specs/*.md` path is listed, with no closeout exemption. Either
+way every changed spec is validated at the head as for `spec_only`, and a file
+list that is not the whole PR fails closed (`file_list_unreadable`). A PR can carry `rulesetGate` and
 `specGate`; each needs its own `gate-check` exit 0. A gated PR is never `ok`
 until approved: hold it (not ready). `review_marker` does not apply to a
 `spec_only` PR; it still applies to `spec_edit`.
@@ -504,8 +513,9 @@ flag). A fleet App or `trusted_apps` bot is not an operator here.
 **Reasons preflight can print** (exit 1 unless noted; remove `mm:ready`,
 comment, nudge): `issue_file_not_accepted`; `pull_unreadable`;
 `pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
-read; with the contract on, also a list shorter than `changed_files`, or a path
-with a line break); `closing_issues_unreadable`; `issue_fetch_failed`;
+read, or it is not the whole PR on a PR that is not `spec_only`: shorter than
+`changed_files`, or over 3000 files; with the contract on, also a path with a
+line break); `closing_issues_unreadable`; `issue_fetch_failed`;
 `issue_trust_unreadable` (an issue was read but its trust could not be decided:
 the operator source, the body, a text, the comment list, the team or a
 membership could not be read; never read as "no meta");
@@ -513,7 +523,9 @@ membership could not be read; never read as "no meta");
 loadable) and `contract_check_failed` (contract-check crashed or gave no
 verdict); `base_not_before_head` (the base is the head, or the head is already
 in its history: an empty diff) and `base_unreadable`;
-`spec_snapshot_unreadable`; `merge_config_unreadable`;
+`spec_snapshot_unreadable` (a cited or changed spec could not be read at the
+base or the head as a regular file; a spec is never skipped, whatever its
+name); `merge_config_unreadable`;
 `operator_source_unreadable`; `spec_pr_closes_issue`;
 `spec_only_not_regular`; `spec_head_unreadable`; `spec_base_unreadable`;
 `spec_validator_unavailable` and `spec_validator_failed`;
