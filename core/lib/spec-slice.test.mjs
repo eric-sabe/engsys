@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { hermeticGit } from './git-env.mjs';
 import {
   BRANCH_RE,
+  DUPLICATE_KEYS,
+  FENCE_RE,
   SLUG_RE,
   inspectSpecLifecycle,
   main,
@@ -200,6 +202,35 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
     // M with no anchors at all, read from text (the parser defaults anchors to []).
     const noAnchors = frontmatterOf(['spec_id: SPEC-2026-TIER-M', 'status: active', 'tier: M', 'owners: [a]', 'generated: 2026-12-01']);
     assert.deepEqual(validateSpecFrontmatter(noAnchors).errors.map((e) => e.split(':')[0]), ['non_negotiable_anchors']);
+  });
+
+  it('CT-IG-35: a frontmatter key set by two lines is duplicate_frontmatter_key (land-spec and preflight read the same validator)', () => {
+    const lines = ['spec_id: SPEC-2026-SMALL-A', 'status: draft', 'tier: S', 'owners: [eric]', 'generated: 2026-12-01', 'issues: [12]'];
+    assert.deepEqual(validateSpecFrontmatter(frontmatterOf(lines)).errors, []);
+    const dup = frontmatterOf([...lines, 'status: shipped']);
+    const res = validateSpecFrontmatter(dup);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.errors.map((e) => e.split(':')[0]), ['status']);
+    assert.match(res.errors[0], /^status: duplicate_frontmatter_key/);
+    // Any key, not only status; a repeat of an unknown key (`updated`) counts too.
+    assert.match(validateSpecFrontmatter(frontmatterOf([...lines, 'updated: 2026-12-02', 'updated: 2026-12-03'])).errors.join('|'), /^updated: duplicate_frontmatter_key/);
+    assert.match(validateSpecFrontmatter(frontmatterOf([...lines, 'tier: M'])).errors.join('|'), /tier: duplicate_frontmatter_key/);
+    // The record rides on a symbol: invisible to the key list and to JSON, and it survives a spread.
+    assert.deepEqual(dup[DUPLICATE_KEYS], ['status']);
+    assert.ok(!Object.keys(dup).includes('status:'));
+    assert.ok(!JSON.stringify(dup).includes('duplicate'));
+    assert.equal(validateSpecFrontmatter({ ...dup }).ok, false, 'a copy of the frontmatter keeps the record');
+    // A clean parse carries no record at all, so a deepEqual of a parsed object is unchanged.
+    assert.equal(DUPLICATE_KEYS in frontmatterOf(lines), false);
+    // Block-list keys repeated, and a key repeated after a block list.
+    assert.match(validateSpecFrontmatter(frontmatterOf([...lines, 'amends:', '  - SPEC-2026-A', 'amends: []'])).errors.join('|'), /amends: duplicate_frontmatter_key/);
+  });
+
+  it('FENCE_RE is exported and reads a fence line as the other readers do', () => {
+    assert.deepEqual(FENCE_RE.exec('```js')?.slice(1), ['```', 'js']);
+    assert.deepEqual(FENCE_RE.exec('   ~~~~')?.slice(1), ['~~~~', '']);
+    assert.equal(FENCE_RE.exec('    ```'), null, 'four spaces is an indented code line, not a fence');
+    assert.equal(FENCE_RE.exec('``'), null);
   });
 
   it('CT-IG-03: unknown keys only warn, and the slicer never throws on enums', () => {

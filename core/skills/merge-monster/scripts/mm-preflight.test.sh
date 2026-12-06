@@ -735,6 +735,11 @@ rc_is "CT-IG-32: status: done added fails on the new violation" 1
 has "  …as spec_frontmatter_invalid" 'spec_frontmatter_invalid'
 has "  …naming the path" 'docs/specs/a.md'
 has "  …and the error" 'status: must be one of'
+spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "${SPEC_VALID/status: active/status: active$'\n'status: shipped}"
+runj
+rc_is "#332: a head spec with a second status: line fails the same way (preflight and land-spec share the validator)" 1
+has "  …as spec_frontmatter_invalid" 'spec_frontmatter_invalid'
+has "  …naming the duplicate key" 'status: duplicate_frontmatter_key'
 spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_NOGEN"; blob "$HEAD_SHA" docs/specs/a.md "${SPEC_NOGEN/x$'\n'/y$'\n'}"
 runj
 rc_is "CT-IG-32: an edit to an old spec whose base already lacks generated is only a warning" 0

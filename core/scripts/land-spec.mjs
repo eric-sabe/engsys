@@ -1,0 +1,711 @@
+#!/usr/bin/env node
+// land-spec.mjs — lands a product spec on `spec/<slug>` by plumbing, idempotently, and opens its PR (NA-IG-6, NA-IG-10).
+//
+// Zero-dependency ESM, Node >= 20. Design: docs/specs/intent-gradient-universal-specs.md, Architecture § 3
+// ("Landing specs"), § 4 (Scripts), Security § 1 (the "Prompt-injected agent" row: forged markers).
+//
+//   node land-spec.mjs --repo <owner/name> docs/specs/<slug>.md
+//
+// Specs land by a docs-only PR, and that merge is the operator's approval. The model must not hand-run git to get
+// there, so this one script:
+//   1. checks the path (`docs/specs/<slug>.md`, a regular file, no symlink anywhere on it, opened with O_NOFOLLOW and
+//      read from that one descriptor), the content (no line that starts with a forged trust marker) and the
+//      frontmatter (status draft or active, one `status:` line, tier S, M or L, validateSpecFrontmatter ok), all on
+//      the exact bytes that will be committed;
+//   2. runs gitleaks on those bytes (commit-tree skips the pre-commit hook);
+//   3. reads the repository's default branch and its tip from the GitHub API (never from the clone), fetches that
+//      commit by SHA, and builds ONE commit on it holding only the spec (temporary index in a private directory,
+//      `commit-tree`, mode 100644): the operator's checkout, HEAD, index and other files are never touched;
+//   4. pushes `<sha>:refs/heads/spec/<slug>` (multi-fleet: `spec/<fleet>/<slug>`) with
+//      `--force-with-lease=<ref>:<the PR head as the API reports it>`, hooks included;
+//   5. opens the PR (`gh pr create`) with a title and body made from the validated slug, spec_id and issue numbers.
+// It never approves, merges or labels a PR. It keeps the working-tree draft until the PR merges; a re-run after the
+// merge removes an untracked draft whose bytes match the landed blob and says so.
+//
+// Idempotent: with an open PR on the branch it updates the branch and makes no second PR. It adopts only a PR that is
+// its own (same repository, head exactly the branch, base the default branch, no closing keyword in the body, and a
+// head commit of its own shape: one parent on the default branch, one changed path: the spec).
+//
+// Exit codes: 0 landed; 1 refused (the reason token comes first on stderr); 3 the lease failed or the PR / branch is
+// not this script's; 4 a git or gh failure after validation. The last stdout line of a landing is
+// `landed <branch> pr=<n> url=<url>`.
+//
+// NA-IG-10: every git and gh spawn is execFile with an argument array; git always gets scrubbedGitEnv(), replace refs
+// off, literal pathspecs and `core.fsmonitor=false`; nothing reaches a shell string.
+
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
+import { ghApiClient } from '../lib/gate-check.mjs';
+import { scrubbedGitEnv } from '../lib/git-env.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
+import { CONTRACT_TOKENS, REPO_RE, ghRunner, resolveGh, slugFromRemote } from '../lib/issue-contract.mjs';
+import { MARKER as NYX_REVIEW_MARKER } from '../lib/security-verdict.mjs';
+import { DUPLICATE_KEYS, FENCE_RE, SLUG_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
+import { DEFAULT_LABEL, createMarkerRe, normalizeUntrusted } from '../lib/untrusted.mjs';
+import { isSpecHead } from './start-gate.mjs';
+
+// ---------------------------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------------------------
+
+/** The comment-marker names a spec line may not start with (Security § 1): one list, built from the markers' own exports. */
+const NYX_REVIEW_TOKEN = NYX_REVIEW_MARKER.replace(/^<!--\s*/, '').replace(/\s*-->$/, '');
+export const REFUSED_MARKERS = Object.freeze({
+  /** `<!-- <token>` at the start of a line: issue-contract's tokens, security-verdict's marker, and gate-check's request. */
+  commentTokens: Object.freeze([...CONTRACT_TOKENS, NYX_REVIEW_TOKEN, 'gate-request']),
+  /** The untrusted envelope: untrusted.mjs's marker regexp for this label (`createMarkerRe`, a fresh one per use). */
+  envelopeLabel: DEFAULT_LABEL,
+});
+
+/** A fleet id, as claim.mjs and federation.mjs read it (the test pins this to claim.mjs's export). */
+export const FLEET_ID_RE = /^[a-z][a-z0-9-]{1,20}$/;
+/** A closing keyword followed by an issue number: a PR body that has one is not land-spec's (Amendment, Requirement 5). */
+export const CLOSING_RE = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b\s*:?\s*#\d/i;
+const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const SPEC_PATH_RE = /^docs\/specs\/([^/]+)\.md$/;
+/** A spec larger than this is not a spec. */
+const MAX_SPEC_BYTES = 2 * 1024 * 1024;
+const MAX_BUFFER = 64 * 1024 * 1024;
+const LANDABLE_STATUSES = ['draft', 'active'];
+const LANDABLE_TIERS = ['S', 'M', 'L'];
+
+export const EXIT = Object.freeze({ LANDED: 0, REFUSED: 1, LEASE: 3, FAILED: 4 });
+
+const USAGE = `usage:
+  land-spec.mjs --repo <owner/name> docs/specs/<slug>.md
+      Lands a product spec: sets status: active in one commit on the default branch's tip (read from the GitHub API),
+      pushes it to spec/<slug> (spec/<fleet>/<slug> when FLEET_ID is set) and opens the PR. Re-running it with the PR
+      open updates the branch and opens no second PR. It never approves, merges or labels a PR.
+      --repo is required and is never inferred from the clone. The path is relative to the repository's top level.
+  land-spec.mjs --help
+
+exit codes: 0 landed; 1 refused (the reason token is first on stderr); 3 lease failed or a foreign PR or branch;
+4 a git or gh failure after validation. The last stdout line is: landed <branch> pr=<n> url=<url>
+`;
+
+const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
+
+/** A refusal or failure with its exit code and reason token. */
+class LandError extends Error {
+  constructor(code, token, detail = '') {
+    super(`${token}: ${detail}`);
+    this.exitCode = code;
+    this.token = token;
+    this.detail = detail;
+  }
+}
+const refuse = (token, detail) => new LandError(EXIT.REFUSED, token, detail);
+const foreign = (token, detail) => new LandError(EXIT.LEASE, token, detail);
+const failed = (token, detail) => new LandError(EXIT.FAILED, token, detail);
+
+// ---------------------------------------------------------------------------------------------
+// The path: no link is followed (Amendment, Requirement 1)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The slug of a spec path argument, or null: `docs/specs/<slug>.md` with a slug of spec-slice's SLUG_RE. A path with
+ * a `..`, a second directory level, an uppercase letter, a backslash or a leading `/` has no match.
+ */
+export function slugOfSpecPath(arg) {
+  if (typeof arg !== 'string') return null;
+  const m = SPEC_PATH_RE.exec(arg);
+  return m && SLUG_RE.test(m[1]) ? m[1] : null;
+}
+
+/**
+ * Read the spec from `top`: lstat of every component (none may be a symlink; `docs` and `docs/specs` directories, the
+ * file regular), then open with O_NOFOLLOW, fstat and read from that one descriptor. Returns
+ * { bytes, dev, ino } (the identity of what was read, for a later removal). Throws invalid_spec_path.
+ */
+export function readSpecFile(top, rel) {
+  const bad = (why) => refuse('invalid_spec_path', `${rel}: ${why}`);
+  const parts = rel.split('/');
+  let at = top;
+  for (let i = 0; i < parts.length; i++) {
+    at = path.join(at, parts[i]);
+    let st;
+    try { st = fs.lstatSync(at); } catch { throw bad(i === parts.length - 1 ? 'no such file' : `${parts.slice(0, i + 1).join('/')} does not exist`); }
+    if (st.isSymbolicLink()) throw bad(`${parts.slice(0, i + 1).join('/')} is a symlink; land-spec follows no link`);
+    if (i < parts.length - 1 && !st.isDirectory()) throw bad(`${parts.slice(0, i + 1).join('/')} is not a directory`);
+    if (i === parts.length - 1 && !st.isFile()) throw bad('not a regular file');
+  }
+  if (typeof fs.constants.O_NOFOLLOW !== 'number') throw bad('this platform cannot open a file without following links');
+  let fd;
+  try {
+    fd = fs.openSync(at, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  } catch (e) {
+    throw bad(`cannot be opened without following a link (${e.code || 'error'})`);
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw bad('not a regular file');
+    if (st.size > MAX_SPEC_BYTES) throw refuse('invalid_spec_content', `${rel} is larger than ${MAX_SPEC_BYTES} bytes`);
+    const bytes = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < bytes.length) {
+      const n = fs.readSync(fd, bytes, got, bytes.length - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    // The path, resolved, must still be this path: a directory swapped for a link after the lstat is caught here.
+    let real;
+    try { real = fs.realpathSync(at); } catch { throw bad('vanished while it was read'); }
+    if (real !== path.join(fs.realpathSync(top), ...parts)) throw bad(`resolves to ${real}, outside docs/specs/`);
+    return { bytes: bytes.subarray(0, got), dev: st.dev, ino: st.ino };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Content: no forged trust marker (Amendment, Requirement 3)
+// ---------------------------------------------------------------------------------------------
+
+const LINE_BREAK_RE = /\r\n|[\n\r\u2028\u2029\u0085]/;
+const escapeRe = (s) => s.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+const TOKEN_ALT = REFUSED_MARKERS.commentTokens.map(escapeRe).join('|');
+const COMMENT_MARKER_RE = new RegExp(`^<!--\\s*(${TOKEN_ALT})`, 'i');
+const TOKEN_START_RE = new RegExp(`^(${TOKEN_ALT})`, 'i');
+const BARE_OPENER_RE = /^<!--\s*$/;
+/** What may stand before an envelope marker on a line that still "starts with" it: rule and quote decoration, never a letter or a backtick. */
+const ENVELOPE_PREFIX_RE = /^[\s=\-_*#>~|+:.]*$/;
+const lstrip = (s) => s.replace(/^\s+/, '');
+
+/** The raw line and its normalized form (NFKC, invisible characters stripped, homoglyphs folded), without repeats. */
+const variantsOf = (line) => [...new Set([line, normalizeUntrusted(line)])];
+
+/** The marker a line starts with (after leading whitespace, case-insensitively), or null. */
+function startsWithMarker(line) {
+  for (const v of variantsOf(line)) {
+    const s = lstrip(v);
+    const m = COMMENT_MARKER_RE.exec(s);
+    if (m) return m[1].toLowerCase();
+    const e = createMarkerRe(REFUSED_MARKERS.envelopeLabel).exec(s); // a fresh regexp, never the shared g-flag MARKER_RE
+    if (e && ENVELOPE_PREFIX_RE.test(s.slice(0, e.index))) return 'untrusted-envelope';
+  }
+  return null;
+}
+/** Does the line open an HTML comment and say nothing more (`<!--`), so that the next line carries the marker? */
+const opensBareComment = (line) => variantsOf(line).some((v) => BARE_OPENER_RE.test(lstrip(v)));
+/** The marker a line carries when it follows a bare `<!--` line. */
+function startsWithToken(line) {
+  for (const v of variantsOf(line)) {
+    const m = TOKEN_START_RE.exec(lstrip(v));
+    if (m) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * One reading of the lines. `commentAware` makes a fence line inside an HTML comment block (opened by a line starting
+ * `<!--` without `-->`) not count, as CommonMark reads an HTML block; without it only fences count. Returns
+ * { hits: [{ line, marker, next? }], openFence: line|null }. A line inside a fence is never a hit.
+ */
+function scanLines(lines, { commentAware, ignoreFences = false, from = 0 }) {
+  const hits = [];
+  let fence = null; // { marker, line } while inside a fenced block
+  let comment = false;
+  for (let i = from; i < lines.length; i++) {
+    const l = lines[i];
+    const f = FENCE_RE.exec(l);
+    if (!ignoreFences && fence) {
+      if (f && f[1][0] === fence.marker[0] && f[1].length >= fence.marker.length && !f[2].trim()) fence = null;
+      continue;
+    }
+    if (commentAware && comment) {
+      if (l.includes('-->')) comment = false;
+    } else if (!ignoreFences && f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = { marker: f[1], line: i + 1 };
+      continue;
+    }
+    const marker = startsWithMarker(l);
+    if (marker) {
+      hits.push({ line: i + 1, marker });
+    } else if (opensBareComment(l)) {
+      // `<!--` alone, then the marker on the next line: the same forgery, split across two lines.
+      const next = lines[i + 1];
+      const token = next === undefined ? null : startsWithToken(next);
+      if (token) hits.push({ line: i + 1, marker: token, next: i + 2 });
+    }
+    if (commentAware && !comment && lstrip(l).startsWith('<!--') && !l.slice(l.indexOf('<!--') + 4).includes('-->')) comment = true;
+  }
+  return { hits, openFence: fence ? fence.line : null };
+}
+
+/**
+ * The refusals a spec's text earns for forged markers (Security § 1, "Prompt-injected agent"). A line that STARTS (after
+ * leading whitespace, case-insensitively, with any `<!--\s*`) with a refused comment marker or with an untrusted
+ * envelope marker is a hit, outside a fenced block; a bare `<!--` line followed by a marker line is one too. The same
+ * text in backticks, mid-line or in a closed fence is allowed, so a spec can discuss the markers. An unclosed fence is
+ * itself refused (`unclosed_fence`), and everything after it is scanned as if it were not fenced, because a reader that
+ * ends the fence earlier sees those lines. Returns { problems: [{ token, line, detail }] } (empty when the text is fine).
+ */
+export function findForgedMarkers(text) {
+  const lines = String(text ?? '').split(LINE_BREAK_RE);
+  const problems = [];
+  const seen = new Set();
+  const add = (token, line, detail) => {
+    const key = `${token}:${line}`;
+    if (!seen.has(key)) { seen.add(key); problems.push({ token, line, detail }); }
+  };
+  const passes = [scanLines(lines, { commentAware: false }), scanLines(lines, { commentAware: true })];
+  for (const { openFence } of passes) {
+    if (openFence !== null) {
+      add('unclosed_fence', openFence, `the fence opened on line ${openFence} is never closed (a ~~~ fence is closed only by ~~~, a \`\`\` fence only by \`\`\`)`);
+      // The lines after it, read as unfenced: the marker a reader that ends the fence early would see.
+      for (const h of scanLines(lines, { commentAware: false, ignoreFences: true, from: openFence }).hits) {
+        add('forged_marker', h.line, `line ${h.line}${h.next ? ` (the marker is on line ${h.next})` : ''} starts with ${h.marker}`);
+      }
+    }
+  }
+  for (const { hits } of passes) {
+    for (const h of hits) add('forged_marker', h.line, `line ${h.line}${h.next ? ` (the marker is on line ${h.next})` : ''} starts with ${h.marker}`);
+  }
+  problems.sort((a, b) => a.line - b.line || a.token.localeCompare(b.token));
+  return { problems };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frontmatter: the exact committed bytes (Amendment, Requirement 2)
+// ---------------------------------------------------------------------------------------------
+
+const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/; // the same match parseSpecFrontmatter makes
+
+/**
+ * Set the one frontmatter `status:` line to `active` and check the committed text. Accepts only `status: draft` or
+ * `status: active`; refuses zero or two `status:` lines, any other status, an invalid frontmatter (the validator's
+ * errors) and a tier other than S, M or L. Everything but that one line is the draft's own bytes.
+ * → { text, frontmatter } or throws a refusal.
+ */
+export function activate(text) {
+  const m = FRONTMATTER_RE.exec(text);
+  if (!m) throw refuse('frontmatter_missing', 'the spec has no frontmatter (a --- block on the first line)');
+  const start = m[0].indexOf('\n') + 1;
+  const block = m[1];
+  const pieces = block.split('\n');
+  const isStatus = (p) => /^status\s*:/.test(p.replace(/\r$/, ''));
+  const at = pieces.flatMap((p, i) => (isStatus(p) ? [i] : []));
+  if (at.length > 1) throw refuse('duplicate_frontmatter_key', `status: set by ${at.length} lines; exactly one is allowed`);
+  if (at.length === 0) throw refuse('status_missing', 'the frontmatter has no status: line');
+  const before = parseSpecFrontmatter(text).frontmatter.status;
+  if (!LANDABLE_STATUSES.includes(before)) {
+    throw refuse('status_not_landable', `status is ${JSON.stringify(oneLine(before, 40))}; land-spec lands only status: draft or status: active (a shipped, concluded or archived spec is not landed again)`);
+  }
+  pieces[at[0]] = `status: active${pieces[at[0]].endsWith('\r') ? '\r' : ''}`;
+  const out = text.slice(0, start) + pieces.join('\n') + text.slice(start + block.length);
+
+  // Everything below is read from the bytes about to be committed.
+  const { frontmatter } = parseSpecFrontmatter(out);
+  if (frontmatter.status !== 'active' || (frontmatter[DUPLICATE_KEYS] ?? []).includes('status')) {
+    throw refuse('frontmatter_invalid', 'status: does not read as active after it was set');
+  }
+  const v = validateSpecFrontmatter(frontmatter);
+  if (!v.ok) {
+    const token = v.errors.some((e) => /duplicate_frontmatter_key/.test(e)) ? 'duplicate_frontmatter_key' : 'frontmatter_invalid';
+    throw refuse(token, `the frontmatter is invalid:\n${v.errors.map((e) => `  - ${e}`).join('\n')}`);
+  }
+  if (!LANDABLE_TIERS.includes(frontmatter.tier)) {
+    throw refuse('tier_not_landable', `tier is ${JSON.stringify(oneLine(frontmatter.tier, 20))}; land-spec lands tier S, M or L (a spike or prototype spec lands with --from)`);
+  }
+  return { text: out, frontmatter };
+}
+
+/** The PR title and body, made only from the validated slug, spec_id and issue numbers. */
+export function prText({ slug, frontmatter }) {
+  const issues = (Array.isArray(frontmatter.issues) ? frontmatter.issues : []).map(String);
+  return {
+    title: `spec(${slug}): ${frontmatter.spec_id}`,
+    body: issues.length > 0 ? `${issues.map((n) => `Refs #${n}`).join('\n')}\n` : `Spec ${frontmatter.spec_id}: docs/specs/${slug}.md\n`,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Spawning (argv only, scrubbed environment)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Run git with `args` in `cwd`. Resolves { code, stdout, stderr } and never rejects. The environment is
+ * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs off and literal
+ * pathspecs; `index` (a temporary index file) is set after the scrub. `core.fsmonitor=false` keeps a configured
+ * fsmonitor command from running.
+ */
+function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
+  return new Promise((resolve) => {
+    // The scrub comes first; the private index file (the one location variable this script sets) comes after it.
+    const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
+      cwd,
+      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      encoding: 'utf8',
+      timeout,
+      maxBuffer: MAX_BUFFER,
+    }, (e, stdout, stderr) => {
+      resolve({ code: e ? (Number.isInteger(e.code) ? e.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? e?.message ?? '') });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+/** Run a non-git program (gh, gitleaks). Resolves { code, stdout, stderr, missing }. */
+function runTool(bin, args, { cwd, env, timeout = 120000 }) {
+  return new Promise((resolve) => {
+    const child = execFile(bin, args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: MAX_BUFFER }, (e, stdout, stderr) => {
+      resolve({ code: e ? (Number.isInteger(e.code) ? e.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? e?.message ?? ''), missing: e?.code === 'ENOENT' });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end();
+  });
+}
+
+/** The environment of gh: repo-location variables scrubbed too, and no replace refs for any git it starts. */
+const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' });
+
+// ---------------------------------------------------------------------------------------------
+// The run
+// ---------------------------------------------------------------------------------------------
+
+/** git's stdout, or a LandError(4) naming what failed. */
+async function gitOk(ctx, args, what, opts = {}) {
+  const r = await runGit(args, { cwd: ctx.top, env: ctx.env, ...opts });
+  if (r.code !== 0) throw failed('git_failed', `${what}: ${oneLine(r.stderr)}`);
+  return r.stdout;
+}
+
+/** The secret scan that stands in for the skipped pre-commit hook: gitleaks on the exact blob. */
+async function scanSecrets(ctx, bytes, slug) {
+  const dir = path.join(ctx.work, 'scan');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, `${slug}.md`), bytes, { mode: 0o600 });
+  const r = await runTool('gitleaks', ['dir', '--redact', '--no-banner', '--no-color', dir], { cwd: ctx.work, env: ctx.env });
+  if (r.missing) {
+    ctx.err.write([
+      '',
+      '  WARNING: gitleaks is NOT installed, so the local secret scan was skipped.',
+      '     The spec commit was NOT scanned for secrets locally (land-spec builds it without the pre-commit hook).',
+      '     Install it so leaks are caught before they reach a push:',
+      '         brew install gitleaks      # macOS',
+      '         https://github.com/gitleaks/gitleaks#installing',
+      '     (CI still runs the secret-scan job as a backstop.)',
+      '',
+      '',
+    ].join('\n'));
+    return;
+  }
+  if (r.code !== 0) {
+    throw refuse('secret_found', `gitleaks reported a potential secret in the spec (exit ${r.code}); remove it, rotate the credential, and re-run:\n${(r.stdout + r.stderr).trim().slice(0, 2000)}`);
+  }
+}
+
+/** origin's fetch and push URLs must all name `repo` (Requirement 4). */
+async function checkOrigin(ctx) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  for (const push of [false, true]) {
+    const r = await runGit(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', '--', 'origin'], { cwd: ctx.top, env: ctx.env });
+    const urls = r.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+    if (r.code !== 0 || urls.length === 0) throw refuse('origin_mismatch', `origin has no ${push ? 'push' : 'fetch'} URL; land-spec pushes to origin, which must be ${ctx.repo}`);
+    for (const u of urls) {
+      const slug = slugFromRemote(u);
+      if (!slug || !same(slug, ctx.repo)) throw refuse('origin_mismatch', `origin's ${push ? 'push' : 'fetch'} URL names ${slug || 'no repository this script can read'}, not ${ctx.repo}; fix the remote, or pass the right --repo`);
+    }
+  }
+}
+
+/** One commit's shape: its parents, and the raw diff against the first parent. */
+async function commitShape(ctx, sha) {
+  const parents = (await gitOk(ctx, ['rev-list', '--parents', '-n', '1', sha], `reading the parents of ${sha}`)).trim().split(/\s+/).slice(1);
+  const raw = await gitOk(ctx, ['diff-tree', '-r', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-commit-id', '--raw', '-z', sha], `listing the paths ${sha} changes`);
+  const toks = raw.split('\0').filter((t) => t !== '');
+  const entries = [];
+  for (let i = 0; i + 1 < toks.length; i += 2) {
+    const m = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/.exec(toks[i]);
+    entries.push(m ? { srcMode: m[1], dstMode: m[2], src: m[3], dst: m[4], status: m[5], path: toks[i + 1] } : { path: toks[i + 1], malformed: true });
+  }
+  if (toks.length % 2 !== 0) entries.push({ path: '', malformed: true });
+  return { parents, entries };
+}
+
+/** Is `shape` land-spec's: one parent, one changed path (the spec), added or modified, mode 100644? */
+function isOwnShape(shape, specPath) {
+  const [e] = shape.entries;
+  return shape.parents.length === 1 && shape.entries.length === 1 && !e.malformed && e.path === specPath && e.dstMode === '100644' && (e.status === 'A' || e.status === 'M');
+}
+
+/** Fetch one commit by SHA (never a ref, never tags, replace refs off, FETCH_HEAD not written). */
+async function fetchCommit(ctx, sha, what) {
+  const r = await runGit(['fetch', '--no-tags', '--no-write-fetch-head', '--quiet', 'origin', sha], { cwd: ctx.top, env: ctx.env });
+  if (r.code !== 0) throw failed('fetch_failed', `fetching ${what} (${sha}) from origin: ${oneLine(r.stderr)}`);
+  const c = await runGit(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`], { cwd: ctx.top, env: ctx.env });
+  if (c.code !== 0 || c.stdout.trim() !== sha) throw failed('fetch_failed', `${what} (${sha}) is not a commit after the fetch`);
+}
+
+/** GET a repos/ path through the API client. → { status, json }. Throws failed. */
+async function apiGet(ctx, route) {
+  try {
+    return await ctx.api.request('GET', route);
+  } catch (e) {
+    throw failed('gh_failed', `GET ${route}: ${oneLine(e?.message || e)}`);
+  }
+}
+
+/** The default branch and its tip, from the API (P3's rule). */
+async function defaultBranchTip(ctx) {
+  const repoRes = await apiGet(ctx, `/repos/${ctx.repo}`);
+  if (repoRes.status !== 200) throw failed('gh_failed', `GET /repos/${ctx.repo} gave HTTP ${repoRes.status}`);
+  const def = repoRes.json?.default_branch;
+  if (typeof def !== 'string' || !DEFAULT_BRANCH_RE.test(def)) throw failed('gh_failed', `unusable default branch name ${JSON.stringify(oneLine(def, 80))}`);
+  const br = await apiGet(ctx, `/repos/${ctx.repo}/branches/${def}`);
+  const sha = br.json?.commit?.sha;
+  if (br.status !== 200 || typeof sha !== 'string' || !SHA_RE.test(sha)) throw failed('gh_failed', `GET /repos/${ctx.repo}/branches/${def} gave no usable tip commit (HTTP ${br.status})`);
+  return { def, tip: sha };
+}
+
+/** The open PRs whose head is this spec's branch (or a fleet's: isSpecHead), with the fields the adoption rule reads. */
+async function listSpecPrs(ctx) {
+  const r = await runTool(ctx.gh, ['pr', 'list', '-R', ctx.repo, '--state', 'open', '--limit', '1000', '--json', 'number,url,headRefName,baseRefName,isCrossRepository,headRefOid,body'], { cwd: ctx.top, env: ctx.toolEnv });
+  if (r.code !== 0) throw failed('gh_failed', `gh pr list: ${oneLine(r.stderr) || `exit ${r.code}`}`);
+  let list;
+  try { list = JSON.parse(r.stdout); } catch { throw failed('gh_failed', 'gh pr list did not answer JSON'); }
+  if (!Array.isArray(list)) throw failed('gh_failed', 'gh pr list did not answer a list');
+  return list.filter((p) => p && isSpecHead(p.headRefName, ctx.slug)).sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+}
+
+/** Refuse unless every PR on this spec's head is land-spec's own; return the one to adopt (or null). */
+function adoptablePr(ctx, prs, def) {
+  for (const p of prs) {
+    const why = [];
+    if (p.isCrossRepository !== false) why.push('it comes from a fork');
+    if (p.headRefName !== ctx.branch) why.push(`its head is ${JSON.stringify(oneLine(p.headRefName, 80))}, not ${ctx.branch}`);
+    if (p.baseRefName !== def) why.push(`its base is ${JSON.stringify(oneLine(p.baseRefName, 80))}, not ${def}`);
+    if (CLOSING_RE.test(String(p.body ?? ''))) why.push('its body closes an issue (a spec PR says `Refs #N`)');
+    if (!Number.isSafeInteger(p.number) || p.number < 1) why.push('it has no usable number');
+    if (why.length) throw foreign('spec_pr_foreign', `open PR #${oneLine(p.number, 12)} on ${oneLine(p.headRefName, 80)} is not land-spec's: ${why.join('; ')}. Nothing was pushed.`);
+  }
+  return prs[0] ?? null;
+}
+
+/** The blob at `rel` in commit `sha`: { mode, sha } or null. */
+async function blobAt(ctx, sha, rel) {
+  const out = await gitOk(ctx, ['ls-tree', '-z', sha, '--', rel], `reading ${rel} at ${sha}`);
+  const m = /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(out);
+  return m ? { mode: m[1], type: m[2], sha: m[3] } : null;
+}
+
+/** Is `rel` tracked in the operator's index? (A failure counts as tracked: a file is never removed on a guess.) */
+async function isTracked(ctx, rel) {
+  const r = await runGit(['ls-files', '-z', '--', rel], { cwd: ctx.top, env: ctx.env });
+  return r.code !== 0 || r.stdout.length > 0;
+}
+
+/** The PR URL in gh's stdout → { number, url }, or null. */
+function parsePrUrl(stdout, repo) {
+  const last = String(stdout).trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+  const m = /^(https:\/\/[^\s/]+\/([^\s/]+\/[^\s/]+)\/pull\/([1-9]\d*))$/.exec(last);
+  return m && m[2].toLowerCase() === repo.toLowerCase() ? { number: Number(m[3]), url: m[1] } : null;
+}
+
+/** Remove the working-tree draft after the landing merged: only an untracked file, and only the very file that was read. */
+async function removeMergedDraft(ctx, read) {
+  const rel = ctx.specPath;
+  if (await isTracked(ctx, rel)) {
+    ctx.out.write(`kept ${rel}: it is tracked, and land-spec never removes a tracked file\n`);
+    return;
+  }
+  const abs = path.join(ctx.top, rel);
+  let st;
+  try { st = fs.lstatSync(abs); } catch { return; }
+  if (!st.isFile() || st.dev !== read.dev || st.ino !== read.ino) {
+    ctx.out.write(`kept ${rel}: it changed since it was read\n`);
+    return;
+  }
+  fs.unlinkSync(abs);
+  ctx.out.write(`removed the untracked draft ${rel}: its bytes match the spec landed on ${ctx.def}\n`);
+}
+
+async function land(ctx, argvPath) {
+  const { err } = ctx;
+  // --- 1. local validation: nothing below touches the network, git state or gh until all of it passes ---
+  const slug = slugOfSpecPath(argvPath);
+  if (!slug) throw refuse('invalid_spec_path', `${JSON.stringify(oneLine(argvPath, 120))} must be docs/specs/<slug>.md (relative to the repository's top level; a slug is lowercase letters, digits and hyphens)`);
+  ctx.slug = slug;
+  ctx.specPath = `docs/specs/${slug}.md`;
+  const fleet = (ctx.env.FLEET_ID ?? '').trim();
+  if (fleet && !FLEET_ID_RE.test(fleet)) throw refuse('invalid_fleet_id', `FLEET_ID ${JSON.stringify(oneLine(fleet, 40))} must match ${FLEET_ID_RE.source}`);
+  ctx.branch = fleet ? `spec/${fleet}/${slug}` : `spec/${slug}`;
+
+  const top = await runGit(['rev-parse', '--show-toplevel'], { cwd: ctx.cwd, env: ctx.env });
+  if (top.code !== 0 || !top.stdout.trim()) throw refuse('not_a_checkout', `${ctx.cwd} is not inside a git checkout`);
+  ctx.top = top.stdout.trim();
+
+  const read = readSpecFile(ctx.top, ctx.specPath);
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes); } catch { throw refuse('invalid_spec_content', `${ctx.specPath} is not valid UTF-8`); }
+  if (text.includes('\0')) throw refuse('invalid_spec_content', `${ctx.specPath} holds a NUL byte`);
+
+  const { problems } = findForgedMarkers(text);
+  if (problems.length > 0) {
+    throw refuse(problems[0].token, `${ctx.specPath} cannot be landed:\n${problems.map((p) => `  - ${p.token}: ${p.detail}`).join('\n')}\nA line that starts with a trust marker is refused; the same text in backticks, mid-line or in a closed fence is fine.`);
+  }
+  const { text: landed, frontmatter } = activate(text);
+  const blobBytes = Buffer.from(landed, 'utf8');
+  await scanSecrets(ctx, blobBytes, slug);
+  await checkOrigin(ctx);
+  const { title, body } = prText({ slug, frontmatter });
+
+  // --- 2. the base and the PR, from the API ---
+  const { def, tip } = await defaultBranchTip(ctx);
+  ctx.def = def;
+  await fetchCommit(ctx, tip, `the tip of ${def}`);
+  const blobSha = (await gitOk(ctx, ['hash-object', '--stdin', '--no-filters'], 'hashing the spec', { input: blobBytes })).trim();
+
+  const prs = await listSpecPrs(ctx);
+  const pr = adoptablePr(ctx, prs, def);
+
+  // The spec already is what the default branch holds (the PR merged): finish up, never a second PR for the same bytes.
+  if (!pr) {
+    const onDefault = await blobAt(ctx, tip, ctx.specPath);
+    if (onDefault && onDefault.mode === '100644' && onDefault.sha === blobSha) {
+      const merged = await runTool(ctx.gh, ['pr', 'list', '-R', ctx.repo, '--state', 'merged', '--head', ctx.branch, '--limit', '1', '--json', 'number,url'], { cwd: ctx.top, env: ctx.toolEnv });
+      let m = null;
+      try { m = merged.code === 0 ? JSON.parse(merged.stdout)?.[0] : null; } catch { m = null; }
+      await removeMergedDraft(ctx, read);
+      const num = Number.isSafeInteger(m?.number) ? m.number : 'none';
+      ctx.out.write(`landed ${ctx.branch} pr=${num} url=${typeof m?.url === 'string' ? oneLine(m.url, 300) : 'none'}\n`);
+      return EXIT.LANDED;
+    }
+  }
+
+  // The expected tip of the branch, for the lease: the PR's head as the API reports it, or (no open PR) the branch's own
+  // head when it holds a commit of land-spec's shape (a push whose PR create failed), or nothing: the branch must be absent.
+  let expected = '';
+  let existing = null; // { sha, shape }
+  if (pr) {
+    if (typeof pr.headRefOid !== 'string' || !SHA_RE.test(pr.headRefOid)) throw failed('gh_failed', `PR #${pr.number} has no usable head commit`);
+    expected = pr.headRefOid;
+  } else {
+    const br = await apiGet(ctx, `/repos/${ctx.repo}/branches/${ctx.branch}`);
+    if (br.status === 200) {
+      const sha = br.json?.commit?.sha;
+      if (typeof sha !== 'string' || !SHA_RE.test(sha)) throw failed('gh_failed', `GET branches/${ctx.branch} gave no usable commit`);
+      expected = sha;
+    } else if (br.status !== 404) {
+      throw failed('gh_failed', `GET /repos/${ctx.repo}/branches/${ctx.branch} gave HTTP ${br.status}`);
+    }
+  }
+  if (expected) {
+    await fetchCommit(ctx, expected, pr ? `the head of PR #${pr.number}` : `the head of ${ctx.branch}`);
+    const shape = await commitShape(ctx, expected);
+    const [parent] = shape.parents;
+    const ancestor = shape.parents.length === 1 ? await runGit(['merge-base', '--is-ancestor', parent, tip], { cwd: ctx.top, env: ctx.env }) : null;
+    if (!isOwnShape(shape, ctx.specPath) || ancestor?.code !== 0) {
+      const detail = `${pr ? `the head of PR #${pr.number}` : `the existing branch ${ctx.branch}`} (${expected.slice(0, 12)}) is not a commit land-spec makes (one parent on ${def}, one changed path: ${ctx.specPath}, mode 100644). Nothing was pushed.`;
+      throw foreign(pr ? 'spec_pr_foreign_commit' : 'spec_branch_foreign', detail);
+    }
+    existing = { sha: expected, shape };
+  }
+
+  // --- 3. the commit, by plumbing, in a private index ---
+  let pushed = false;
+  let headSha = expected;
+  const same = existing && existing.shape.parents[0] === tip && existing.shape.entries[0].dst === blobSha;
+  if (!same) {
+    const index = path.join(ctx.work, 'index');
+    await gitOk(ctx, ['read-tree', `${tip}^{tree}`], 'reading the default branch tree into a private index', { index });
+    const blob = (await gitOk(ctx, ['hash-object', '-w', '--stdin', '--no-filters'], 'writing the spec blob', { input: blobBytes })).trim();
+    if (blob !== blobSha) throw failed('git_failed', 'the blob written is not the blob hashed');
+    await gitOk(ctx, ['update-index', '--add', '--cacheinfo', `100644,${blob},${ctx.specPath}`], 'placing the spec in the private index', { index });
+    const tree = (await gitOk(ctx, ['write-tree'], 'writing the tree', { index })).trim();
+    const ident = await runGit(['var', 'GIT_AUTHOR_IDENT'], { cwd: ctx.top, env: ctx.env });
+    const idEnv = ident.code === 0 ? {} : { GIT_AUTHOR_NAME: 'engsys land-spec', GIT_AUTHOR_EMAIL: 'land-spec@engsys.invalid', GIT_COMMITTER_NAME: 'engsys land-spec', GIT_COMMITTER_EMAIL: 'land-spec@engsys.invalid' };
+    const commit = (await gitOk({ ...ctx, env: { ...ctx.env, ...idEnv } }, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', tip, '-m', title, '-m', `Lands ${ctx.specPath} as status: active.`], 'writing the commit')).trim();
+    if (!SHA_RE.test(commit)) throw failed('git_failed', 'commit-tree did not answer a commit');
+
+    // The commit is checked before anything leaves this machine: one parent, the API's tip, one path, mode 100644.
+    const shape = await commitShape(ctx, commit);
+    if (shape.parents.length !== 1 || shape.parents[0] !== tip) throw failed('commit_shape', `the commit's parent is not ${tip}`);
+    if (!isOwnShape(shape, ctx.specPath) || shape.entries[0].dst !== blobSha) throw failed('commit_shape', `the commit changes ${shape.entries.map((e) => e.path).join(', ') || 'nothing'}, not only ${ctx.specPath}`);
+
+    // --- 4. the push: explicit refspec, lease on the expected tip, the operator's hooks included ---
+    const ref = `refs/heads/${ctx.branch}`;
+    const push = await runGit(['push', '--porcelain', `--force-with-lease=${ref}:${expected}`, 'origin', `${commit}:${ref}`], { cwd: ctx.top, env: ctx.env, timeout: 600000 });
+    if (push.code !== 0) {
+      if (/\[rejected\]/.test(push.stdout) || /stale info/.test(push.stderr)) {
+        throw foreign('lease_failed', `${ctx.branch} moved since it was read (expected ${expected ? expected.slice(0, 12) : 'no such branch'}); the remote is unchanged. Re-run to adopt it, or look at what changed it.\n${oneLine(push.stderr, 400)}`);
+      }
+      throw failed('push_failed', `git push to ${ctx.branch} failed: ${oneLine(push.stderr, 600)}`);
+    }
+    if (push.stderr.trim()) err.write(push.stderr.endsWith('\n') ? push.stderr : `${push.stderr}\n`);
+    pushed = true;
+    headSha = commit;
+  }
+  ctx.out.write(pushed ? `pushed ${ctx.branch} (${headSha.slice(0, 12)}) on ${tip.slice(0, 12)} of ${def}\n` : `${ctx.branch} already holds this spec on the tip of ${def}; nothing to push\n`);
+
+  // --- 5. the PR: the one that is open, or a new one ---
+  let number;
+  let url;
+  if (pr) {
+    number = pr.number;
+    url = typeof pr.url === 'string' ? oneLine(pr.url, 300) : '';
+    ctx.out.write(`updated PR #${number} (no second PR is opened)\n`);
+  } else {
+    const bodyFile = path.join(ctx.work, 'pr-body.md');
+    fs.writeFileSync(bodyFile, body, { mode: 0o600 });
+    const created = await runTool(ctx.gh, ['pr', 'create', '--repo', ctx.repo, '--base', def, '--head', ctx.branch, '--title', title, '--body-file', bodyFile], { cwd: ctx.top, env: ctx.toolEnv });
+    if (created.code !== 0) {
+      throw failed('pr_create_failed', `${ctx.branch} is pushed, but gh pr create failed: ${oneLine(created.stderr) || `exit ${created.code}`}. Re-run land-spec: it adopts the pushed branch and opens exactly one PR. The draft is kept.`);
+    }
+    const parsed = parsePrUrl(created.stdout, ctx.repo);
+    if (!parsed) throw failed('pr_create_failed', `${ctx.branch} is pushed, but gh pr create printed no PR URL for ${ctx.repo}: ${oneLine(created.stdout, 200)}. Re-run land-spec.`);
+    ({ number, url } = parsed);
+    ctx.out.write(`opened PR #${number}\n`);
+  }
+  ctx.out.write(`${url}\n`);
+  ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; a re-run after the merge removes an untracked draft\n`);
+  ctx.out.write(`landed ${ctx.branch} pr=${number} url=${url}\n`);
+  return EXIT.LANDED;
+}
+
+// ---------------------------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------------------------
+
+export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  } catch (e) {
+    err.write(`usage: ${oneLine(e.message)}\n${USAGE}`);
+    return EXIT.REFUSED;
+  }
+  const { values, positionals } = parsed;
+  if (values.help) { out.write(USAGE); return EXIT.LANDED; }
+  if (positionals.length !== 1) { err.write(`usage: exactly one spec path is required\n${USAGE}`); return EXIT.REFUSED; }
+  if (values.repo === undefined || values.repo === '') { err.write(`repo_required: --repo owner/name is required; the repository is never inferred from the clone\n${USAGE}`); return EXIT.REFUSED; }
+  if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`invalid_repo: --repo must be owner/name, got ${JSON.stringify(oneLine(values.repo, 120))}\n`); return EXIT.REFUSED; }
+
+  const ghBin = resolveGh(env);
+  const tEnv = toolEnv(env);
+  const ctx = {
+    repo: values.repo, env, cwd, out, err, gh: ghBin, toolEnv: tEnv,
+    api: ghApiClient({ gh: ghRunner({ bin: ghBin, env: tEnv }) }),
+    work: fs.mkdtempSync(path.join(os.tmpdir(), 'land-spec-')),
+  };
+  try {
+    fs.chmodSync(ctx.work, 0o700);
+    return await land(ctx, positionals[0]);
+  } catch (e) {
+    if (e instanceof LandError) {
+      err.write(`${e.token}: ${e.detail}\n`);
+      return e.exitCode;
+    }
+    err.write(`unexpected_error: ${oneLine(e?.message || e)}\n`);
+    return EXIT.FAILED;
+  } finally {
+    fs.rmSync(ctx.work, { recursive: true, force: true });
+  }
+}
+
+if (isMainEntry(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
