@@ -409,9 +409,23 @@ async function scanSecrets(ctx, bytes, slug) {
   }
 }
 
-/** origin's fetch and push URLs must all name `repo` (Requirement 4). */
+/**
+ * The host a remote URL names, lowercased, or '' for a local path or a file:// URL. `scheme://[user@]host[:port]/...`, scp-like
+ * `[user@]host:path`, and `ext::` style transports (their "host" is the transport name, never the GitHub host).
+ */
+export function remoteHost(url) {
+  const u = String(url ?? '').trim();
+  if (/^file:\/\//i.test(u) || u.startsWith('/') || u.startsWith('.') || u.startsWith('~')) return '';
+  let m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/]+)/i.exec(u);
+  if (m) return m[1].toLowerCase();
+  m = /^(?:[^@/:]+@)?([^:/]+):/.exec(u);
+  return m ? m[1].toLowerCase() : '';
+}
+
+/** origin's fetch and push URLs must all name `repo` (Requirement 4), on the host gh targets (github.com unless GH_HOST). */
 async function checkOrigin(ctx) {
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const ghHost = String(ctx.env.GH_HOST || 'github.com').trim().toLowerCase();
   for (const push of [false, true]) {
     const r = await runGit(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', '--', 'origin'], { cwd: ctx.top, env: ctx.env });
     const urls = r.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -419,6 +433,9 @@ async function checkOrigin(ctx) {
     for (const u of urls) {
       const slug = slugFromRemote(u);
       if (!slug || !same(slug, ctx.repo)) throw refuse('origin_mismatch', `origin's ${push ? 'push' : 'fetch'} URL names ${slug || 'no repository this script can read'}, not ${ctx.repo}; fix the remote, or pass the right --repo`);
+      // A local path has no host (it cannot be GitHub's, and the PR re-read below would refuse a head GitHub does not hold).
+      const host = remoteHost(u);
+      if (host && host !== ghHost) throw refuse('origin_mismatch', `origin's ${push ? 'push' : 'fetch'} URL is on ${JSON.stringify(oneLine(host, 80))}, not ${ghHost} (the host gh opens the PR on); fix the remote`);
     }
   }
 }
@@ -631,6 +648,15 @@ async function land(ctx, argvPath) {
   let pushed = false;
   let headSha = expected;
   const same = existing && existing.shape.parents[0] === tip && existing.shape.entries[0].dst === blobSha;
+  const message = `${title}\n\nLands ${ctx.specPath} as status: active.`;
+  if (same) {
+    // Nothing to push, so the existing commit is the one merged: its message must be land-spec's own (a commit of the same tree
+    // and parent can still carry `Closes #7`, which a merge commit or a rebase merge acts on).
+    const msg = (await gitOk(ctx, ['log', '-1', '--format=%B', existing.sha], `reading the message of ${existing.sha}`)).trim();
+    if (msg !== message) {
+      throw foreign(pr ? 'spec_pr_foreign_commit' : 'spec_branch_foreign', `${pr ? `the head of PR #${pr.number}` : `the existing branch ${ctx.branch}`} (${existing.sha.slice(0, 12)}) holds this spec, but its message is not land-spec's. Nothing was pushed.`);
+    }
+  }
   if (!same) {
     const index = path.join(ctx.work, 'index');
     await gitOk(ctx, ['read-tree', `${tip}^{tree}`], 'reading the default branch tree into a private index', { index });
@@ -640,7 +666,7 @@ async function land(ctx, argvPath) {
     const tree = (await gitOk(ctx, ['write-tree'], 'writing the tree', { index })).trim();
     const ident = await runGit(['var', 'GIT_AUTHOR_IDENT'], { cwd: ctx.top, env: ctx.env });
     const idEnv = ident.code === 0 ? {} : { GIT_AUTHOR_NAME: 'engsys land-spec', GIT_AUTHOR_EMAIL: 'land-spec@engsys.invalid', GIT_COMMITTER_NAME: 'engsys land-spec', GIT_COMMITTER_EMAIL: 'land-spec@engsys.invalid' };
-    const commit = (await gitOk({ ...ctx, env: { ...ctx.env, ...idEnv } }, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', tip, '-m', title, '-m', `Lands ${ctx.specPath} as status: active.`], 'writing the commit')).trim();
+    const commit = (await gitOk({ ...ctx, env: { ...ctx.env, ...idEnv } }, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', tip, '-m', title, '-m', message.slice(title.length + 2)], 'writing the commit')).trim();
     if (!SHA_RE.test(commit)) throw failed('git_failed', 'commit-tree did not answer a commit');
 
     // The commit is checked before anything leaves this machine: one parent, the API's tip, one path, mode 100644.
@@ -681,6 +707,13 @@ async function land(ctx, argvPath) {
     if (!parsed) throw failed('pr_create_failed', `${ctx.branch} is pushed, but gh pr create printed no PR URL for ${ctx.repo}: ${oneLine(created.stdout, 200)}. Re-run land-spec.`);
     ({ number, url } = parsed);
     ctx.out.write(`opened PR #${number}\n`);
+  }
+  // The PR reported is on the commit pushed (or found): re-read its head, since the branch can move between the push and here.
+  const view = await runTool(ctx.gh, ['pr', 'view', String(number), '-R', ctx.repo, '--json', 'headRefOid'], { cwd: ctx.top, env: ctx.toolEnv });
+  let viewed = null;
+  try { viewed = view.code === 0 ? JSON.parse(view.stdout)?.headRefOid : null; } catch { viewed = null; }
+  if (viewed !== headSha) {
+    throw foreign('spec_pr_moved', `PR #${number}'s head is ${typeof viewed === 'string' ? oneLine(viewed, 64) : `unreadable (${oneLine(view.stderr, 200) || `exit ${view.code}`})`}, not ${headSha} that land-spec ${pushed ? 'pushed' : 'found'}; ${ctx.branch} moved. Look at what changed it before merging anything.`);
   }
   ctx.out.write(`${url}\n`);
   ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; after you merge the PR, re-run this same command once to remove the draft before you pull\n`);

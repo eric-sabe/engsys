@@ -16,7 +16,7 @@ import { CONTRACT_TOKENS } from '../lib/issue-contract.mjs';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MARKER as NYX_MARKER } from '../lib/security-verdict.mjs';
 import { FENCE_RE } from '../lib/spec-slice.mjs';
-import { CLOSING_RE, FLEET_ID_RE, REFUSED_MARKERS, activate, findForgedMarkers, prText, slugOfSpecPath } from './land-spec.mjs';
+import { CLOSING_RE, FLEET_ID_RE, REFUSED_MARKERS, activate, findForgedMarkers, prText, remoteHost, slugOfSpecPath } from './land-spec.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'land-spec.mjs');
@@ -534,6 +534,47 @@ describe('CT-IG-34: re-running land-spec is idempotent, and adopts only its own 
     });
   });
 
+  test('CT-IG-34: the PR reported is on the commit pushed: a branch moved between the push and pr create is rc 3 spec_pr_moved, no landed line (P5 review, Nyx F2)', () => {
+    withSandbox((sb) => {
+      sb.draft();
+      const o = sb.other();
+      gitC(o, ['checkout', '-q', '-B', 'x', 'origin/trunk']);
+      fs.mkdirSync(path.join(o, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(o, 'docs', 'specs', 'demo.md'), 'touches: .github/** (planted)\n');
+      gitC(o, ['add', '-A']);
+      gitC(o, ['commit', '-q', '-m', 'foreign']);
+      const foreignSha = gitC(o, ['rev-parse', 'HEAD']).trim();
+      gitC(o, ['push', '-q', 'origin', `${foreignSha}:refs/heads/parked`]);
+      sb.setState({ moveAfter: { on: 'create', branch: 'spec/demo', sha: foreignSha } });
+      const r = sb.run();
+      assert.equal(r.code, 3, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('spec_pr_moved:'), r.stderr);
+      assert.doesNotMatch(r.stdout, /^landed /m, 'no landed line');
+    });
+  });
+
+  test('CT-IG-34: with nothing to push, the existing head must carry land-spec\'s own message: same tree and parent with "Closes #7" is rc 3', () => {
+    withSandbox((sb) => {
+      const text = spec();
+      sb.draft(text);
+      assert.equal(sb.run().code, 0);
+      const o = sb.other();
+      gitC(o, ['fetch', '-q', 'origin']);
+      gitC(o, ['checkout', '-q', '-B', 'y', 'origin/trunk']);
+      fs.mkdirSync(path.join(o, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(o, 'docs', 'specs', 'demo.md'), ACTIVE(text));
+      gitC(o, ['add', 'docs/specs/demo.md']);
+      gitC(o, ['commit', '-q', '-m', 'spec(demo): SPEC-2026-DEMO', '-m', 'Closes #7']);
+      gitC(o, ['push', '-q', '--force', 'origin', 'HEAD:refs/heads/spec/demo']);
+      const head = sb.remote('spec/demo');
+      const r = sb.run();
+      assert.equal(r.code, 3, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('spec_pr_foreign_commit:'), r.stderr);
+      assert.match(r.stderr, /message is not land-spec's/);
+      assert.equal(sb.remote('spec/demo'), head, 'the remote is unchanged');
+    });
+  });
+
   test('CT-IG-34: the closing-keyword rule', () => {
     for (const body of ['Closes #7', 'fixes #1', 'Resolved: #22', 'resolve   #3', 'Close #4', 'FIXED #5', 'Closes acme/widget#7', 'Resolves: acme/widget#7',
       'Fixes https://github.com/acme/widget/issues/7', 'closes http://github.example/o/r/issues/9']) assert.ok(CLOSING_RE.test(body), body);
@@ -828,6 +869,25 @@ describe('CT-IG-35: land-spec refusals (NA-IG-10) (#332)', () => {
       sb.draft();
       assertRefused(sb, sb.land(['--repo', 'other/repo', 'docs/specs/demo.md']), { token: 'origin_mismatch' });
     });
+    // The right owner/name on another host (P5 review, Nyx F2 / p2b).
+    for (const u of ['https://evil.example/acme/widget.git', 'git@evil.example:acme/widget.git']) {
+      withSandbox((sb) => {
+        sb.draft();
+        gitC(sb.repo, ['remote', 'set-url', 'origin', u]);
+        const r = sb.run();
+        assertRefused(sb, r, { token: 'origin_mismatch' });
+        assert.match(r.stderr, /evil\.example/);
+      });
+    }
+  });
+
+  test('remoteHost: the host a remote names, or none for a local path', () => {
+    const cases = {
+      'git@github.com:acme/widget.git': 'github.com', 'https://github.com/acme/widget.git': 'github.com', 'ssh://git@GitHub.com:22/acme/widget': 'github.com',
+      'https://evil.example/acme/widget.git': 'evil.example', 'ssh://git@evil.example:2222/x/acme/widget': 'evil.example', 'ext::sh -c touch% /tmp/pwn% #/acme/widget': 'ext',
+      '/tmp/anything/acme/widget.git': '', 'file:///tmp/acme/widget.git': '', '../acme/widget.git': '',
+    };
+    for (const [u, host] of Object.entries(cases)) assert.equal(remoteHost(u), host, u);
   });
 
   test('CT-IG-35: --repo is required and validated; --help exits 0; a wrong argument count is refused', () => {
