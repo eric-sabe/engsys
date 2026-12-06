@@ -589,8 +589,11 @@ validate_specs() {
   [ "$NEW_ERRS" = "[]" ] || contract_fail spec_frontmatter_invalid "$(jq -r 'join("; ")' <<<"$NEW_ERRS")"
   jq -r '.[] | "mm-preflight: warning: spec_frontmatter_preexisting: \(.)"' <<<"$SPEC_WARNINGS" >&2
 }
-# contract-check's lexicalSpecPath, as a jq predicate on one path: trimmed, under docs/specs/, ending .md
-SPEC_PATH_JQ='def specpath: type == "string" and (gsub("^\\s+|\\s+$"; "") | startswith("docs/specs/") and endswith(".md"));'
+# contract-check's lexicalSpecPath, as a jq predicate on one path: trimmed, under docs/specs/, ending .md. `specfold` is the same rule
+# with ASCII case folded, for gating only: `Docs/Specs/a.md` or `docs/specs/a.MD` is the same file as docs/specs/a.md on a
+# case-insensitive checkout, where a pull writes it over the approved spec (engsys#331 verification, Nyx N1).
+SPEC_PATH_JQ='def specpath: type == "string" and (gsub("^\\s+|\\s+$"; "") | startswith("docs/specs/") and endswith(".md"));
+  def specfold: type == "string" and (ascii_downcase | specpath);'
 SPEC_GATE_KIND="" SPEC_GATE_FILES="[]" SPEC_WARNINGS="[]"
 if [ "$SPEC_ONLY" -eq 1 ]; then
   SPEC_GATE_KIND=spec_only
@@ -600,10 +603,13 @@ else
   # whether a spec was touched cannot be known from a list that is not the whole PR: fail closed, never "no spec touched"
   [ "$FILES_N" = "$CHANGED_N" ] && [ "$CHANGED_N" -le 3000 ] \
     || contract_fail file_list_unreadable "the file list has $FILES_N entries, the PR changes $CHANGED_N (GitHub lists at most 3000): whether it changes a spec cannot be known"
+  # every changed path that is a spec once its case is folded; contract-check judges the exact-case ones when it ran (a closeout is
+  # not an edit), and every other one is gated as it is
+  FOLDED="$(jq -c "$SPEC_PATH_JQ"' [.[] | .filename, (.previous_filename // empty) | select(specfold)] | unique' "$CC_WORK/files.json")"
   if [ "$CONTRACT_ON" -eq 1 ]; then
-    SPEC_GATE_FILES="$(jq -c '.specEdits // [] | unique' <<<"$CONTRACT_JSON")"
+    SPEC_GATE_FILES="$(jq -c --argjson f "$FOLDED" "$SPEC_PATH_JQ"' (.specEdits // []) + [$f[] | select(specpath | not)] | unique' <<<"$CONTRACT_JSON")"
   else
-    SPEC_GATE_FILES="$(jq -c "$SPEC_PATH_JQ"' [.[] | .filename, (.previous_filename // empty) | select(specpath)] | unique' "$CC_WORK/files.json")"
+    SPEC_GATE_FILES="$FOLDED"
   fi
   [ "$SPEC_GATE_FILES" = "[]" ] || SPEC_GATE_KIND=spec_edit
   validate_specs < <(jq -r "$SPEC_PATH_JQ"' .[] | select(.filename | specpath) | [(.status // ""), .filename] | @tsv' "$CC_WORK/files.json")

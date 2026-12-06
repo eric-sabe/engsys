@@ -964,6 +964,24 @@ rc_is "  …and with no such file at the head it is rc 1 (the encoded read is 40
 has "  …as spec_head_unreadable" 'spec_head_unreadable'
 CLOSING='[]'
 
+echo "  a case variant of a spec path is gated (engsys#331 verification, Nyx N1)"
+for p in Docs/Specs/approved.md docs/specs/approved.MD; do
+  pr_setup 2; jq -n -c --arg p "$p" '[{filename:"src/a.ts",status:"modified"},{filename:$p,status:"added"}]' >"$T/files.json"; blob "$HEAD_SHA" "$p" "$APPROVED"
+  ic_fixture trusted; CLOSING='[]' view; runj
+  jq_is "contract off: src/a.ts plus an added $p is gated" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + (.specGate.files|join(","))' "spec_edit true $p"
+  CLOSING="$ISSUE_1_CLOSING" view
+  jq '.body = "Closes #1\n\n### Co-commit justification\n\nneeded\n"' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"; runj
+  jq_is "  …and contract on (touches src/**) with a co-commit justification" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + (.specGate.files|join(",")) + " " + (has("contractCheck")|tostring)' "spec_edit true $p true"
+done
+echo "  a cited spec with a space in its name is found on the base (#330 V-2, group C)"
+ic_fixture trusted; jq '.graphql.issue.body |= sub("docs/specs/feat.md#Goal"; "docs/specs/my feat.md#Goal")' "$T/ic.json" >"$T/ic.new" && mv "$T/ic.new" "$T/ic.json"
+pr_setup 1; blob "$BASE_SHA" "docs/specs/my feat.md" "$SPEC_TEXT"; blob "$HEAD_SHA" "docs/specs/my feat.md" "$SPEC_TEXT"; CLOSING="$ISSUE_1_CLOSING" view; runj
+rc_is "a code PR whose issue cites 'docs/specs/my feat.md#Goal', on the base: rc 0" 0
+hasnt "  …no spec_not_on_base" 'spec_not_on_base'
+jq_is "  …the contract ran and lists no spec edit" '.contractCheck.status + " " + (.contractCheck.specEdits | length | tostring)' "ok 0"
+grep -Fq -- "contents/docs/specs/my%20feat.md?ref=$BASE_SHA" "$T/gh.log" && ok "  …read at the base, percent-encoded" || bad "  …read at the base, percent-encoded" "$(cat "$T/gh.log")"
+ic_fixture trusted; CLOSING='[]'
+
 echo "  a closeout that drops an anchor from the parse is an edit (engsys#331 review, Nyx F2: N-1)"
 ANCH=$'---\nspec_id: SPEC-2026-FEAT\ntier: M\nstatus: active\nnon_negotiable_anchors:\n  - NA-1 never log tokens\n  - NA-2 every write is tenant-scoped\n---\n# Feat\n\n## Goal\n\nDo it.\n\n## Outcome\n\nNot yet shipped.\n'
 pr_setup 2; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/feat.md",status:"modified"}]' >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; ic_fixture trusted
