@@ -1320,6 +1320,15 @@ describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Arc
     assert.deepEqual(removed.specEdits, ['docs/specs/feat.md'], 'a cited spec that is gone at the head');
   });
 
+  it('an uncited spec whose only change is its status is listed (no closeout exemption for a spec no issue cites)', () => {
+    const r = check({
+      base: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('active', 'x') },
+      head: { 'docs/specs/feat.md': SPEC('active', 'x'), 'docs/specs/other.md': SPEC('shipped', 'x') },
+      files: ['docs/specs/other.md'], touches: ['docs/**'],
+    });
+    assert.deepEqual(r.specEdits, ['docs/specs/other.md']);
+  });
+
   it('files that are not specs are never listed, and the start phase lists nothing', () => {
     const r = check({ base: { 'docs/specs/feat.md': SPEC('active', 'x') }, head: { 'docs/specs/feat.md': SPEC('active', 'x') }, files: ['docs/guide.md', 'docs/specs/README.txt', 'core/a.mjs'], touches: ['docs/**', 'core/**'] });
     assert.deepEqual(r.specEdits, []);
