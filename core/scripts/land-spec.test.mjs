@@ -493,17 +493,27 @@ describe('CT-IG-34: re-running land-spec is idempotent, and adopts only its own 
         assert.ok(fs.existsSync(path.join(sb.repo, 'docs/specs/demo.md')), `${label}: the draft is kept`);
       });
     }
-    // An existing land-spec PR whose body was edited to close an issue.
-    withSandbox((sb) => {
-      sb.draft();
-      assert.equal(sb.run().code, 0);
-      sb.setState({ prs: sb.state().prs.map((p) => ({ ...p, body: 'Closes #7' })) });
-      const head = sb.remote('spec/demo');
-      const r = sb.run();
-      assert.equal(r.code, 3, r.stderr);
-      assert.match(r.stderr, /^spec_pr_foreign:.*closes an issue/m);
-      assert.equal(sb.remote('spec/demo'), head);
-    });
+    // An existing land-spec PR whose body was edited to close an issue, in each form GitHub closes on, or that closes one
+    // through the sidebar with a clean body (P5 review, Nyx F1).
+    const closers = {
+      'Closes #7': { body: 'Closes #7' },
+      'Closes acme/widget#7': { body: 'Closes acme/widget#7' },
+      'Fixes <issue URL>': { body: 'Fixes https://github.com/acme/widget/issues/7' },
+      'a clean body, an issue linked in the sidebar': { body: 'Refs #12', closingIssuesReferences: [{ number: 7 }] },
+      'closingIssuesReferences unreadable': { body: 'Refs #12', closingIssuesReferences: null },
+    };
+    for (const [label, patch] of Object.entries(closers)) {
+      withSandbox((sb) => {
+        sb.draft();
+        assert.equal(sb.run().code, 0);
+        sb.setState({ prs: sb.state().prs.map((p) => ({ ...p, ...patch })) });
+        const head = sb.remote('spec/demo');
+        const r = sb.run();
+        assert.equal(r.code, 3, `${label}: ${r.stderr}`);
+        assert.match(r.stderr, /^spec_pr_foreign:.*(closes|closing issues)/m, label);
+        assert.equal(sb.remote('spec/demo'), head, `${label}: the remote is unchanged`);
+      });
+    }
     // A remote head that also edits README.md, under an open PR.
     withSandbox((sb) => {
       sb.draft();
@@ -525,8 +535,10 @@ describe('CT-IG-34: re-running land-spec is idempotent, and adopts only its own 
   });
 
   test('CT-IG-34: the closing-keyword rule', () => {
-    for (const body of ['Closes #7', 'fixes #1', 'Resolved: #22', 'resolve   #3', 'Close #4', 'FIXED #5']) assert.ok(CLOSING_RE.test(body), body);
-    for (const body of ['Refs #7', 'Refs #12\nRefs #13', 'discloses nothing', 'prefixes #7', '']) assert.equal(CLOSING_RE.test(body), false, body);
+    for (const body of ['Closes #7', 'fixes #1', 'Resolved: #22', 'resolve   #3', 'Close #4', 'FIXED #5', 'Closes acme/widget#7', 'Resolves: acme/widget#7',
+      'Fixes https://github.com/acme/widget/issues/7', 'closes http://github.example/o/r/issues/9']) assert.ok(CLOSING_RE.test(body), body);
+    for (const body of ['Refs #7', 'Refs #12\nRefs #13', 'discloses nothing', 'prefixes #7', '', 'Refs acme/widget#7', 'See https://github.com/acme/widget/issues/7',
+      'Fixes https://github.com/acme/widget/pull/7']) assert.equal(CLOSING_RE.test(body), false, body);
   });
 
   test('CT-IG-34: an existing remote branch with no PR and a foreign shape is rc 3 (the branch must be absent on a first landing)', () => {

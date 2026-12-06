@@ -7,7 +7,8 @@
 // succeed unnoticed).
 //
 //   LS_STATE  path of a JSON state file:
-//     { repo, default, bare, nextPr, prs: [{ number, url, headRefName, baseRefName, isCrossRepository, headRefOid, fixedOid, body, state }],
+//     { repo, default, bare, nextPr, prs: [{ number, url, headRefName, baseRefName, isCrossRepository, headRefOid, fixedOid, body, state,
+//       closingIssuesReferences (default []) }],
 //       createFails: "<stderr>" (every `pr create` fails), createFailsOnce: "<stderr>" (the next one fails, then the flag clears),
 //       moveAfter: { on: "list"|"branch", branch, sha } (once the next `pr list --state open` ("list") or branch read
 //         ("branch") has been answered, the bare's branch is moved to sha: a push from elsewhere between the read and the push),
@@ -54,7 +55,8 @@ if (argv[0] === 'pr' && argv[1] === 'list') {
   const stateArg = flag('--state');
   if (stateArg === 'open') {
     // The head the API reports is the branch's current head, unless the fixture pins it (`fixedOid`, a fork's head).
-    const open = state.prs.filter((p) => p.state === 'OPEN').map(({ state: _s, fixedOid, ...p }) => ({ ...p, headRefOid: fixedOid ?? (p.isCrossRepository ? p.headRefOid : branchHead(p.headRefName)) ?? p.headRefOid }));
+    // closingIssuesReferences is [] unless the fixture sets it (GitHub always answers the field).
+    const open = state.prs.filter((p) => p.state === 'OPEN').map(({ state: _s, fixedOid, ...p }) => ({ closingIssuesReferences: [], ...p, headRefOid: fixedOid ?? (p.isCrossRepository ? p.headRefOid : branchHead(p.headRefName)) ?? p.headRefOid }));
     out(`${JSON.stringify(open)}\n`);
     maybeMove('list');
     process.exit(0);
