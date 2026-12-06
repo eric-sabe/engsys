@@ -62,6 +62,17 @@ differs (exit 2), and an enforced implement run without the flag does not run.
 Any write to a work package during a run is tampering (exit 2): delete that
 package and build a new one; never re-run it.
 
+**The base is the recorded default branch.** worker-package's `--base` defaults
+to `refs/remotes/origin/<default>`, `<default>` being the `base.default_branch`
+the start gate recorded for the package's issues; with no `--base` and no record
+it refuses to build rather than assume `main`.
+
+**Only this package is watched.** worker-run watches this package's files and
+the files of the packages already under `tmp/worker-package/`; a new file a
+worker drops into another, new `tmp/worker-package/<dir>/` is not reported. If it
+is ever committed, the Phase 3 check (`start-gate.mjs --phase pr`) sees it in
+the diff.
+
 **Run worker-run from the engsys root**, the main checkout's `.claude/scripts/` in the
 copy layout (`<engsys-root>/scripts/worker-run.mjs`), never from a path inside the
 worker's worktree: it loads `contract-check.mjs` from the `lib/` beside it, and
@@ -104,7 +115,7 @@ to its worktree.
 
 ```bash
 node .claude/scripts/worker-package.mjs --role review --provider <reviewer> \
-     --repo <owner/name> --worktree <path> --issues 244,250 --base origin/main
+     --repo <owner/name> --worktree <path> --issues 244,250
 node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
      --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```

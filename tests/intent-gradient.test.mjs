@@ -534,6 +534,15 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.match(firstBullet, /start gate/, `the first Phase 0 bullet is the start gate: ${firstBullet}`);
   });
 
+  it('review round 3 N9: worktree creation, review targets and worker-package name the recorded default branch, never origin/main', () => {
+    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
+      const bad = read(file).split('\n').filter((l) => /git worktree add|gate reviewer|code review|code-review|worker-package\.mjs|--base/.test(l) && /origin\/main\b/.test(l));
+      assert.deepEqual(bad, [], `${file} still types origin/main`);
+    }
+    assert.match(read('core/workflows/agent-implementation-workflow.md'), /git worktree add [^\n]*refs\/remotes\/origin\/<default>/);
+    assert.match(read('core/workflows/agent-implementation-workflow.md'), /`base\.default_branch`/, 'where <default> comes from is said');
+  });
+
   it('CT-IG-29: the Tier S flip is stated: shipped plus a filled Outcome in the single implementation commit', () => {
     for (const file of ['core/commands/implement-issue.md', 'core/workflows/agent-implementation-workflow.md']) {
       const text = read(file);

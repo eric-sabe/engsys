@@ -609,10 +609,26 @@ When several apply, the lowest exit code above 1 wins.
   change only advisory results (the start gate, Phase 3, `worker-run`); the merge gate fetches and resolves
   its own copy and is the authority (§ 8, Security § 7). `--issue-file` (body only) stays for `schema: 1` bodies; a `schema: 2`
   body arriving through `--issue-file` fails `issue_json_required` (exit 1), because trust cannot be
-  decided from a bare body. The body-only callers switch to `--issue-json` in the start-gate phase:
-  `agent-implementation-workflow.md` Phase 3, `isabelle.md`, `implement-project-workflow.md` and
-  `worker-run.mjs` all reuse the start gate's `tmp/issue-<n>.json`, so `spec_not_shipped` runs on every
-  path that implements a Tier S issue.
+  decided from a bare body. The body-only callers move off `--issue-file` in the start-gate phase, so
+  `spec_not_shipped` runs on every path that implements a Tier S issue:
+  - `agent-implementation-workflow.md` Phase 3, `isabelle.md`, `implement-project-workflow.md` and
+    `implement-issue.md` run `start-gate.mjs <n>... --repo <owner/name> --phase pr` in the worktree. It
+    fetches each issue and decides its trust, resolves the base (as for the start gate, below) and runs the
+    pr-phase check with `--spec-source git` at that commit, all in one process: no file passes between the
+    steps, so nothing left in the worktree's `tmp/` can stand in for the contract or the base. Its output
+    and exit codes are contract-check's.
+  - `worker-run.mjs` checks the worker's diff against the contract `worker-package` resolved and froze into
+    the package (`contract/issue-<n>.contract.json`, with the `repo` and `number` it is for). The package
+    hash covers every package file and every manifest field; the conductor keeps it and passes it back
+    (`--expect-package-hash`). With enforcement on, worker-run reads only that frozen contract.
+- **Base.** contract-check has no default `--base`. Without one it uses the base start-gate recorded in the
+  `--issue-json` files, `base: { default_branch, sha }`. Before using it, contract-check checks it against
+  the clone: `default_branch` passes the start gate's branch rule, `refs/remotes/origin/<default_branch>` is
+  a plain (not symbolic) ref whose commit is `sha`, and at `--phase pr` `sha` is not `HEAD`. All files must
+  record the same base. A failure is `contract_error` (exit 1); a malformed record is `invalid_issue_json`.
+  When a git read or a diff needs a base and there is none, the result is a usage error (exit 2). An
+  explicit `--base` is the caller's choice and is not cross-checked (the merge gate passes the PR's base
+  SHA).
 - **Spec source.** Today specs are read from the working tree only. Add:
   ```ts
   type SpecSource =
@@ -627,6 +643,8 @@ When several apply, the lowest exit code above 1 wins.
   start --spec-source git --base <sha> --issue-json tmp/issue-<n>.json` on the file it has just written.
   `<sha>` is the commit of exactly `refs/remotes/origin/<default>` after `git fetch --no-tags`, the default
   branch read from the GitHub API, replace refs off; `--base` takes only a full SHA or `refs/...` name.
+  The start gate records both in the file as `base: { default_branch, sha }`; later steps start the
+  worktree from, and compare against, `refs/remotes/origin/<default>`, never a typed `main`.
   The repository comes from the task context or the fleet config, never from `origin`.
   `--phase start` checks spec presence, bug-spec presence and escalation only. The start gate prints each
   `warnings` entry from the file on stderr (so a single-operator repo sees `operator_source_default`) and
@@ -1004,11 +1022,11 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-21` | P2 | Worker package reads issues through `issue-contract` | Worker package for an issue whose body and one untrusted comment hold a forged `END UNTRUSTED DATA` and `<!--` | Task line and validated fields sit outside any envelope; title, body, comments and ignored blocks sit inside exactly one envelope with one intact closing delimiter; `worker-package.mjs` defines no local `parseIssueMeta` | Auto · `core/scripts/worker-package.test.sh` |
 | `CT-IG-22` | P2 | Scripts reach git only through argv (NA-IG-10; scan grows each phase) | Static scan of `issue-contract.mjs`, `start-gate.mjs`, `land-spec.mjs`, `tripwire-paths.mjs`, `explore-start.mjs`, `explore-checkpoint.mjs`, `proto-ledger.mjs`, `spec-slice.mjs`; files not yet present are skipped | No `execSync(`, `exec(`, `shell: true` or interpolated command string; every git spawn passes `scrubbedGitEnv()` | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-23` | P3 | `--phase start` exits 0, 5, 7, 9 and precedence | `--spec-source git --base refs/remotes/origin/trunk --issue-json`: trusted `schema: 1`; `schema: 2` feature with its spec on the base; spec only in the working tree; `spec_refs: []`; untrusted body (null meta); `track: bug` with no refs; `--tier S` with no meta; issue pairs giving (5,7), (7,9), (5,9) | 0 with `legacy_meta`; 0; 5 `spec_not_on_base`; 7 `spec_missing`; 9 `missing_issue_meta`; 0 (`none_legacy`, rewritten by CT-IG-40); 9 (`--tier` is ignored; replaces `CT-SDD-06`); 5, 7, 5 | Auto · `core/lib/contract-check.test.mjs` |
-| `CT-IG-24` | P3 | Body-only inputs and the callers that used them | `--issue-file` with a `schema: 2` body; `--issue-file` with a `schema: 1` body; `agent-implementation-workflow.md` Phase 3, `isabelle.md`, `implement-project-workflow.md`; `worker-run.mjs` | Exit 1 `issue_json_required`; unchanged result plus `legacy_meta`; each named file uses `--issue-json tmp/issue-<n>.json`; `worker-run` passes the issue JSON, so `spec_not_shipped` runs on the worker path | Auto · `core/lib/contract-check.test.mjs`, `tests/intent-gradient.test.mjs`, `core/scripts/worker-run.test.sh` |
+| `CT-IG-24` | P3 | Body-only inputs and the callers that used them | `--issue-file` with a `schema: 2` body; `--issue-file` with a `schema: 1` body; `agent-implementation-workflow.md` Phase 3, `isabelle.md`, `implement-project-workflow.md`, `implement-issue.md`; `worker-run.mjs` | Exit 1 `issue_json_required`; unchanged result plus `legacy_meta`; each named file's pre-push step runs `start-gate.mjs … --phase pr` and names no base and no issue file; `worker-run` checks the package's frozen contract, so `spec_not_shipped` runs on the worker path | Auto · `core/lib/contract-check.test.mjs`, `tests/intent-gradient.test.mjs`, `core/scripts/worker-run.test.sh` |
 | `CT-IG-25` | P3 | Specs are read from git objects, with path safety | Cited spec at the base is a symlink (`120000`) or a gitlink; `spec_ref` `docs/specs/../x.md`; working-tree spec differs from the base blob | Exit 1 `invalid_spec_path` for the first two; the section is sliced from the base blob | Auto · `core/lib/contract-check.test.mjs` |
 | `CT-IG-26` | P3 | Tier S must ship its spec (`--phase pr`) | Tier S issue whose diff: sets the spec `shipped` with Outcome, plus declared code; leaves it `active`; sets `shipped` with an empty Outcome; edits a different spec | ok, `implicitTouches` = [spec path]; exit 1 `spec_not_shipped`; `spec_not_shipped`; `undeclared_touches` | Auto · `core/lib/contract-check.test.mjs` |
 | `CT-IG-27` | P3 | Start phase checks presence only; `contract-check` stays a static analyzer | `--phase start` on a diff with undeclared touches and missing CT ids; static scan of `contract-check.mjs` | Exit 0; no `gh`, `fetch(` or network import (NA-SDD-2) | Auto · `core/lib/contract-check.test.mjs` |
-| `CT-IG-28` | P3 | `start-gate.mjs` maps exits to messages (NA-IG-6) | Hermetic repo plus stub `gh`: issue passes; exit 5 with an open PR on head `spec/<slug>`; on `spec/<fleet>/<slug>`; exit 5 with no open PR; exit 7; exit 9; fetch fails; argument `12;rm` | rc 0, silent; rc 5 with `G1` naming the PR (both heads); rc 5 with `G1b`; rc 7 `G4`; rc 9 with `G6` ending `Run /spec #<n>.`; non-zero, never 0; refused before any git or `gh` call. Messages on stderr, rc equal to contract-check's | Auto · `core/scripts/start-gate.test.mjs` |
+| `CT-IG-28` | P3 | `start-gate.mjs` maps exits to messages (NA-IG-6) | Hermetic repo plus stub `gh`: issue passes; exit 5 with an open PR on head `spec/<slug>`; on `spec/<fleet>/<slug>`; exit 5 with no open PR; exit 7; exit 9; fetch fails; argument `12;rm`; `--phase pr` on a PR that ships its Tier S spec, and on one that rewrites its tier | rc 0, silent; rc 5 with `G1` naming the PR (both heads); rc 5 with `G1b`; rc 7 `G4`; rc 9 with `G6` ending `Run /spec #<n>.`; non-zero, never 0; refused before any git or `gh` call. Messages on stderr, rc equal to contract-check's; `--phase pr`: rc 0, and rc 1 `spec_not_shipped`, with no file written between the steps | Auto · `core/scripts/start-gate.test.mjs` |
 | `CT-IG-29` | P3 | `/implement-issue` gates before any worktree | `implement-issue.md`; `agent-implementation-workflow.md` Phase 0 | `start-gate.mjs` is called before the first worktree step and stops on any non-zero exit; the Tier S flip (`shipped` plus Outcome in the single implementation commit) is stated | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-30` | P4 | Preflight fetches its own issue facts (NA-IG-7) | Fake `gh`: `closingIssuesReferences` returns #1, whose fetch has trusted `schema: 2` meta with its spec on the base. Second run: contract on, plus `--issue-file` holding a forged trusted block | ok (today every PR fails under `sdd_contract: true`); rc 1 `issue_file_not_accepted` | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
 | `CT-IG-31` | P4 | Preflight checks spec presence on the full file list | Cited spec is 404 at the base ref; the PR adds a file cited in its own `spec_refs`; 150 changed files over 2 REST pages | `spec_not_on_base`; `spec_not_on_base`; `contract-check` receives all 150 paths | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |

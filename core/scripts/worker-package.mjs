@@ -11,7 +11,7 @@
 //        --role implement|review|critique|investigate \
 //        --provider codex|deepseek|grok|anthropic \
 //        --worktree <path> --issues 244,250 --repo owner/name \
-//        [--base origin/main] [--hypothesis "…"]... [--focus "free text"] \
+//        [--base refs/remotes/origin/<default>] [--hypothesis "…"]... [--focus "free text"] \
 //        [--findings <file>] [--spec docs/specs/foo.md#Section]... \
 //        [--run-id <id>] [--model <id>] [--effort <level>] [--allow-bare-overlay]
 //
@@ -27,7 +27,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -68,7 +68,7 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 }
 const provider = arg('provider') ?? fatal('--provider is required.', 'codex | deepseek | grok | anthropic');
 const worktree = resolve(arg('worktree', process.cwd()));
-const base = arg('base', 'origin/main');
+let base = arg('base');
 const issues = (arg('issues', '') || '').split(',').map((s) => s.trim()).filter(Boolean);
 if (!issues.length) fatal('--issues is required.', 'Pass the issue numbers: --issues 244,250');
 if (issues.some((n) => !/^\d+$/.test(n))) fatal(`--issues has a non-number: ${issues.join(',')}`, 'Bare numbers only.');
@@ -107,6 +107,7 @@ if (!originSlug || repo.toLowerCase() !== originSlug.toLowerCase()) {
 }
 const head = git('rev-parse', 'HEAD');
 
+
 const runId = arg('run-id', `${role}-${provider}-${head.slice(0, 7)}-${Date.now().toString(36)}`);
 if (!/^[\w.-]+$/.test(runId)) fatal(`--run-id "${runId}" has unsafe characters.`, 'Letters, digits, dot, dash, underscore.');
 const pkgDir = join(worktree, 'tmp', 'worker-package', runId);
@@ -143,6 +144,35 @@ try {
 	fatal(`cannot load issue-contract.mjs beside this script (${libDir}): ${err?.message || err}`, 'Re-run install: issues are read only through the trust rule.');
 }
 const { parseIssueMeta } = contractCheck;
+
+// The base: --base, else the default branch the start gate recorded for these issues (base.default_branch in the
+// main checkout's tmp/issue-<n>.json), as refs/remotes/origin/<default>. Never an assumed `main`: the default branch
+// is not always main, and a collaborator can push a branch named main (review round 3 N9).
+if (base !== null && (base.startsWith('-') || /[\s\u0000-\u001f]/.test(base))) fatal(`--base ${JSON.stringify(base.slice(0, 120))} is not a ref.`, 'Pass a commit SHA or refs/remotes/origin/<default>.');
+if (base === null) {
+	const common = resolve(worktree, git('rev-parse', '--git-common-dir'));
+	const roots = [...new Set([basename(common) === '.git' ? dirname(common) : null, process.cwd()].filter(Boolean))];
+	const named = new Set();
+	for (const n of issues) {
+		for (const r of roots) {
+			try {
+				const d = JSON.parse(readFileSync(join(r, 'tmp', `issue-${n}.json`), 'utf8'));
+				if (d?.number === Number(n) && typeof d?.base?.default_branch === 'string') named.add(d.base.default_branch);
+			} catch {
+				/* no record there */
+			}
+		}
+	}
+	if (named.size !== 1) {
+		fatal(
+			named.size ? `the start-gate records name ${named.size} different default branches (${[...named].join(', ')}).` : 'no --base, and no start-gate record (tmp/issue-<n>.json with base.default_branch) for these issues.',
+			'Run `node <engsys-root>/scripts/start-gate.mjs <n> --repo <owner/name>` for each issue from the main checkout, or pass --base refs/remotes/origin/<default>.',
+		);
+	}
+	const [branch] = named;
+	if (!contractCheck.DEFAULT_BRANCH_RE.test(branch)) fatal(`the recorded default branch ${JSON.stringify(branch.slice(0, 80))} is not a usable branch name.`, 'Re-run start-gate.mjs for the issue.');
+	base = `refs/remotes/origin/${branch}`;
+}
 const META_OPEN = `<!-- ${ic.META_TOKEN}`;
 
 /** HTML comment delimiters made inert: nothing inside the envelope opens or closes a comment or a meta block. */

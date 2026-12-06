@@ -486,7 +486,7 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
 });
 
 // --- Round 3 (N5): the pr-phase check in one process ---------------------------------------------------
-describe('start-gate.mjs --phase pr: the Phase 3 contract check, with no file in between (review round 3 N5)', () => {
+describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract check with no file in between', () => {
   const TIER_S = (status, tier = 'S', rows = ['| `CT-DEMO-01` | a | b |'], outcome = 'Not yet shipped.') => [
     '---', 'spec_id: SPEC-2026-DEMO', `status: ${status}`, `tier: ${tier}`, 'owners: [eric]', 'generated: 2026-12-01', 'issues: [12]',
     ...(tier === 'S' ? [] : ['non_negotiable_anchors:', '  - NA-X-1: anchor']), '---', '',

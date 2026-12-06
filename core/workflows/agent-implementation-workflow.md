@@ -35,7 +35,7 @@ Before creating the worktree. The start gate is the first step; nothing else run
   node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
   ```
 
-  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
+  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. It also records the default branch it read from the GitHub API in that file as `base.default_branch`: below, `<default>` is that name, and `refs/remotes/origin/<default>` is what the worktree starts from and the reviewers compare against (never a typed `origin/main`; the default branch is not always `main`). Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.
 - Fetch the current issue/project state from the tracker via the skill's `get-issue` / `query-board` operations, not stale local notes.
 - Identify the implementation batch:
@@ -76,10 +76,10 @@ git fetch origin && git checkout main && git pull --ff-only origin main
 # reset local main before creating the worktree:
 #   git reset --hard origin/main
 # OR create the worktree directly from origin/main (safest):
-#   git worktree add ../worktrees/<slug> -b agent/<slug> origin/main
+#   git worktree add ../worktrees/<slug> -b agent/<slug> refs/remotes/origin/<default>
 
 # Create the worktree AND branch in one command (-b flag is CRITICAL)
-git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> origin/main
+git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> refs/remotes/origin/<default>
 
 cd ../worktrees/<phase-or-project-slug>
 # install deps + run any codegen the project requires (see CLAUDE.md)
@@ -126,7 +126,7 @@ When all issue commits are complete, validate locally, **run the contract check*
 git fetch origin                       # local main is often stale in a worktree
 <the project's pre-push gate / precheck>   # build, lint, format, unit tests, path-gated gates
 node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr   # in the worktree; every issue of the batch, one run
-<the gate reviewer against origin/main>   # built-in /code-review skill, or the project's CLI reviewer
+<the gate reviewer against refs/remotes/origin/<default>>   # built-in /code-review skill, or the project's CLI reviewer
 <the advisory reviewer, if configured>     # same diff; never blocks
 ```
 
@@ -365,7 +365,7 @@ git push --force-with-lease origin agent/<child-slug>
 
 ```bash
 git branch -d agent/<phase-or-project-slug>
-git worktree add ../worktrees/<phase-or-project-slug> -b agent/<phase-or-project-slug> origin/main
+git worktree add ../worktrees/<phase-or-project-slug> -b agent/<phase-or-project-slug> refs/remotes/origin/<default>
 ```
 
 **Worktree remove fails — "Directory not empty"** — Empty the worktree directory before `git worktree remove` (e.g. leftover `node_modules`, `dist`, build output). From the repo root:
