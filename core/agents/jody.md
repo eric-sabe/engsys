@@ -55,11 +55,14 @@ Every project you create MUST configure three single-select custom fields on top
 
 **Mandatory issue body header (`<!-- engsys:issue-meta -->` + Context Line):**
 
-Every issue body MUST start with `<!-- engsys:issue-meta -->` followed immediately by the `Part of [<project>] · spec:` line:
+Every issue body MUST have `<!-- engsys:issue-meta -->` as its first non-blank content — the marker written once, first in the body — followed immediately by the `Part of [<project>] · spec:` line:
+
+- `schema: 2` is what turns spec enforcement on: the start gate requires a cited spec (`spec_missing` otherwise) and the PR gate requires a cited Tier S spec to ship. Write it on every issue you file.
+- `track:` is one of `bug`, `feature`, `enhancement`, `content`, `infrastructure`; only `bug` changes behaviour.
 
 ```markdown
 <!-- engsys:issue-meta
-schema: 1
+schema: 2
 track: feature
 Recommended agent: isabelle
 depends_on: []
@@ -67,7 +70,6 @@ touches:
   - src/example/file.ts
 spec_refs:
   - docs/specs/<slug>.md#Architecture Specification (Melvin)
-  - docs/specs/<slug>.md#Testing Strategy (Marcelo)
 verify:
   - npm test
 -->

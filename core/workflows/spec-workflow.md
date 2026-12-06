@@ -2,7 +2,7 @@
 
 Use this workflow when the operator asks to design a change, generate a feature spec, plan, or project from a goal (or after warm-chat ideation). Output is right-sized by the **6 Escalation Tripwires (`TW-1..TW-6`)** into **Tier S** (a one-screen spec plus one issue), **Tier M** (2-persona `Melvin + Nyx` Mini-Spec in `docs/specs/`), or **Tier L** (full multi-persona spec in `docs/specs/` + organized tracker project + phased issues).
 
-Invocation examples:
+Invocation examples (`/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0; each prints a one-line notice and then follows this file):
 
 ```text
 /spec [goal or warm-chat continuation, plus any attachment paths or links]
@@ -10,8 +10,6 @@ spec: <goal>
 design change: <goal>
 generate project: <goal>
 ```
-
-`/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0. Each prints a one-line notice and then follows this file.
 
 ---
 
@@ -115,7 +113,7 @@ Tier S skips Phases 3 to 8 (no design loop, no board) but writes a spec. **Mergi
 **Tier S steps** (one batch of questions, no personas):
 
 1. Write `docs/specs/<slug>.md` from `spec-small.md.tmpl`. Context and decisions holds the chat distillation (decisions, rejected alternatives) and never copies credentials, tokens or customer data. Verification has 1-3 rows with ids `CT-<SLUG>-NN`, unique to this spec.
-2. File the issue with `create-issue` (body in `tmp/`, Write tool, `gh issue create -R <owner/name> --body-file tmp/issue-body-<slug>.md`) from the template below: one context line and an acceptance checklist after the meta block, which is the first non-blank content.
+2. File the issue with `create-issue` (body in `tmp/`, Write tool, `gh issue create -R <owner/name> --body-file tmp/issue-body-<slug>.md`) from the template below: one context line and an acceptance checklist after the meta block, which is the first non-blank content. `schema: 2` and `track: feature` are mandatory; `track:` is one of `bug`, `feature`, `enhancement`, `content`, `infrastructure` and only `bug` changes behaviour.
 3. Write `issues: [N]` in the spec.
 4. Run once: `node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md`. Its last line is `landed <branch> pr=<p> url=<url>`.
 5. Print `R1` (`<p>` is that `pr=` value, never looked up by branch):
@@ -129,6 +127,8 @@ Tier S issue template:
 
 ```markdown
 <!-- engsys:issue-meta
+schema: 2
+track: feature
 depends_on: []
 touches: ["<files in the spec's Change section>"]
 risk: low
@@ -156,6 +156,8 @@ Tier S spec: docs/specs/<slug>.md. <one line: what and why>
 
 ```markdown
 <!-- engsys:issue-meta
+schema: 2
+track: feature
 depends_on: []
 touches: ["<files in the spec's Change section>"]
 risk: low
@@ -232,12 +234,14 @@ Given the reconciled sections, enrich with: testability assessment; unit/integra
 
 Given the full reconciled spec, ask Jody to: convert it into a phased project plan; define phases that map to future implementation PR batches; create ordered, labeled tracker issues (with dependencies, acceptance criteria, owner persona, labels, test obligations) via the issue-tracker skill's `create-issue` operation; create the tracker board with the skill's `create-board` operation; add issues to the board (`add-to-board`) and set Phase/Priority/Owner/Status fields with `set-board-field` (on GitHub these run `gh project` / `gh api graphql`); enrich the spec with project number, issue list, phase order, dependencies, and implementation handoff notes.
 
-**Every issue body starts with an `engsys:issue-meta` block**, first in the body (its first non-blank content, the marker written once) — machine-readable fields inside an HTML comment so the rendered issue stays clean. A block anywhere else, or one written or edited by a non-operator, is ignored (`issue-contract.mjs`); a later change is an operator's contract comment that leads with the block. The worker package builder consumes `touches` (→ binding churn list), `spec_refs` (→ extracted spec slices), `no_external` (→ provider-boundary routing), and `risk` (→ dual-review trigger) **today**; `depends_on` orders issues inside a package and, later, feeds the parallel dispatcher (multi-provider spec § 8):
+**Every issue body starts with an `engsys:issue-meta` block**, first in the body (its first non-blank content, the marker written once) — machine-readable fields inside an HTML comment so the rendered issue stays clean. `schema: 2` is mandatory and is what turns spec enforcement on; `track:` is one of `bug`, `feature`, `enhancement`, `content`, `infrastructure`, and only `bug` changes behaviour. A block anywhere else, or one written or edited by a non-operator, is ignored (`issue-contract.mjs`); a later change is an operator's contract comment that leads with the block. The worker package builder consumes `touches` (→ binding churn list), `spec_refs` (→ extracted spec slices), `no_external` (→ provider-boundary routing), and `risk` (→ dual-review trigger) **today**; `depends_on` orders issues inside a package and, later, feeds the parallel dispatcher (multi-provider spec § 8):
 
 ```markdown
 <!-- engsys:issue-meta
+schema: 2
+track: feature
 depends_on: [12, 15]
-touches: ["src/lib/points/**", "src/routes/awards/+page*"]
+touches: ["src/lib/points/leaderboard.ts", "src/routes/awards/+page.svelte"]
 risk: low
 needs_judgment: false
 spec_refs: ["docs/specs/foo.md#Receipt drawer"]
