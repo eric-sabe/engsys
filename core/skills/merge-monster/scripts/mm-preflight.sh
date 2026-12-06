@@ -97,8 +97,9 @@
 # least one changed file, the list is the whole PR (changed_files, at most 3000), every path (both of a rename) matches
 # ^docs/specs/[^/]+\.md$ with no control character, and the closing list was read and is empty; the contract is then skipped and
 # each changed spec is validated (validateSpecFrontmatter) at head.sha, an error the same path's blob at base.sha also gives being
-# only a warning. A PR that closes an issue and edits an existing spec beyond its closeout is spec_edit (contract-check's
-# specEdits). mergeBy is "operator" when the PR's author (id and type from the API) is an operator under issue-contract's operator
+# only a warning. Any other PR that changes a spec is spec_edit, whatever the contract says: with the contract on, contract-check's
+# specEdits (an edit beyond a cited spec's closeout, or any uncited spec); with it off, every changed docs/specs path; a file list that
+# is not the whole PR fails closed (file_list_unreadable). Every changed spec is validated at the head the same way. mergeBy is "operator" when the PR's author (id and type from the API) is an operator under issue-contract's operator
 # source (never the working directory's config, never a flag): Merge Monster holds it and never merges it. Preflight classifies
 # and never reads reviews: the gate opens on gate-check exit 0 for the head, decided by the merge session. The head is read once at
 # the start and once at the end; if it moved, head_moved. A spec/ head of this repository that closes an issue is
@@ -537,13 +538,15 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
 fi
 
 # The spec gate. kind spec_only: the contract is skipped, each changed spec is validated at the head SHA, and a violation the same
-# file's base blob (at the same path, at base.sha) already has is only a warning. kind spec_edit: contract-check found an edit of an
-# existing spec that a closeout does not explain. Either is operator-gated at READY through the same path as rulesetGate.
-SPEC_GATE_KIND="" SPEC_GATE_FILES="[]" SPEC_WARNINGS="[]"
-if [ "$SPEC_ONLY" -eq 1 ]; then
-  SPEC_GATE_KIND=spec_only
-  SPEC_GATE_FILES="$(jq -c '[.[] | .filename, (.previous_filename // empty)] | unique' "$CC_WORK/files.json")"
-  NEW_ERRS="[]"
+# file's base blob (at the same path, at base.sha) already has is only a warning. kind spec_edit: any other PR that changes a spec,
+# decided whatever CONTRACT_ON says (engsys#331 review): with the contract on, contract-check's specEdits (an edit of an existing spec
+# that a closeout does not explain, or a spec the PR adds); with it off, every changed path (either side of a rename) under
+# docs/specs/ ending .md (contract-check's lexicalSpecPath rule), with no closeout exemption (closeouts belong to schema 2 work, where the
+# contract is on). Every changed spec on the PR is validated at the head the same way. Either kind is operator-gated at READY through
+# the same path as rulesetGate.
+# validate_specs <tsv of status, path>: the validator at head.sha on each, a violation the base blob already has only a warning.
+validate_specs() {
+  local st p rc HV HEAD_ERRS BASE_ERRS BV NEW_ERRS="[]"
   while IFS=$'\t' read -r st p; do
     [ -n "$p" ] || continue
     [ "$st" != removed ] || continue   # nothing at the head to read or validate
@@ -570,12 +573,28 @@ if [ "$SPEC_ONLY" -eq 1 ]; then
     esac
     NEW_ERRS="$(jq -c --arg p "$p" --argjson h "$HEAD_ERRS" --argjson b "$BASE_ERRS" '. + [$h[] | select(. as $e | ($b | index($e)) == null) | "\($p): \(.)"]' <<<"$NEW_ERRS")"
     SPEC_WARNINGS="$(jq -c --arg p "$p" --argjson h "$HEAD_ERRS" --argjson b "$BASE_ERRS" '. + [$h[] | select(. as $e | ($b | index($e)) != null) | "\($p): \(.) (already in the base)"]' <<<"$SPEC_WARNINGS")"
-  done < <(jq -r '.[] | [(.status // ""), .filename] | @tsv' "$CC_WORK/files.json")
+  done
   [ "$NEW_ERRS" = "[]" ] || contract_fail spec_frontmatter_invalid "$(jq -r 'join("; ")' <<<"$NEW_ERRS")"
   jq -r '.[] | "mm-preflight: warning: spec_frontmatter_preexisting: \(.)"' <<<"$SPEC_WARNINGS" >&2
-elif [ "$CONTRACT_ON" -eq 1 ] && [ "$(jq '.specEdits // [] | length' <<<"$CONTRACT_JSON")" -gt 0 ]; then
-  SPEC_GATE_KIND=spec_edit
-  SPEC_GATE_FILES="$(jq -c '.specEdits' <<<"$CONTRACT_JSON")"
+}
+# contract-check's lexicalSpecPath, as a jq predicate on one path: trimmed, under docs/specs/, ending .md
+SPEC_PATH_JQ='def specpath: type == "string" and (gsub("^\\s+|\\s+$"; "") | startswith("docs/specs/") and endswith(".md"));'
+SPEC_GATE_KIND="" SPEC_GATE_FILES="[]" SPEC_WARNINGS="[]"
+if [ "$SPEC_ONLY" -eq 1 ]; then
+  SPEC_GATE_KIND=spec_only
+  SPEC_GATE_FILES="$(jq -c '[.[] | .filename, (.previous_filename // empty)] | unique' "$CC_WORK/files.json")"
+  validate_specs < <(jq -r '.[] | [(.status // ""), .filename] | @tsv' "$CC_WORK/files.json")
+else
+  # whether a spec was touched cannot be known from a list that is not the whole PR: fail closed, never "no spec touched"
+  [ "$FILES_N" = "$CHANGED_N" ] && [ "$CHANGED_N" -le 3000 ] \
+    || contract_fail file_list_unreadable "the file list has $FILES_N entries, the PR changes $CHANGED_N (GitHub lists at most 3000): whether it changes a spec cannot be known"
+  if [ "$CONTRACT_ON" -eq 1 ]; then
+    SPEC_GATE_FILES="$(jq -c '.specEdits // [] | unique' <<<"$CONTRACT_JSON")"
+  else
+    SPEC_GATE_FILES="$(jq -c "$SPEC_PATH_JQ"' [.[] | .filename, (.previous_filename // empty) | select(specpath)] | unique' "$CC_WORK/files.json")"
+  fi
+  [ "$SPEC_GATE_FILES" = "[]" ] || SPEC_GATE_KIND=spec_edit
+  validate_specs < <(jq -r "$SPEC_PATH_JQ"' .[] | select(.filename | specpath) | [(.status // ""), .filename] | @tsv' "$CC_WORK/files.json")
 fi
 
 # One head for the whole decision: every read above used head.sha and base.sha from the first read of pulls/N. If the head moved

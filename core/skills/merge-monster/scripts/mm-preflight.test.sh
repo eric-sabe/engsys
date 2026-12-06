@@ -292,11 +292,13 @@ rc_is "a file list shorter than changed_files fails closed" 1
 has "  …naming it" "security_file_list_unreadable"
 printf '[{"filename":"a.md"}]\n' >"$T/files.json"; echo 3001 >"$T/changed"
 run --config "$CFG" --security-key-file "$KEY"
-rc_is "more than 3000 changed files cannot be listed in full: the verdict is required" 3
-has "  …naming the reason" "no_valid_verdict"
+# (engsys#331 review: a list that is not the whole PR cannot say whether a spec was touched, so the spec gate fails it closed
+# before the verdict's exit 3; before that, the security gate required the verdict here)
+rc_is "more than 3000 changed files cannot be listed in full: the preflight fails closed" 1
+has "  …naming the reason" "file_list_unreadable"
 view "$GOOD"
 run --config "$CFG" --security-key-file "$KEY"
-rc_is "…and a signed PASS satisfies it" 0
+rc_is "…and a signed PASS does not change that" 1
 view; touch "$T/files-fail"
 run --config "$CFG" --security-key-file "$KEY"
 rc_is "an unreadable file list (API error) fails closed" 1
@@ -780,7 +782,8 @@ has "  …as spec_validator_unavailable" 'spec_validator_unavailable'
 rm -rf "$KIT"
 
 echo "  what is a spec-only PR: only complete API facts"
-not_spec_only() { runj; jq_is "$1" '(.specGate.kind // "none") + " " + (.specGate.gated|tostring)' "none false"; }
+# not spec_only: either another kind (a changed spec on a PR that is not spec_only is spec_edit) or no snapshot at all (rc 1)
+not_spec_only() { runj; local got; got="$(jq -r '.specGate.kind // "none"' <<<"$JOUT" 2>/dev/null || true)"; if [ "$got" != spec_only ]; then ok "$1 (rc $RC, kind ${got:-none})"; else bad "$1" "$OUT"; fi; }
 spec_pr modified docs/specs/a.md; printf '[{"filename":"docs/specs/a.md","status":"modified"}]\n[{"filename":"src/x.ts","status":"modified"}]\n' >"$T/files.json"; jq -c '.changed_files = 2' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
 not_spec_only "spec files plus src/x.ts on page 2 are not spec_only"
 spec_pr renamed docs/specs/x.md; jq -n -c '[{filename:"docs/specs/x.md",previous_filename:"src/x.js",status:"renamed"}]' >"$T/files.json"
@@ -857,10 +860,48 @@ spec_edit_pr docs/specs/feat.md "${SPEC_TEXT/status: active/status: shipped}"
 runj
 jq_is "the cited spec's closeout only (status) is covered by the implicit touch: not gated" '.specGate.gated' false
 jq_is "  …nothing listed" '.contractCheck.specEdits | length' 0
-spec_edit_pr docs/specs/new.md "$OTHER_SPEC"; jq -n -c '[{filename:"docs/specs/new.md",status:"added"}]' >"$T/files.json"
+spec_edit_pr docs/specs/new.md "$SPEC_VALID"; jq -n -c '[{filename:"docs/specs/new.md",status:"added"}]' >"$T/files.json"
 runj
 jq_is "a spec the PR adds is not an edit of an existing one" '.specGate.gated' false
 CLOSING='[]'; ic_fixture trusted
+
+echo "  spec edits are gated whatever CONTRACT_ON says (engsys#331 review, Nyx F1 / general 1)"
+APPROVED=$'---\nspec_id: SPEC-2026-A\nstatus: active\ntier: X\nowners: [isabelle]\ngenerated: 2026-12-01\n---\n# A\n\n## Rule\n\nTenant scoping is required.\n'
+REWRITTEN="${APPROVED/is required/is optional}"
+spec_edit_off() { # spec_edit_off <label>: rc 0, gated spec_edit on docs/specs/a.md, no contract, nothing says ok
+  runj
+  rc_is "$1: rc 0" 0
+  jq_is "  …gated as spec_edit on the spec" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + (.specGate.files|join(","))' "spec_edit true docs/specs/a.md"
+  jq_is "  …the contract did not run" 'has("contractCheck")' false
+  hasnt "  …and nothing says ok: true" '"ok":true'
+}
+code_and_spec() { pr_setup 2; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/a.md",status:"modified"}]' >"$T/files.json"; blob "$BASE_SHA" docs/specs/a.md "$APPROVED"; blob "$HEAD_SHA" docs/specs/a.md "$1"; }
+IC_OPS=file ic_fixture legacy; code_and_spec "$REWRITTEN"; CLOSING="$ISSUE_1_CLOSING" view
+spec_edit_off "S1a: closes a trusted schema 1 issue, src/a.ts plus a rewrite of an approved spec"
+ic_fixture trusted; code_and_spec "$REWRITTEN"; CLOSING='[]' view
+spec_edit_off "S1b: closes nothing, src/a.ts plus a rewrite"
+IC_OPS=file ic_fixture legacy; spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$APPROVED"; blob "$HEAD_SHA" docs/specs/a.md "$REWRITTEN"; CLOSING="$ISSUE_1_CLOSING" view
+spec_edit_off "S1c: only the spec, Closes #1, an agent/ head"
+ic_fixture trusted; spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$APPROVED"; blob "$HEAD_SHA" docs/specs/a.md "$REWRITTEN"
+CLOSING='[{"number":5,"repository":{"name":"other","owner":{"login":"evil"}}}]' view
+spec_edit_off "S1d: only the spec, closing evil/other#5"
+ic_fixture forged; spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$APPROVED"; blob "$HEAD_SHA" docs/specs/a.md "${APPROVED/status: active/status: done}"; CLOSING="$ISSUE_1_CLOSING" view
+runj
+rc_is "S1e: only the spec, closing a forged-meta issue, the head sets status: done: rc 1" 1
+has "  …as spec_frontmatter_invalid" 'spec_frontmatter_invalid'
+has "  …naming the path" 'docs/specs/a.md: status'
+ic_fixture trusted; spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$APPROVED"; blob "$HEAD_SHA" docs/specs/a.md "$REWRITTEN"
+jq -c '.changed_files = 2' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+runj
+rc_is "contract off, changed_files 2 and a one-entry list: rc 1" 1
+has "  …as file_list_unreadable" 'file_list_unreadable'
+[ -z "$JOUT" ] && ok "  …not classified spec_only (no snapshot)" || bad "  …not classified spec_only" "$JOUT"
+pr_setup 3001; files_json src/a.ts >"$T/files.json"; CLOSING='[]' view; runj
+rc_is "contract off, more than 3000 files: rc 1, never read as no spec touched" 1
+has "  …as file_list_unreadable" 'file_list_unreadable'
+pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING='[]' view; runj
+jq_is "  …positive control: a code PR touching no spec, contract off, is not gated" '.specGate.gated' false
+CLOSING='[]'
 
 echo "  the contract turns itself on, and nothing turns it off"
 pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; runj

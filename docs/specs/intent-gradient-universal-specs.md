@@ -798,10 +798,12 @@ The meta block and bug spec decide `touches`, `track` and the fix, so they are i
   qualifying operator's approval on its head. A spec PR authored by an operator identity is held instead
   ("operator merges by hand", `mergeBy: "operator"`): Merge Monster never merges it. Any other PR with no
   closing issue keeps `missing_issue_meta` (contract-only).
-- **Spec edits on an issue-closing PR.** Implicit touches cover only a cited spec's frontmatter `status` and
-  `updated` and its `## Outcome` section. Any other edit to an existing `docs/specs/*.md`, cited or not (a
-  broad `touches` glob never covers a spec), is reported by contract-check in `specEdits` and gated as
-  `spec_edit`, through the same gate.
+- **Spec edits on every PR that is not `spec_only`.** Implicit touches cover only a cited spec's frontmatter
+  `status` and `updated` and its `## Outcome` section. Any other edit to an existing `docs/specs/*.md`, cited or
+  not (a broad `touches` glob never covers a spec), is reported by contract-check in `specEdits` and gated as
+  `spec_edit`, through the same gate. With the contract check off, every changed spec path is `spec_edit`, with
+  no closeout exemption; a file list that is not the whole PR fails closed (`file_list_unreadable`). Every
+  changed spec is validated at the head, as for `spec_only`.
 - **Spec presence.** Preflight fetches each cited spec at the base ref; a 404 is `spec_not_on_base`. A PR
   that **adds** a file cited in its own `spec_refs` fails the same way.
 - The file list comes from the paginated REST endpoint, not the 100-file-capped `gh pr view --json files`.
