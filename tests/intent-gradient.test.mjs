@@ -7,7 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpecFrontmatter, sliceSpecHeading, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
+import { createRequire } from 'node:module';
 
+const { parseYaml } = createRequire(import.meta.url)('../core/lib/yaml.js');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC = 'docs/specs/intent-gradient-universal-specs.md';
 const TEMPLATES = path.join(ROOT, 'core', 'templates');
@@ -584,5 +586,75 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       assert.match(text, /## Outcome/, file);
       assert.match(text, /single implementation commit/, file);
     }
+  });
+});
+
+// #333: spec PRs are cheap. Workflow assertions parse the YAML (core/lib/yaml.js), so a commented-out line or a
+// push-level filter cannot pass. The auto-draft exemption and the markdown gate's behaviour are run in
+// core/templates/repo-gates/test/repo-gates.test.sh (§ 2 and § 6).
+describe('SPEC-2026-INTENT-GRADIENT cheap spec PRs (#333)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const wf = (rel) => parseYaml(read(rel));
+  const GATES = 'core/templates/repo-gates';
+
+  it("CT-IG-37: engsys test.yml's pull_request paths-ignore is exactly docs/specs/**", () => {
+    const d = wf('.github/workflows/test.yml');
+    assert.deepEqual(d.on.pull_request['paths-ignore'], ['docs/specs/**']);
+    assert.equal(d.on.pull_request.paths, undefined, 'no allow-list filter beside it');
+  });
+
+  it('CT-IG-37: the filter is on pull_request only: a merged spec still runs the full suite on push', () => {
+    const d = wf('.github/workflows/test.yml');
+    assert.equal(d.on.push.paths, undefined);
+    assert.equal(d.on.push['paths-ignore'], undefined);
+    assert.deepEqual(d.on.push.branches, ['main']);
+    for (const bad of ['docs/**', '**/*.md', '**.md']) assert.ok(!d.on.pull_request['paths-ignore'].includes(bad), bad);
+  });
+
+  it('CT-IG-37: no other workflow in engsys gains a path filter', () => {
+    const dir = path.join(ROOT, '.github', 'workflows');
+    for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x) && x !== 'test.yml')) {
+      const on = parseYaml(fs.readFileSync(path.join(dir, f), 'utf8')).on ?? {};
+      for (const [event, cfg] of Object.entries(on)) {
+        assert.equal(cfg?.paths, undefined, `${f}: on.${event}.paths`);
+        assert.equal(cfg?.['paths-ignore'], undefined, `${f}: on.${event}.paths-ignore`);
+      }
+    }
+  });
+
+  it('CT-IG-37: the shipped auto-draft job if: exempts spec/ heads and nothing from the PR reaches a run: body', () => {
+    const d = wf(`${GATES}/github/workflows/auto-draft-pr.yml`);
+    const job = d.jobs['enforce-draft'];
+    assert.match(job.if, /(^|&&\s*)!startsWith\(github\.head_ref, 'spec\/'\)\s*$/, 'ANDed as the last clause');
+    for (const clause of ["github.event.pull_request.draft == false", "github.actor != 'dependabot[bot]'", "!startsWith(github.event.pull_request.title, 'Release')"]) {
+      assert.ok(job.if.includes(clause), clause);
+    }
+    assert.equal((JSON.stringify(d).match(/github\.head_ref/g) ?? []).length, 1, 'github.head_ref only in the job if:');
+    for (const step of job.steps) assert.doesNotMatch(step.run ?? '', /\$\{\{[^}]*(github\.head_ref|pull_request\.title)/, `${step.name}: no PR-controlled value expanded into a script`);
+  });
+
+  it('CT-IG-37: the repo-gates README points path-filtered repos at the skip companion, and cannot be read as advice to skip real checks', () => {
+    const text = read(`${GATES}/README.md`);
+    assert.ok(fs.existsSync(path.join(ROOT, GATES, 'github/workflows/required-check-skip.yml.example')));
+    assert.match(text, /path-filtered[^\n]*\n?[^\n]*(skip companion|required-check-skip\.yml\.example)/i);
+    assert.match(text, /required-check-skip\.yml\.example/);
+    assert.match(text, /spec PRs?/, 'names who needs it');
+    assert.match(text, /fails unless \*\*every\*\* path/, 'the all-files check');
+    assert.match(text, /re-run of the companion after the main CI went red turns the shared context\s+green/, 'the re-run risk');
+    assert.match(text, /Prefer job-level `if:` skips/);
+    assert.match(text, /Never reuse a security check's name/);
+    assert.match(text, /`contained-branch-guard`/);
+    assert.match(text, /markdown gate: no files to lint/);
+  });
+
+  it('CT-IG-37: the precheck template lints $PRECHECK_GATE_FILES in literal-path form, never **/*.md, and leaves the PRECHECK_BASE default alone', () => {
+    const tmpl = read(`${GATES}/scripts/precheck.sh.tmpl`);
+    const start = tmpl.indexOf("  'markdown|");
+    assert.ok(start > 0, 'the markdown row exists');
+    const rowText = tmpl.slice(start, tmpl.indexOf("\n  '", start + 1));
+    assert.doesNotMatch(rowText, /\*\*\/\*\.md/);
+    assert.match(rowText, /PRECHECK_GATE_FILES/);
+    assert.match(rowText, /files\+=\(":\$f"\)/, 'the literal-path prefix');
+    assert.match(tmpl, /^BASE_REF="\$\{PRECHECK_BASE:-origin\/main\}"$/m, 'the default stays origin/main');
   });
 });

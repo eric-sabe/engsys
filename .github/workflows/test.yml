@@ -12,8 +12,13 @@
 
 name: Test
 
+# Spec PRs are cheap (docs/specs/** only): a pull request that changes nothing but docs/specs/** skips
+# this suite. The filter is on pull_request ONLY, so every merged spec still runs the full suite on main
+# (push has no path filter). engsys has no required status checks, so skipping this workflow strands no PR.
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/specs/**'
   push:
     branches: [main]
 

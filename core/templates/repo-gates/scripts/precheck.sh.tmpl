@@ -2,7 +2,8 @@
 # precheck.sh — shift-left CI gate. Run before every push (the husky pre-push
 # hook calls it). Copy to scripts/precheck.sh, then edit the CONFIG block.
 #
-# It computes the files changed on this branch (`git diff origin/main...HEAD`),
+# It computes the files changed on this branch (`git diff origin/main...HEAD`; under a
+# GitHub `pull_request` event, against the event's `pull_request.base.sha`),
 # selects the gates whose path-regex matches, and runs only those. The gate
 # TABLE is the only part you edit; the machinery below it is generic.
 #
@@ -58,13 +59,41 @@ DOCKER_REMEDIATION="start your container engine (Docker Desktop / OrbStack / col
 #               the separator (it is the rest of the row). Exported to it:
 #                 PRECHECK_GATE_FILES  the changed paths matching this gate's regex
 #                 PRECHECK_CHANGED     every changed path (newline-separated)
+#                 PRECHECK_FULL        1 when this run is --full or the base could not
+#                                      be resolved (PRECHECK_GATE_FILES is then not the
+#                                      whole story: a gate that lints files should take
+#                                      every tracked file), else 0
 #               A gate for optional tooling should skip itself when the tool is
 #               absent (see the workflows row), so a missing optional tool never
 #               fails the push.
+# The markdown row lints ONLY $PRECHECK_GATE_FILES, so debt in a file the branch did not touch never
+# fails the push. Each path is one argv element in markdownlint-cli2's literal-path form (a leading
+# `:`, so `[x].md` is not a glob and a path starting with `-` is not an option), read line by line
+# with globbing off. It lints every tracked *.md under --full or when the base cannot be resolved,
+# and it FAILS (never passes) when it would lint zero files; the one exception is a diff whose
+# matched files were all deleted.
 GATES=(
   'build+lint|:build|npm run build && npm run lint'
   'unit-tests|\.[jt]sx?$|npm test'
-  'markdown|\.md$|npx --no-install markdownlint-cli2 "**/*.md"'
+  'markdown|\.md$|set -f
+files=()
+if [ "${PRECHECK_FULL:-0}" = 1 ]; then
+  while IFS= read -r -d "" f; do
+    if [ -e "$f" ]; then files+=(":$f"); fi
+  done < <(git ls-files -z -- "*.md")
+  if [ "${#files[@]}" = 0 ]; then echo "markdown gate: no files to lint"; exit 1; fi
+else
+  seen=0
+  while IFS= read -r f; do
+    if [ -z "$f" ]; then continue; fi
+    seen=1
+    case "$f" in \"*) echo "markdown gate: git quoted the path [$f]; re-run with --full"; exit 1 ;; esac
+    if [ -e "$f" ]; then files+=(":$f"); fi
+  done <<< "$PRECHECK_GATE_FILES"
+  if [ "$seen" = 0 ]; then echo "markdown gate: no files to lint"; exit 1; fi
+  if [ "${#files[@]}" = 0 ]; then echo "markdown gate: every matched file was deleted; nothing to lint"; exit 0; fi
+fi
+npx --no-install markdownlint-cli2 "${files[@]}"'
   'e2e@docker@needs-build|e2e/|npm run test:e2e'
   'docker-smoke@docker|Dockerfile|docker build -q -f Dockerfile . -t precheck-smoke'
   'workflows|^\.github/workflows/|command -v actionlint >/dev/null 2>&1 && actionlint || echo "actionlint not installed; validate the workflow by hand"'
@@ -126,7 +155,7 @@ for arg in "$@"; do
   case "$arg" in
     --full) FULL=1 ;;
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}"; FINISHED=1; exit 0 ;;
+    -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}"; FINISHED=1; exit 0 ;;
     *) echo "precheck: unknown argument: $arg" >&2; FINISHED=1; exit 2 ;;
   esac
 done
@@ -161,12 +190,53 @@ has_flag() { [[ "${FLAGS[$1]}" == *"@$2@"* ]]; }
 # ---------------------------------------------------------------------------
 header "Detecting changed files"
 
+# Under a GitHub `pull_request` event the base is the event's own pull_request.base.sha, never
+# origin/main: the PR's base can be a branch other than main, and a stale or tag-shadowed origin/main
+# must not decide what a PR changed. A PR base that cannot be read or fetched FAILS the run; it never
+# falls back to the local default. Locally, BASE_REF (default origin/main) is tried as the full ref
+# refs/remotes/<BASE_REF> first, so a tag named like the remote branch cannot shadow it.
+pr_base_fail() {
+  fail "PR base: $1"
+  echo "  The base comes from \$GITHUB_EVENT_PATH (.pull_request.base.sha); this run will not fall back to $BASE_REF."
+  FINISHED=1
+  exit 1
+}
+
+event_base_sha() { # prints .pull_request.base.sha (empty when absent); non-zero when no JSON reader works
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH"
+  elif command -v node >/dev/null 2>&1; then
+    node -e 'const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const s = e && e.pull_request && e.pull_request.base && e.pull_request.base.sha; if (typeof s === "string") process.stdout.write(s);' "$GITHUB_EVENT_PATH"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; e = json.load(open(sys.argv[1])); s = ((e.get("pull_request") or {}).get("base") or {}).get("sha"); sys.stdout.write(s if isinstance(s, str) else "")' "$GITHUB_EVENT_PATH"
+  else
+    return 1
+  fi
+}
+
 BASE_OK=1
-if git remote get-url origin >/dev/null 2>&1; then
-  git fetch origin --quiet 2>/dev/null || true
+BASE_RES=""
+if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
+  [[ -n "${GITHUB_EVENT_PATH:-}" && -r "${GITHUB_EVENT_PATH:-}" ]] || pr_base_fail "this is a pull_request event but GITHUB_EVENT_PATH is not a readable file"
+  PR_SHA="$(event_base_sha)" || pr_base_fail "cannot read the event file (needs jq, node or python3, and valid JSON)"
+  sha_re='^([0-9a-f]{40}|[0-9a-f]{64})$'
+  [[ "$PR_SHA" =~ $sha_re ]] || pr_base_fail "the event file has no valid pull_request.base.sha"
+  if ! git rev-parse --verify --quiet "${PR_SHA}^{commit}" >/dev/null; then
+    git fetch --no-tags --quiet origin "$PR_SHA" 2>/dev/null || true
+    git rev-parse --verify --quiet "${PR_SHA}^{commit}" >/dev/null || pr_base_fail "base $PR_SHA is not available locally and could not be fetched"
+  fi
+  BASE_RES="$PR_SHA"
+  BASE_REF="$PR_SHA"
+else
+  if git remote get-url origin >/dev/null 2>&1; then
+    git fetch origin --quiet 2>/dev/null || true
+  fi
+  for cand in "refs/remotes/${BASE_REF}" "$BASE_REF"; do
+    if git rev-parse --verify --quiet "${cand}^{commit}" >/dev/null; then BASE_RES="$cand"; break; fi
+  done
 fi
-if git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
-  CHANGED="$(git diff --name-only "${BASE_REF}...HEAD")"
+if [[ -n "$BASE_RES" ]]; then
+  CHANGED="$(git -c core.quotePath=false diff --name-only "${BASE_RES}...HEAD")"
 else
   BASE_OK=0
   CHANGED=""
@@ -179,6 +249,7 @@ if [[ -z "$CHANGED" && "$BASE_OK" == 1 ]]; then
 fi
 [[ -n "$CHANGED" ]] && printf '%s\n' "$CHANGED" | sed 's/^/  /'
 export PRECHECK_CHANGED="$CHANGED"
+export PRECHECK_FULL="$FULL"
 
 # Docs / agent-config-only diff? (non-empty diff whose every path is docs-only)
 BUILD_INPUTS="$(printf '%s\n' "$CHANGED" | grep -vE "$DOCS_ONLY_REGEX" | grep -v '^$' | head -1 || true)"
