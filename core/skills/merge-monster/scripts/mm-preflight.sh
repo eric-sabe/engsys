@@ -83,6 +83,8 @@
 #     (contract-check lists those, and any cited spec edited beyond its closeout, as `specEdits`); the working tree is never read;
 #   - the head must be the view's head, a base equal to the head or with the head as an ancestor (compare status
 #     `identical` or `behind`: an empty diff) is refused;
+#   - an issue whose trust could not be decided (the operator source, the body, a text, the comment list, the team or a membership
+#     unreadable) is issue_trust_unreadable, never "no meta";
 #   - fail closed: no node, no contract-check, issue-contract or spec-slice, an unreadable fetch, snapshot or file list, a result
 #     that is not a JSON verdict: exit 1 with the reason on stderr. A recorded base in a fetched file is dropped, so
 #     contract-check's fall-back to one is unreachable from here.
@@ -425,6 +427,12 @@ for n in $ISSUE_NUMS; do
   jq -e 'type == "object"' "$CC_WORK/run/tmp/issue-$n.json" >/dev/null 2>&1 \
     && jq 'del(.base)' "$CC_WORK/run/tmp/issue-$n.json" >"$CC_WORK/issue-$n.json" \
     || contract_fail issue_fetch_failed "issue #$n: the fetched record is unreadable"
+  # Trust that could not be decided is not "no meta" (engsys#331 review, general 3): an operator source that was not read, an issue
+  # body that was not returned, a text set aside as unreadable, or any part of the read that failed (the comment list, the team, a
+  # membership, an App id) fails the preflight, for every closing issue, marker or not.
+  jq -e '.status == "ok" and ((.issue.body | type) == "string") and ([.contract.ignored[]? | select(.reason == "unreadable")] | length == 0)
+    and (((.unreadable // []) | length) == 0)' "$CC_WORK/issue-$n.json" >/dev/null 2>&1 \
+    || contract_fail issue_trust_unreadable "issue #$n of $BASE_REPO: trust could not be decided ($(jq -r '[(if .status != "ok" then "status \(.status)" else empty end), (.unreadable[]?.where // empty), (.contract.ignored[]? | select(.reason == "unreadable") | .where // "a text")] | unique | join(", ")' "$CC_WORK/issue-$n.json" 2>/dev/null | head -c 300))"
   CC_ARGS+=(--issue-json "$CC_WORK/issue-$n.json")
   # a trusted meta (never a forged one: `contract.meta` is null then) that is not schema 1 turns the contract check on
   if jq -e '.contract.meta != null and (((.contract.meta.schema // "1") | tostring) != "1")' "$CC_WORK/issue-$n.json" >/dev/null 2>&1; then SCHEMA2=1; fi
