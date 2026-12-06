@@ -903,6 +903,27 @@ pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING='[]' view; runj
 jq_is "  …positive control: a code PR touching no spec, contract off, is not gated" '.specGate.gated' false
 CLOSING='[]'
 
+echo "  trust that cannot be read fails closed (engsys#331 review, general 3)"
+pr_setup 2; files_json src/a.ts lib/evil.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; ic_fixture trusted; runj
+rc_is "R0 control: a trusted schema 2 issue and an undeclared lib/evil.ts: rc 1" 1
+has "  …as undeclared_touches" 'undeclared_touches'
+IC_OPS=nouser ic_fixture trusted; jq 'del(.rest["/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main"])' "$T/ic.json" >"$T/ic.new" && mv "$T/ic.new" "$T/ic.json"; runj
+rc_is "R2: no operator file and GET /user 403: rc 1, never read as no meta" 1
+has "  …as issue_trust_unreadable" 'issue_trust_unreadable'
+hasnt "  …not as a passing contract" '"contractCheck"'
+pr_setup 2; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/other.md",status:"modified"}]' >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view
+blob "$BASE_SHA" docs/specs/other.md "$OTHER_SPEC"; blob "$HEAD_SHA" docs/specs/other.md "${OTHER_SPEC/Keep./Dropped.}"; runj
+rc_is "R3: R2 plus an uncited spec edit: rc 1" 1
+has "  …as issue_trust_unreadable" 'issue_trust_unreadable'
+pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view
+IC_OPS=team ic_fixture trusted; jq '.rest["/orgs/acme/teams/ops"] = {status: 200, json: {slug: "ops"}} | .rest["/orgs/acme/teams/ops/memberships/op"] = {status: 500, json: {message: "boom"}}' "$T/ic.json" >"$T/ic.new" && mv "$T/ic.new" "$T/ic.json"; runj
+rc_is "a team-membership read that fails (500) for the issue's author: rc 1" 1
+has "  …as issue_trust_unreadable" 'issue_trust_unreadable'
+has "  …naming the membership" 'membership:op'
+IC_OPS=team ic_fixture trusted; jq '.rest["/orgs/acme/teams/ops"] = {status: 200, json: {slug: "ops"}}' "$T/ic.json" >"$T/ic.new" && mv "$T/ic.new" "$T/ic.json"; runj
+rc_is "  …positive control: the membership read answers active: the contract runs (rc 0)" 0
+ic_fixture trusted; CLOSING='[]'
+
 echo "  the contract turns itself on, and nothing turns it off"
 pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; runj
 jq_is "a closing issue with trusted schema 2 meta and no flag: the contract check ran" '.contractCheck.status' ok

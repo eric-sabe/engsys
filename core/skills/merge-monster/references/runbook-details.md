@@ -506,6 +506,9 @@ comment, nudge): `issue_file_not_accepted`; `pull_unreadable`;
 `pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
 read; with the contract on, also a list shorter than `changed_files`, or a path
 with a line break); `closing_issues_unreadable`; `issue_fetch_failed`;
+`issue_trust_unreadable` (an issue was read but its trust could not be decided:
+the operator source, the body, a text, the comment list, the team or a
+membership could not be read; never read as "no meta");
 `contract_check_unavailable` (node, contract-check or issue-contract not
 loadable) and `contract_check_failed` (contract-check crashed or gave no
 verdict); `base_not_before_head` (the base is the head, or the head is already
