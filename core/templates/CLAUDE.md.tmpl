@@ -80,16 +80,16 @@ Out-of-scope follow-ups found during a PR: **always** file a tracking issue — 
 
 ## Spec-Driven Development (SDD) & `/spec`
 
-Use `/spec` as the unified SDD entrypoint before non-trivial implementation (`/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0). It performs warm-chat intake, evaluates the **6 Escalation Tripwires (`TW-1..TW-6`)**, and routes to the right ceremony tier:
+Use `/spec` as the unified SDD entrypoint before non-trivial implementation (`/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0). It performs warm-chat intake, evaluates the **6 Escalation Tripwires (`TW-1..TW-6`)**, and routes to the right ceremony tier. **Every `/spec` path writes a spec** and lands it by a docs-only PR (`land-spec.mjs`); **merging the spec PR is the operator's approval**. `/spec #<n>` specs an existing issue as Tier S and posts a contract comment instead of editing the body:
 
 | Tier | Trigger (`TW-1..TW-6`) | Artifact | Critics & Gate |
 | :--- | :--- | :--- | :--- |
-| **Tier S** (Direct Issue) | `0` tripwires fired, `≤ 3` files in a single PR | Direct issue with `<!-- engsys:issue-meta -->` (`no_spec_reason`) | `Isabelle` implements directly; no spec doc required |
+| **Tier S** (Small Spec) | `0` tripwires fired, `≤ 3` files in a single PR | `docs/specs/<slug>.md` (`spec-small.md.tmpl`) + one issue with `<!-- engsys:issue-meta -->` | No personas; `Isabelle` implements after the spec PR merges |
 | **Tier M** (Mini-Spec) | `1–2` tripwires fired (`1–2` PRs) | `docs/specs/<slug>.md` (`spec-mini.md.tmpl`) + `1–3` issues | `Melvin + Nyx` (+ `Otto` on `TW-5` / `Aaron` on `TW-6`) + `Marcelo` contract table |
 | **Tier L** (Full Spec) | `≥ 3` tripwires, or `TW-4` multi-phase epic | `docs/specs/<slug>.md` (`spec-full.md.tmpl`) + phased board | Full critic panel (`Melvin`, `Nyx`, `Leith`/`Gary`, `Otto`, `Aaron`, `Marcelo`, `Jody`) |
 
 - **Tripwires**: `TW-1` Data/Schema migration · `TW-2` Public API/CLI/Wire protocol · `TW-3` Auth/Trust boundary/Security (`Nyx`, never Tier S) · `TW-4` Multi-PR/Cross-subsystem · `TW-5` AI/LLM/Agentic pipeline (`Otto` + `Marcelo`) · `TW-6` Infra/CI/Deploy (`Aaron`).
-- **Context slicing & contract check**: Every SDD-backed issue carries a machine-readable `<!-- engsys:issue-meta -->` footer (`spec_refs`, `touches`, `verify`). Workers slice exact spec headings via `node <engsys-root>/lib/spec-slice.mjs` and preflight/PR gates verify `touches` globs, `spec_refs` anchors, and `Marcelo` contract test IDs via `node <engsys-root>/lib/contract-check.mjs`.
+- **Context slicing & contract check**: Every SDD-backed issue carries a machine-readable `<!-- engsys:issue-meta -->` block, first in the body (`spec_refs`, `touches`, `verify`). Workers slice exact spec headings via `node <engsys-root>/lib/spec-slice.mjs` and preflight/PR gates verify `touches` globs, `spec_refs` anchors, and `Marcelo` contract test IDs via `node <engsys-root>/lib/contract-check.mjs`.
 
 ## Filing issues
 
