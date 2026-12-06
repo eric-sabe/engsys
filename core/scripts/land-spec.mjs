@@ -20,7 +20,8 @@
 //      `--force-with-lease=<ref>:<the PR head as the API reports it>`, hooks included;
 //   5. opens the PR (`gh pr create`) with a title and body made from the validated slug, spec_id and issue numbers.
 // It never approves, merges or labels a PR. It keeps the working-tree draft until the PR merges; a re-run after the
-// merge removes an untracked draft whose bytes match the landed blob and says so.
+// merge removes an untracked draft whose bytes match the landed blob and says so. A spec the default branch already holds
+// as shipped, concluded or archived is never landed again (spec_already_shipped).
 //
 // Idempotent: with an open PR on the branch it updates the branch and makes no second PR. It adopts only a PR that is
 // its own (same repository, head exactly the branch, base the default branch, no closing keyword in the body, and a
@@ -579,6 +580,15 @@ async function land(ctx, argvPath) {
       ctx.out.write(`landed ${ctx.branch} pr=${num} url=${typeof m?.url === 'string' ? oneLine(m.url, 300) : 'none'}\n`);
       return EXIT.LANDED;
     }
+    // A spec the default branch already holds as shipped, concluded or archived is never landed again: the kept draft is stale
+    // once the implementation shipped it, and landing it would reopen the spec as active (Architecture § 2 has no such move).
+    if (onDefault) {
+      const shipped = await gitOk(ctx, ['cat-file', 'blob', onDefault.sha], `reading ${ctx.specPath} on ${def}`);
+      const status = parseSpecFrontmatter(shipped).frontmatter.status;
+      if (!LANDABLE_STATUSES.includes(status)) {
+        throw refuse('spec_already_shipped', `the spec on ${def} is ${JSON.stringify(oneLine(status, 40))}; a change to it is a new spec or an operator-approved edit, not a re-landing. The working-tree ${ctx.specPath} is a stale draft: delete it. Nothing was pushed.`);
+      }
+    }
   }
 
   // The expected tip of the branch, for the lease: the PR's head as the API reports it, or (no open PR) the branch's own
@@ -666,7 +676,7 @@ async function land(ctx, argvPath) {
     ctx.out.write(`opened PR #${number}\n`);
   }
   ctx.out.write(`${url}\n`);
-  ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; a re-run after the merge removes an untracked draft\n`);
+  ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; after you merge the PR, re-run this same command once to remove the draft before you pull\n`);
   ctx.out.write(`landed ${ctx.branch} pr=${number} url=${url}\n`);
   return EXIT.LANDED;
 }

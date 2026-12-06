@@ -69,7 +69,13 @@ issue silently; report who holds it. A claim that is stale on both signals can b
 ## Phase 1: Setup
 
 ```bash
-# From the main repo root, ensure the default branch is current (<default>: the start gate's base.default_branch)
+# From the main repo root: a spec draft land-spec kept is untracked, and once its spec PR merged it blocks the pull below
+# ("untracked working tree files would be overwritten"). If an untracked docs/specs/<slug>.md matches a spec the issue cites,
+# run land-spec once to remove it; if it does not print "removed the untracked draft", stop and ask the operator.
+git ls-files --others --exclude-standard -- docs/specs/
+node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md
+
+# Ensure the default branch is current (<default>: the start gate's base.default_branch)
 git fetch --no-tags origin && git checkout <default> && git pull --ff-only origin <default>
 
 # If pull --ff-only fails (the local <default> diverged from refs/remotes/origin/<default> due to squash merges),
