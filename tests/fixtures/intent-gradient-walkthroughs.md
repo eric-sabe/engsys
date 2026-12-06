@@ -128,10 +128,11 @@ Each is logged with its result and its head SHA, or the issue URL for an issue-l
    step 5 merges by hand. Enforcement without a merge session is #372. Log the message, the exit code and
    the head SHA.
 
-9. **An edit beyond the closeout is a `spec_edit`.** On the same PR add one line to the cited spec's
-   `## Change` section and re-run the pr phase. Expected: the result lists that spec in `specEdits`, gated
-   as `spec_edit`, because the implicit touches cover only `status`, `updated` and `## Outcome`. Log the
-   `specEdits` array and the head SHA.
+9. **An edit beyond the closeout is listed as a spec edit.** On the same PR add one line to the cited
+   spec's `## Change` section and re-run the pr phase. Expected: the result lists that spec in
+   `specEdits`, because the implicit touches cover only `status`, `updated` and `## Outcome`. (Holding the
+   PR as `spec_edit` is Merge Monster's preflight, case 13 below; contract-check only lists the edit.) Log
+   the `specEdits` array and the head SHA.
 
 ### Conditional: Merge Monster active
 
