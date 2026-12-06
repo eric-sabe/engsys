@@ -1288,8 +1288,24 @@ describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Arc
     it('A4: a "### Change" subsection added inside Outcome lists the path', () => {
       assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n### Change\n\nAlso drop tenant scoping.')), ['docs/specs/feat.md']);
     });
-    it('a fenced "## x" inside Outcome does not end it, so text under it is still the closeout', () => {
-      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n```\n## not a heading\n```\n\nMore.')), []);
+    it('a "## x" inside a fence in Outcome ends it all the same (fences are not skipped there: it can only gate more)', () => {
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped.\n\n```\n## not a heading\n```\n\nMore.')), ['docs/specs/feat.md']);
+    });
+    it('a heading spec-slice would serve cannot hide inside Outcome (engsys#331 verification, Nyx N2)', () => {
+      const tail = (h) => `Shipped.\n\n${h}\n\nTokens may be logged at debug level.`;
+      assert.deepEqual(edits(ANCHORED('shipped', tail('~~~\n# Security'))), ['docs/specs/feat.md'], 'O1: an unclosed ~~~, then # Security');
+      assert.deepEqual(edits(ANCHORED('shipped', tail('#\u00a0Security'))), ['docs/specs/feat.md'], 'O4: # and an NBSP');
+      assert.deepEqual(edits(ANCHORED('shipped', tail('###\u2003Change'))), ['docs/specs/feat.md'], 'O6: ### and an em space');
+      assert.deepEqual(edits(ANCHORED('shipped', 'Shipped in #12.')), [], 'control: a closeout only');
+    });
+    it('the parsed frontmatter is compared: an updated: line before a blank line inside the anchor list ends it (Nyx N3)', () => {
+      const gap = (t) => t.replace('  - NA-1 never log tokens\n', '  - NA-1 never log tokens\n\n');
+      const r = check({
+        base: { 'docs/specs/feat.md': gap(ANCHORED('active', 'x')) },
+        head: { 'docs/specs/feat.md': gap(ANCHORED('active', 'x')).replace('  - NA-1 never log tokens\n\n', '  - NA-1 never log tokens\nupdated: 2026-12-06\n\n') },
+        files: ['docs/specs/feat.md'],
+      });
+      assert.deepEqual(r.specEdits, ['docs/specs/feat.md']);
     });
     it('shipped plus an Outcome only, and an updated line in its usual place, still give specEdits: []', () => {
       assert.deepEqual(edits(ANCHORED('shipped', 'Shipped: all of it.\n\nMore.')), []);

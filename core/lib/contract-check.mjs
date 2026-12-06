@@ -368,7 +368,8 @@ const COMMENT_OPEN_LINE_RE = /^ {0,3}<!--/;
  * - the parsed frontmatter (spec-slice's `parseSpecFrontmatter`, `status` and `updated` deleted) and its warnings are
  *   part of the view, so a line that makes an anchor or an owner disappear from the parse is a difference;
  * - the Outcome section is found as `isOutcomeFilled` finds it (the first `## Outcome` that is real Markdown structure:
- *   not in a fenced block, not in an HTML comment) and ends at the next ATX heading of level 1 or 2, fences skipped.
+ *   not in a fenced block, not in an HTML comment) and ends at the next heading of level 1 or 2 as spec-slice reads one
+ *   (any whitespace after the `#`s, fences not skipped, so a heading cannot hide from the view and still be sliced).
  *   Headings inside it stay in the view, so a new subsection is a difference; everything after it is compared, and so a
  *   second `## Outcome` is a difference too. The heading itself stays, so a moved Outcome section is a difference.
  * Pure.
@@ -419,17 +420,16 @@ export function specEditView(text) {
     } else if (opensFence(f)) {
       fence = f[1];
     } else if (/^##[ \t]+Outcome[ \t]*\r?$/.test(l)) {
-      // the body is dropped up to the next heading of level 1 or 2 (fences skipped); headings inside it are kept
+      // the body is dropped up to the next heading of level 1 or 2; headings inside it are kept. A heading is what spec-slice
+      // takes for one (`#` to `######` then any JS whitespace, NBSP included), and fences are not skipped here: a heading-looking
+      // line inside a fence ends the region early or stays in the view, which can only gate more (engsys#331 verification, N2).
       out.push('<outcome section omitted>');
       let j = i + 1;
-      let inner = null;
       for (; j < lines.length; j++) {
-        const m = lines[j];
-        const g = FENCE_LINE_RE.exec(m);
-        if (inner) { if (closesFence(g, inner)) inner = null; continue; }
-        if (opensFence(g)) { inner = g[1]; continue; }
-        if (/^ {0,3}#{1,2}(?:[ \t]|\r?$)/.test(m)) break;
-        if (/^ {0,3}#{3,6}(?:[ \t]|\r?$)/.test(m)) out.push(m);
+        const h = /^\s{0,3}(#{1,6})(?:\s|$)/.exec(lines[j]);
+        if (!h) continue;
+        if (h[1].length <= 2) break;
+        out.push(lines[j]);
       }
       i = j - 1;
       done = true;
