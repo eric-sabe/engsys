@@ -138,7 +138,7 @@ const prCalls = (sb) => sb.log().filter((a) => a[0] === 'pr');
 /** A run that refused: the exit code and token, nothing pushed (no spec/ branch), gh never called. */
 function assertRefused(sb, r, { code = 1, token }) {
   assert.equal(r.code, code, `${r.stdout}\n${r.stderr}`);
-  assert.ok(r.stderr.startsWith(`${token}:`) || r.stderr.includes(`\n${token}:`), `stderr names ${token} first: ${r.stderr}`);
+  assert.ok(r.stderr.startsWith(`${token}:`), `stderr starts with ${token}: ${r.stderr}`);
   assert.equal(sb.bareGit(['for-each-ref', 'refs/heads/spec']), '', 'nothing was pushed');
   assert.deepEqual(sb.log(), [], 'gh was not called');
 }
@@ -868,6 +868,18 @@ describe('CT-IG-35: land-spec refusals (NA-IG-10) (#332)', () => {
     withSandbox((sb) => {
       sb.draft();
       assertRefused(sb, sb.land(['--repo', 'other/repo', 'docs/specs/demo.md']), { token: 'origin_mismatch' });
+    });
+    // With no gitleaks on PATH, the token is still the first thing on stderr (P5 review, general F5): a PATH holding only gh
+    // and git (a link to it), so no gitleaks installed beside git can be found.
+    withSandbox((sb) => {
+      sb.draft();
+      gitC(sb.repo, ['remote', 'set-url', 'origin', 'https://github.com/other/repo.git']);
+      const gitOnly = path.join(sb.dir, 'git-only');
+      fs.mkdirSync(gitOnly);
+      fs.symlinkSync(spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim(), path.join(gitOnly, 'git'));
+      const r = sb.run('docs/specs/demo.md', { env: { ...sb.env, PATH: `${sb.bin}${path.delimiter}${gitOnly}` } });
+      assertRefused(sb, r, { token: 'origin_mismatch' });
+      assert.doesNotMatch(r.stderr, /gitleaks/);
     });
     // The right owner/name on another host (P5 review, Nyx F2 / p2b).
     for (const u of ['https://evil.example/acme/widget.git', 'git@evil.example:acme/widget.git']) {
