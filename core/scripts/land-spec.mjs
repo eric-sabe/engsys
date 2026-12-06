@@ -456,6 +456,8 @@ async function checkOrigin(ctx) {
       let host = remoteHost(u);
       // an ssh URL (scp-like or ssh://) may name a host alias: compare the host ssh would connect to; a failed lookup keeps the name
       if (host && host !== ghHost && (/^ssh:\/\//i.test(u) || !u.includes('://'))) host = (await sshHostname(ctx, host)) ?? host;
+      // GitHub's own SSH-over-443 host (ssh.github.com) serves the same repositories as github.com.
+      if (host === 'ssh.github.com' && ghHost === 'github.com') host = ghHost;
       if (host && host !== ghHost) throw refuse('origin_mismatch', `origin's ${push ? 'push' : 'fetch'} URL is on ${JSON.stringify(oneLine(host, 80))}, not ${ghHost} (the host gh opens the PR on); fix the remote`);
     }
   }

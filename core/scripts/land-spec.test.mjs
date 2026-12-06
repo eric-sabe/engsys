@@ -955,6 +955,14 @@ describe('CT-IG-35: land-spec refusals (NA-IG-10) (#332)', () => {
       assert.equal(r.code, 4, `it got past the host check to the (stub) ssh transport, which fails: ${r.stderr}`);
       assert.match(r.stderr, /^(fetch_failed|push_failed):/);
     });
+    // GitHub's SSH-over-443 host is github.com (its documented `ssh://git@ssh.github.com:443/<o>/<r>.git` form).
+    withSandbox((sb) => {
+      sb.draft();
+      gitC(sb.repo, ['remote', 'set-url', 'origin', 'ssh://git@ssh.github.com:443/acme/widget.git']);
+      const r = sb.run('docs/specs/demo.md', { extraEnv: { PATH: sshStub(sb) } });
+      assert.ok(!r.stderr.startsWith('origin_mismatch'), `ssh.github.com passes the host check: ${r.stderr}`);
+      assert.equal(r.code, 4, `it got past the host check to the (stub) ssh transport, which fails: ${r.stderr}`);
+    });
     withSandbox((sb) => {
       sb.draft();
       gitC(sb.repo, ['remote', 'set-url', 'origin', 'git@github-other:acme/widget.git']);
