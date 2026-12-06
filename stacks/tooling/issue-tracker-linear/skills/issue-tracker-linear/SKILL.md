@@ -59,9 +59,14 @@ native Linear concepts — there are no ad-hoc custom fields:
 (the body), `labels` (the contract type/label), and optionally `assignee`, `project`,
 `priority`. Read the long markdown body from `tmp/issue-body-<slug>.md` and pass its
 contents as `description` (real newlines, not `\n`). When filing SDD-backed issues
-(via Jody or `/spec`), include the machine-readable `<!-- engsys:issue-meta -->`
-footer block (`spec`, `spec_sections`, `requirements`, `contracts`, `neg_assertions`,
-`phase`, `depends_on`, `touches`) at the bottom of `description`.
+(via Jody), start `description` with the machine-readable `<!-- engsys:issue-meta -->`
+block (`depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, `no_external`),
+first in the body.
+
+**Out of scope on Linear (P5):** Tier S and `/spec #<n>`. Contract comments and bug specs
+need author identity and edit history that Linear cannot verify the way GitHub's can
+(Architecture § 7, "Linear"), so a Linear issue gets no `/spec #<n>` contract comment and
+no bug spec; Tier M and L specs cite their issues from the spec as before.
 
 ```text
 save_issue(team: "ABC", title: "<title>", description: <contents of tmp/issue-body-<slug>.md>,

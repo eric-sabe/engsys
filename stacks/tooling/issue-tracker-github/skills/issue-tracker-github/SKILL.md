@@ -13,9 +13,10 @@ are swappable. Keep the operation names below stable.
 Builds on the knowledge in the core `gh-cli` skill — read that for full `gh` flag coverage.
 Issue-body templates live in `<engsys-root>/templates/gh-issue-templates/` (`bug.md`,
 `feature.md`, `refactor.md`). When filing SDD-backed issues (via Jody or `/spec`),
-always include the machine-readable `<!-- engsys:issue-meta -->` footer block (`spec`,
-`spec_sections`, `requirements`, `contracts`, `neg_assertions`, `phase`, `depends_on`,
-`touches`).
+always start the body with the machine-readable `<!-- engsys:issue-meta -->` block
+(`depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, `no_external`): it is the
+first non-blank content of the body, never a trailer. The templates for Tier S issues and
+contract comments live in `<engsys-root>/workflows/spec-workflow.md`.
 
 **Identifiers:** GitHub issues are referenced as `#123`. Boards are GitHub ProjectV2
 ("Projects"). The repo (`<owner>/<repo>`) and the Project number/owner are project facts —
@@ -24,9 +25,8 @@ read them from `CLAUDE.md`.
 ## Discipline: bodies come from tmp/ files, never heredocs
 
 Every operation that writes multi-line markdown (issue body, comment, PR body) writes
-the content to a `tmp/` file first and passes it with `--body-file`. Do **not** inline
-multi-line bodies via heredoc/`echo` — it mangles backticks, quotes, and `$`. One-line
-bodies may use `--body "..."`.
+the content to a `tmp/` file first (Write tool) and passes it with `--body-file`. Do **not**
+inline bodies via heredoc/`echo` — it mangles backticks, quotes, and `$`.
 
 ```bash
 # Write the body, then reference it.
@@ -77,11 +77,14 @@ gh issue view <id> --repo <owner>/<repo> \
 
 ### update-issue(id, fields | labels | assignee)
 
+Labels and assignees go through the REST API (argv only). **An agent never edits an issue body
+or comment it did not write**: a change to the contract is a new contract comment
+(`comment-issue`, below), and the latest trusted one wins.
+
 ```bash
-gh issue edit <id> --repo <owner>/<repo> --title "<new title>"
-gh issue edit <id> --repo <owner>/<repo> --body-file tmp/issue-body-<slug>.md
-gh issue edit <id> --repo <owner>/<repo> --add-label ready --remove-label triage
-gh issue edit <id> --repo <owner>/<repo> --add-assignee <user>
+gh api -X POST   repos/<owner>/<repo>/issues/<id>/labels -f 'labels[]=ready'
+gh api -X DELETE repos/<owner>/<repo>/issues/<id>/labels/triage
+gh api -X POST   repos/<owner>/<repo>/issues/<id>/assignees -f 'assignees[]=<user>'
 ```
 
 ### comment-issue(id, body) — records local-review findings on the work item
@@ -90,6 +93,13 @@ gh issue edit <id> --repo <owner>/<repo> --add-assignee <user>
 # Write findings to tmp/comment-<slug>.md first, then:
 gh issue comment <id> --repo <owner>/<repo> --body-file tmp/comment-<slug>.md
 ```
+
+**Contract comments (`/spec #<n>`).** `/spec #<n>` records `spec_refs` on an existing issue as a
+comment whose first non-blank content is a complete `<!-- engsys:issue-meta -->` block
+(`issue-contract.mjs` reads the latest trusted one, Architecture § 7). It reads the issue only
+through `node <engsys-root>/lib/issue-contract.mjs render <n> --repo <owner>/<repo>` and posts the
+comment with this operation only after the operator says "post". The spec PR it lands uses
+`Refs #<n>`; the implementation PR closes the issue.
 
 ### close-issue(id)
 

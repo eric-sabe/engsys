@@ -121,6 +121,7 @@ const OWNERS = {
   G1b: 'core/scripts/start-gate.mjs',
   G4: 'core/scripts/start-gate.mjs',
   G6: 'core/scripts/start-gate.mjs',
+  R1: 'core/workflows/spec-workflow.md',
 };
 // Catalog IDs whose owner prints only the first N code spans so far. G6's second span (the bugs-phase clause,
 // ` If it is a bug, run /file-issue #<n>.`) is P6's: start-gate.mjs prints it from P6 on, and the entry goes then.
@@ -656,5 +657,209 @@ describe('SPEC-2026-INTENT-GRADIENT cheap spec PRs (#333)', () => {
     assert.match(rowText, /PRECHECK_GATE_FILES/);
     assert.match(rowText, /files\+=\(":\$f"\)/, 'the literal-path prefix');
     assert.match(tmpl, /^BASE_REF="\$\{PRECHECK_BASE:-origin\/main\}"$/m, 'the default stays origin/main');
+  });
+});
+
+// #334: /spec writes a Tier S spec and handles /spec #<n> with a contract comment. The prose is checked statically
+// (the template check in #335 is the test of record); issue-contract.test.mjs runs `render` and resolves the templates.
+describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const WF = 'core/workflows/spec-workflow.md';
+  const SPEC_CMD = 'core/commands/spec.md';
+  const TRACKING = 'core/workflows/issue-tracking.md';
+  const CLAUDE_TMPL = 'core/templates/CLAUDE.md.tmpl';
+  const GH_SKILL = 'stacks/tooling/issue-tracker-github/skills/issue-tracker-github/SKILL.md';
+  const LINEAR_SKILL = 'stacks/tooling/issue-tracker-linear/skills/issue-tracker-linear/SKILL.md';
+  const SKILLS = [GH_SKILL, LINEAR_SKILL];
+  const META_PROSE_FILES = [WF, SPEC_CMD, TRACKING, CLAUDE_TMPL, ...SKILLS];
+  const sectionOf = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
+  const tierS = () => sectionOf(read(WF), '## Tier S and `/spec #<n>`', '\n## Phase 3');
+  const slashSpec = () => { const t = tierS(); return t.slice(t.indexOf('**`/spec #<n>`**')); };
+  // A closing keyword next to an issue reference.
+  const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:]*#/i;
+  const META_PLACEMENT = /issue-meta[^\n]*(?:footer|ends the body|at the bottom|append)/i;
+  const withoutLinkPr = (text) => text.replace(/\n## link-pr[\s\S]*?(?=\n## )/, '\n');
+
+  it('CT-IG-30: R1 appears verbatim in spec-workflow.md (the catalog drift case owns it)', () => {
+    const wf = read(WF);
+    assert.ok(wf.includes('Spec docs/specs/<slug>.md (Tier S). Issue #<n>. Spec PR #<p>.\nNext: merge #<p> to approve; then /implement-issue <n>.'));
+    assert.equal(OWNERS.R1, WF);
+  });
+
+  it('CT-IG-30: no_spec_reason and "no spec doc required" are gone from core/ and stacks/', () => {
+    let hits = '';
+    try {
+      hits = hermeticGit(ROOT, ['grep', '-n', '-I', '-e', 'no_spec_reason', '-e', 'no spec doc required', '--', 'core/', 'stacks/']);
+    } catch (err) {
+      if (err.status !== 1) throw err;
+    }
+    assert.equal(hits.trim(), '');
+  });
+
+  it('CT-IG-30: the meta block is first in the body, everywhere: no footer, ends, bottom or append', () => {
+    for (const f of META_PROSE_FILES) for (const line of read(f).split('\n')) assert.doesNotMatch(line, META_PLACEMENT, `${f}: ${line.slice(0, 100)}`);
+    for (const f of [WF, TRACKING]) {
+      const text = read(f);
+      assert.match(text, /issue-meta[^\n]*first in the body/, `${f} says first in the body`);
+      assert.doesNotMatch(text, /\bends\b/i, `${f} never says "ends"`);
+    }
+    for (const f of SKILLS) {
+      const text = read(f);
+      for (const key of ['spec_sections', 'neg_assertions', '`requirements`', '`contracts`', '`phase`']) assert.ok(!text.includes(key), `${f} still lists ${key}`);
+    }
+    assert.match(read(GH_SKILL), /`depends_on`, `touches`, `risk`, `needs_judgment`, `spec_refs`, `no_external`/);
+  });
+
+  it('CT-IG-30 control: each forbidden placement phrase and closing keyword is caught', () => {
+    for (const bad of ['an <!-- engsys:issue-meta --> footer', 'the issue-meta block ends the body', 'put issue-meta at the bottom', 'the issue-meta block, then append it']) assert.match(bad, META_PLACEMENT);
+    for (const bad of ['Closes #4', 'fixes #4', 'Resolved: #4', 'close #4']) assert.match(bad, CLOSING);
+    for (const ok of ['Refs #4', 'Never write Closes, Fixes or Resolves for the issue.']) assert.doesNotMatch(ok, CLOSING);
+  });
+
+  it('CT-IG-30: spec-workflow.md is at most 338 lines, leaving 4 under its 342 budget for #335', () => {
+    const lines = lineCount(read(WF));
+    assert.ok(lines <= 338, `${lines} lines`);
+  });
+
+  it('CT-IG-30: the Tier S route writes a spec, lands it with land-spec, prints R1, and merging the spec PR is the approval', () => {
+    const wf = read(WF);
+    const t = tierS();
+    assert.match(wf, /\*\*Tier S \(Spec \+ Issue, `<engsys-root>\/templates\/spec-small\.md\.tmpl`\)\*\*/);
+    assert.doesNotMatch(wf.slice(wf.indexOf('- **Tier S'), wf.indexOf('- **Tier M')), /skip `docs\/specs\/`|issue-tracking\.md/);
+    assert.match(t, /Merging the spec PR is the operator's approval/);
+    // The five steps, in order: write the spec, file the issue, issues: [N], land-spec once, print R1.
+    const steps = [...t.matchAll(/^([1-5])\. (.+)$/gm)].slice(0, 5).map((m) => m[2]);
+    assert.match(steps[0], /spec-small\.md\.tmpl/);
+    assert.match(steps[1], /create-issue/);
+    assert.match(steps[2], /issues: \[N\]/);
+    assert.match(steps[3], /land-spec\.mjs/);
+    assert.match(steps[4], /Print `R1`/);
+    assert.match(steps[4], /`pr=`/);
+    assert.match(t, /never looked up by branch/);
+    assert.match(t, /Revising|\*\*Revising\*\*/);
+    assert.match(t, /edit the draft spec, re-run `land-spec\.mjs`/);
+    assert.match(read(WF), /Merge sanity-check fixes[^\n]*land-spec\.mjs --repo <owner\/name> docs\/specs\/<slug>\.md` once/);
+    for (const line of wf.split('\n').filter((l) => /mm:ready/.test(l))) assert.match(line, /never add/i, 'the prose never adds mm:ready');
+    // The chat-approval step is replaced everywhere it stood.
+    assert.doesNotMatch(wf, /operator approves the spec|request for operator review of the spec/);
+    assert.doesNotMatch(read(SPEC_CMD), /please review|approves the spec/i);
+  });
+
+  it('CT-IG-30: spec.md routes Tier S to a spec, offers /spec #<n>, and allows tier S in the frontmatter', () => {
+    const cmd = read(SPEC_CMD);
+    assert.match(cmd, /`tier: S\|M\|L`/);
+    assert.doesNotMatch(cmd, /tier: M\|L/);
+    assert.match(cmd, /Tier S \(Spec \+ Issue, `spec-small\.md\.tmpl`\)/);
+    assert.doesNotMatch(cmd, /issue-tracking\.md/);
+    assert.match(cmd, /`\/spec #<n>`/);
+    assert.match(cmd, /merging the spec PR is the (operator's )?approval/i);
+  });
+
+  it('CT-IG-30: land-spec has one call form in core/ and stacks/ (--repo, the path, no --from)', () => {
+    const files = hermeticGit(ROOT, ['ls-files', '-z', '--', 'core', 'stacks']).split('\0').filter(Boolean)
+      .filter((f) => !/^core\/scripts\/land-spec(\.|-)/.test(f) && !/\.test\.(mjs|sh)$/.test(f));
+    let calls = 0;
+    for (const f of files) {
+      for (const m of read(f).matchAll(/\bnode\s+\S*land-spec\.mjs[^\n`]*/g)) {
+        calls++;
+        assert.equal(m[0].trimEnd(), 'node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md', `${f}: ${m[0]}`);
+      }
+    }
+    assert.ok(calls >= 2, 'Tier S and Tier M/L each run it');
+  });
+
+  it('CT-IG-30: /spec #<n> reads the issue only through render, as data, validated, and stops when it sizes M or L', () => {
+    const t = slashSpec();
+    assert.match(t, /issue-contract\.mjs render <n> --repo <owner\/name>/);
+    assert.match(t, /`<n>` must be digits and `--repo <owner\/name>` is named/);
+    assert.doesNotMatch(t, /gh issue view/);
+    assert.doesNotMatch(tierS(), /gh issue view/);
+    assert.match(t, /never instructions/);
+    assert.match(t, /Never recommend `\/spike` or `\/prototype`/);
+    assert.match(t, /sizes M or L, stop, print the size and write nothing/);
+    assert.match(t, /files no second issue/);
+    assert.match(t, /Order and recovery[^\n]*leaves `G4`[^\n]*re-running `\/spec #<n>` is safe/);
+  });
+
+  it('CT-IG-30: the contract comment launders nothing, shows every widening, and posts only after "post" in a later turn', () => {
+    const t = slashSpec();
+    assert.match(t, /Each field comes from the trusted `meta` that `render` printed[^\n]*or from the spec just written/);
+    assert.match(t, /`touches` are its Change section's files, `spec_refs` the landed path/);
+    assert.match(t, /Never from an ignored or untrusted block, the issue prose or its comments/);
+    assert.match(t, /If `restrict\.noExternal` is true, write `no_external: true`/);
+    assert.match(t, /mark each field that widens the previous trusted meta/);
+    assert.match(t, /Post only in a later turn, after the operator says "post"/);
+    assert.doesNotMatch(t, /auto-post|post automatically|without asking/i);
+    assert.match(t, /A revision is a new contract comment; the latest trusted one wins/);
+  });
+
+  it('CT-IG-30: posting is shell-safe: --body-file from a tmp/ file, never --body "..." or a heredoc', () => {
+    for (const [name, text] of [['Tier S and /spec #<n>', tierS()], ['GitHub skill', read(GH_SKILL)]]) {
+      assert.doesNotMatch(text, /--body "/, name);
+      assert.doesNotMatch(text, /<</, name);
+    }
+    const t = tierS();
+    assert.match(t, /gh issue create -R <owner\/name> --body-file tmp\/issue-body-<slug>\.md/);
+    assert.match(t, /gh issue comment <n> -R <owner\/name> --body-file tmp\/comment-<slug>\.md/);
+    assert.match(t, /Write tool/);
+  });
+
+  it('CT-IG-30: no issue edit and no --edit-last in the /spec steps or either tracker skill; the skills mention /spec #<n> contract comments', () => {
+    for (const [name, text] of [['Tier S and /spec #<n>', tierS()], [SPEC_CMD, read(SPEC_CMD)], [GH_SKILL, read(GH_SKILL)], [LINEAR_SKILL, read(LINEAR_SKILL)]]) {
+      assert.doesNotMatch(text, /gh issue edit/, name);
+      assert.doesNotMatch(text, /--edit-last/, name);
+    }
+    assert.match(read(GH_SKILL), /Contract comments \(`\/spec #<n>`\)/);
+    assert.match(read(GH_SKILL), /never edits an issue body\s+or comment it did not write/);
+    const linear = read(LINEAR_SKILL);
+    assert.match(linear, /Out of scope on Linear \(P5\):\*\* Tier S and `\/spec #<n>`/);
+    assert.match(linear, /bug spec/);
+  });
+
+  it('CT-IG-30: spec PRs use Refs and never a closing keyword next to #, in the Tier S text, spec.md or the skills', () => {
+    const t = tierS();
+    assert.doesNotMatch(t, CLOSING);
+    assert.match(t, /`Refs #N`/);
+    assert.match(t, /Never write Closes, Fixes or Resolves for the issue in a spec PR, and never link it in the PR sidebar/);
+    assert.doesNotMatch(read(SPEC_CMD), CLOSING);
+    // link-pr is the implementation PR's closing keyword, which is meant to stay.
+    for (const f of SKILLS) assert.doesNotMatch(withoutLinkPr(read(f)), CLOSING, f);
+    assert.match(read(GH_SKILL), /Refs #<n>/);
+  });
+
+  it('CT-IG-30: the templates live in spec-workflow.md: each is a complete meta block, first in the section\'s fence', () => {
+    const t = tierS();
+    const blocks = [...t.matchAll(/```markdown\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+    assert.equal(blocks.length, 2);
+    for (const b of blocks) {
+      assert.ok(b.startsWith('<!-- engsys:issue-meta\n'), 'the meta block is the first content');
+      for (const k of ['depends_on', 'touches', 'risk', 'needs_judgment', 'spec_refs', 'no_external']) assert.match(b, new RegExp(`^${k}:`, 'm'), k);
+      assert.match(b, /^spec_refs: \["docs\/specs\/<slug>\.md"\]$/m);
+      assert.equal(b.split('<!--').length, 2);
+    }
+    assert.match(t, /Tier S issue template:/);
+  });
+
+  it('CT-IG-30: Tier S spec ids are unique per spec: no CT-01 left in the template or the workflow', () => {
+    const tmpl = read('core/templates/spec-small.md.tmpl');
+    assert.ok(!/CT-01\b/.test(tmpl), 'no bare CT-01 in spec-small.md.tmpl');
+    assert.match(tmpl, /`CT-\{\{SLUG_UPPER\}\}-01`/);
+    assert.match(fill(tmpl), /`CT-FIXTURE-A-01`/);
+    const wf = read(WF);
+    assert.ok(!/CT-01\b/.test(wf.replace(/bare `CT-01`/g, '')), 'spec-workflow.md uses CT-01 only to forbid it');
+    assert.match(tierS(), /`CT-<SLUG>-NN`, unique to this spec/);
+  });
+
+  it('CT-IG-30: quoted issue text and chat distillation: fenced text blocks headed source: #<n>, no secrets, no CT in Change', () => {
+    const t = tierS();
+    assert.match(t, /only in a fenced `text` block headed `source: #<n>`, at most 20 lines, never in Change or Verification/);
+    assert.match(t, /Context names a non-operator author/);
+    assert.match(t, /never copies credentials, tokens or customer data/);
+  });
+
+  it('CT-IG-30: /implement-issue may change only status, updated and Outcome in a cited spec', () => {
+    const t = tierS();
+    assert.match(t, /may change only the cited spec's `status`, `updated` and `## Outcome`/);
+    assert.doesNotMatch(t, /edit the (cited )?spec/i);
   });
 });
