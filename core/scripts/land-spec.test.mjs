@@ -267,6 +267,42 @@ describe('CT-IG-33: land-spec lands a product spec (#332)', () => {
     });
   });
 
+  test('CT-IG-33: a spec the default branch holds as shipped is never landed again: rc 1 spec_already_shipped, nothing pushed, no PR (P5 review F1/F3)', () => {
+    withSandbox((sb) => {
+      sb.draft();
+      assert.equal(sb.run().code, 0);
+      // The operator merges the spec PR and deletes the branch; the implementation PR then ships the spec on trunk.
+      sb.bareGit(['update-ref', 'refs/heads/trunk', sb.remote('spec/demo')]);
+      sb.bareGit(['update-ref', '-d', 'refs/heads/spec/demo']);
+      sb.setState({ prs: sb.state().prs.map((p) => ({ ...p, state: 'MERGED' })) });
+      const o = sb.other();
+      gitC(o, ['pull', '-q', 'origin', 'trunk']);
+      fs.writeFileSync(path.join(o, 'docs/specs/demo.md'), ACTIVE(spec()).replace('status: active', 'status: shipped').replace('Not yet shipped.', 'Shipped in #13.'));
+      gitC(o, ['commit', '-q', '-am', 'ship']);
+      gitC(o, ['push', '-q', 'origin', 'HEAD:trunk']);
+      const creates = prCalls(sb).filter((a) => a[1] === 'create').length;
+      // the operator's stale draft is still there, status: draft
+      const r = sb.run();
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('spec_already_shipped:'), r.stderr);
+      assert.match(r.stderr, /"shipped"/);
+      assert.equal(sb.remote('spec/demo'), null, 'nothing was pushed');
+      assert.equal(prCalls(sb).filter((a) => a[1] === 'create').length, creates, 'no PR');
+      assert.doesNotMatch(r.stdout, /^landed /m);
+    });
+  });
+
+  test('CT-IG-33: the landing output tells the operator to re-run once after the merge, before pulling; landed stays the last line', () => {
+    withSandbox((sb) => {
+      sb.draft();
+      const r = sb.run();
+      assert.equal(r.code, 0, r.stderr);
+      const lines = r.stdout.trim().split('\n');
+      assert.match(lines.at(-2), /after you merge the PR, re-run this same command once to remove the draft before you pull/);
+      assert.match(lines.at(-1), /^landed spec\/demo pr=7 /);
+    });
+  });
+
   test('CT-IG-33: a run from a subdirectory resolves the path against the toplevel', () => {
     withSandbox((sb) => {
       sb.draft();
