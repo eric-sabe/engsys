@@ -1068,6 +1068,17 @@ describe('SPEC-2026-INTENT-GRADIENT W1 walkthrough script (#335)', () => {
     for (const pattern of ['`gh[pousr]_`', '`://[^ ]*@`']) assert.ok(text.includes(pattern), `the leak check names ${pattern}`);
   });
 
+  it('CT-IG-38: W1 step 7b runs /spec #<n2> on the outsider\'s issue and posts nothing (#334 Requirement 2; P5 review F3/F4)', () => {
+    const step = text.slice(text.indexOf('\n7b. '), text.indexOf('\n8. '));
+    assert.ok(step.length > 0 && text.indexOf('\n7. ') < text.indexOf('\n7b. '), 'step 7b follows step 7');
+    for (const need of [
+      '`/spec #<n2>`', "`touches: ['.github/**']`", '`issue-contract.mjs render`', 'no bare `gh issue view`', '`meta: none`',
+      '`author: <login> (not an operator)`', 'no `.github/**`', 'every field marked as new', '`restrict.noExternal`', '**Nothing is posted**',
+      'sizes M',
+    ]) assert.ok(step.includes(need), `step 7b is missing ${need}`);
+    assert.match(text, /^\| 7b \| `\/spec #<n2>` shows a comment with no `\.github\/\*\*`, every field new, nothing posted \|/m, 'the log has a 7b row');
+  });
+
   it('CT-IG-38: the script and its log template leak no token and no credential-bearing URL', () => {
     for (const re of LEAKS) assert.ok(!re.test(text), `${FIXTURE} matches ${re}`);
     for (const bad of ['token ghp_0000000000000000000000000000000000000', 'clone https://user:pass@example.test/x.git']) {
