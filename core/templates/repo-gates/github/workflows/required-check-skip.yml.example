@@ -24,10 +24,11 @@ name: CI Summary (skip-paths)
 #
 # THIS FILE CHECKS ITS OWN FILE LIST. It does not trust `paths-ignore`: that filter
 # also fires on a PR touching both docs and code, and a re-run of this workflow
-# later reports on the same name. The job lists the PR's files from the API, at
-# the event's base and head SHAs (every page; both the old and the new path of a
-# rename), and exits 1 unless EVERY path matches DOCS_ONLY_REGEX. An empty list
-# fails too. So this job can only ever go green for a docs-only change.
+# later reports on the same name. The job lists the PR's own files from the API
+# (pulls/<n>/files, every page; both the old and the new path of a rename), and
+# exits 1 unless EVERY path matches DOCS_ONLY_REGEX. An empty list fails too, and
+# so does a list shorter than the PR's changed_files or a PR of more than 3000
+# files (GitHub lists no more). So this job can only ever go green for a docs-only change.
 #
 # WHAT HAPPENS WHEN BOTH WORKFLOWS FIRE (a PR touching a mix of paths). GitHub
 # keeps the most recent report under a check name as the context's effective
@@ -76,20 +77,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           # EDIT: an ERE every changed path must match. Keep it inside what the main CI ignores.
           DOCS_ONLY_REGEX: '^docs/.+\.md$'
         run: |
           set -euo pipefail
-          list="$(gh api --paginate "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=100" \
-            --jq '.files[] | .filename, (.previous_filename // empty)')"
+          # The PR's own file list, every page (the compare endpoint stops at 300 files): "F <path>" per file, "P <path>" for
+          # the old path of a rename.
+          list="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+            --jq '.[] | "F \(.filename)", (.previous_filename // empty | "P \(.)")')"
           if [ -z "$list" ]; then
             echo "::error::the API listed no changed files, so this job cannot tell the PR is docs-only"
             exit 1
           fi
+          count="$(printf '%s\n' "$list" | grep -c '^F ' || true)"
+          if [ "$count" != "$CHANGED_FILES" ] || [ "$CHANGED_FILES" -gt 3000 ]; then
+            echo "::error::the API listed ${count} files, the PR changes ${CHANGED_FILES} (GitHub lists at most 3000), so this job cannot tell the PR is docs-only"
+            exit 1
+          fi
           bad=0
-          while IFS= read -r path; do
+          while IFS= read -r line; do
+            path="${line#? }"
             if ! grep -Eq -- "$DOCS_ONLY_REGEX" <<< "$path"; then
               echo "::error::not a docs-only path: ${path}"
               bad=1
