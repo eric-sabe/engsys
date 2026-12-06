@@ -948,6 +948,17 @@ rc_is "  …and with no such file at the head it is rc 1 (the encoded read is 40
 has "  …as spec_head_unreadable" 'spec_head_unreadable'
 CLOSING='[]'
 
+echo "  a closeout that drops an anchor from the parse is an edit (engsys#331 review, Nyx F2: N-1)"
+ANCH=$'---\nspec_id: SPEC-2026-FEAT\ntier: M\nstatus: active\nnon_negotiable_anchors:\n  - NA-1 never log tokens\n  - NA-2 every write is tenant-scoped\n---\n# Feat\n\n## Goal\n\nDo it.\n\n## Outcome\n\nNot yet shipped.\n'
+pr_setup 2; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/feat.md",status:"modified"}]' >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; ic_fixture trusted
+blob "$BASE_SHA" docs/specs/feat.md "$ANCH"; blob "$HEAD_SHA" docs/specs/feat.md "${ANCH/  - NA-2/updated: 2026-12-06
+  - NA-2}"
+runj
+jq_is "N-1: an updated: line inserted between two anchors of the cited spec is gated" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + .contractCheck.specEdits[0]' "spec_edit true docs/specs/feat.md"
+blob "$HEAD_SHA" docs/specs/feat.md "${ANCH/status: active/status: shipped}"; runj
+jq_is "  …control: the same spec set shipped, nothing else, is not gated" '.specGate.gated' false
+CLOSING='[]'
+
 echo "  the contract turns itself on, and nothing turns it off"
 pr_setup; files_json src/a.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; runj
 jq_is "a closing issue with trusted schema 2 meta and no flag: the contract check ran" '.contractCheck.status' ok
