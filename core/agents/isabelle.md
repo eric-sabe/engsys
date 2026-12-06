@@ -51,13 +51,13 @@ cd ../worktrees/<phase-or-project-slug>
 
 Before pushing or opening a PR:
 
-1. **Contract & Scope Check (`contract-check.mjs`)**:
-   - Run the start gate again in your worktree first, `node <engsys-root>/scripts/start-gate.mjs <n> --repo <owner/name>` for each issue: it writes a fresh `tmp/issue-<n>.json` that records the default branch's commit. Stop on any non-zero exit and relay its message. Pass that file as it is, one `--issue-json` per issue, and never hand-write or edit it. When the cited spec is `tier: S`, the single implementation commit also sets it `status: shipped` and fills `## Outcome`.
+1. **Contract & Scope Check (the start gate, pr phase)**:
+   - Run it in your worktree, once, with every issue number of the batch. It fetches each issue and decides its trust, resolves the default branch's commit and runs contract-check's pr phase against it, all in one process. Stop on any non-zero exit and relay its message. When the cited spec is `tier: S`, the single implementation commit also sets it `status: shipped` and fills `## Outcome`.
    - Verify changed files (`git diff --name-only origin/main...HEAD`) stay within the issue batch's declared `touches` globs, resolve `spec_refs`, and check `CT-*` test IDs:
      ```bash
-     node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-<n>.json --spec-source git --repo-root .
+     node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr
      ```
-     No `--base`: the base is the commit the start gate recorded. `--spec-source git` reads the cited spec's tier and `CT-*` ids from it, so your own edit of the spec cannot change what you are checked against. The exact form is Phase 3 of `<engsys-root>/workflows/agent-implementation-workflow.md`.
+     No branch name and no file: the base is the default branch's commit it resolves itself, and the cited spec's tier and `CT-*` ids are read there, so your own edit of the spec cannot change what you are checked against. The exact form is Phase 3 of `<engsys-root>/workflows/agent-implementation-workflow.md`.
 2. **Local Build, Lint & Test Gate**: Run the project's full build, typecheck, lint, and test suite (`/pre-push`) as well as every command listed under `verify:` in `<!-- engsys:issue-meta -->`.
 3. **Local Code Review**: Run `/code-review` against `origin/main` before pushing; fix all Critical and Warning findings and re-run until clean.
 4. **Base-Branch Self-Check**: Run `git log --oneline origin/main..main`. If non-empty, cherry-pick onto the task branch and `git reset --hard origin/main`.

@@ -485,6 +485,120 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
   });
 });
 
+// --- Round 3 (N5): the pr-phase check in one process ---------------------------------------------------
+describe('start-gate.mjs --phase pr: the Phase 3 contract check, with no file in between (review round 3 N5)', () => {
+  const TIER_S = (status, tier = 'S', rows = ['| `CT-DEMO-01` | a | b |'], outcome = 'Not yet shipped.') => [
+    '---', 'spec_id: SPEC-2026-DEMO', `status: ${status}`, `tier: ${tier}`, 'owners: [eric]', 'generated: 2026-12-01', 'issues: [12]',
+    ...(tier === 'S' ? [] : ['non_negotiable_anchors:', '  - NA-X-1: anchor']), '---', '',
+    '# Demo', '', '## Architecture', '', '| Case ID | Scenario | Expected |', '| :--- | :--- | :--- |', ...rows, '', '## Outcome', '', outcome, ''].join('\n');
+  /** A sandbox whose trunk carries a Tier S spec with a CT row, a test naming it, and a `work` branch checked out. */
+  function prSandbox() {
+    const sb = sandbox({ spec: false });
+    fs.mkdirSync(path.join(sb.repo, 'docs', 'specs'), { recursive: true });
+    fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'demo.md'), TIER_S('active'));
+    fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+    fs.writeFileSync(path.join(sb.repo, 'core', 'demo.test.mjs'), '// CT-DEMO-01\n');
+    gitC(sb.repo, ['add', '-A']);
+    gitC(sb.repo, ['commit', '-q', '-m', 'tier s spec']);
+    gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+    gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+    sb.fixture();
+    sb.commit = (files) => {
+      for (const [rel, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(sb.repo, rel)), { recursive: true });
+        fs.writeFileSync(path.join(sb.repo, rel), text);
+      }
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+    };
+    return sb;
+  }
+  const PR = (...issues) => [...(issues.length ? issues : ['12']), '--repo', 'acme/widget', '--phase', 'pr'];
+  const json = (r) => JSON.parse(r.stdout);
+
+  test('a shipped Tier S spec plus declared code passes; the result is contract-check\'s JSON and no tmp/issue file is written', () => {
+    const sb = prSandbox();
+    try {
+      sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': TIER_S('shipped', 'S', undefined, 'Shipped in #12.') });
+      const r = sb.gate(PR());
+      assert.equal(r.code, 0, r.stderr);
+      const res = json(r);
+      assert.equal(res.status, 'ok');
+      assert.equal(res.phase, 'pr');
+      assert.deepEqual(res.implicitTouches, ['docs/specs/demo.md']);
+      assert.deepEqual(res.base, { default_branch: 'trunk', sha: gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim() });
+      assert.ok(!fs.existsSync(path.join(sb.repo, 'tmp', 'issue-12.json')), 'no file is handed from one step to the next');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('a tier rewrite, a dropped CT row and an undeclared file each fail; a planted tmp/issue-12.json changes nothing', () => {
+    const sb = prSandbox();
+    try {
+      // What a watcher left behind by a worker would write (review round 3 N5): base = HEAD, legacy contract.
+      fs.mkdirSync(path.join(sb.repo, 'tmp'), { recursive: true });
+      sb.commit({ 'core/feature.mjs': '// code\n', 'evil/x.sh': 'echo\n', 'docs/specs/demo.md': TIER_S('active', 'M', []) });
+      fs.writeFileSync(path.join(sb.repo, 'tmp', 'issue-12.json'), JSON.stringify({ repo: 'acme/widget', number: 12, contract: { meta: { schema: '1', touches: ['**'] } }, base: { default_branch: 'trunk', sha: gitC(sb.repo, ['rev-parse', 'HEAD']).trim() } }));
+      fs.rmSync(path.join(sb.repo, 'core', 'demo.test.mjs'));
+      const r = sb.gate(PR());
+      assert.equal(r.code, 1, r.stderr);
+      const res = json(r);
+      assert.equal(res.status, 'undeclared_touches');
+      assert.deepEqual(res.undeclaredTouches, ['evil/x.sh']);
+      assert.match(res.errors.join('\n'), /spec_not_shipped: docs\/specs\/demo\.md is tier S/);
+      assert.deepEqual(res.missingCaseIds, ['CT-DEMO-01']);
+      assert.match(r.stderr, /^start-gate: Undeclared file touches/m);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('several issues are checked together (their touches add up); a fetch or base failure is exit 1; bad arguments are exit 2', () => {
+    const sb = prSandbox();
+    try {
+      sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': TIER_S('shipped', 'S', undefined, 'Shipped in #12.') });
+      const two = sb.gate(PR('12', '13'));
+      assert.equal(two.code, 0, two.stderr);
+      assert.equal(sb.log().filter((a) => a[0] === 'api' && a[1] === 'graphql').length >= 2, true, 'both issues were fetched');
+      sb.fixture({ graphql: { issue: { __status: 502 } } });
+      const bad = sb.gate(PR());
+      assert.equal(bad.code, 1);
+      assert.match(bad.stderr, /#12 could not be read|the fetch of #12 failed/);
+      sb.fixture({ rest: { '/repos/acme/widget': { status: 404, json: {} } } });
+      assert.equal(sb.gate(PR()).code, 1);
+      for (const args of [['--repo', 'acme/widget', '--phase', 'pr'], ['12', '--repo', 'acme/widget', '--phase', 'merge'], ['12', '13', '--repo', 'acme/widget'], ['12', 'x', '--repo', 'acme/widget', '--phase', 'pr']]) {
+        assert.equal(sb.gate(args).code, 2, args.join(' '));
+      }
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('review G#1/F3: the Phase 3 command each caller documents, run as written, fails a tier rewrite and passes a shipped spec', () => {
+    const ROOT = path.resolve(HERE, '..', '..');
+    for (const rel of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/workflows/implement-project-workflow.md', 'core/commands/implement-issue.md']) {
+      const lines = fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').filter((l) => /start-gate\.mjs [^`\n]*--phase pr\b/.test(l));
+      assert.ok(lines.length >= 1, `${rel} documents the Phase 3 command`);
+      for (const line of lines) {
+        const cmd = line.slice(line.indexOf('start-gate.mjs') + 'start-gate.mjs'.length).split(/`|\s#\s/)[0].replace(/\[[^\]]*\]/g, ' ');
+        const argv = cmd.trim().split(/\s+/).map((t) => (/^(<n>|<num>|\$ARGUMENTS)$/.test(t) ? '12' : t === '<owner/name>' ? 'acme/widget' : t));
+        for (const [label, spec, want] of [['tier S rewritten to M, left active', TIER_S('active', 'M'), 1], ['shipped with a filled Outcome', TIER_S('shipped', 'S', undefined, 'Shipped in #12.'), 0]]) {
+          const sb = prSandbox();
+          try {
+            sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': spec });
+            const r = sb.gate(argv);
+            assert.equal(r.code, want, `${rel} (${label}): ${line.trim().slice(0, 140)} -> ${r.stderr}`);
+            if (want) assert.equal(json(r).status, 'spec_not_shipped', `${rel} (${label})`);
+          } finally {
+            sb.done();
+          }
+        }
+      }
+    }
+  });
+});
+
 describe('start-gate pure helpers and the message text (#327)', () => {
   test('specSlug takes the slug from a spec_refs path, and only from a spec path', () => {
     assert.equal(specSlug('docs/specs/intent-gradient-universal-specs.md#Architecture Specification'), 'intent-gradient-universal-specs');

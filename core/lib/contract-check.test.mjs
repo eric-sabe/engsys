@@ -496,8 +496,11 @@ describe('P3 review round 2 H (N1): no assumed `main`; the base is --base or the
       gitC(sb.repo, ['push', '-q', 'origin', 'main']);
       gitC(sb.repo, ['checkout', '-q', 'trunk']);
       gitC(sb.repo, ['fetch', '-q', 'origin']);
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
       fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
       fs.writeFileSync(path.join(sb.repo, 'core', 'x.test.mjs'), '// CT-BASE-01\n');
+      gitC(sb.repo, ['add', 'core']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'work']);
       const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
       const f = write(sb.dir, 'i.json', withBase(contract(m2()), trunk));
       const r = cli(sb.repo, ['--phase', 'pr', '--spec-source', 'git', '--changed-files', 'core/x.test.mjs', '--issue-json', f]);
@@ -550,6 +553,64 @@ describe('P3 review round 2 H (N1): no assumed `main`; the base is --base or the
       const two = cli(sb.repo, ['--phase', 'start', '--spec-source', 'git', '--issue-json', write(sb.dir, 'x.json', withBase(contract(m2()), trunk)), '--issue-json', write(sb.dir, 'y.json', withBase(contract(m2()), 'f'.repeat(40)))]);
       assert.deepEqual([two.code, two.res.status], [1, 'contract_error']);
       assert.match(two.stderr, /record 2 different bases/);
+    } finally {
+      sb.done();
+    }
+  });
+});
+
+describe('P3 review round 3 M (N5): a base read from the issue file is checked against the clone before use', () => {
+  it('a recorded base must be refs/remotes/origin/<default_branch>, a plain ref, and (at the pr phase) not HEAD', () => {
+    const sb = sandbox();
+    try {
+      const trunk = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      // At the start phase HEAD is trunk's tip, and that is fine.
+      const fileFor = (base) => {
+        const f = path.join(sb.dir, 'i.json');
+        fs.writeFileSync(f, JSON.stringify({ ...contract(m2()), base }));
+        return f;
+      };
+      const cli = (args) => {
+        const o = sink();
+        const e = sink();
+        const code = main(['--repo-root', sb.repo, '--spec-source', 'git', ...args], { out: o, err: e });
+        return { code, res: JSON.parse(o.chunks.join('')), stderr: e.chunks.join('') };
+      };
+      assert.equal(cli(['--phase', 'start', '--issue-json', fileFor({ default_branch: 'trunk', sha: trunk })]).code, 0);
+      // The PR: an undeclared file on a work branch.
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.mkdirSync(path.join(sb.repo, 'evil'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'evil', 'x.sh'), 'echo\n');
+      gitC(sb.repo, ['add', 'evil']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'undeclared']);
+      const head = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      const pr = (base) => cli(['--phase', 'pr', '--no-test-id-check', '--issue-json', fileFor(base)]);
+      const genuine = pr({ default_branch: 'trunk', sha: trunk });
+      assert.deepEqual([genuine.code, genuine.res.status, genuine.res.undeclaredTouches], [1, 'undeclared_touches', ['evil/x.sh']]);
+      for (const [base, re] of [
+        [{ default_branch: 'trunk', sha: head }, /is not refs\/remotes\/origin\/trunk/],
+        [{ default_branch: 'work', sha: head }, /is not refs\/remotes\/origin\/work|cannot be read/],
+        [{ default_branch: '-x', sha: trunk }, /not a usable branch name/],
+        [{ default_branch: 'HEAD', sha: trunk }, /not a usable branch name/],
+        [{ default_branch: '--upload-pack=x', sha: trunk }, /not a usable branch name/],
+      ]) {
+        const r = pr(base);
+        assert.deepEqual([r.code, r.res.status], [1, 'contract_error'], JSON.stringify(base));
+        assert.match(r.stderr, re, JSON.stringify(base));
+        assert.match(r.stderr, /re-run start-gate\.mjs <n> --repo <owner\/name>/);
+      }
+      // origin/trunk moved to HEAD (a session or worker can do that to its clone): the base equals HEAD, refused.
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', head]);
+      assert.match(pr({ default_branch: 'trunk', sha: head }).stderr, /is the checked-out HEAD/);
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', trunk]);
+      // A symbolic refs/remotes/origin/trunk is refused.
+      gitC(sb.repo, ['symbolic-ref', 'refs/remotes/origin/trunk', 'refs/heads/trunk']);
+      assert.match(pr({ default_branch: 'trunk', sha: trunk }).stderr, /is a symbolic ref/);
+      gitC(sb.repo, ['update-ref', '--no-deref', 'refs/remotes/origin/trunk', trunk]);
+      // An explicit --base stays the caller's choice (P4 passes the PR's base.sha): not cross-checked.
+      const o = sink();
+      main(['--repo-root', sb.repo, '--spec-source', 'git', '--phase', 'pr', '--no-test-id-check', '--base', head, '--issue-json', fileFor({ default_branch: 'trunk', sha: trunk })], { out: o, err: sink() });
+      assert.equal(JSON.parse(o.chunks.join('')).status, 'ok');
     } finally {
       sb.done();
     }
@@ -824,47 +885,6 @@ describe('CT-IG-26: a Tier S spec must be shipped by the PR that implements it',
       assert.equal(r.code, 0, r.stderr);
     } finally {
       sb.done();
-    }
-  });
-
-  it('review G#1/F3: the pr-phase command each caller documents fails a tier rewrite in the diff, and passes a shipped spec', () => {
-    const ROOT = path.resolve(HERE, '..', '..');
-    const callers = ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/workflows/implement-project-workflow.md', 'core/commands/implement-issue.md'];
-    for (const rel of callers) {
-      const lines = fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').filter((l) => /contract-check\.mjs[^`\n]*--issue-json/.test(l));
-      assert.ok(lines.length >= 1, `${rel} documents a contract-check call`);
-      for (const line of lines) {
-        // The documented argv: after contract-check.mjs, up to a closing backtick or a shell comment; [optional] groups dropped.
-        const cmd = line.slice(line.indexOf('contract-check.mjs') + 'contract-check.mjs'.length).split(/`|\s#\s/)[0].replace(/\[[^\]]*\]/g, ' ');
-        const argv = (issueFile, repo) => {
-          const toks = cmd.trim().split(/\s+/).map((t) => (/^tmp\/issue-(<n>|<num>|\$ARGUMENTS)\.json$/.test(t) ? issueFile : t));
-          const i = toks.indexOf('--repo-root');
-          if (i !== -1) toks[i + 1] = repo; else toks.push('--repo-root', repo);
-          return toks;
-        };
-        for (const [label, text, want] of [
-          ['tier S rewritten to M, left active', TIER_S('active', 'Not yet shipped.').replace('tier: S', 'tier: M'), 'spec_not_shipped'],
-          ['shipped with a filled Outcome', TIER_S('shipped', 'Shipped in #328.'), 'ok'],
-        ]) {
-          const sb = tierS();
-          try {
-            sb.edit(SPEC_PATH, text);
-            sb.edit('core/feature.mjs', '// code\n');
-            sb.commit();
-            const f = path.join(sb.dir, 'issue.json');
-            // As start-gate writes it: the contract plus the default branch's commit it resolved (review round 2 N1).
-            const sha = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
-            fs.writeFileSync(f, JSON.stringify({ ...issue(), base: { default_branch: 'trunk', sha } }));
-            const o = sink();
-            const code = main(argv(f, sb.repo), { out: o, err: sink() });
-            const res = JSON.parse(o.chunks.join(''));
-            assert.equal(res.status, want, `${rel} (${label}): ${line.trim().slice(0, 160)} -> ${res.errors.join('; ')}`);
-            assert.equal(code, want === 'ok' ? 0 : 1, `${rel} (${label})`);
-          } finally {
-            sb.done();
-          }
-        }
-      }
     }
   });
 

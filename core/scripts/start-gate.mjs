@@ -34,20 +34,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { DEFAULT_BRANCH_RE, verifyContract } from '../lib/contract-check.mjs';
 import { ghApiClient } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { ISSUE_NUMBER_RE, REPO_RE, ghRunner, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, contractRecord, fetchIssue, ghRunner, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ISSUE_CONTRACT = path.join(HERE, '..', 'lib', 'issue-contract.mjs');
 const CONTRACT_CHECK = path.join(HERE, '..', 'lib', 'contract-check.mjs');
 
-/**
- * A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`, no trailing `/` or `.`, and
- * no `HEAD` segment (refs/remotes/origin/HEAD is the clone's own symref, which F1's fix stopped reading; review N3).
- */
-const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*[/.]$)(?!(?:.*\/)?HEAD(?:\/|$))[A-Za-z0-9._/-]{1,200}$/;
+/** A default-branch name safe to put in a ref (contract-check's rule, shared): see DEFAULT_BRANCH_RE. */
+const BRANCH_RE = DEFAULT_BRANCH_RE;
 /** A full commit SHA. */
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A spec path as cited in `spec_refs`, and the slug it yields (the file name without `.md`). */
@@ -56,6 +54,10 @@ const SPEC_PATH_RE = /^docs\/specs\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*([A-Za-z0-9
 const FLEET_SEGMENT = '[A-Za-z0-9][A-Za-z0-9._-]*';
 
 const USAGE = `usage:
+  start-gate.mjs <n> <n2>... --repo <owner/name> --phase pr
+      The Phase 3 (pre-push) contract check for the batch: git fetch, each issue fetched and its trust decided,
+      the default branch's commit resolved, then contract-check's pr phase (--spec-source git at that commit),
+      all in one process with no file in between. Prints contract-check's JSON result and exits with its code.
   start-gate.mjs <n> --repo <owner/name>
       The /implement-issue start gate for issue <n>: git fetch, issue-contract.mjs fetch, then
       contract-check.mjs --phase start. --repo is required and comes from the caller's task context, never
@@ -162,13 +164,59 @@ async function findSpecPr({ repo, slug, cwd, env }) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// --phase pr: the Phase 3 contract check, with no file in between (review round 3, N5)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Fetch every issue, decide trust, resolve the default branch's commit and run the pr-phase check, all in this
+ * process: the contract and the base pass from one step to the next in memory, so nothing a worker left behind in
+ * the worktree's tmp/ can be read between them. Output follows contract-check's: the result as JSON on stdout,
+ * warnings and errors on stderr, and contract-check's exit code. A failed fetch or base is 1.
+ */
+async function prPhase({ issues, repo, root, env, out, err }) {
+  const contracts = [];
+  for (const n of issues) {
+    let fetched;
+    try {
+      fetched = await fetchIssue({ number: n, repo, cwd: root, env: childEnv(env) });
+    } catch (e) {
+      err.write(`start-gate: the fetch of #${n} failed; the check cannot decide: ${oneLine(e?.message || e)}\n`);
+      return 1;
+    }
+    const { doc, config } = fetched;
+    if (doc.issue.body === null) { err.write(`start-gate: #${n} could not be read: ${oneLine(doc.issue.unreadable)}\n`); return 1; }
+    for (const w of doc.warnings) if (typeof w === 'string') err.write(`start-gate: warning: ${oneLine(w, 120)} (${warningRemedy(w)})\n`);
+    contracts.push(contractRecord(doc, config));
+  }
+  const { branch: def, error: defError } = await defaultBranch({ repo, env });
+  if (!def) { err.write(`start-gate: cannot resolve the default branch of ${repo}: ${defError}\n`); return 1; }
+  const base = await remoteTrackingSha(root, def, env);
+  if (!base) { err.write(`start-gate: refs/remotes/origin/${def} was not fetched, or is a symbolic ref; check the clone's origin remote and its fetch refspec\n`); return 1; }
+  const saved = process.env.GIT_NO_REPLACE_OBJECTS;
+  process.env.GIT_NO_REPLACE_OBJECTS = '1'; // verifyContract's diff and test-file scan run git in this process
+  let res;
+  try {
+    res = verifyContract({
+      repoRoot: root, issueContracts: contracts, baseRef: base, phase: 'pr',
+      specSource: { kind: 'git', root, ref: base }, headSource: { kind: 'git', root, ref: 'HEAD' },
+    });
+  } finally {
+    if (saved === undefined) delete process.env.GIT_NO_REPLACE_OBJECTS; else process.env.GIT_NO_REPLACE_OBJECTS = saved;
+  }
+  out.write(`${JSON.stringify({ ...res, base: { default_branch: def, sha: base } }, null, 2)}\n`);
+  for (const w of res.warnings) err.write(`start-gate: warning: ${w}\n`);
+  if (!res.ok) for (const e of res.errors) err.write(`start-gate: ${e}\n`);
+  return res.exitCode;
+}
+
+// ---------------------------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------------------------
 
 export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, phase: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   } catch (e) {
     err.write(`start-gate: ${oneLine(e.message)}\n${USAGE}`);
     return 2;
@@ -177,9 +225,12 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (values.help) { out.write(USAGE); return 0; }
 
   // Everything is validated here, before any git or gh call.
-  if (positionals.length !== 1) { err.write(USAGE); return 2; }
+  const phase = values.phase ?? 'start';
+  if (phase !== 'start' && phase !== 'pr') { err.write(`start-gate: --phase must be start or pr, got ${JSON.stringify(oneLine(phase, 40))}\n${USAGE}`); return 2; }
+  // The start gate takes one issue; the pr-phase check takes every issue of the batch, so their touches add up.
+  if (phase === 'start' ? positionals.length !== 1 : positionals.length < 1) { err.write(USAGE); return 2; }
+  for (const x of positionals) if (!ISSUE_NUMBER_RE.test(x)) { err.write(`start-gate: the issue number must be digits, got ${JSON.stringify(oneLine(x, 40))}\n`); return 2; }
   const n = positionals[0];
-  if (!ISSUE_NUMBER_RE.test(n)) { err.write(`start-gate: the issue number must be digits, got ${JSON.stringify(oneLine(n, 40))}\n`); return 2; }
   if (values.repo === undefined || values.repo === '') { err.write(`start-gate: --repo owner/name is required; the repository is never inferred from the clone\n${USAGE}`); return 2; }
   if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`start-gate: --repo must be owner/name, got ${JSON.stringify(oneLine(values.repo, 120))}\n`); return 2; }
   const repo = values.repo;
@@ -191,6 +242,8 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   // 2. fetch, without following tags
   const fetched = await git(root, ['fetch', '--no-tags', '--quiet', 'origin'], env);
   if (fetched.code !== 0) { err.write(`start-gate: git fetch failed: ${oneLine(fetched.stderr)}\n`); return 1; }
+
+  if (phase === 'pr') return prPhase({ issues: [...new Set(positionals)], repo, root, env, out, err });
 
   // 3. the issue contract
   const fetchedIssue = await run(process.execPath, [ISSUE_CONTRACT, 'fetch', n, '--repo', repo], { cwd: root, env });

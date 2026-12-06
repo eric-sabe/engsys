@@ -211,6 +211,41 @@ function lexicalSpecPath(specPath) {
   return raw.replace(/\/{2,}/g, '/');
 }
 
+/**
+ * A default-branch name safe to put in a ref: no leading `-`, no `..`, no `//`, no `@{`, no trailing `/` or `.`, and
+ * no `HEAD` segment (refs/remotes/origin/HEAD is the clone's own symref). start-gate.mjs uses the same rule.
+ */
+export const DEFAULT_BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*[/.]$)(?!(?:.*\/)?HEAD(?:\/|$))[A-Za-z0-9._/-]{1,200}$/;
+
+/**
+ * Why a `base` record from an --issue-json file cannot be used in `root`, or null when it can (review round 3, N5).
+ * The record is a file anyone with the worktree can write, so it must name what the clone itself says: a safe branch
+ * name, a plain (not symbolic) refs/remotes/origin/<branch> whose commit is `sha`, and, at the pr phase, not the
+ * checked-out HEAD (a base equal to HEAD empties the diff and reads the specs from the PR's own edit).
+ */
+export function recordedBaseProblem(root, { default_branch: branch, sha }, { phase = 'pr' } = {}) {
+  if (!DEFAULT_BRANCH_RE.test(String(branch ?? ''))) return `its default_branch ${JSON.stringify(String(branch ?? '').slice(0, 80))} is not a usable branch name`;
+  const ref = `refs/remotes/origin/${branch}`;
+  try {
+    hermeticGit(root, ['symbolic-ref', '-q', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
+    return `${ref} is a symbolic ref`;
+  } catch {
+    // not symbolic: as it must be
+  }
+  let tip;
+  let head;
+  try {
+    tip = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
+    head = hermeticGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
+  } catch {
+    return `${ref} or HEAD cannot be read in ${root}`;
+  }
+  if (tip !== sha) return `its sha ${sha.slice(0, 12)} is not ${ref} (${tip.slice(0, 12)})`;
+  // At the start phase HEAD is the default branch's tip by design; at the pr phase it would empty the diff.
+  if (phase === 'pr' && head === sha) return `its sha ${sha.slice(0, 12)} is the checked-out HEAD`;
+  return null;
+}
+
 /** A full commit SHA (SHA-1 or SHA-256). */
 const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** git reads that must never follow `refs/replace/*` (a replace ref would swap the object a SHA names). */
@@ -627,7 +662,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 
   const issueBodies = (values['issue-file'] || []).map((f) => fs.readFileSync(path.resolve(f), 'utf8'));
   const issueContracts = [];
-  const recordedBases = new Set();
+  const recordedBases = new Map(); // sha -> the record
   for (const f of values['issue-json'] || []) {
     let parsed;
     try {
@@ -637,7 +672,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       if (!parsed.error && doc.base !== undefined) {
         const b = doc.base;
         if (!b || typeof b !== 'object' || typeof b.default_branch !== 'string' || !FULL_SHA_RE.test(String(b.sha ?? ''))) parsed = { error: '`base` must be { default_branch, sha } with a full commit SHA (re-run start-gate.mjs)' };
-        else recordedBases.add(b.sha);
+        else recordedBases.set(b.sha, b);
       }
     } catch (e) {
       parsed = { error: `unreadable: ${e?.message || e}` };
@@ -670,9 +705,14 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     const baseProblem = baseRefProblem(base);
     if (baseProblem) return contractError(`--base ${JSON.stringify(String(base).slice(0, 120))} refused: ${baseProblem}`);
   } else if (recordedBases.size > 1) {
-    return contractError(`the --issue-json files record ${recordedBases.size} different bases; re-run start-gate.mjs for each, or pass --base`);
-  } else {
-    base = [...recordedBases][0];
+    // The default branch moved between the start-gate runs (review round 3, n1).
+    return contractError(`the --issue-json files record ${recordedBases.size} different bases: the default branch moved between the start-gate runs; re-run start-gate.mjs for every issue (or run start-gate.mjs <n>... --repo <owner/name> --phase pr, which checks them in one run)`);
+  } else if (recordedBases.size === 1) {
+    const [[sha, record]] = [...recordedBases];
+    // A base read from a file is checked against the clone before it is used; an explicit --base stays the caller's.
+    const problem = recordedBaseProblem(repoRoot, record, { phase });
+    if (problem) return contractError(`the base recorded in the --issue-json file cannot be used: ${problem}; re-run start-gate.mjs <n> --repo <owner/name> in this checkout`);
+    base = sha;
   }
   const needBase = kind === 'git' || (phase === 'pr' && !values['changed-files']);
   if (needBase && !base) return usageFail(err, 'no base: pass --base <full SHA or refs/remotes/origin/<default>>, or an --issue-json that start-gate.mjs wrote (it records the default branch\'s commit)');

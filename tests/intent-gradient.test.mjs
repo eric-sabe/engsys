@@ -436,9 +436,11 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
   // Phase 0 of the workflow, up to Phase 1 (the worktree).
   const phase = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
 
-  it('CT-IG-24: Phase 3, isabelle.md, implement-project-workflow.md and implement-issue.md call contract-check with --issue-json tmp/issue-<n>.json and a git base, in their pre-push step', () => {
-    // Each call is anchored to the section that runs it before push (review #329 B-8): the workflow's Phase 3, not
-    // anywhere in the file. Every contract-check call with an issue input must sit inside that section.
+  it('CT-IG-24: Phase 3, isabelle.md, implement-project-workflow.md and implement-issue.md run the pr-phase check as start-gate.mjs --phase pr, in their pre-push step', () => {
+    // Each call is anchored to the section that runs it before push (review #329 B-8). Round 3 (N5): the check runs
+    // inside start-gate.mjs --phase pr, which decides trust and resolves the base in the same process, so no caller
+    // hands a tmp/issue-<n>.json (or a base) to contract-check.mjs any more.
+    const prLines = (text) => text.split('\n').filter((l) => /start-gate\.mjs [^\n`]*--phase pr\b/.test(l));
     for (const [file, n, from, to] of [
       ['core/workflows/agent-implementation-workflow.md', '<n>', '## Phase 3:', '## Phase 4:'],
       ['core/agents/isabelle.md', '<n>', '### Verification, Contract Check & PR Handoff', '### Your Team'],
@@ -448,20 +450,14 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       const text = read(file);
       const section = phase(text, from, to);
       assert.ok(text.includes(from) && text.indexOf(to) > text.indexOf(from), `${file}: the section ${from} exists`);
-      const calls = contractCheckLines(section);
-      assert.ok(calls.length >= 1, `${file} calls contract-check inside ${from}`);
-      assert.equal(contractCheckLines(text).length, calls.length, `${file}: every contract-check call with an issue input is inside ${from}`);
+      const calls = prLines(section);
+      assert.ok(calls.length >= 1, `${file} runs start-gate.mjs --phase pr inside ${from}`);
+      assert.equal(prLines(text).length, calls.length, `${file}: every --phase pr call is inside ${from}`);
       for (const line of calls) {
-        assert.match(line, new RegExp(`--issue-json tmp/issue-${n}\\.json`), `${file}: ${line.trim().slice(0, 100)}`);
-        assert.doesNotMatch(line, /--issue-file/, `${file} must not call --issue-file`);
-        // Review G#1/F3: the base side (tier, CT-* ids) is read from git, never the working tree.
-        assert.match(line, /--spec-source git\b/, `${file} reads the base from git: ${line.trim().slice(0, 140)}`);
-        // Review round 2 N1: no caller names a branch; the base is the commit the start gate recorded.
-        assert.doesNotMatch(line, /--base[ =]|origin\/main|refs\/remotes\//, `${file} names no base: ${line.trim().slice(0, 140)}`);
+        assert.match(line, new RegExp(`start-gate\\.mjs ${n}( \\[[^\\]]*\\])? --repo <owner/name> --phase pr`), `${file}: ${line.trim().slice(0, 140)}`);
+        assert.doesNotMatch(line, /--base[ =]|origin\/main|refs\/remotes\/|--issue-json|--issue-file/, `${file} names no base and no file: ${line.trim().slice(0, 140)}`);
       }
-      // ...and the start gate runs again, in the same section, before the check (review round 2 N2/W2).
-      const gate = section.search(/start-gate\.mjs (<n>|<num>|\$ARGUMENTS) --repo <owner\/name>/);
-      assert.ok(gate !== -1 && gate < section.indexOf('contract-check.mjs --issue-json'), `${file}: start-gate.mjs runs before contract-check in ${from}`);
+      assert.doesNotMatch(text, /contract-check\.mjs[^\n]*--issue-(json|file)/, `${file} no longer calls contract-check.mjs with an issue file`);
     }
   });
 

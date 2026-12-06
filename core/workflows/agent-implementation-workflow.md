@@ -35,7 +35,7 @@ Before creating the worktree. The start gate is the first step; nothing else run
   node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
   ```
 
-  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Phase 3 runs the start gate again inside the worktree, which writes a fresh `tmp/issue-<number>.json` there, so no copy is carried over. (`worker-run` reads the contract frozen into its package.)
+  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.
 - Fetch the current issue/project state from the tracker via the skill's `get-issue` / `query-board` operations, not stale local notes.
 - Identify the implementation batch:
@@ -120,23 +120,24 @@ git commit -F tmp/commit-msg-<issue-number>.txt
 
 ## Phase 3: Verify + Contract Gate + Review Before Push
 
-When all issue commits are complete, validate locally, **run `contract-check.mjs`**, and **run the local code review** before pushing or opening the PR. Go in clean: a clean local review means the first CI run is also the last.
+When all issue commits are complete, validate locally, **run the contract check** (the start gate, in its pr phase), and **run the local code review** before pushing or opening the PR. Go in clean: a clean local review means the first CI run is also the last.
 
 ```bash
 git fetch origin                       # local main is often stale in a worktree
 <the project's pre-push gate / precheck>   # build, lint, format, unit tests, path-gated gates
-node <engsys-root>/scripts/start-gate.mjs <n> --repo <owner/name>   # again, in the worktree: a fresh tmp/issue-<n>.json; one per issue in the batch
-node <engsys-root>/lib/contract-check.mjs --issue-json tmp/issue-<n>.json --spec-source git   # one --issue-json per issue; the base is the commit the gate recorded
+node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr   # in the worktree; every issue of the batch, one run
 <the gate reviewer against origin/main>   # built-in /code-review skill, or the project's CLI reviewer
 <the advisory reviewer, if configured>     # same diff; never blocks
 ```
 
 **The Phase 3 contract check, exactly** (the other callers point here):
 
-1. Run `start-gate.mjs <n> --repo <owner/name>` in the worktree for every issue in the batch, immediately before the check. It fetches the issue again, decides trust in its own process, and writes a fresh `tmp/issue-<n>.json` that records the default branch it read from the GitHub API and that branch's commit. **Stop on any non-zero exit** and relay its message. Never reuse a copy carried over from elsewhere: anything in the worktree's `tmp/` could have been written by an implement worker.
-2. Run `contract-check.mjs --issue-json tmp/issue-<n>.json --spec-source git` with **no `--base`**: the base is the commit the start gate recorded, so no branch name is typed and the default branch need not be `main`. `--spec-source git` reads each cited spec's tier and `CT-*` ids from that commit, so the branch's own edit of a cited spec (an implicit touch) cannot change what it is checked against.
+Run, in the worktree, **one command for the whole batch**: `node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr`, every issue number of the batch on one line (their `touches` add up).
 
-`--issue-json` is required for a `schema: 2` issue (`--issue-file` with such a body fails `issue_json_required`): trust is decided when the file is fetched, never from a bare body. Never hand-write or edit the file. If you must pass `--base`, it is a commit SHA or a fully qualified `refs/...` name; a short `origin/main` is refused.
+- It fetches `origin`, fetches every issue and decides its trust, reads the default branch from the GitHub API and resolves that branch's commit, and runs contract-check's pr phase against that commit (`--spec-source git`), **all in one process**. The contract and the base pass from step to step in memory, never through a file, so nothing a worker left behind in the worktree's `tmp/` can stand in for either.
+- No branch name is typed, so the default branch need not be `main`. Each cited spec's tier and `CT-*` ids are read at that commit, so the branch's own edit of a cited spec (an implicit touch) cannot change what it is checked against.
+- It prints contract-check's JSON result on stdout and exits with contract-check's code (0 pass; 1 a failed check or a failed fetch; 5, 7, 9 as at the start gate; 2 bad arguments). **Stop on any non-zero exit** and fix, then re-run it.
+- Do not run `contract-check.mjs` by hand at this step, and never hand-write or edit a `tmp/issue-<n>.json`.
 
 If any gate fails, fix locally and re-run. The project's pre-push gate (and the local pre-push hook, if it has one) is the contract; see `/pre-push`.
 

@@ -23,7 +23,7 @@ cp -R "$HERE/../lib" "$T/lib"   # contract-check.mjs and its imports, beside scr
 cat > "$T/scripts/workers/test.mjs" <<'EOF'
 // Controllable adapter: the "worker" is whatever the test says it said.
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 export const name = 'test';
 export const family = 'test';
@@ -51,6 +51,12 @@ export function run({ worktree, packageDir, transcriptPath, lastMessagePath }) {
   if (process.env.WORKER_TEST_REPACK === '1') {
     // The worker forges its own package for a retry: contract and manifest, self-consistent (review round 2 N2/W1).
     execFileSync(process.execPath, [process.env.WORKER_TEST_REPACK_SCRIPT, packageDir]);
+  }
+  if (process.env.WORKER_TEST_LEAVE_CHILD) {
+    // The worker leaves a process running behind it (review round 3 N5 (c)); its pid goes to the named file.
+    const c = spawn('sleep', ['30'], { stdio: 'ignore' });
+    writeFileSync(process.env.WORKER_TEST_LEAVE_CHILD, String(c.pid));
+    c.unref();
   }
   if (process.env.WORKER_TEST_OTHER_GATE === '1') {
     // Another session runs the start gate for issue 7 in the main checkout during this run (review round 2 G2-N2).
@@ -160,7 +166,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -394,6 +400,16 @@ msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 0 "a start gate for issue 7 in the main checkout during the run is no tamper" --package "$PKG" --expect-package-hash "$PH"
 expect "contract-check OK" "the run completed and was checked"
 rm -f "$T/repo/tmp/issue-7.json"; sed -i.bak '/^tmp\/$/d' "$T/repo/.git/info/exclude"; rm -f "$T/repo/.git/info/exclude.bak"
+
+# 13g. Review round 3 N5 (c): the adapter runs in its own process group; a worker that leaves a process behind is
+#      refused (exit 2) and the process is killed.
+clear_env; mkpkg c13g implement 0 0 0 legacy "$(issue_doc 1 '["worker-out.txt"]' '[]')"
+export WORKER_TEST_MUTATE=1 WORKER_TEST_LEAVE_CHILD="$T/leftover.pid"
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 2 "a worker that leaves a sleeping child behind is refused" --package "$PKG"
+expect "left process(es) running after it finished; they were killed" "the leftover process is named"
+N=$((N+1)); if [ -s "$T/leftover.pid" ] && ! kill -0 "$(cat "$T/leftover.pid")" 2>/dev/null; then PASS=$((PASS+1)); echo "  ok  the leftover process is gone"; else FAIL=$((FAIL+1)); echo "  FAIL the leftover process still runs"; kill "$(cat "$T/leftover.pid")" 2>/dev/null || true; fi
+rm -f "$T/leftover.pid"
 
 # 14. Clean REFUSED (premise false, no mutation) → 1 — a successful communication
 clear_env; mkpkg c14 implement 0 0
