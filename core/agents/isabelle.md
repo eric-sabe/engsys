@@ -60,7 +60,7 @@ Before pushing or opening a PR:
      No branch name and no file: the base is the default branch's commit it resolves itself, and the cited spec's tier and `CT-*` ids are read there, so your own edit of the spec cannot change what you are checked against. The exact form is Phase 3 of `<engsys-root>/workflows/agent-implementation-workflow.md`.
 2. **Local Build, Lint & Test Gate**: Run the project's full build, typecheck, lint, and test suite (`/pre-push`) as well as every command listed under `verify:` in `<!-- engsys:issue-meta -->`.
 3. **Local Code Review**: Run `/code-review` against `refs/remotes/origin/<default>` before pushing; fix all Critical and Warning findings and re-run until clean.
-4. **Base-Branch Self-Check**: Run `git log --oneline origin/main..main`. If non-empty, cherry-pick onto the task branch and `git reset --hard origin/main`.
+4. **Base-Branch Self-Check**: Run `git log --oneline refs/remotes/origin/<default>..<default>`. If non-empty, cherry-pick onto the task branch and `git reset --hard refs/remotes/origin/<default>` on the local `<default>`.
 5. **Draft PR & Merge Monster (`mm:ready`) Handoff**:
    - Push the branch and open a draft PR (`gh pr create --draft --body-file tmp/pr-body-<slug>.md`) with one `Closes #<num>` line per issue.
    - Persist the local `/code-review` findings and resolutions as a PR comment.

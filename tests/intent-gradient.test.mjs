@@ -543,6 +543,17 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.match(read('core/workflows/agent-implementation-workflow.md'), /`base\.default_branch`/, 'where <default> comes from is said');
   });
 
+  it('review round 4 F5/F7: no typed origin/main left in the worktree, rebase and pre-push prose; § 4 names --phase pr', () => {
+    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/agents/aaron.md', 'core/commands/pre-push.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
+      const bad = read(file).split('\n').filter((l) => /origin\/main\b/.test(l) && !/never a typed `origin\/main`/.test(l));
+      assert.deepEqual(bad, [], `${file} still types origin/main`);
+    }
+    const spec = read('docs/specs/intent-gradient-universal-specs.md');
+    assert.match(spec, /^\| `core\/scripts\/start-gate\.mjs <n> --repo <owner\/name> \[--phase pr\]` \|[^\n]*--phase pr` is the Phase 3 check/m);
+    assert.doesNotMatch(spec, /move every caller to --issue-json|body-only callers switched to `--issue-json`/);
+    assert.doesNotMatch(read('core/workflows/implement-project-workflow.md'), /files are what the phase's contract check consumes/);
+  });
+
   it('CT-IG-29: the Tier S flip is stated: shipped plus a filled Outcome in the single implementation commit', () => {
     for (const file of ['core/commands/implement-issue.md', 'core/workflows/agent-implementation-workflow.md']) {
       const text = read(file);

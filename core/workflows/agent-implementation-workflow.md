@@ -69,13 +69,13 @@ issue silently; report who holds it. A claim that is stale on both signals can b
 ## Phase 1: Setup
 
 ```bash
-# From the main repo root, ensure main is current
-git fetch origin && git checkout main && git pull --ff-only origin main
+# From the main repo root, ensure the default branch is current (<default>: the start gate's base.default_branch)
+git fetch --no-tags origin && git checkout <default> && git pull --ff-only origin <default>
 
-# If pull --ff-only fails (local main diverged from origin/main due to squash merges),
-# reset local main before creating the worktree:
-#   git reset --hard origin/main
-# OR create the worktree directly from origin/main (safest):
+# If pull --ff-only fails (the local <default> diverged from refs/remotes/origin/<default> due to squash merges),
+# reset the local <default> before creating the worktree:
+#   git reset --hard refs/remotes/origin/<default>
+# OR create the worktree directly from refs/remotes/origin/<default> (safest):
 #   git worktree add ../worktrees/<slug> -b agent/<slug> refs/remotes/origin/<default>
 
 # Create the worktree AND branch in one command (-b flag is CRITICAL)
@@ -302,7 +302,7 @@ After the parent PR merges:
 ```bash
 cd ../worktrees/<child-slug>
 git fetch origin
-git rebase origin/main
+git rebase refs/remotes/origin/<default>
 ```
 
 Git may skip commits that are now on main. If it stops on a duplicate already-merged commit, skip it:
@@ -314,7 +314,7 @@ git rebase --skip
 After a clean rebase:
 
 ```bash
-git log --oneline origin/main..HEAD
+git log --oneline refs/remotes/origin/<default>..HEAD
 git push --force-with-lease origin agent/<child-slug>
 ```
 
@@ -340,7 +340,7 @@ git push --force-with-lease origin agent/<child-slug>
 ```text
 [ ] docs/agent-lessons/ reviewed before starting
 [ ] Batch scope selected: phase, unphased project, or single issue
-[ ] Worktree and branch created for the batch (from origin/main, -b flag)
+[ ] Worktree and branch created for the batch (from refs/remotes/origin/<default>, -b flag)
 [ ] Every issue assigned to the implementer
 [ ] Each issue has its own implementation commit referencing #N (or a single co-commit citing all overlapping issue numbers per the file-overlap exception)
 [ ] Pre-push gate passes (build, lint, tests, and path-gated gates)
@@ -378,10 +378,10 @@ git worktree prune
 
 **Build errors about generated code** — Codegen wasn't run. Re-run the project's codegen step inside the worktree.
 
-**Merge conflicts** — Rebase on main:
+**Merge conflicts** — Rebase on the default branch:
 
 ```bash
-git fetch origin && git rebase origin/main
+git fetch origin && git rebase refs/remotes/origin/<default>
 ```
 
 If the rebase stops on a commit that was already merged to main, skip it:
@@ -392,10 +392,10 @@ git rebase --skip
 
 Never `git rebase --abort` just because of "already applied" warnings; that is expected when rebasing stacked branches.
 
-**Local main diverged from origin/main** — Fix with rebase, not merge:
+**Local `<default>` diverged from `refs/remotes/origin/<default>`** — Fix with rebase, not merge:
 
 ```bash
-git fetch origin && git rebase origin/main
+git fetch origin && git rebase refs/remotes/origin/<default>
 ```
 
 **Batch feels too large** — Stop and ask the human before splitting. The default remains one PR per phase or unphased project, not one PR per issue.

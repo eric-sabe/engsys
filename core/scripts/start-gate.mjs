@@ -22,6 +22,10 @@
 //   naming the PR, or `G1b`; exit 7 prints `G4`; exit 9 prints `G6`. Messages go to stderr and the exit code is
 //   contract-check's. A failed fetch is exit 1, never 0. Exit 2 is bad arguments.
 //
+// `start-gate.mjs <n>... --repo <owner/name> --phase pr` is the Phase 3 (pre-push) check: the same fetch, trust
+// decision and base resolution, then contract-check's pr phase against that base, all in this process with no file
+// in between; it prints contract-check's JSON and exits with its code (see prPhase below).
+//
 // The gate is advisory (Architecture § 8): it only tells the session what to do next. The merge gate fetches
 // and resolves its own copy of the issue and is the authority.
 //

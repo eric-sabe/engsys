@@ -6,10 +6,10 @@ Run the project's pre-push gate / precheck per `CLAUDE.md` § Pre-push gate. **D
 
 The exact gate commands are **defined by the project** (in `CLAUDE.md` and, where present, a `precheck`/`pre-push` task that the local pre-push hook runs). This command is the discipline; the project supplies the concrete commands.
 
-1. **Identify touched paths** since `origin/main`:
+1. **Identify touched paths** since the default branch, `refs/remotes/origin/<default>` (`<default>` is the start gate's recorded `base.default_branch`; never a typed `origin/main`):
 
    ```bash
-   git diff --name-only origin/main...HEAD
+   git diff --name-only refs/remotes/origin/<default>...HEAD
    ```
 
 2. **Always run the core gate** (mirrors CI) — the project's:
