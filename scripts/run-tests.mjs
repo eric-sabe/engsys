@@ -63,6 +63,7 @@ export const SUITES = [
   ["node --test core/lib/contract-check.test.mjs"],
   ["node --test core/lib/issue-contract.test.mjs"],
   ["node --test core/scripts/start-gate.test.mjs"],
+  ["node --test core/scripts/land-spec.test.mjs"],
   ["node --test core/lib/harness-io.test.mjs"],
   ["node --test core/lib/mm-config.test.mjs"],
   ["bash core/lib/fleet-gh.test.sh"],

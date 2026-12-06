@@ -374,6 +374,8 @@ const ARGV_SCAN = [
   'core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/tripwire-paths.mjs',
   'core/scripts/explore-start.mjs', 'core/scripts/explore-checkpoint.mjs', 'core/scripts/proto-ledger.mjs', 'core/lib/spec-slice.mjs',
 ];
+/** The scanned files whose phase has landed: a missing one fails the scan instead of being skipped (P2, P3, P5 so far). */
+const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs'];
 const SPAWN_RE = /\b(execFile|execFileSync|spawn|spawnSync)\(/g;
 
 /** The text of the call starting at `open` (the index of its `(`), through the matching `)`; strings and templates skipped. */
@@ -411,8 +413,28 @@ describe('SPEC-2026-INTENT-GRADIENT argv only (#323)', () => {
     const present = ARGV_SCAN.filter((f) => fs.existsSync(path.join(ROOT, f)));
     const skipped = ARGV_SCAN.filter((f) => !present.includes(f));
     if (skipped.length) t.diagnostic(`skipped (not present yet): ${skipped.join(', ')}`);
-    assert.ok(present.includes('core/lib/issue-contract.mjs') && present.includes('core/lib/spec-slice.mjs'), present.join(', '));
+    assert.deepEqual(ARGV_SCAN_MANDATORY.filter((f) => !present.includes(f)), [], 'a landed phase\'s file is missing from the scan (it may not be skipped)');
     for (const f of present) assert.deepEqual(argvProblems(fs.readFileSync(path.join(ROOT, f), 'utf8')), [], f);
+  });
+
+  it('CT-IG-22: land-spec.mjs is in the scan and its git spawn is the literal \'git\' with scrubbedGitEnv(), fsmonitor off and literal pathspecs', () => {
+    assert.ok(ARGV_SCAN.includes('core/scripts/land-spec.mjs') && ARGV_SCAN_MANDATORY.includes('core/scripts/land-spec.mjs'));
+    const src = fs.readFileSync(path.join(ROOT, 'core/scripts/land-spec.mjs'), 'utf8');
+    const gitSpawns = [...src.matchAll(SPAWN_RE)].map((m) => callText(src, m.index + m[0].length - 1)).filter((c) => /^\(\s*'git'/.test(c));
+    assert.ok(gitSpawns.length >= 1, 'a spawn of the literal \'git\' that the scan can see');
+    for (const c of gitSpawns) {
+      assert.match(c, /scrubbedGitEnv\(/);
+      assert.match(c, /core\.fsmonitor=false/);
+    }
+    assert.match(src, /GIT_LITERAL_PATHSPECS: '1'/);
+    assert.match(src, /GIT_NO_REPLACE_OBJECTS: '1'/);
+    // GIT_INDEX_FILE is set after the scrub, never taken from the caller.
+    assert.ok(src.indexOf('...scrubbedGitEnv(env)') < src.indexOf('GIT_INDEX_FILE: index'));
+  });
+
+  it('CT-IG-22 control: a scanned file that is absent is reported, so removing land-spec.mjs fails the presence check', () => {
+    const presentWithout = ARGV_SCAN.filter((f) => f !== 'core/scripts/land-spec.mjs' && fs.existsSync(path.join(ROOT, f)));
+    assert.ok(ARGV_SCAN_MANDATORY.filter((f) => !presentWithout.includes(f)).includes('core/scripts/land-spec.mjs'));
   });
 
   it('CT-IG-22 control: each forbidden form is caught', () => {
