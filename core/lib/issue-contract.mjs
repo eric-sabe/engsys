@@ -17,7 +17,7 @@
 //     written, 1 when the issue itself could not be read or the file could not be written, 2 on bad arguments.
 //   node issue-contract.mjs render <n> --repo owner/name
 //     The one way a session reads a single issue as a goal (`/spec #<n>`). Same read as `fetch`, nothing written.
-//     Prints the resolved trusted fields (meta, metaSource, restrict, and each ignored block) outside any
+//     Prints the resolved trusted fields (meta, metaSource, bugSpec, restrict, and each ignored block) outside any
 //     envelope, then the title, body, every comment and the ignored-block notes inside ONE wrapUntrusted
 //     envelope, with comment delimiters neutralized. Exit 0 printed, 1 the issue could not be read, 2 bad arguments.
 //
@@ -35,6 +35,8 @@
 //   authorTrust(author, config, membership)         -> rule 1: { trusted, reason?, detail? }
 //   textTrust(text, config, membership)             -> rules 1, 2 and 4 for one body or comment
 //   leadingMetaBlock(text), parseMetaBlock(block), countToken(text, token)
+//   parseBugSpecBlock(text, metaEnd)              -> the bug-spec block after the meta block: { none } | { ok, bugSpec } |
+//                                                      { ok: false, reason, detail } (P6, Product § 4)
 //   ISSUE_NUMBER_RE, REPO_RE, APP_SLUG_RE, NEVER_TRUSTED_BOTS
 //
 // Operator source, in this order (Architecture § 7):
@@ -467,6 +469,123 @@ export function leadingMetaBlock(text) {
   return { ok: true, block };
 }
 
+// ---------------------------------------------------------------------------------------------
+// The bug-spec block (Product § 4, Architecture § 7, P6)
+// ---------------------------------------------------------------------------------------------
+
+/** The bug-spec marker token. The opening and the closing marker line each hold it once (rule 3). */
+export const BUG_SPEC_TOKEN = 'engsys:bug-spec';
+/** A bug-spec block (opening line through closing line) longer than this is malformed. */
+export const MAX_BUG_SPEC_BLOCK = 32768;
+/** The four sections, in order: heading text and the bugSpec field it fills. */
+export const BUG_SPEC_SECTIONS = Object.freeze([['Root cause', 'rootCause'], ['Fix', 'fix'], ['Out of scope', 'outOfScope'], ['Regression test', 'regressionCaseId']]);
+/** A contract test case id, as contract-check reads them from a Testing Strategy table. Used with String#match only. */
+const CASE_ID_RE = /\bCT-[A-Z0-9-]+\b/g;
+// Lines are split on \n with a trailing \r removed, so these see one line each; [\s\S] keeps any other character in it.
+const BUG_OPEN_LINE_RE = /^ {0,3}<!--[ \t]*engsys:bug-spec[ \t]*-->[ \t]*$/;
+const BUG_CLOSE_LINE_RE = /^ {0,3}<!--[ \t]*\/engsys:bug-spec[ \t]*-->[ \t]*$/;
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
+const HEADING_RE = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
+
+/** A Markdown fence line → { fence, info } or null (a backtick fence whose info string holds a backtick is not one). */
+function fenceOf(line) {
+  const f = FENCE_RE.exec(line);
+  if (!f || (f[1][0] === '`' && f[2].includes('`'))) return null;
+  return { fence: f[1], info: f[2] };
+}
+const closesFence = (line, open) => {
+  const f = FENCE_RE.exec(line);
+  return Boolean(f && f[1][0] === open[0] && f[1].length >= open.length && !f[2].trim());
+};
+
+/** A heading line outside a fence → { level, title } or null. Trailing `#`s and spaces are cut by hand (no backtracking). */
+function headingOf(line) {
+  const h = HEADING_RE.exec(line);
+  if (!h) return null;
+  let t = line.slice(h[0].length).trim();
+  let end = t.length;
+  while (end > 0 && t[end - 1] === '#') end -= 1;
+  if (end < t.length && (end === 0 || t[end - 1] === ' ' || t[end - 1] === '\t')) t = t.slice(0, end).trim();
+  return { level: h[1].length, title: t };
+}
+
+/**
+ * The bug-spec block of a text whose meta block ends at `metaEnd` (Architecture § 7, rule 3 and rule 4). The text is
+ * already trusted; this decides only its shape. → { none: true } when the text holds no bug-spec marker;
+ * { ok: true, bugSpec } for a well-formed block; { ok: false, reason: 'malformed_block' | 'ambiguous_markers', detail }.
+ *
+ * Shape: after the meta block, a line `<!-- engsys:bug-spec -->`, then `### Root cause`, `### Fix`, `### Out of scope`,
+ * `### Regression test` (each once, in that order, each non-empty; the last holds exactly one `CT-*` id), then a line
+ * `<!-- /engsys:bug-spec -->`. Lines inside a fenced block are content: a heading, a marker line or a `-->` there ends
+ * nothing. The marker token occurs exactly twice in the text (one opening, one closing line); more is ambiguous, and
+ * a marker before the end of the meta block, a missing line or an unclosed fence is malformed. Linear: one pass over
+ * the lines, no regexp that can backtrack over a line.
+ */
+export function parseBugSpecBlock(text, metaEnd = 0) {
+  const s = typeof text === 'string' ? text : '';
+  const total = countToken(s, BUG_SPEC_TOKEN);
+  if (total === 0) return { none: true };
+  const bad = (detail) => ({ ok: false, reason: 'malformed_block', detail });
+  if (countToken(s.slice(0, metaEnd), BUG_SPEC_TOKEN) > 0) return bad('a bug-spec marker sits in or before the meta block; the block follows the meta block');
+  if (total > 2) return { ok: false, reason: 'ambiguous_markers', detail: `the bug-spec marker occurs ${total} times; the block has one opening and one closing marker line` };
+  const lines = s.slice(metaEnd).split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  let i = 0;
+  let fence = null;
+  // 1. The opening line, outside any fence.
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    if (fence) { if (closesFence(l, fence)) fence = null; continue; }
+    const f = fenceOf(l);
+    if (f) { fence = f.fence; continue; }
+    if (BUG_OPEN_LINE_RE.test(l)) break;
+    if (countToken(l, BUG_SPEC_TOKEN)) return bad('the opening marker is not the line <!-- engsys:bug-spec --> on its own');
+  }
+  if (i >= lines.length) return bad('no opening line <!-- engsys:bug-spec --> outside a fenced block');
+  const open = i;
+  // 2. The sections, up to the closing line outside any fence.
+  const sections = [];
+  let pre = '';
+  fence = null;
+  let close = -1;
+  for (i = open + 1; i < lines.length; i++) {
+    const l = lines[i];
+    const cur = sections[sections.length - 1];
+    if (fence) {
+      if (closesFence(l, fence)) fence = null;
+      if (cur) cur.body.push(l); else pre += l;
+      continue;
+    }
+    if (BUG_CLOSE_LINE_RE.test(l)) { close = i; break; }
+    if (countToken(l, BUG_SPEC_TOKEN)) return bad('a bug-spec marker that is not the closing line <!-- /engsys:bug-spec --> on its own');
+    const f = fenceOf(l);
+    if (f) fence = f.fence;
+    const h = f ? null : headingOf(l);
+    if (h && h.level <= 3) {
+      const want = BUG_SPEC_SECTIONS[sections.length];
+      if (!want || h.level !== 3 || h.title.toLowerCase() !== want[0].toLowerCase()) {
+        return bad(`unexpected heading ${JSON.stringify(`${'#'.repeat(h.level)} ${h.title}`.slice(0, 60))}; expected ${want ? `### ${want[0]}` : 'the closing line'}`);
+      }
+      sections.push({ field: want[1], title: want[0], body: [] });
+      continue;
+    }
+    if (cur) cur.body.push(l); else pre += l;
+  }
+  if (close === -1) return bad(fence ? 'a fenced block is still open where the block should end, so it has no end marker' : 'no end marker <!-- /engsys:bug-spec -->');
+  const blockLength = lines.slice(open, close + 1).reduce((n, l) => n + l.length + 1, 0);
+  if (blockLength > MAX_BUG_SPEC_BLOCK) return bad(`the block is longer than ${MAX_BUG_SPEC_BLOCK} characters`);
+  if (pre.trim()) return bad('text before ### Root cause');
+  if (sections.length !== BUG_SPEC_SECTIONS.length) return bad(`missing section ### ${BUG_SPEC_SECTIONS[sections.length][0]}`);
+  const out = {};
+  for (const sec of sections) {
+    const body = sec.body.join('\n').trim();
+    if (!body) return bad(`section ### ${sec.title} is empty`);
+    out[sec.field] = body;
+  }
+  const ids = [...new Set(out.regressionCaseId.match(CASE_ID_RE) ?? [])];
+  if (ids.length !== 1) return bad(`### Regression test names ${ids.length} CT-* ids; it names exactly one`);
+  return { ok: true, bugSpec: { rootCause: out.rootCause, fix: out.fix, outOfScope: out.outOfScope, regressionCaseId: ids[0] } };
+}
+
 /** Parse one complete block with contract-check's parseIssueMeta. → { meta } | { error }. Prototype keys are malformed. */
 export function parseMetaBlock(block) {
   if (FORBIDDEN_KEY_RE.test(block)) return { error: 'a key named __proto__, constructor or prototype' };
@@ -516,17 +635,27 @@ function judgeText(t, config, membership) {
   }
   const body = t.body;
   const markers = countToken(body, META_TOKEN);
-  if (markers === 0) return { marker: false };
-  if (!trust.trusted) return { marker: true, ok: false, reason: trust.reason, detail: trust.detail };
-  if (markers > 1) return { marker: true, ok: false, reason: 'ambiguous_markers', detail: `the marker occurs ${markers} times` };
+  // A text that holds a bug-spec marker is reported as such when it is ignored (start-gate's G3 names it).
+  const hasBug = countToken(body, BUG_SPEC_TOKEN) > 0;
+  const tag = hasBug ? { block: 'bug_spec' } : {};
+  if (markers === 0 && !hasBug) return { marker: false };
+  // Trust first: an untrusted text is ignored whatever it holds, and nothing in it is parsed.
+  if (!trust.trusted) return { marker: true, ok: false, reason: trust.reason, detail: trust.detail, contract: markers > 0, ...tag };
+  // A bug spec counts only after a meta block in the same text, so meta and bug spec always come from one source.
+  if (markers === 0) return { marker: true, ok: false, reason: 'not_leading', detail: 'a bug-spec block with no meta block before it in the same text', contract: false, ...tag };
+  if (markers > 1) return { marker: true, ok: false, reason: 'ambiguous_markers', detail: `the marker occurs ${markers} times`, contract: true, ...tag };
   const lead = leadingMetaBlock(body);
-  if (!lead) return { marker: true, ok: false, reason: 'not_leading', detail: 'the meta block is not the first non-blank content' };
-  if (!lead.ok) return { marker: true, ok: false, reason: 'malformed_block', detail: lead.detail };
+  if (!lead) return { marker: true, ok: false, reason: 'not_leading', detail: 'the meta block is not the first non-blank content', contract: true, ...tag };
+  if (!lead.ok) return { marker: true, ok: false, reason: 'malformed_block', detail: lead.detail, contract: true, ...tag };
   const parsed = parseMetaBlock(lead.block);
-  if (parsed.error) return { marker: true, ok: false, reason: 'malformed_block', detail: parsed.error };
-  // P6 parses the bug-spec block that follows the meta block here, from this same text, so meta and bug spec
-  // always come from one source.
-  return { marker: true, ok: true, meta: parsed.meta, bugSpec: null };
+  if (parsed.error) return { marker: true, ok: false, reason: 'malformed_block', detail: parsed.error, contract: true, ...tag };
+  // The bug-spec block that follows the meta block, from this same text. A malformed or ambiguous one is ignored
+  // (no bugSpec, never a guess) while the meta stands.
+  const start = body.length - body.trimStart().length;
+  const bug = parseBugSpecBlock(body, start + lead.block.length);
+  if (bug.none) return { marker: true, ok: true, meta: parsed.meta, bugSpec: null, bugIgnored: null };
+  if (!bug.ok) return { marker: true, ok: true, meta: parsed.meta, bugSpec: null, bugIgnored: { reason: bug.reason, detail: bug.detail, block: 'bug_spec' } };
+  return { marker: true, ok: true, meta: parsed.meta, bugSpec: bug.bugSpec, bugIgnored: null };
 }
 
 const describeText = (t) => ({ where: String(t?.where ?? 'text'), login: t?.author?.login ?? null, url: t?.url ?? null });
@@ -610,6 +739,10 @@ export function blockAssertsNoExternal(text) {
 /** What an operator can do about one ignored item (L4: every refusal names a remedy, not only a reason). */
 export function remedyFor(item) {
   const detail = String(item?.detail ?? '');
+  // A bug-spec block that is malformed, ambiguous or misplaced: Bert writes it again (P6, Product § 4).
+  if (item?.block === 'bug_spec' && ['malformed_block', 'ambiguous_markers', 'not_leading'].includes(item.reason)) {
+    return 'run /file-issue #<n>: it posts the meta block and a well-formed bug-spec block (four ### sections, exactly one CT-* id, closed with the end marker line) as one contract comment';
+  }
   switch (item?.reason) {
     case 'untrusted_author': return 'an operator posts the contract as a comment (meta block first), or re-files the issue; never widen the operator list to make an issue build';
     case 'untrusted_editor': return 'an operator re-posts the contract as a new comment (edits by non-operators are never trusted)';
@@ -659,7 +792,12 @@ export function warningRemedy(code) {
  * `noExternal` is true when any meta-like block on the issue (any author, any position, parsed or not) sets
  * `no_external: true`, and also whenever meta is null because something was ignored or unreadable.
  *
- * → { meta, metaSource: 'body'|'comment'|null, bugSpec: null, ignored: [{ where, reason, detail, login, url }],
+ * The bug spec comes from the chosen text only (meta and bug spec never from different sources): its bug-spec block,
+ * after its meta block, when well-formed; a malformed or ambiguous one is listed in `ignored` (with `block: 'bug_spec'`)
+ * and gives no bugSpec while the meta stands. Every ignored text that holds a bug-spec marker carries that tag.
+ *
+ * → { meta, metaSource: 'body'|'comment'|null, bugSpec: { rootCause, fix, outOfScope, regressionCaseId } | null,
+ *     ignored: [{ where, reason, detail, login, url, block? }],
  *     source: { where, login, url, createdAt } | null, restrict: { noExternal, because: [string] } }
  */
 export function resolveIssueContract(issue, config) {
@@ -704,7 +842,9 @@ function decideContract(issue, config) {
   if (!complete) ignored.push({ where: 'comments', reason: 'unreadable', detail: 'the comment list was not read in full', login: null, url: null });
 
   const bodyJ = judgeText({ ...body, where: 'body' }, config, membership);
-  if (bodyJ.marker && !bodyJ.ok) ignored.push({ ...describeText({ ...body, where: 'body' }), reason: bodyJ.reason, detail: bodyJ.detail });
+  const tagOf = (j) => (j.block ? { block: j.block } : {});
+  if (bodyJ.marker && !bodyJ.ok) ignored.push({ ...describeText({ ...body, where: 'body' }), reason: bodyJ.reason, detail: bodyJ.detail, ...tagOf(bodyJ) });
+  if (bodyJ.ok && bodyJ.bugIgnored) ignored.push({ ...describeText({ ...body, where: 'body' }), ...bodyJ.bugIgnored });
 
   const at = (c) => Date.parse(c?.createdAt ?? '');
   const contracts = [];
@@ -717,9 +857,15 @@ function decideContract(issue, config) {
       unverified.push(c);
       return;
     }
-    if (j.ok) { contracts.push({ c, index, meta: j.meta, bugSpec: j.bugSpec }); return; }
-    ignored.push({ ...describeText(c), reason: j.reason, detail: j.detail });
-    if (j.reason === 'unreadable') unverified.push(c);
+    if (j.ok) {
+      contracts.push({ c, index, meta: j.meta, bugSpec: j.bugSpec });
+      if (j.bugIgnored) ignored.push({ ...describeText(c), ...j.bugIgnored });
+      return;
+    }
+    ignored.push({ ...describeText(c), reason: j.reason, detail: j.detail, ...tagOf(j) });
+    // An unread text that could be a contract comment (it holds a meta marker, or its text was not returned) may
+    // supersede the chosen source. A bug-spec block with no meta marker can never be one, so it never blocks.
+    if (j.reason === 'unreadable' && j.contract !== false) unverified.push(c);
   });
   if (!complete) return res;
 
@@ -971,6 +1117,7 @@ export function renderIssue(n, repo, doc, config) {
     '',
     `metaSource: ${r.metaSource ?? 'none'}`,
     `meta: ${r.meta ? JSON.stringify(safe(r.meta)) : 'none (no trusted issue-meta block)'}`,
+    `bugSpec: ${r.bugSpec ? JSON.stringify(safe(r.bugSpec)) : 'none (no trusted bug-spec block)'}`,
     `restrict: ${JSON.stringify(safe({ noExternal: r.restrict.noExternal, because: r.restrict.because }))}`,
   ];
   if (r.source) head.push(`meta written by: ${oneLine(r.source.login ?? 'unknown', 60)} (${r.source.where})`);
