@@ -1623,6 +1623,15 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     }
   });
 
+  it('globsOverlap: a glob with any character outside printable ASCII escalates, in either argument order (P6 review round 4)', () => {
+    for (const [x, y] of [['svc/ς*.ts', 'svc/σ*.ts'], ['µ*', 'μ*'], ['ϐ*', 'β*'], ['docs/é*.md', 'docs/é*.md'], ['docs/é*.md', 'docs/*.txt']]) {
+      assert.equal(globsOverlap(x, y), true, `${x} against ${y}`);
+      assert.equal(globsOverlap(y, x), true, `${y} against ${x}`);
+    }
+    assert.deepEqual(touchesEscalations(['svc/ς*.ts'], ['svc/σ*.ts']).map((h) => h.glob), ['svc/σ*.ts']);
+    assert.equal(globsOverlap('docs/e*.md', 'docs/*.txt'), false, 'control: the ASCII twin of the one-sided case still does not meet');
+  });
+
   it('globsOverlap guard: whitelisted globs that cannot meet still do not escalate (round 1\'s point; passes before and after round 3)', () => {
     for (const [t, g] of [['src/lib/*.ts', '**/*.bicep'], ['src/**/*.ts', '**/*.bicep'], ['src/lib/parser.ts', '**/*.bicep'], ['**/*.go', 'services/payments/*.ts'], ['services/billing/**', 'services/payments/**']]) {
       assert.equal(globsOverlap(t, g), false, `${t} against ${g}`);
