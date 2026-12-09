@@ -232,17 +232,31 @@ export function sensitiveGlobRegExp(glob) {
 /**
  * A glob as segments for the overlap test, widened where the two dialects differ so the test can only over-detect: `..`
  * is resolved lexically, and one that climbs above the root makes the whole glob `**`; a segment holding `**` is `**`;
- * in a `touches` glob (path.matchesGlob) a segment with a class, brace or extglob character is `*`; in a
- * security_sensitive_globs entry every such character is literal, as its dialect says.
+ * in a `touches` glob (path.matchesGlob) a segment with a class, brace or extglob character is `*`, and syntax the test
+ * does not model makes the whole glob `**`: a brace or extglob group that holds a `/` (it changes the segment count) or
+ * a leading `!`. In a security_sensitive_globs entry every such character is literal, as its dialect says.
  */
 function globSegments(glob, { touches }) {
+  const g = String(glob).replace(/\\/g, '/');
+  if (touches && (g.startsWith('!') || slashInGroup(g))) return ['**'];
   const stack = [];
-  for (const x of String(glob).replace(/\\/g, '/').split('/')) {
+  for (const x of g.split('/')) {
     if (x === '' || x === '.') continue;
     if (x === '..') { if (!stack.length) return ['**']; stack.pop(); continue; }
     stack.push(x.includes('**') ? '**' : touches && /[[\]{}()!+@]/.test(x) ? '*' : x);
   }
   return stack;
+}
+
+/** Does a `{...}` or `(...)` group of a glob hold a `/`? One pass; an unclosed group counts as open to the end. */
+function slashInGroup(g) {
+  let depth = 0;
+  for (const c of g) {
+    if (c === '{' || c === '(') depth += 1;
+    else if ((c === '}' || c === ')') && depth > 0) depth -= 1;
+    else if (c === '/' && depth > 0) return true;
+  }
+  return false;
 }
 
 /** Can one path segment match both segment patterns (`*` any run, `?` one character, the rest literal, case folded)? */
@@ -288,21 +302,24 @@ export function globsOverlap(touchesGlob, sensitiveGlob) {
  * Where a bug's `touches` can reach a sensitive path (Architecture § 6, exit 8). A glob hits when, read as a path, it is a
  * tripwire path (a CI directory, a lockfile); when it matches one of the root-level tripwire probes with the matcher that
  * decides undeclared touches (`**`, `*.json`); or when it can match a path a `security_sensitive_globs` entry matches
- * (globsOverlap: `src/lib/*.ts` cannot meet an entry for .bicep files at any depth, a whole deploy directory can). Where the two dialects
- * differ the test widens, so it over-detects, never under-detects; the pr-phase diff check is exact.
+ * (the entry is a literal path the glob matches, with the matcher that decides undeclared touches; or globsOverlap:
+ * `src/lib/*.ts` cannot meet an entry for .bicep files at any depth, a whole deploy directory can). Each entry is trimmed
+ * once first, as that matcher trims it. Where the dialects differ, or the syntax is not modelled, the test widens toward
+ * escalating; it is a start-phase early warning, and the pr-phase diff check is exact.
  * → [{ path: <the touches glob>, tw? , glob?, probe? }]
  */
 export function touchesEscalations(touches, sensitiveGlobs = []) {
   const out = [];
   const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
   for (const raw of Array.isArray(touches) ? touches : []) {
-    const t = String(raw);
+    // Trimmed once, as matchesTouchesGlobs trims it, so a quoted entry with spaces is judged as the path it covers.
+    const t = String(raw).trim();
     const literal = matchTripwires([t]);
     if (literal.length) { out.push({ path: t, tw: literal[0].tw }); continue; }
     const probe = TRIPWIRE_PROBES.find((p) => matchesTouchesGlobs(p, [t]));
     if (probe) { out.push({ path: t, tw: matchTripwires([probe])[0].tw, probe }); continue; }
     const norm = t.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
-    const hit = compiled.find(({ g, re }) => re.test(norm) || globsOverlap(t, g));
+    const hit = compiled.find(({ g, re }) => re.test(norm) || (!/[*?]/.test(g) && matchesTouchesGlobs(g, [t])) || globsOverlap(t, g));
     if (hit) out.push({ path: t, glob: hit.g });
   }
   return out;

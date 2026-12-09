@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
 import { addedLinesOf, baseRefProblem, globsOverlap, main, parseIssueMeta, requiredSpec, sensitiveGlobRegExp, touchesEscalations, verifyContract } from './contract-check.mjs';
 import { contractRecord } from './issue-contract.mjs';
+import { matchTripwires } from './tripwire-paths.mjs';
 import { compileGlob } from './security-sensitive.mjs';
 import { isOutcomeFilled } from './spec-slice.mjs';
 
@@ -1587,6 +1588,24 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     assert.deepEqual(tw('lib/../services/**', ['services/payments/**']), ['services/payments/**'], '.. is resolved');
     assert.deepEqual(tw('../elsewhere/**', ['services/payments/**']), ['TW-3'], 'climbing out is a tripwire hit first');
     assert.equal(globsOverlap('../elsewhere/**', 'services/payments/**'), true, 'and, alone, overlaps everything');
+  });
+
+  it('touchesEscalations: a brace group that holds a / changes the segment count, so it escalates (P6 review round 2)', () => {
+    const tw = (t, g) => touchesEscalations([t], g).map((x) => x.tw ?? x.glob);
+    // Non-tripwire paths (svc/), so only the security_sensitive_globs logic decides.
+    for (const [t, g] of [['svc{/pay,}/x.ts', 'svc/x.ts'], ['svc/{,pay/}x.ts', 'svc/x.ts'], ['svc/{lib,pay/deep}/*.ts', 'svc/lib/*.ts']]) {
+      assert.deepEqual(matchTripwires([t, g]), [], `${t} and ${g} are off the tripwire list`);
+      assert.deepEqual(tw(t, [g]), [g], `${t} against ${g}`);
+      assert.equal(globsOverlap(t, g), true, `${t} against ${g}: the overlap test alone widens the group`);
+    }
+    // Syntax the overlap test does not model escalates; a slash-free brace group is still modelled per segment.
+    assert.equal(globsOverlap('!svc/x.ts', 'svc/pay/**'), true, 'a negated glob');
+    assert.equal(globsOverlap('svc/{a,b}/*.ts', 'svc/lib/*.md'), false, 'a slash-free group stays one segment');
+  });
+
+  it('touchesEscalations: an entry is trimmed once before every check (P6 review round 2)', () => {
+    assert.deepEqual(touchesEscalations([' .github/workflows/deploy.yml']), [{ path: '.github/workflows/deploy.yml', tw: 'TW-6' }]);
+    assert.deepEqual(touchesEscalations([' svc/pay/x.ts '], ['svc/pay/**']), [{ path: 'svc/pay/x.ts', glob: 'svc/pay/**' }]);
   });
 
   it('a bug touching src/lib/*.ts with security_sensitive_globs **/*.bicep passes; deploy/** escalates (P6 review round 1)', () => {
