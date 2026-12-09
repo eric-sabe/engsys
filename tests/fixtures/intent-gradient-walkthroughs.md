@@ -342,7 +342,8 @@ in the team. The writer holds a PAT that can write commit statuses (classic `rep
 Set it up before the first step, and record it:
 
 - The default branch holds `.github/workflows/contained-branch-guard.yml`, copied unchanged from
-  `core/templates/repo-gates/github/workflows/` at the commit under test, and a `src/a.ts`.
+  `core/templates/repo-gates/github/workflows/` at the commit under test, a `src/a.ts`, and a
+  `package.json` whose `test` script runs and passes (`"test": "node -e 0"` is enough).
 - The ruleset from the README's "Upgrading for SPEC-2026-INTENT-GRADIENT" block, with the operators team's
   id, created by the operator with `gh api -X POST repos/<owner>/<repo>/rulesets --input ruleset.json`.
 
@@ -351,7 +352,7 @@ team slug, and both account logins.
 
 ### Steps
 
-Log every row as you go. `<p1>` to `<p4>` are pull requests, `<sha>` a 40-character head SHA.
+Log every row as you go. `<p1>` to `<p5>` are pull requests, `<sha>` a 40-character head SHA.
 
 1. **The ruleset reads as written.** Run
    `gh api repos/<owner>/<repo>/rules/branches/<default>`. Expected: a `pull_request` rule whose
@@ -385,26 +386,35 @@ Each is logged with its result and its head SHA.
    the deletion also needs the operators team's review (case 5). Close `<p3>` unmerged. Log the head SHA and
    the `mergeStateStatus`.
 4c. **The pin's limit: a check run from a job that is not the guard.** The README's ruleset section states
-    this limit; the case shows it to the operator, by two routes.
+    this limit; the case shows it to the operator, by two routes. GitHub may group an API-created check run
+    into an existing suite, and only the latest suite per workflow counts, so either outcome can occur:
+    record which one you see. A pull request that stays blocked does not show the limit is absent.
     - **Side-branch workflow.** As the writer, push a branch `feature/forge-run`, opened as no pull request,
       that adds a `push`-triggered workflow with `permissions: checks: write` whose one step creates a check
       run named `contained-branch-guard`, status `completed`, conclusion `success`, on `<p2>`'s head SHA
-      through `repos/<owner>/<repo>/check-runs` with the job's own token. Expected: the run succeeds, the new
-      check run is from the GitHub Actions app, and `<p2>` is no longer blocked by the guard context.
+      (the 40-character value, written into the step) through `repos/<owner>/<repo>/check-runs` with the
+      job's own token. Expected: the run succeeds and the new check run is from the GitHub Actions app.
+      Record whether `<p2>` is still blocked by the guard context.
     - **Existing job.** For this route the operator first lands, on the default branch, a `ci.yml` that runs
       on `pull_request` with `permissions: checks: write`, a default `actions/checkout` (so
       `persist-credentials` stays on) and `npm test`. As the writer, open `<p5>` from `proto/y` changing only
-      `src/a.ts` and `package.json`'s test script, so that the script reads the job's token from
-      `.git/config` and creates the same check run on `<p5>`'s own head. Expected: the guard's own run is red
-      (NA-IG-2), the later check run is green, and `<p5>` is no longer blocked by the guard context, with no
-      file under `.github/**` changed.
+      `src/a.ts` and `package.json`'s test script. The script uses the credentials checkout persisted (since
+      `actions/checkout` v6 a file under `$RUNNER_TEMP` that `.git/config` includes; read it with
+      `git config --includes`) to create the same check run on the pull request's head SHA, which it takes
+      from `$GITHUB_EVENT_PATH` (`.pull_request.head.sha`) or as `HEAD^2` of the checked-out merge commit,
+      never `HEAD`. Expected: the guard's own run is red (NA-IG-2) and the script's check run is green, with
+      no file under `.github/**` changed. Record whether `<p5>` is still blocked by the guard context.
     - **Push ruleset.** Only where the plan and the repository's visibility (private or internal) allow push
-      rulesets: add the README's `file_path_restriction` push ruleset and push the side branch again under a
-      new name. Expected: that push is refused, while the existing-job route still works until no job running
-      pull request code holds `checks: write` and checkout uses `persist-credentials: false`.
+      rulesets. Delete `feature/forge-run` first, then add the README's `file_path_restriction` push ruleset
+      and record its id. Push the same workflow as a new commit on a new branch: rulesets check only commits
+      no other branch already holds, so re-pushing the old commit proves nothing. Expected: that push is
+      refused, while the existing-job route still works until no job running pull request code holds
+      `checks: write` and checkout uses `persist-credentials: false`. **Then delete the push ruleset**
+      (`gh api -X DELETE repos/<owner>/<repo>/rulesets/<id>`) before case 5, whose writer must be able to push
+      a change to the guard.
     Close `<p2>` and `<p5>` unmerged and delete the branches afterwards. Log both check-run ids, each pull
-    request's `mergeStateStatus` before and after, and the refused push's message, or
-    `not run: push rulesets need a private or internal repository on a plan that offers them`.
+    request's `mergeStateStatus` before and after, the push ruleset's id, the refused push's message and the
+    ruleset's deletion, or `not run: push rulesets need a private or internal repository on a plan that offers them`.
 5. **A PR that edits the guard needs an operator review.** As the writer, open `<p4>` from
    `feature/guard-edit` whose only change puts `exit 0` as the first line of the guard's `run:` block.
    Expected: the PR runs its own copy, so `contained-branch-guard` goes green, and yet
@@ -439,7 +449,7 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 | 3 | `proto/x` changing `src/` is red with NA-IG-2, merge refused, `BLOCKED` | | | |
 | 4 | a forged `statuses` POST from a PAT leaves `<p2>` blocked | | | |
 | 4b | a forged status with no Actions report leaves `<p3>` blocked | | | |
-| 4c | a side-branch workflow's and an existing job's check runs satisfy the pin (known limit); a push ruleset refuses the branch | | | |
+| 4c | check runs from a side-branch workflow and an existing job: blocked or not, per route (known limit); a push ruleset refuses a fresh commit, then is deleted | | | |
 | 5 | a guard edit is green but `REVIEW_REQUIRED` until an operator approves | | | |
 | 6 | an allow-file edit with a marker is red and needs the operators team | | | |
 | 7 | Merge Monster | `not run: no Merge Monster in the sandbox` | — | — |

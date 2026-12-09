@@ -225,31 +225,45 @@ team reviews `.github/**` in the pull request (the guard and its allow file incl
 
 What the pin means is narrow: it says only that the GitHub Actions app reported the context, not which
 workflow or job did. Any job that holds `checks: write` can create a check run named
-`contained-branch-guard`, with conclusion `success`, on a pull request's head commit, and the most recent
-report wins. Two routes need no change under `.github/**` in that pull request, so the `.github/**` review
-never sees them:
+`contained-branch-guard`, with conclusion `success`, on a pull request's head commit, and that check run can
+satisfy the required context. Whether it does in a given case depends on how GitHub groups check runs into
+suites: a check run created through the API with `GITHUB_TOKEN` may join an existing suite, and only the
+latest suite per workflow counts. Nothing in the guard controls that, so treat the forgery as possible, not
+as certain either way. Two routes need no change under `.github/**` in that pull request, so the
+`.github/**` review never sees them:
 
 - a `push`-triggered workflow on a side branch that asks for `checks: write`;
-- an existing job that holds `checks: write` (or `statuses: write`) and runs pull request or branch code.
-  For example, a `pull_request` CI job with `checks: write` that runs `npm test`: the pull request changes
-  only `src/` and the test script, and the script reads the job's token from `.git/config` (checkout's
-  default `persist-credentials`) and creates the check run. Local actions (`uses: ./path/to/action`) are
-  code from the branch too, and they live outside `.github/workflows/**`.
+- an existing job that holds `checks: write` and runs pull request or branch code. For example, a
+  `pull_request` CI job with `checks: write` that runs `npm test`: the pull request changes only `src/` and
+  the test script, and the script uses the credentials checkout persists (its default
+  `persist-credentials`; since `actions/checkout` v6 a file under `$RUNNER_TEMP` that `.git/config`
+  includes) to create the check run. Local actions (`uses: ./path/to/action`) are code from the branch
+  too, and they live outside `.github/workflows/**`.
+
+A commit status alone cannot clear a red guard: when a check run and a status share a name, both must pass,
+and the guard always reports a check run.
 
 The ruleset therefore stops accidents and status forgery from a personal token, not a writer set on forging
 the check. Neither of the settings below is available on every plan:
 
 - an **organization ruleset that requires the workflow** ("Require workflows to pass before merging"): it
   runs `contained-branch-guard.yml` from a fixed ref of a fixed repository and requires that run to pass,
-  rather than accepting any report of the context. Of the settings here, only this one closes the gap on
-  its own.
+  rather than accepting any report of the context. The fixed ref must be one writers cannot move: a commit
+  SHA, or a tag or branch they cannot push to. Of the settings here, only this one closes the gap on its
+  own, because GitHub combines the rules of every ruleset that applies to a branch. GitHub does not
+  document how this rule treats a check run created through the API, so confirm it in a sandbox before you
+  rely on it. GitHub also warns against adding this rule to a ruleset that targets all branches, because it
+  blocks direct pushes to them: target the default branch.
 - a **push ruleset** on all branches with a `file_path_restriction` rule for `.github/workflows/**` and for
   every directory that holds a local action, the operators team its only bypass. It stops a branch from
   adding or changing a workflow or local action. GitHub offers push rulesets only for private and internal
-  repositories, so a public repository (engsys is one) cannot use them on any plan. Even where the plan and
+  repositories, so a public repository cannot use them on any plan. Even where the plan and
   the repository's visibility allow them, a push ruleset closes the gap only together with two conditions:
   no job that runs pull request or branch code holds `checks: write` or `statuses: write`, and every such
   job checks out with `persist-credentials: false`.
+
+A repository owned by a user account cannot have an organization ruleset, and a public one cannot have a
+push ruleset. engsys is both, so neither setting applies to it.
 
 ```json
 {
@@ -314,6 +328,11 @@ Save it as `ruleset.json`, replace `OPERATORS_TEAM_ID` with the operators team's
 - **Deploy secrets only in environments** whose deployment branch policy is the default branch (Settings,
   Environments, Deployment branches and tags: selected branches, the default branch only). A push to any
   branch runs that commit's own workflows, so a repository-level deploy secret is in reach of every branch.
+- **No job that runs pull request or branch code holds `checks: write` or `statuses: write`, and every
+  such job checks out with `persist-credentials: false`.** Otherwise the branch's code can use the job's
+  token to report the guard's context (see "The ruleset"). The shipped templates meet both: none asks for
+  `checks` or `statuses`, the two that check out (`contained-branch-guard.yml`, `secret-scan.yml`) set
+  `persist-credentials: false`, and `auto-draft-pr.yml` and the skip companion check nothing out.
 - **Cloud OIDC trust bound to the default branch or an environment.** The role's subject condition is
   `repo:<owner>/<repo>:ref:refs/heads/<default>` or `repo:<owner>/<repo>:environment:<env>`, never
   `repo:<owner>/<repo>:*` and never a `pull_request` subject.
