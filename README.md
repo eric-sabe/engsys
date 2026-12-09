@@ -296,7 +296,7 @@ dashboard.html        privacy-preserving GitHub activity dashboard
 
 ## Activity Dashboard (Optional)
 
-A self-hosted, privacy-preserving GitHub activity dashboard ships in [`dashboard.html`](dashboard.html), fed by [`scripts/collect-stats.mjs`](scripts/collect-stats.mjs). Committed stats (`data/stats.json`) store only opaque per-repo aliases — never repo/owner names, issue titles, branches, or commit messages. See [`docs/dashboard-spec.md`](docs/dashboard-spec.md) for setup and daily GitHub Actions automation.
+A self-hosted, privacy-preserving GitHub activity dashboard ships in [`dashboard.html`](dashboard.html), fed by [`scripts/collect-stats.mjs`](scripts/collect-stats.mjs). The daily workflow publishes the stats (`data/stats.json`) to the `dashboard-data` branch, since `main` takes changes only through pull requests. The stats store only opaque per-repo aliases — never repo/owner names, issue titles, branches, or commit messages. See [`docs/dashboard-spec.md`](docs/dashboard-spec.md) for setup and daily GitHub Actions automation.
 
 ## Tests
 

@@ -80,10 +80,12 @@ whether you merged it and whether you left a review — the oversight signal.
        ├─ derive direct-push SHAs = on-main MINUS PR-associated  (§5)
        ├─ REST: per-commit stats for direct-push SHAs only
        └─ writes data/stats.json
-  └─ commits stats.json  (or uploads as artifact — see decision #1)
+  └─ commits stats.json to the dashboard-data branch (main is protected:
+     changes only through a pull request)
 
 dashboard.html  (static)
-  └─ fetch('data/stats.json') → render charts (Chart.js CDN or inline SVG)
+  └─ fetch stats.json from the dashboard-data branch (raw.githubusercontent.com)
+     on GitHub Pages, else the local data/stats.json → render charts
 ```
 
 No browser-side auth. The PAT lives only in Actions secrets.
