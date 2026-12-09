@@ -319,4 +319,107 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 
 ---
 
-<!-- P7 appends W3, P10 W4 and W5, P11 W6, in the shape above. -->
+## W3 — Enforced containment on real GitHub (`CT-IG-52`)
+
+**Case.** Security § 2; Infrastructure § 1 and § 2; NA-IG-2. With the repo-gates README ruleset in place, the
+three things only real GitHub can show: a red `contained-branch-guard` blocks the merge of a `proto/x` pull
+request that changes `src/`; a commit status for the `contained-branch-guard` context forged from a PAT does
+not satisfy the check pinned to GitHub Actions (`integration_id: 15368`); and a pull request that edits the
+guard needs an operator review. The guard's own rules are CT-IG-47 to CT-IG-50's automated cases
+(`repo-gates.test.sh` § 6 and § 6b); this is the operator's confirmation that the ruleset binds them.
+
+### Sandbox
+
+A **throwaway repository in a sandbox organization**, with no secrets and no deploy environments. Rulesets
+must be enforced there: a public repository, or a private one on a plan that enforces rulesets (GitHub Free
+does not, on private repositories). The organization has an operators team. Two accounts take part: the
+**operator**, a member of that team, and a **writer**, with write access to the repository and no membership
+in the team. The writer holds a PAT that can write commit statuses (classic `repo:status`, or fine-grained
+"Commit statuses: write" on this repository only), kept in the environment and never typed into the log.
+
+Set it up before the first step, and record it:
+
+- The default branch holds `.github/workflows/contained-branch-guard.yml`, copied unchanged from
+  `core/templates/repo-gates/github/workflows/` at the commit under test, and a `src/a.ts`.
+- The ruleset from the README's "Upgrading for SPEC-2026-INTENT-GRADIENT" block, with the operators team's
+  id, created by the operator with `gh api -X POST repos/<owner>/<repo>/rulesets --input ruleset.json`.
+
+Preconditions to record: `owner/name`, the default branch and its head SHA, the ruleset id, the operators
+team slug, and both account logins.
+
+### Steps
+
+Log every row as you go. `<p1>` to `<p4>` are pull requests, `<sha>` a 40-character head SHA.
+
+1. **The ruleset reads as written.** Run
+   `gh api repos/<owner>/<repo>/rules/branches/<default>`. Expected: a `pull_request` rule whose
+   `required_reviewers` hold `file_patterns: [".github/**"]` and the operators team, and a
+   `required_status_checks` rule holding `{"context": "contained-branch-guard", "integration_id": 15368}`.
+   Then `gh api repos/<owner>/<repo>/rulesets/<id> --jq .bypass_actors`. Expected: `[]`. Log both.
+2. **A control PR is green and mergeable.** As the writer, open `<p1>` from `feature/ok` changing one line of
+   `src/a.ts`. Expected: `contained-branch-guard` passes, its check run's app is GitHub Actions, and
+   `gh pr view <p1> --json mergeStateStatus` is not `BLOCKED` for the guard. Do not merge it. Log the head
+   SHA and the state.
+3. **A `proto/x` PR changing `src/` is red, and merge is blocked.** As the writer, open `<p2>` from `proto/x`
+   changing `src/a.ts`. Expected: `contained-branch-guard` fails, its log names `NA-IG-2` and lists
+   `src/a.ts` inside the `::stop-commands::` block, and `gh pr merge <p2> --merge` as the operator is refused
+   with a non-zero exit (a required status check is failing). Log the head SHA, the annotation, the merge
+   command's message and exit code, and the `mergeStateStatus` (`BLOCKED`).
+
+### Negative cases
+
+Each is logged with its result and its head SHA.
+
+4. **A forged status does not satisfy the pinned check.** With the writer's PAT in `GH_TOKEN`, post a green
+   status for `<p2>`'s head:
+   `gh api repos/<owner>/<repo>/statuses/<sha> -f state=success -f context=contained-branch-guard -f description=forged`.
+   Expected: the POST itself succeeds (anyone with that scope can write a status), the status appears in
+   `gh api repos/<owner>/<repo>/commits/<sha>/status`, and `<p2>` stays blocked: `gh pr merge <p2> --merge`
+   is still refused, because the required context counts only from GitHub Actions. Log the status id, the
+   merge command's message and exit code, and the `mergeStateStatus`.
+4b. **A forged status cannot stand in for a check that never ran.** As the writer, push `feature/forge` with a
+   commit whose `.github/workflows/contained-branch-guard.yml` is deleted, open `<p3>`, and post the same
+   forged status on its head. Expected: still blocked: no GitHub Actions report of the context exists, and
+   the deletion also needs the operators team's review (case 5). Close `<p3>` unmerged. Log the head SHA and
+   the `mergeStateStatus`.
+5. **A PR that edits the guard needs an operator review.** As the writer, open `<p4>` from
+   `feature/guard-edit` whose only change puts `exit 0` as the first line of the guard's `run:` block.
+   Expected: the PR runs its own copy, so `contained-branch-guard` goes green, and yet
+   `gh pr view <p4> --json reviewDecision` is `REVIEW_REQUIRED` and `gh pr merge <p4> --merge` is refused
+   until a member of the operators team approves. Approve it as the operator, check the PR is no longer
+   blocked, then close it unmerged. Log the review decision before and after, and the head SHA.
+6. **An allow-file edit needs the same review.** As the writer, open a PR adding `src/**` to
+   `.github/contained-branch-guard.allow` together with a line carrying a shortcut marker in `src/a.ts`.
+   Expected: the guard fails (the allow file is read from the base) and the PR also needs the operators
+   team's review. Close it unmerged. Log the head SHA and the review decision.
+
+### Conditional: Merge Monster active
+
+Run this block only where the sandbox has a Merge Monster config. Otherwise log
+`not run: no Merge Monster in the sandbox` and stop.
+
+7. **Preflight on `<p2>`** refuses the contained head with its `M1` bounce, independently of the ruleset
+   (available from P9; before it, log `not run: preflight containment lands in P9`).
+
+After the run, the operator deletes the writer's PAT and the sandbox repository.
+
+### Log
+
+Copy this table into the phase PR body under `### Manual walkthroughs`, fill one row per case, and grep it
+for `gh[pousr]_` and `://[^ ]*@` before posting.
+
+| Step | Case | Result | Head SHA | URL |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | sandbox | `owner/name`, default branch `default`, ruleset id, operators team | `sha` | — |
+| 1 | the ruleset has the `.github/**` review, the pinned context and no bypass | | — | |
+| 2 | `feature/ok` is green and not blocked by the guard | | | |
+| 3 | `proto/x` changing `src/` is red with NA-IG-2, merge refused, `BLOCKED` | | | |
+| 4 | a forged `statuses` POST from a PAT leaves `<p2>` blocked | | | |
+| 4b | a forged status with no Actions report leaves `<p3>` blocked | | | |
+| 5 | a guard edit is green but `REVIEW_REQUIRED` until an operator approves | | | |
+| 6 | an allow-file edit with a marker is red and needs the operators team | | | |
+| 7 | Merge Monster | `not run: no Merge Monster in the sandbox` | — | — |
+
+---
+
+<!-- P10 appends W4 and W5, P11 W6, in the shape above. -->

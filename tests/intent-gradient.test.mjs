@@ -1199,3 +1199,109 @@ describe('SPEC-2026-INTENT-GRADIENT W2 walkthrough script (#340)', () => {
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });
 });
+
+// P7: the merge guard's rollout. The guard's own behaviour is run in core/templates/repo-gates/test/repo-gates.test.sh
+// (§ 6 and § 6b); here: the rules do not drift from the spec, engsys runs a byte-identical copy, no tracked file
+// would trip it, the README upgrade block carries the ruleset, and W3 is scripted.
+describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const TEMPLATE = 'core/templates/repo-gates/github/workflows/contained-branch-guard.yml';
+  const COPY = '.github/workflows/contained-branch-guard.yml';
+  const ALLOW = '.github/contained-branch-guard.allow';
+  const DOCS_ONLY = '^docs/specs/[^/]+\\.md$';
+  // A glob made of nothing but wildcards, dots and slashes matches every path at some depth.
+  const TOO_BROAD = /^[*?./]+$/;
+  const allowGlobs = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  const specPattern = () => {
+    const m = read(SPEC).match(/an added line matching\s+`([^`]+)`/);
+    assert.ok(m, 'Architecture § 5 states the marker pattern');
+    return m[1];
+  };
+  // A file's lines that match the marker pattern after format characters are removed (Architecture § 5).
+  const markerLines = (text) => text.split('\n').map((l, i) => [i + 1, l.replace(/\p{Cf}/gu, '')]).filter(([, l]) => MARKER_RE.test(l));
+
+  it('CT-IG-50: the guard and this file use the spec\'s marker pattern and docs-only literal, verbatim', () => {
+    const pattern = specPattern();
+    assert.equal(`(?i)${MARKER_RE.source}`, pattern, 'MARKER_RE here is the spec pattern');
+    assert.ok(MARKER_RE.flags.includes('i'));
+    const guard = read(TEMPLATE);
+    assert.ok(guard.includes(`MARKER_RE='${pattern}'`), 'the guard holds the spec pattern verbatim');
+    assert.ok(guard.includes(`DOCS_ONLY_RE='${DOCS_ONLY}'`), 'the guard holds the docs-only literal verbatim');
+    assert.ok(read(SPEC).includes(`\`${DOCS_ONLY}\``), 'the spec states the same literal');
+  });
+
+  it('CT-IG-51: engsys runs a byte-identical copy of the template', () => {
+    assert.ok(fs.readFileSync(path.join(ROOT, COPY)).equals(fs.readFileSync(path.join(ROOT, TEMPLATE))), `${COPY} differs from ${TEMPLATE}`);
+  });
+
+  it('CT-IG-51: the allow file exists and holds no too-broad glob', () => {
+    for (const g of allowGlobs(read(ALLOW))) assert.doesNotMatch(g, TOO_BROAD, `${ALLOW}: ${g} matches every path`);
+  });
+
+  it('CT-IG-51 control: *, **, **/*, */** and . are each too broad; a narrow glob and a comment are not', () => {
+    for (const g of ['*', '**', '**/*', '*/**', '.']) assert.match(g, TOO_BROAD, g);
+    assert.deepEqual(allowGlobs('# a comment\n  tests/fixtures/scan/**  \n\n').filter((g) => TOO_BROAD.test(g)), []);
+  });
+
+  it('CT-IG-51: no tracked file outside docs/specs/** and the allow globs matches the marker pattern', () => {
+    const excludes = [':(exclude,glob)docs/specs/**', ...allowGlobs(read(ALLOW)).map((g) => `:(exclude,glob)${g}`)];
+    const files = hermeticGit(ROOT, ['ls-files', '-z', '--', '.', ...excludes]).split('\0').filter(Boolean);
+    assert.ok(files.length > 100, 'the scan sees the tree');
+    const hits = [];
+    for (const f of files) {
+      const st = fs.lstatSync(path.join(ROOT, f), { throwIfNoEntry: false });
+      if (!st?.isFile()) continue;
+      for (const [n] of markerLines(fs.readFileSync(path.join(ROOT, f), 'utf8'))) hits.push(`${f}:${n}`);
+    }
+    assert.deepEqual(hits, [], 'a tracked file outside docs/specs/** carries a marker line');
+  });
+
+  it('CT-IG-51 control: the tree scan catches a marker, a mixed-case one and one split by U+200B, and passes the doc form', () => {
+    const word = 'PRO' + 'TO';
+    const caught = [`// ${word}(fake): y`, 'Pro' + 'to(x): y', `PR\u200bOTO(x): y`].join('\n');
+    assert.deepEqual(markerLines(caught).map(([n]) => n), [1, 2, 3]);
+    assert.deepEqual(markerLines([`${word}(<slug>):`, `${word}(x):`, 'def to_proto(self):', 'toProto(x)'].join('\n')), []);
+  });
+
+  it('CT-IG-51: the README upgrade block has the steps in order, the pinned ruleset and the hardening', () => {
+    const readme = read('core/templates/repo-gates/README.md');
+    const start = readme.indexOf('\n## Upgrading for SPEC-2026-INTENT-GRADIENT\n');
+    assert.ok(start > 0, 'the README has the upgrade block');
+    const block = readme.slice(start, readme.indexOf('\n## ', start + 5));
+    let at = 0;
+    for (const step of ['**Copy the guard**', '**Re-diff the changed templates**', '**Let the guard run on open pull requests**', '**Add the ruleset**']) {
+      const i = block.indexOf(step);
+      assert.ok(i > at, `${step} comes after the previous step`);
+      at = i;
+    }
+    const json = block.match(/```json\n([\s\S]*?)\n```/);
+    assert.ok(json, 'the ruleset is given as JSON');
+    const ruleset = JSON.parse(json[1].replace('OPERATORS_TEAM_ID', '1'));
+    assert.deepEqual(ruleset.bypass_actors, [], 'no bypass');
+    assert.deepEqual(ruleset.conditions.ref_name.include, ['~DEFAULT_BRANCH']);
+    const rule = (type) => ruleset.rules.find((r) => r.type === type);
+    assert.ok(rule('pull_request'), 'a pull request is required');
+    assert.deepEqual(rule('pull_request').parameters.required_reviewers.map((r) => [r.file_patterns, r.reviewer.type]), [[['.github/**'], 'Team']]);
+    assert.deepEqual(rule('required_status_checks').parameters.required_status_checks, [{ context: 'contained-branch-guard', integration_id: 15368 }]);
+    for (const need of ['default_workflow_permissions=read', 'deployment branch policy is the default branch', 'OIDC', ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch']) {
+      assert.ok(block.includes(need), `the upgrade block is missing ${need}`);
+    }
+  });
+
+  it('CT-IG-52: W3 is scripted in the walkthrough fixture with its cases, and leaks nothing', () => {
+    const all = read('tests/fixtures/intent-gradient-walkthroughs.md');
+    const text = all.slice(all.indexOf('## W3 — '));
+    assert.match(text, /^## W3 — Enforced containment on real GitHub \(`CT-IG-52`\)$/m);
+    let at = 0;
+    for (const section of ['### Sandbox', '### Steps', '### Negative cases', '### Conditional: Merge Monster active', '### Log']) {
+      const i = text.indexOf(`\n${section}\n`);
+      assert.ok(i > at, `W3 has ${section} after the previous section`);
+      at = i;
+    }
+    for (const need of [
+      'proto/x', 'NA-IG-2', 'BLOCKED', 'statuses/<sha> -f state=success -f context=contained-branch-guard', '`integration_id: 15368`',
+      'REVIEW_REQUIRED', 'operators team', '.github/contained-branch-guard.allow', 'not run: no Merge Monster in the sandbox', 'deletes the writer\'s PAT',
+    ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
+    assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
+  });
+});
