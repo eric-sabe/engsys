@@ -5,7 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
-import { baseRefProblem, main, parseIssueMeta, requiredSpec, verifyContract } from './contract-check.mjs';
+import { addedLinesOf, baseRefProblem, main, parseIssueMeta, requiredSpec, sensitiveGlobRegExp, touchesEscalations, verifyContract } from './contract-check.mjs';
+import { contractRecord } from './issue-contract.mjs';
+import { compileGlob } from './security-sensitive.mjs';
 import { isOutcomeFilled } from './spec-slice.mjs';
 
 const sink = () => ({ chunks: [], write(c) { this.chunks.push(String(c)); } });
@@ -233,12 +235,16 @@ function run(repo, flags, issues, { env = {} } = {}) {
 }
 
 describe('#326 requiredSpec', () => {
-  it('schema 1 (or no schema) is none_legacy; schema 2 needs spec_refs; a schema 2 bug without refs is still none_legacy in P3', () => {
+  it('schema 1 (or no schema) is none_legacy; schema 2 needs spec_refs; a schema 2 bug without refs needs a bug spec (CT-IG-40); on Linear every track needs spec_refs', () => {
     assert.equal(requiredSpec({}), 'none_legacy');
     assert.equal(requiredSpec({ schema: 1 }), 'none_legacy');
     assert.equal(requiredSpec({ schema: '2', track: 'feature', spec_refs: [] }), 'spec_refs');
     assert.equal(requiredSpec({ schema: '2', track: 'bug', spec_refs: ['docs/specs/a.md#x'] }), 'spec_refs');
-    assert.equal(requiredSpec({ schema: '2', track: 'bug' }), 'none_legacy');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug' }), 'bug_spec');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug', spec_refs: [] }), 'bug_spec');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug', spec_refs: 'docs/specs/a.md' }), 'bug_spec', 'a string is not a list of refs');
+    assert.equal(requiredSpec({ schema: '2', track: 'bug' }, { tracker: 'linear' }), 'spec_refs');
+    assert.equal(requiredSpec({ schema: 1, track: 'bug' }, { tracker: 'linear' }), 'none_legacy');
   });
 });
 
@@ -268,12 +274,11 @@ describe('CT-IG-23: --phase start exits 0, 5, 7, 9 with precedence', () => {
       assert.equal(r.code, 9);
       assert.equal(r.res.status, 'missing_issue_meta');
 
+      // The bug row, rewritten by CT-IG-40 (P6): a bug with no refs and no bug spec is 6, at both phases.
       r = run(sb.repo, start, [contract(m2({ track: 'bug', spec_refs: [] }))]);
-      assert.equal(r.code, 0, 'none_legacy until P6 (CT-IG-40 rewrites this row)');
-      assert.deepEqual(r.res.warnings, ['bug_spec_deferred'], 'the spec-free bug path is not silent (review F5)');
-      assert.match(r.stderr, /contract-check: warning: bug_spec_deferred/);
+      assert.deepEqual([r.code, r.res.status], [6, 'bug_spec_missing'], r.stderr);
       r = run(sb.repo, ['--phase', 'pr', '--changed-files', 'core/a.mjs', '--no-test-id-check'], [contract(m2({ track: 'bug', spec_refs: [] }))]);
-      assert.deepEqual([r.code, r.res.warnings], [0, ['bug_spec_deferred']], 'and at --phase pr');
+      assert.deepEqual([r.code, r.res.status], [6, 'bug_spec_missing'], 'and at --phase pr');
 
       // --tier S is ignored: no meta is still 9.
       r = run(sb.repo, [...start, '--tier', 'S'], [contract(null)]);
@@ -1364,5 +1369,327 @@ describe('#331 CT-IG-32: specEdits, what an implicit touch no longer covers (Arc
       assert.equal(code, 0, e.chunks.join(''));
       assert.deepEqual(JSON.parse(o.chunks.join('')).specEdits, ['docs/specs/feat.md']);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// P6: the bug branch (exits 6 and 8), the regression-id rule and the Linear rule (#338)
+// ---------------------------------------------------------------------------------------------
+
+const BUG_SPEC = (id = 'CT-FOO-01') => ({ rootCause: 'The parser stops early.', fix: 'Stop at the end marker.', outOfScope: 'The renderer.', regressionCaseId: id });
+const bugMeta = (over = {}) => m2({ track: 'bug', spec_refs: [], ...over });
+const bugContract = (over = {}, extra = {}) => contract(bugMeta(over), { bugSpec: BUG_SPEC(), ...extra });
+/** Commit `files` ({ path: text, or null to delete }) on the clone's branch, so HEAD moves past origin/trunk. */
+function commitOnBranch(repo, files, message = 'work') {
+  for (const [rel, text] of Object.entries(files)) {
+    const abs = path.join(repo, rel);
+    if (text === null) { gitC(repo, ['rm', '-q', '--', rel]); continue; }
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, text);
+    gitC(repo, ['add', '--', rel]);
+  }
+  gitC(repo, ['commit', '-q', '-m', message]);
+}
+/** Commit `files` on the base too (origin/trunk), before the branch work. */
+function commitOnBase(repo, files) {
+  commitOnBranch(repo, files, 'base');
+  gitC(repo, ['push', '-q', 'origin', 'trunk']);
+  gitC(repo, ['fetch', '-q', 'origin']);
+}
+// The document `issue-contract.mjs fetch` writes, resolved with its live config: an operator (alice, id 1) and an outsider.
+const OPS = { status: 'ok', source: 'engsys_operators', operators: ['alice:1'], operatorsTeam: null, trustedApps: [], fleetApps: [], warnings: [], membership: {} };
+const IC_TEXT = (o) => ({ where: 'body', url: 'https://github.com/acme/widget/issues/12', createdAt: '2026-11-01T00:00:00Z', body: '', author: null, authorAssociation: 'NONE', lastEditedAt: null, edits: { totalCount: 0, nodes: [] }, unreadable: null, ...o });
+const META_OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
+const BUG_BLOCK = [['<', '!-- engsys:', 'bug-spec -->'].join(''), '### Root cause', 'r', '### Fix', 'f', '### Out of scope', 'o', '### Regression test', 'CT-FOO-01', ['<', '!-- /engsys:', 'bug-spec -->'].join('')].join('\n');
+const BUG_META_TEXT = `${META_OPEN}\nschema: 2\ntrack: bug\ntouches: [core/**]\n-->`;
+
+describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
+  it('CT-IG-40: no refs and no bug spec gives 6 bug_spec_missing; a trusted bug spec gives 0', () => {
+    const sb = sandbox();
+    try {
+      let r = run(sb.repo, ['--phase', 'start'], [contract(bugMeta())]);
+      assert.deepEqual([r.code, r.res.status], [6, 'bug_spec_missing'], r.stderr);
+      assert.match(r.stderr, /needs a trusted bug spec on the issue \(run \/file-issue #<n>\)/);
+      r = run(sb.repo, ['--phase', 'start'], [bugContract()]);
+      assert.deepEqual([r.code, r.res.status, r.res.warnings], [0, 'ok', []], r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: an untrusted bug spec gives 6 with an ignored entry (resolved by issue-contract, then checked here)', () => {
+    const sb = sandbox();
+    try {
+      const doc = {
+        issue: IC_TEXT({ title: 'Export crashes', body: `${BUG_META_TEXT}\n\nCrashes on export.`, author: { type: 'User', login: 'alice', id: 1 } }),
+        comments: [IC_TEXT({ where: 'comment:7', databaseId: 7, createdAt: '2026-11-02T00:00:00Z', body: `${BUG_META_TEXT}\n\n${BUG_BLOCK}`, author: { type: 'User', login: 'carl', id: 7 }, authorAssociation: 'COLLABORATOR' })],
+        commentsComplete: true,
+      };
+      const rec = contractRecord(doc, OPS);
+      assert.deepEqual([rec.metaSource, rec.bugSpec], ['body', null]);
+      const r = run(sb.repo, ['--phase', 'start'], [{ contract: rec }]);
+      assert.deepEqual([r.code, r.res.status], [6, 'bug_spec_missing'], r.stderr);
+      assert.match(r.stderr, /ignored: comment:7: untrusted_author/);
+      // Control: the same comment by the operator is a contract comment whose bug spec passes.
+      doc.comments[0].author = { type: 'User', login: 'alice', id: 1 };
+      const ok = run(sb.repo, ['--phase', 'start'], [{ contract: contractRecord(doc, OPS) }]);
+      assert.equal(ok.code, 0, ok.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: spec_refs set (escalated, no block) gives 0 through spec_refs', () => {
+    const sb = sandbox();
+    try {
+      const r = run(sb.repo, ['--phase', 'start'], [contract(bugMeta({ spec_refs: ['docs/specs/feat.md#Testing Strategy'], touches: ['.github/**'] }))]);
+      assert.deepEqual([r.code, r.res.escalations], [0, []], r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: a trusted bug spec touching .github/workflows/**, a security_sensitive_globs entry or package-lock.json gives 8 bug_spec_escalate (x3)', () => {
+    const sb = sandbox();
+    try {
+      const globs = path.join(sb.dir, 'globs.txt');
+      fs.writeFileSync(globs, '# the repo\'s security_sensitive_globs\nservices/payments/**\n\n');
+      const cases = [
+        [['.github/workflows/**'], [], { path: '.github/workflows/**', tw: 'TW-6' }],
+        [['services/payments/**'], ['--sensitive-globs-file', globs], { path: 'services/payments/**', glob: 'services/payments/**' }],
+        [['package-lock.json'], [], { path: 'package-lock.json', tw: 'TW-3' }],
+      ];
+      for (const [touches, flags, hit] of cases) {
+        const r = run(sb.repo, ['--phase', 'start', ...flags], [bugContract({ touches })]);
+        assert.deepEqual([r.code, r.res.status], [8, 'bug_spec_escalate'], `${touches}: ${r.stderr}`);
+        assert.deepEqual(r.res.escalations, [{ issue: 'Issue-json[1]', source: 'touches', ...hit }]);
+        assert.match(r.stderr, /a bug spec cannot cover a sensitive path: .*Run \/spec #<n>\./);
+      }
+      // Control: the security_sensitive_globs entry escalates only because the file names it.
+      const r = run(sb.repo, ['--phase', 'start'], [bugContract({ touches: ['services/payments/**'] })]);
+      assert.equal(r.code, 0, r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: clean touches but a --phase pr diff hitting Dockerfile gives 8', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { Dockerfile: 'FROM scratch\n', 'core/fix.test.mjs': '// CT-FOO-01\n' });
+      const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [bugContract({ touches: ['core/**'] })]);
+      assert.deepEqual([r.code, r.res.status], [8, 'bug_spec_escalate'], r.stderr);
+      assert.deepEqual(r.res.escalations, [{ issue: 'Issue-json[1]', source: 'diff', path: 'Dockerfile', tw: 'TW-6' }]);
+      // Control: at --phase start the diff is not read, and the touches are clean.
+      assert.equal(run(sb.repo, ['--phase', 'start'], [bugContract({ touches: ['core/**'] })]).code, 0);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: both sides of a rename count: moving a workflow out of .github/ escalates', () => {
+    const sb = sandbox();
+    try {
+      commitOnBase(sb.repo, { '.github/workflows/ci.yml': 'on: push\njobs: {}\n' });
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      gitC(sb.repo, ['mv', '.github/workflows/ci.yml', 'core/ci.yml']);
+      commitOnBranch(sb.repo, { 'core/fix.test.mjs': '// CT-FOO-01\n' });
+      const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [bugContract({ touches: ['core/**'] })]);
+      assert.equal(r.code, 8, r.stderr);
+      assert.ok(r.res.escalations.some((x) => x.path === '.github/workflows/ci.yml' && x.source === 'diff'), JSON.stringify(r.res.escalations));
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: a sensitive path another issue of the batch declares is that issue\'s, not the bug\'s', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { '.github/workflows/ci.yml': 'on: push\n', 'core/fix.test.mjs': '// CT-FOO-01\n' });
+      const feature = contract(m2({ touches: ['.github/**'] }));
+      const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [bugContract({ touches: ['core/**'] }), feature]);
+      assert.deepEqual([r.code, r.res.escalations], [0, []], r.stderr);
+      // Control: alone, the bug owns every changed path, so the same diff escalates it.
+      assert.equal(run(sb.repo, ['--phase', 'pr', '--no-test-id-check', '--pr-body-file', writeCoCommit(sb)], [bugContract({ touches: ['core/**'] })]).code, 8);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-40: 6 and 8 both applying gives 6, in one issue and across two', () => {
+    const sb = sandbox();
+    try {
+      let r = run(sb.repo, ['--phase', 'start'], [contract(bugMeta({ touches: ['.github/**'] }))]);
+      assert.deepEqual([r.code, r.res.status], [6, 'bug_spec_missing'], r.stderr);
+      assert.equal(r.res.escalations.length, 1, 'the escalation is still reported');
+      r = run(sb.repo, ['--phase', 'start'], [bugContract({ touches: ['.github/**'] }), contract(bugMeta())]);
+      assert.equal(r.code, 6, r.stderr);
+      r = run(sb.repo, ['--phase', 'start'], [bugContract({ touches: ['.github/**'] }), contract(null)]);
+      assert.equal(r.code, 8, '8 below 9');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('a malformed contract.bugSpec in --issue-json is invalid_issue_json, never trusted or ignored', () => {
+    const sb = sandbox();
+    try {
+      for (const bad of [{ ...BUG_SPEC(), regressionCaseId: 'CT-A-1 CT-B-2' }, { ...BUG_SPEC(), fix: '' }, ['x'], 'CT-FOO-01', { rootCause: 'r', fix: 'f', outOfScope: 'o' }]) {
+        const r = run(sb.repo, ['--phase', 'start'], [bugContract({}, { bugSpec: bad })]);
+        assert.deepEqual([r.code, r.res.status], [1, 'invalid_issue_json'], JSON.stringify(bad));
+      }
+      // A file written before P6 has no bugSpec key: it reads as null.
+      const pre = contract(bugMeta());
+      delete pre.contract.bugSpec;
+      assert.equal(run(sb.repo, ['--phase', 'start'], [pre]).code, 6);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('touchesEscalations: literal tripwire globs, root-wildcard globs and overlapping security_sensitive_globs escalate; src/** does not', () => {
+    const tw = (t, g = []) => touchesEscalations([t], g).map((x) => x.tw ?? x.glob);
+    assert.deepEqual(tw('**'), ['TW-1'], '** can reach a root migration (the first probe it matches)');
+    assert.deepEqual(tw('*.json'), ['TW-3']);
+    assert.deepEqual(tw('./.GitHub/workflows/'), ['TW-6']);
+    assert.deepEqual(tw('src/**'), []);
+    assert.deepEqual(tw('src/**/*.ts'), []);
+    assert.deepEqual(tw('services/**', ['services/payments/**']), ['services/payments/**'], 'a broader glob overlaps');
+    assert.deepEqual(tw('services/payments/api/**', ['services/payments/**']), ['services/payments/**'], 'a narrower glob overlaps');
+    assert.deepEqual(tw('services/billing/**', ['services/payments/**']), []);
+    assert.deepEqual(tw('services/payments/key.ts', ['services/payments/*.ts']), ['services/payments/*.ts']);
+    assert.deepEqual(tw('services/**', ['services/payments/key.ts']), ['services/payments/key.ts'], 'a literal entry the glob covers');
+  });
+
+  it('security_sensitive_globs are matched in security-sensitive.mjs\'s dialect (the two compilers agree)', () => {
+    const globs = ['services/(auth)/**', 'a/[id]/*.ts', '**/secrets.yml', 'x?.md', 'deep/**/key.pem', '**'];
+    const paths = ['services/(auth)/x.ts', 'services/auth/x.ts', 'a/[id]/b.ts', 'a/i/b.ts', 'secrets.yml', 'z/secrets.yml', 'x1.md', 'x12.md', 'deep/key.pem', 'deep/a/b/key.pem', 'other'];
+    for (const g of globs) for (const p of paths) assert.equal(sensitiveGlobRegExp(g).test(p), compileGlob(g).test(p), `${g} vs ${p}`);
+  });
+});
+
+/** A PR body with a co-commit justification, so an undeclared touch does not muddy an escalation case. */
+function writeCoCommit(sb) {
+  const f = path.join(sb.dir, 'pr-body.md');
+  fs.writeFileSync(f, '### Co-commit justification\n\nThe workflow changes with the fix.\n');
+  return f;
+}
+
+describe('CT-IG-41: the bug spec\'s regression id must be in an added line of the diff', () => {
+  const pr = ['--phase', 'pr', '--no-test-id-check'];
+  it('CT-IG-41: a diff that adds CT-FOO-01 is ok; in a non-test file too', () => {
+    for (const file of ['core/fix.test.mjs', 'core/notes.md']) {
+      const sb = sandbox();
+      try {
+        commitOnBranch(sb.repo, { [file]: `line one\n// covers CT-FOO-01\n` });
+        const r = run(sb.repo, pr, [bugContract()]);
+        assert.deepEqual([r.code, r.res.status], [0, 'ok'], `${file}: ${r.stderr}`);
+      } finally {
+        sb.done();
+      }
+    }
+  });
+
+  it('CT-IG-41: a diff that only removes it, or has it only in context, gives exit 1 regression_test_missing', () => {
+    const sb = sandbox();
+    try {
+      commitOnBase(sb.repo, { 'core/old.test.mjs': 'a\n// CT-FOO-01\nb\n', 'core/ctx.test.mjs': 'x\n// CT-FOO-01\ny\n' });
+      commitOnBranch(sb.repo, { 'core/old.test.mjs': 'a\nb\n', 'core/ctx.test.mjs': 'x changed\n// CT-FOO-01\ny changed\n' });
+      const r = run(sb.repo, pr, [bugContract()]);
+      assert.deepEqual([r.code, r.res.status, r.res.missingRegressionIds], [1, 'regression_test_missing', ['CT-FOO-01']], r.stderr);
+      assert.match(r.stderr, /regression_test_missing: Issue-json\[1\]'s bug spec names CT-FOO-01, which no added line of the diff holds/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-41 control: the id in a file name (the +++ header) or a longer id does not count', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'core/CT-FOO-01.test.mjs': 'covers CT-FOO-010 and xCT-FOO-01\n' });
+      const r = run(sb.repo, pr, [bugContract()]);
+      assert.deepEqual([r.code, r.res.status], [1, 'regression_test_missing'], r.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-41: worker-run\'s shape (uncommitted edits on the frozen head) reads tracked and untracked added lines', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'core/existing.test.mjs': 'one\n' });
+      const head = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      const check = (changedFiles) => verifyContract({
+        repoRoot: sb.repo, issueContracts: [bugContract().contract], changedFiles, checkTestIds: false,
+        specSource: { kind: 'git', root: sb.repo, ref: head }, headSource: { kind: 'fs', root: sb.repo },
+      });
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'fix.mjs'), 'export const x = 1;\n');
+      assert.equal(check(['core/fix.mjs']).status, 'regression_test_missing', 'no test added yet');
+      fs.writeFileSync(path.join(sb.repo, 'core', 'fix.test.mjs'), '// CT-FOO-01\n');
+      assert.equal(check(['core/fix.mjs', 'core/fix.test.mjs']).ok, true, 'an untracked new test file counts');
+      // A symlink to a file holding the id is not read.
+      fs.rmSync(path.join(sb.repo, 'core', 'fix.test.mjs'));
+      fs.writeFileSync(path.join(sb.dir, 'outside.txt'), 'CT-FOO-01\n');
+      fs.symlinkSync(path.join(sb.dir, 'outside.txt'), path.join(sb.repo, 'core', 'link.test.mjs'));
+      assert.equal(check(['core/fix.mjs', 'core/link.test.mjs']).status, 'regression_test_missing');
+      // A tracked file edited in place counts through git diff.
+      fs.rmSync(path.join(sb.repo, 'core', 'link.test.mjs'));
+      assert.equal(check(['core/existing.test.mjs']).status, 'regression_test_missing');
+      fs.appendFileSync(path.join(sb.repo, 'core', 'existing.test.mjs'), '// CT-FOO-01\n');
+      assert.equal(check(['core/existing.test.mjs']).ok, true);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('CT-IG-41: with no diff to read the rule fails closed; a caller that turned test-id checks off gets a warning instead', () => {
+    const snap = { kind: 'snapshot', files: {} };
+    const base = { issueContracts: [bugContract().contract], changedFiles: ['core/fix.test.mjs'], phase: 'pr', specSource: snap, headSource: snap };
+    const closed = verifyContract(base);
+    assert.deepEqual([closed.ok, closed.status], [false, 'regression_test_missing']);
+    assert.match(closed.errors.join('\n'), /the diff could not be read: no diff was given/);
+    const off = verifyContract({ ...base, checkTestIds: false });
+    assert.deepEqual([off.ok, off.warnings], [true, ['regression_test_unchecked']]);
+    // The explicit added lines of a caller decide.
+    assert.equal(verifyContract({ ...base, addedLines: ['// CT-FOO-01'] }).ok, true);
+    assert.equal(verifyContract({ ...base, addedLines: ['// CT-FOO-02'] }).status, 'regression_test_missing');
+  });
+
+  it('addedLinesOf reads + lines inside hunks only', () => {
+    const diff = ['diff --git a/x b/x', '--- a/x', '+++ b/CT-FOO-01', '@@ -1 +1 @@', '-old CT-A-1', '+new CT-B-2', ' ctx', '\\ No newline at end of file', 'diff --git a/y b/y', '+++ b/y', '@@ -0,0 +1 @@', '+++ starts with pluses'].join('\n');
+    assert.deepEqual(addedLinesOf(diff), ['new CT-B-2', '++ starts with pluses']);
+  });
+
+  it('hostile added lines run in linear time', () => {
+    const t0 = process.hrtime.bigint();
+    const lines = [`CT-${'A-'.repeat(1 << 19)}x`, 'CT-'.repeat(1 << 18), `${'CT-A '.repeat(1 << 17)}`];
+    const r = verifyContract({ issueContracts: [bugContract().contract], changedFiles: ['core/a'], phase: 'pr', specSource: { kind: 'snapshot', files: {} }, headSource: { kind: 'snapshot', files: {} }, addedLines: lines });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 1500, `${ms.toFixed(0)} ms`);
+    assert.equal(r.status, 'regression_test_missing');
+  });
+});
+
+describe('the Linear rule (Architecture § 7, "Linear")', () => {
+  it('on a Linear tracker a bug with no spec gives 7, not 6; --tracker is validated', () => {
+    const sb = sandbox();
+    try {
+      let r = run(sb.repo, ['--phase', 'start', '--tracker', 'linear'], [contract(bugMeta())]);
+      assert.deepEqual([r.code, r.res.status], [7, 'spec_missing'], r.stderr);
+      // A bug spec on Linear counts for nothing: still 7.
+      r = run(sb.repo, ['--phase', 'start', '--tracker', 'linear'], [bugContract()]);
+      assert.equal(r.code, 7);
+      // Control: the same issue on GitHub (the default) is 6.
+      assert.equal(run(sb.repo, ['--phase', 'start'], [contract(bugMeta())]).code, 6);
+      assert.equal(run(sb.repo, ['--phase', 'start', '--tracker', 'github'], [contract(bugMeta())]).code, 6);
+      for (const bad of [['--tracker', 'jira'], ['--tracker', 'linear', '--tracker', 'github']]) {
+        const e = sink();
+        assert.equal(main(['--repo-root', sb.repo, '--phase', 'start', ...bad], { out: sink(), err: e }), 2, bad.join(' '));
+        assert.match(e.chunks.join(''), /--tracker/);
+      }
+    } finally {
+      sb.done();
+    }
   });
 });
