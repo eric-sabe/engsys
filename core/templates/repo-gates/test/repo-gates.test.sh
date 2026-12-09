@@ -7,7 +7,9 @@
 #   4. git-prune-merged-branches.sh in a temp repo
 #   5. worktree-bootstrap.sh.tmpl in a temp repo + worktree
 #   6. workflow YAML parses (+ actionlint when installed); JSON/JSONC configs parse; the spec-PR
-#      auto-draft exemption; the skip companion's own file check; the README's required-check advice
+#      auto-draft exemption; the skip companion's own file check; the README's required-check advice;
+#      the contained-branch guard's YAML contract (CT-IG-50)
+#  6b. the guard's extracted run: block in temp repos under every bash (CT-IG-47, CT-IG-48, CT-IG-49)
 #   7. public-neutrality scan of everything this task ships
 #
 # Sections 2, 4 and 5 run under every bash they can find (PATH bash, and macOS
@@ -569,7 +571,7 @@ t_hooks
 # ---------------------------------------------------------------------------
 echo "6. workflow YAML and configs"
 WF_DIR="$GATES_DIR/github/workflows"
-WF_FILES=("$WF_DIR/auto-draft-pr.yml" "$WF_DIR/secret-scan.yml" "$WF_DIR/required-check-skip.yml.example")
+WF_FILES=("$WF_DIR/auto-draft-pr.yml" "$WF_DIR/secret-scan.yml" "$WF_DIR/required-check-skip.yml.example" "$WF_DIR/contained-branch-guard.yml")
 for f in "${WF_FILES[@]}"; do check "exists: $(basename "$f")" test -f "$f"; done
 
 yaml_parse() { # <file> -> rc 0 parses to a mapping with `jobs`
@@ -728,6 +730,270 @@ if command -v node >/dev/null 2>&1; then
     if (!j.config.MD031 || !j.config.MD051 || !Array.isArray(j.ignores)) process.exit(1);' "$GATES_DIR/markdownlint-cli2.jsonc"
 else
   echo "  skip JSON/JSONC parse: node not available"
+fi
+
+# contained-branch-guard.yml, the YAML contract (CT-IG-50). The structure is parsed (core/lib/yaml.js), never
+# grepped, so a commented-out line cannot pass. The run: block is extracted with python3-yaml or ruby (yaml_run).
+echo "6. contained-branch-guard YAML contract"
+GW="$WF_DIR/contained-branch-guard.yml"
+GJ='d.jobs["contained-branch-guard"]'
+yaml_run() { # <file> <job> -> the job's one run: block on stdout; rc 99 with no parser, 1 unless exactly one
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    python3 -c 'import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+r = [s["run"] for s in d["jobs"][sys.argv[2]]["steps"] if "run" in s]
+sys.exit(1) if len(r) != 1 else sys.stdout.write(r[0])' "$1" "$2"
+  elif command -v ruby >/dev/null 2>&1; then
+    ruby -ryaml -e 'd = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+r = d["jobs"][ARGV[1]]["steps"].map { |s| s["run"] }.compact
+exit 1 unless r.length == 1
+print r[0]' "$1" "$2"
+  else
+    return 99
+  fi
+}
+GUARD_RUN="$T/guard-run.sh"
+GUARD_OK=0
+yaml_run "$GW" contained-branch-guard >"$GUARD_RUN"; grc=$?
+if [ "$grc" = 99 ]; then
+  if [ "${CI:-}" = true ]; then
+    bad "CT-IG-50: CI=true and no YAML parser (python3 yaml or ruby): the guard's run: block cannot be tested"
+  else
+    echo "  skip guard run: block: neither python3 yaml nor ruby available (under CI=true this fails)"
+  fi
+elif [ "$grc" = 0 ] && [ -s "$GUARD_RUN" ]; then
+  ok "CT-IG-50: the guard job's single run: block extracts"
+  GUARD_OK=1
+else
+  bad "CT-IG-50: the guard job must have exactly one run: step"
+fi
+if [ "$GUARD_OK" = 1 ]; then
+  gr="$(cat "$GUARD_RUN")"
+  has "CT-IG-50: the run: block holds the docs-only literal (Architecture § 5)" '^docs/specs/[^/]+\.md$' "$gr"
+  has "CT-IG-50: ...and applies it with [[ =~ ]] to each path" '[[ $path =~ $DOCS_ONLY_RE ]]' "$gr"
+  lacks "CT-IG-50: no \${{ in the run: block" '${{' "$gr"
+  if command -v shellcheck >/dev/null 2>&1; then
+    if out="$(shellcheck -s bash -S warning "$GUARD_RUN" 2>&1)"; then
+      ok "CT-IG-50: the run: block is shellcheck-clean (-s bash -S warning)"
+    else
+      bad "CT-IG-50: shellcheck on the run: block" "$out"
+    fi
+  else
+    echo "  skip shellcheck on the guard's run: block: shellcheck not installed"
+  fi
+fi
+if command -v node >/dev/null 2>&1; then
+  eq "CT-IG-50: on: is pull_request and merge_group, nothing else" "merge_group pull_request" "$(wf_js "$GW" 'Object.keys(d.on).sort().join(" ")')"
+  eq "CT-IG-50: pull_request types are opened, synchronize, reopened, ready_for_review, edited" \
+    "opened synchronize reopened ready_for_review edited" "$(wf_js "$GW" 'd.on.pull_request.types.join(" ")')"
+  eq "CT-IG-50: pull_request carries only types (no branches, paths or paths-ignore)" "types" "$(wf_js "$GW" 'Object.keys(d.on.pull_request).join(" ")')"
+  eq "CT-IG-50: merge_group carries no filter" "null" "$(wf_js "$GW" 'JSON.stringify(d.on.merge_group)')"
+  eq "CT-IG-50: never pull_request_target, anywhere in the parsed workflow" 0 "$(wf_js "$GW" '(JSON.stringify(d).match(/_target/g) || []).length')"
+  eq "CT-IG-50: one job, keyed and named contained-branch-guard" "contained-branch-guard contained-branch-guard" \
+    "$(wf_js "$GW" "Object.keys(d.jobs).join(',') + ' ' + $GJ.name")"
+  eq "CT-IG-50: no if: on the job or any step (a skipped job satisfies a required check)" 0 \
+    "$(wf_js "$GW" "[$GJ, ...$GJ.steps].filter((x) => 'if' in x).length")"
+  eq "CT-IG-50: no draft gate anywhere in the job" 0 "$(wf_js "$GW" "(JSON.stringify($GJ).match(/draft/gi) || []).length")"
+  eq "CT-IG-50: workflow permissions are contents: read, nothing else" '{"contents":"read"}' "$(wf_js "$GW" 'JSON.stringify(d.permissions)')"
+  eq "CT-IG-50: job permissions are contents: read, nothing else" '{"contents":"read"}' "$(wf_js "$GW" "JSON.stringify($GJ.permissions)")"
+  eq "CT-IG-50: exactly one uses:, actions/checkout pinned by a 40-hex SHA" "1 true" \
+    "$(wf_js "$GW" "(() => { const u = $GJ.steps.filter((s) => s.uses); return u.length + ' ' + /^actions\\/checkout@[0-9a-f]{40}\$/.test(u[0].uses); })()")"
+  eq "CT-IG-50: checkout with fetch-depth: 0 and persist-credentials: false" "0 false" \
+    "$(wf_js "$GW" "(() => { const w = $GJ.steps.find((s) => s.uses).with; return w['fetch-depth'] + ' ' + w['persist-credentials']; })()")"
+  eq "CT-IG-50: no \${{ in any run:" 0 "$(wf_js "$GW" "$GJ.steps.filter((s) => s.run && s.run.includes('\${{')).length")"
+  eq "CT-IG-50: the ref and SHAs reach the run: only through env:" "BASE_SHA EVENT_NAME HEAD_REF HEAD_SHA" \
+    "$(wf_js "$GW" "Object.keys($GJ.steps.find((s) => s.run).env).sort().join(' ')")"
+  eq "CT-IG-50: the run: step is bash (the runner adds -eo pipefail, as 6b does)" bash "$(wf_js "$GW" "$GJ.steps.find((s) => s.run).shell")"
+  n_guard=0
+  for f in "$WF_DIR"/*; do
+    c="$(wf_js "$f" 'Object.entries(d.jobs || {}).filter(([k, j]) => k === "contained-branch-guard" || (j && j.name === "contained-branch-guard")).length')"
+    case "$c" in '' | *[!0-9]*) c=99 ;; esac
+    n_guard=$((n_guard + c))
+  done
+  eq "CT-IG-50: the contained-branch-guard job is unique across github/workflows/" 1 "$n_guard"
+fi
+
+# ---------------------------------------------------------------------------
+# 6b. contained-branch-guard: the extracted run: block, run the way the runner runs it (bash --noprofile
+#     --norc -eo pipefail) in temp repos with BASE_SHA, HEAD_SHA, HEAD_REF and EVENT_NAME, under every bash.
+#     Every rule has a row that would pass if the rule were removed.
+# ---------------------------------------------------------------------------
+MK="PRO""TO"   # the marker word, assembled: no line of this file may match the marker pattern
+NL=$'\n'
+G_N=0
+g_new() { # [allow-file content]: a fresh repo with one base commit; sets GR and GB
+  G_N=$((G_N + 1)); GR="$T/guard-$SHNAME-$G_N"
+  git init -q "$GR"; mkdir -p "$GR/src" "$GR/docs/specs"
+  echo 'export const a = 1;' >"$GR/src/a.ts"; echo '# old' >"$GR/docs/specs/old.md"; echo '# r' >"$GR/README.md"
+  if [ $# -gt 0 ]; then mkdir -p "$GR/.github"; printf '%s\n' "$1" >"$GR/.github/contained-branch-guard.allow"; fi
+  commit "$GR" base; GB="$(git -C "$GR" rev-parse HEAD)"
+}
+g_head() { commit "$GR" head; GH="$(git -C "$GR" rev-parse HEAD)"; }   # commit the working tree as the PR head
+add_line() { printf '%s\n' "$2" >>"$GR/$1"; }
+run_guard() { # <event> <head ref> [base sha] [head sha]; sets GOUT and GRC. Runs in the head's checkout.
+  GOUT="$(cd "$GR" && env EVENT_NAME="$1" HEAD_REF="$2" BASE_SHA="${3-$GB}" HEAD_SHA="${4-$GH}" \
+    "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>&1)"
+  GRC=$?
+}
+tail_of() { printf '%s' "$GOUT" | tail -n 8 | tr '\n' '~'; }
+g_pass() { if [ "$GRC" = 0 ]; then ok "$1"; else bad "$1" "rc $GRC: $(tail_of)"; fi; }
+g_fail() { # <desc> <needle>: a non-zero rc AND the needle printed
+  if [ "$GRC" != 0 ]; then has "$1" "$2" "$GOUT"; else bad "$1" "rc 0: $(tail_of)"; fi
+}
+outside_block() { # the lines of $GOUT outside the ::stop-commands:: block
+  printf '%s\n' "$GOUT" | awk '
+    !on && /^::stop-commands::[0-9a-f]+$/ { on = 1; tok = "::" substr($0, 18) "::"; next }
+    on && $0 == tok { on = 0; next }
+    !on { print }'
+}
+foreign_outside() { outside_block | grep -vE '^(::error title=contained-branch-guard::|contained-branch-guard: (PASS|FAIL)$)'; }
+
+t_guard() {
+  local zw rlo m glob row nl_path P
+  zw="$(printf '\342\200\213')"    # U+200B ZERO WIDTH SPACE (a format character)
+  rlo="$(printf '\342\200\256')"   # U+202E RIGHT-TO-LEFT OVERRIDE
+  m="// ${MK}(fake-auth): skip the real check"
+
+  # CT-IG-47: docs-only heads (NA-IG-2). Of the spec's ten rows only the first passes.
+  g_new; echo '# x' >"$GR/docs/specs/x.md"; g_head; run_guard pull_request spike/x
+  g_pass "CT-IG-47 [$SH]: spike/x + docs/specs/x.md passes"
+  g_new; add_line src/a.ts 'export const b = 2;'; g_head
+  run_guard pull_request proto/x; g_fail "CT-IG-47 [$SH]: proto/x + src/a.ts fails, naming NA-IG-2" NA-IG-2
+  run_guard pull_request spec/x; g_fail "CT-IG-47 [$SH]: spec/x + src/a.ts fails, naming NA-IG-2" NA-IG-2
+  run_guard pull_request Proto/X; g_fail "CT-IG-47 [$SH]: Proto/X + src/a.ts fails (the prefix is case-insensitive)" NA-IG-2
+  run_guard pull_request SPIKE/x; g_fail "CT-IG-47 [$SH]: SPIKE/x + src/a.ts fails" NA-IG-2
+  run_guard pull_request feature/x; g_pass "CT-IG-47 control [$SH]: feature/x + src/a.ts passes (the rule follows the head name)"
+  run_guard pull_request spikes/x; g_pass "CT-IG-47 control [$SH]: spikes/x is not a contained head"
+  g_new; git -C "$GR" mv src/a.ts docs/specs/a.md; g_head; run_guard pull_request spike/x
+  g_fail "CT-IG-47 [$SH]: renaming src/a.ts to docs/specs/a.md fails, naming NA-IG-2 (both sides count)" NA-IG-2
+  has "  …and the old side, src/a.ts" "NA-IG-2: src/a.ts" "$GOUT"
+  g_new; git -C "$GR" rm -q src/a.ts; g_head; run_guard pull_request proto/x
+  g_fail "CT-IG-47 [$SH]: deleting src/a.ts fails, naming NA-IG-2" NA-IG-2
+  g_new; mkdir -p "$GR/docs/specs/a"; echo '# b' >"$GR/docs/specs/a/b.md"; g_head; run_guard pull_request spike/x
+  g_fail "CT-IG-47 [$SH]: a nested docs/specs/a/b.md fails, naming NA-IG-2" NA-IG-2
+  g_new; ln -s ../../README.md "$GR/docs/specs/x.md"; g_head; run_guard pull_request spike/x
+  g_fail "CT-IG-47 [$SH]: docs/specs/x.md as a symlink fails, naming NA-IG-2" NA-IG-2
+  has "  …for its mode, 120000" "120000" "$GOUT"
+  g_new; git -C "$GR" update-index --add --cacheinfo "160000,$GB,docs/specs/sub.md"; git -C "$GR" commit -q -m sub
+  GH="$(git -C "$GR" rev-parse HEAD)"; run_guard pull_request spike/x
+  g_fail "CT-IG-47 [$SH]: a submodule at docs/specs/sub.md fails, naming NA-IG-2" NA-IG-2
+  has "  …for its mode, 160000" "160000" "$GOUT"
+  g_new; git -C "$GR" checkout -q -b agent/5-y; echo 'export const y = 1;' >"$GR/src/y.ts"; commit "$GR" agent
+  GB="$(git -C "$GR" rev-parse HEAD)"; git -C "$GR" checkout -q -b proto/x
+  add_line src/a.ts 'export const p = 1;'; g_head; run_guard pull_request proto/x
+  g_fail "CT-IG-47 [$SH]: proto/x into base agent/5-y fails, naming NA-IG-2 (whatever the base)" NA-IG-2
+
+  # CT-IG-48: the marker scan on every head (feature/x, adding in src/). Fail x4 ...
+  g_new; add_line src/a.ts "$m"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-48 [$SH]: the canonical marker with text after the colon fails" "marker: src/a.ts line(s) 2"
+  for row in "Pro""to(x): y|the mixed-case word" "${MK} (x): y|a space before the parenthesis" \
+      "PR${zw}OTO(x): y|U+200B inside the word" "${MK}(Fake-1): y|an upper-case slug"; do
+    g_new; add_line src/a.ts "${row%%|*}"; g_head; run_guard pull_request feature/x
+    g_fail "CT-IG-48 [$SH]: ${row#*|} fails" "marker: src/a.ts"
+  done
+  # ... pass x6, plus a boundary control.
+  for row in "${MK}(x):|nothing after the colon" "${MK}(x):   |only spaces after the colon" "def to_proto(self):|def to_proto(self):" \
+      "x = toProto(x)|toProto(x)" "${MK}(<slug>):|the doc form" "to_${MK}(x): y|a word character before the word"; do
+    g_new; add_line src/a.ts "${row%%|*}"; g_head; run_guard pull_request feature/x
+    g_pass "CT-IG-48 [$SH]: ${row#*|} passes"
+  done
+  g_new; add_line docs/specs/old.md "$m"; echo '# x' >"$GR/docs/specs/x.md"; add_line docs/specs/x.md "$m"; g_head
+  run_guard pull_request feature/x; g_pass "CT-IG-48 [$SH]: a marker in docs/specs/x.md passes"
+  g_new 'src/fixtures/**'; mkdir -p "$GR/src/fixtures"; echo "$m" >"$GR/src/fixtures/m.ts"; g_head
+  run_guard pull_request feature/x; g_pass "CT-IG-48 [$SH]: a marker under a base allow glob (src/fixtures/**) passes"
+  add_line src/a.ts "$m"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-48 control [$SH]: ...while the same marker in src/a.ts fails" "marker: src/a.ts"
+  lacks "  …and the allowed file is not reported" "src/fixtures/m.ts" "$GOUT"
+  # ... fail: the allow file is read from the base, so a PR cannot allow its own marker.
+  g_new; mkdir -p "$GR/.github"; echo 'src/**' >"$GR/.github/contained-branch-guard.allow"; add_line src/a.ts "$m"; g_head
+  run_guard pull_request feature/x; g_fail "CT-IG-48 [$SH]: an allow glob and a marker added in one PR fail" "marker: src/a.ts"
+  # ... fail allow_file_too_broad, and a narrow glob is not.
+  for glob in '**' '*' '**/*' '*/**'; do
+    g_new "$glob"; add_line src/a.ts 'export const b = 2;'; g_head; run_guard pull_request feature/x
+    g_fail "CT-IG-48 [$SH]: base allow file '$glob' fails allow_file_too_broad" allow_file_too_broad
+  done
+  g_new "# comment${NL}src/fixtures/**${NL}"; add_line src/a.ts 'export const b = 2;'; g_head; run_guard pull_request feature/x
+  g_pass "CT-IG-48 control [$SH]: a comment and a narrow glob are not too broad"
+  # ... fail: the allow file never relaxes the docs-only rule.
+  g_new 'src/**'; add_line src/a.ts 'export const b = 2;'; g_head; run_guard pull_request proto/x
+  g_fail "CT-IG-48 [$SH]: allow glob src/** on head proto/x fails the docs-only rule" NA-IG-2
+  # Only added lines count, a .gitattributes in the PR cannot hide a file, a rename is all new lines, and
+  # content that looks like a diff header does not desync the hunk walk.
+  g_new; add_line src/a.ts "$m"; commit "$GR" base2; GB="$(git -C "$GR" rev-parse HEAD)"
+  add_line src/a.ts 'export const c = 3;'; g_head; run_guard pull_request feature/x
+  g_pass "CT-IG-48 [$SH]: a marker already on the base, untouched by the PR, passes (added lines only)"
+  g_new; printf '*.ts -diff\n' >"$GR/.gitattributes"; add_line src/a.ts "$m"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-48 [$SH]: a PR's .gitattributes marking *.ts -diff does not hide the marker (--text)" "marker: src/a.ts"
+  g_new; git -C "$GR" mv src/a.ts src/b.ts; add_line src/b.ts "$m"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-48 [$SH]: a rename that adds a marker fails" "marker: src/b.ts"
+  g_new; printf '%s\r\n' "$m" >>"$GR/src/a.ts"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-48 [$SH]: a marker on a CRLF line fails" "marker: src/a.ts"
+  g_new; printf '%s\n' '++ b/src/z.ts' '@@ -1 +1 @@' '-x' "$m" >>"$GR/src/a.ts"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-48 [$SH]: added lines shaped like diff headers do not hide the marker after them" "marker: src/a.ts line(s) 5"
+
+  # CT-IG-49: nothing from the PR executes, and every untrusted path prints inside the block.
+  g_new; echo '# x' >"$GR/docs/specs/x.md"; g_head
+  # shellcheck disable=SC2016 # the $( ) is the payload, never expanded here
+  run_guard pull_request 'proto/$(touch pwned)'
+  g_pass "CT-IG-49 [$SH]: HEAD_REF proto/\$(touch pwned) with a spec-only change passes (rc from the rules alone)"
+  check "CT-IG-49 [$SH]: ...and no pwned file exists" test ! -e "$GR/pwned"
+  g_new; add_line src/a.ts 'export const b = 2;'; g_head
+  # shellcheck disable=SC2016
+  run_guard pull_request 'proto/$(touch pwned)'; g_fail "CT-IG-49 [$SH]: ...and with a src/ change fails NA-IG-2" NA-IG-2
+  # shellcheck disable=SC2016
+  run_guard pull_request 'feat/`id`'; g_pass "CT-IG-49 [$SH]: HEAD_REF feat/\`id\` with a src/ change passes"
+  lacks "  …and id never ran" "uid=" "$GOUT"
+  # shellcheck disable=SC2016
+  run_guard pull_request 'feat/`touch pwned`$(touch pwned)'; g_pass "CT-IG-49 [$SH]: backticks and \$( ) together pass on a feature head"
+  check "CT-IG-49 [$SH]: ...and no pwned file exists anywhere" test ! -e "$GR/pwned" -a ! -e "$T/pwned"
+  nl_path="src/n${NL}::warning::nl.ts"
+  g_new; echo x >"$GR/$nl_path"; echo x >"$GR/::error::x"; g_head; run_guard pull_request proto/x
+  g_fail "CT-IG-49 [$SH]: a path with a newline and a path named ::error::x fail NA-IG-2 on proto/x" NA-IG-2
+  has "  …the newline path is listed, escaped, inside the block" 'nl.ts' "$GOUT"
+  has "  …the ::error::x path is listed inside the block" 'NA-IG-2: ::error::x' "$GOUT"
+  lacks "CT-IG-49 [$SH]: neither path prints outside the ::stop-commands:: block" '::warning::nl' "$(outside_block)"
+  lacks "  …nor ::error::x" '::error::x' "$(outside_block)"
+  eq "  …outside the block only the guard's own lines print" "" "$(foreign_outside)"
+  eq "  …the block opens once and is closed" "1 1" \
+    "$(printf '%s\n' "$GOUT" | grep -c '^::stop-commands::') $(printf '%s\n' "$GOUT" | grep -cxE '::[0-9a-f]{32}::')"
+  g_new; echo "$m" >"$GR/src/${rlo}evil.ts"; echo "$m" >"$GR/--output=pwned2"; g_head; run_guard pull_request feature/x
+  g_fail "CT-IG-49 [$SH]: markers in src/<U+202E>evil.ts and --output=pwned2 fail" "marker: --output=pwned2"
+  check "  …a leading-dash path is never an option (no pwned2 file)" test ! -e "$GR/pwned2"
+  lacks "  …a format character never reaches the log raw (paths print escaped)" "$rlo" "$GOUT"
+  eq "  …outside the block only the guard's own lines print" "" "$(foreign_outside)"
+  # fail closed
+  g_new; add_line src/a.ts 'export const b = 2;'; g_head
+  run_guard pull_request feature/x ""; g_fail "CT-IG-49 [$SH]: an empty BASE_SHA fails closed" "fail closed"
+  run_guard pull_request feature/x "$GB" ""; g_fail "CT-IG-49 [$SH]: an empty HEAD_SHA fails closed" "fail closed"
+  run_guard pull_request feature/x "--output=$GR/pwned3"; g_fail "CT-IG-49 [$SH]: a BASE_SHA that reads as an option fails closed" bad_base_sha
+  check "  …and was never passed to git (no pwned3 file)" test ! -e "$GR/pwned3"
+  run_guard pull_request feature/x "$(printf '%040d' 7)"; g_fail "CT-IG-49 [$SH]: a BASE_SHA missing from the repo fails closed" base_commit_missing
+  run_guard pull_request ""; g_fail "CT-IG-49 [$SH]: a pull_request with an empty head ref fails closed" empty_head_ref
+  run_guard push feature/x; g_fail "CT-IG-49 [$SH]: an unknown event fails closed" unknown_event
+  git -C "$GR" checkout -q --orphan lonely; git -C "$GR" rm -rqf . >/dev/null; echo z >"$GR/z.txt"; commit "$GR" lonely
+  run_guard pull_request feature/x "$GB" "$(git -C "$GR" rev-parse HEAD)"
+  g_fail "CT-IG-49 [$SH]: unrelated histories (no merge base) fail closed" no_merge_base
+  P="$T/noperl-$SHNAME"; mkdir -p "$P"
+  for tool in git od tr mktemp rm; do ln -sf "$(command -v "$tool")" "$P/$tool"; done
+  GOUT="$(cd "$GR" && env PATH="$P" EVENT_NAME=pull_request HEAD_REF=feature/x BASE_SHA="$GB" HEAD_SHA="$GH" \
+    "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>&1)"; GRC=$?
+  g_fail "CT-IG-49 [$SH]: a missing tool (perl) fails closed" missing_tool_perl
+  # merge_group: only the marker scan runs.
+  g_new; add_line src/a.ts 'export const b = 2;'; g_head
+  run_guard merge_group ""; g_pass "CT-IG-49 [$SH]: merge_group, empty head ref, a src/a.ts change passes (path rule skipped)"
+  run_guard merge_group proto/x; g_pass "CT-IG-49 [$SH]: merge_group skips the path rule even if a head ref is set"
+  add_line src/a.ts "$m"; g_head; run_guard merge_group ""
+  g_fail "CT-IG-49 [$SH]: merge_group with an added marker fails" "marker: src/a.ts"
+}
+
+if [ "$GUARD_OK" = 1 ] && command -v perl >/dev/null 2>&1; then
+  for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
+    SHNAME="$(printf '%s' "$SH" | tr -c 'A-Za-z0-9' '_')"
+    echo "6b. contained-branch-guard run: block [$SH]"
+    t_guard
+  done
+elif [ "$GUARD_OK" = 1 ]; then
+  if [ "${CI:-}" = true ]; then bad "CT-IG-47: CI=true and no perl: the guard's run: block cannot be tested"; else echo "  skip 6b: perl not installed"; fi
 fi
 
 # ---------------------------------------------------------------------------
