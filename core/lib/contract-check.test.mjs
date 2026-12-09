@@ -1453,8 +1453,8 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
   it('CT-IG-40: a trusted bug spec touching .github/workflows/**, a security_sensitive_globs entry or package-lock.json gives 8 bug_spec_escalate (x3)', () => {
     const sb = sandbox();
     try {
-      const globs = path.join(sb.dir, 'globs.txt');
-      fs.writeFileSync(globs, '# the repo\'s security_sensitive_globs\nservices/payments/**\n\n');
+      const globs = path.join(sb.dir, 'globs.json');
+      fs.writeFileSync(globs, JSON.stringify(['services/payments/**']));
       const cases = [
         [['.github/workflows/**'], [], { path: '.github/workflows/**', tw: 'TW-6' }],
         [['services/payments/**'], ['--sensitive-globs-file', globs], { path: 'services/payments/**', glob: 'services/payments/**' }],
@@ -1598,9 +1598,56 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
       assert.deepEqual(tw(t, [g]), [g], `${t} against ${g}`);
       assert.equal(globsOverlap(t, g), true, `${t} against ${g}: the overlap test alone widens the group`);
     }
-    // Syntax the overlap test does not model escalates; a slash-free brace group is still modelled per segment.
+    // Syntax the overlap test does not model escalates (round 3: any brace group at all, so this over-detects).
     assert.equal(globsOverlap('!svc/x.ts', 'svc/pay/**'), true, 'a negated glob');
-    assert.equal(globsOverlap('svc/{a,b}/*.ts', 'svc/lib/*.md'), false, 'a slash-free group stays one segment');
+    assert.equal(globsOverlap('svc/{a,b}/*.ts', 'svc/lib/*.md'), true, 'any brace group is outside the whitelist');
+  });
+
+  it('touchesEscalations: brace groups with an empty, . or .. alternative escalate: the overlap test is a whitelist (P6 review round 3)', () => {
+    const pairs = [
+      ['svc/{,a}/x.ts', 'svc/*.ts'], ['svc/{a,}/x.ts', 'svc/x.*'], ['svc/{,}/x.ts', 'svc/*'], ['svc/{.,a}/x.ts', 'svc/*.ts'],
+      ['svc/{..,a}/x.ts', '*.ts'], ['svc/{a,..}/pay/x.ts', 'pay/**'], ['src/{a,}/secret/*.pem', 'src/secret/*.pem'],
+    ];
+    for (const [t, g] of pairs) {
+      assert.deepEqual(matchTripwires([t, g]), [], `${t} and ${g} are off the tripwire list`);
+      assert.deepEqual(touchesEscalations([t], [g]).map((x) => x.glob), [g], `${t} against ${g}`);
+    }
+  });
+
+  it('globsOverlap: every glob outside the whitelisted syntax, on either side, escalates (P6 review round 3)', () => {
+    for (const t of ['svc/[ab]/x.ts', 'svc/@(a|b)/x.ts', 'svc\\a/x.ts', '/svc/x.ts', './svc/x.ts', 'svc//x.ts', 'svc/./x.ts', 'svc/a**/x.ts', 'svc/x.ts/']) {
+      assert.equal(globsOverlap(t, 'other/*.md'), true, `touches ${t}`);
+    }
+    for (const g of ['svc/a{b,c}/x', 'svc/[id]/x.ts', 'svc/(auth)/x.ts', 'svc/../x.ts', '/svc/x.ts']) {
+      assert.equal(globsOverlap('other/*.md', g), true, `sensitive ${g}`);
+    }
+  });
+
+  it('globsOverlap guard: whitelisted globs that cannot meet still do not escalate (round 1\'s point; passes before and after round 3)', () => {
+    for (const [t, g] of [['src/lib/*.ts', '**/*.bicep'], ['src/**/*.ts', '**/*.bicep'], ['src/lib/parser.ts', '**/*.bicep'], ['**/*.go', 'services/payments/*.ts'], ['services/billing/**', 'services/payments/**']]) {
+      assert.equal(globsOverlap(t, g), false, `${t} against ${g}`);
+      assert.deepEqual(touchesEscalations([t], [g]), [], `${t} against ${g}`);
+    }
+  });
+
+  it('touchesEscalations trims each security_sensitive_globs entry too (P6 review round 3)', () => {
+    assert.deepEqual(touchesEscalations(['svc/lib/x.ts'], [' svc/lib/** ']), [{ path: 'svc/lib/x.ts', glob: 'svc/lib/**' }]);
+  });
+
+  it('--sensitive-globs-file is a JSON array: an entry starting with # is kept, and a line-per-glob file is refused (P6 review round 3)', () => {
+    const sb = sandbox();
+    try {
+      const globs = path.join(sb.dir, 'globs.json');
+      fs.writeFileSync(globs, JSON.stringify(['#ops/**']));
+      const r = run(sb.repo, ['--phase', 'start', '--sensitive-globs-file', globs], [bugContract({ touches: ['#ops/deploy.ts'] })]);
+      assert.deepEqual([r.code, r.res.escalations.map((x) => x.glob)], [8, ['#ops/**']], r.stderr);
+      fs.writeFileSync(globs, '#ops/**\n');
+      const e = sink();
+      assert.equal(main(['--repo-root', sb.repo, '--phase', 'start', '--sensitive-globs-file', globs], { out: sink(), err: e }), 2);
+      assert.match(e.chunks.join(''), /--sensitive-globs-file unreadable or not JSON/);
+    } finally {
+      sb.done();
+    }
   });
 
   it('touchesEscalations: an entry is trimmed once before every check (P6 review round 2)', () => {
@@ -1611,8 +1658,8 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
   it('a bug touching src/lib/*.ts with security_sensitive_globs **/*.bicep passes; deploy/** escalates (P6 review round 1)', () => {
     const sb = sandbox();
     try {
-      const globs = path.join(sb.dir, 'globs.txt');
-      fs.writeFileSync(globs, '**/*.bicep\n');
+      const globs = path.join(sb.dir, 'globs.json');
+      fs.writeFileSync(globs, JSON.stringify(['**/*.bicep']));
       let r = run(sb.repo, ['--phase', 'start', '--sensitive-globs-file', globs], [bugContract({ touches: ['src/lib/*.ts'] })]);
       assert.deepEqual([r.code, r.res.escalations], [0, []], r.stderr);
       r = run(sb.repo, ['--phase', 'start', '--sensitive-globs-file', globs], [bugContract({ touches: ['deploy/**'] })]);

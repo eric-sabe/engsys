@@ -230,33 +230,17 @@ export function sensitiveGlobRegExp(glob) {
 }
 
 /**
- * A glob as segments for the overlap test, widened where the two dialects differ so the test can only over-detect: `..`
- * is resolved lexically, and one that climbs above the root makes the whole glob `**`; a segment holding `**` is `**`;
- * in a `touches` glob (path.matchesGlob) a segment with a class, brace or extglob character is `*`, and syntax the test
- * does not model makes the whole glob `**`: a brace or extglob group that holds a `/` (it changes the segment count) or
- * a leading `!`. In a security_sensitive_globs entry every such character is literal, as its dialect says.
+ * The overlap test models only this glob syntax (a whitelist, so it is fail-closed by construction): literal characters
+ * other than `{ } [ ] ( ) ! \\`, `*` and `?` inside a segment, and `**` as a whole segment, in non-empty segments with no
+ * `.` or `..` segment. → the segments, or null for a glob outside it. Anything else (any brace group, class or extglob,
+ * a `!`, a backslash, a leading or doubled `/`, `.` or `..`, `**` inside a segment) is not modelled.
  */
-function globSegments(glob, { touches }) {
-  const g = String(glob).replace(/\\/g, '/');
-  if (touches && (g.startsWith('!') || slashInGroup(g))) return ['**'];
-  const stack = [];
-  for (const x of g.split('/')) {
-    if (x === '' || x === '.') continue;
-    if (x === '..') { if (!stack.length) return ['**']; stack.pop(); continue; }
-    stack.push(x.includes('**') ? '**' : touches && /[[\]{}()!+@]/.test(x) ? '*' : x);
-  }
-  return stack;
-}
-
-/** Does a `{...}` or `(...)` group of a glob hold a `/`? One pass; an unclosed group counts as open to the end. */
-function slashInGroup(g) {
-  let depth = 0;
-  for (const c of g) {
-    if (c === '{' || c === '(') depth += 1;
-    else if ((c === '}' || c === ')') && depth > 0) depth -= 1;
-    else if (c === '/' && depth > 0) return true;
-  }
-  return false;
+function modelledSegments(glob) {
+  const g = String(glob);
+  if (!g || /[{}[\]()!\\]/.test(g)) return null;
+  const segs = g.split('/');
+  for (const x of segs) if (x === '' || x === '.' || x === '..' || (x.includes('**') && x !== '**')) return null;
+  return segs;
 }
 
 /** Can one path segment match both segment patterns (`*` any run, `?` one character, the rest literal, case folded)? */
@@ -279,10 +263,14 @@ function segmentsIntersect(a, b) {
   return next[0];
 }
 
-/** Can a `touches` glob and a security_sensitive_globs entry match one path? `**` spans zero or more segments. */
+/**
+ * Can a `touches` glob and a security_sensitive_globs entry match one path? Decided only when both are within the
+ * modelled syntax (modelledSegments); if either is not, the answer is yes (escalate). `**` spans zero or more segments.
+ */
 export function globsOverlap(touchesGlob, sensitiveGlob) {
-  const A = globSegments(touchesGlob, { touches: true });
-  const B = globSegments(sensitiveGlob, { touches: false });
+  const A = modelledSegments(touchesGlob);
+  const B = modelledSegments(sensitiveGlob);
+  if (!A || !B) return true;
   let next = new Array(B.length + 1).fill(false);
   for (let i = A.length; i >= 0; i--) {
     const row = new Array(B.length + 1).fill(false);
@@ -299,18 +287,19 @@ export function globsOverlap(touchesGlob, sensitiveGlob) {
 }
 
 /**
- * Where a bug's `touches` can reach a sensitive path (Architecture § 6, exit 8). A glob hits when, read as a path, it is a
- * tripwire path (a CI directory, a lockfile); when it matches one of the root-level tripwire probes with the matcher that
- * decides undeclared touches (`**`, `*.json`); or when it can match a path a `security_sensitive_globs` entry matches
- * (the entry is a literal path the glob matches, with the matcher that decides undeclared touches; or globsOverlap:
- * `src/lib/*.ts` cannot meet an entry for .bicep files at any depth, a whole deploy directory can). Each entry is trimmed
- * once first, as that matcher trims it. Where the dialects differ, or the syntax is not modelled, the test widens toward
- * escalating; it is a start-phase early warning, and the pr-phase diff check is exact.
+ * Where a bug's `touches` can reach a sensitive path (Architecture § 6, exit 8). Each touches entry and each
+ * security_sensitive_globs entry is trimmed once first (matchesTouchesGlobs trims too). A touches glob hits when, read as
+ * a path, it is a tripwire path (a CI directory, a lockfile); when it matches one of the root-level tripwire probes with
+ * the matcher that decides undeclared touches (`**`, `*.json`); or, for a sensitive entry, when the entry read as a path
+ * matches the glob's text, when the entry has no `*` or `?` and the glob matches it as a path, or when globsOverlap says
+ * the two can match one path. globsOverlap decides only globs within its whitelisted syntax and says yes to anything
+ * else, so `src/lib/*.ts` never meets an entry for .bicep files at any depth, while any brace group escalates.
+ * The pr-phase diff check is exact.
  * → [{ path: <the touches glob>, tw? , glob?, probe? }]
  */
 export function touchesEscalations(touches, sensitiveGlobs = []) {
   const out = [];
-  const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
+  const compiled = sensitiveGlobs.map((x) => String(x).trim()).filter(Boolean).map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
   for (const raw of Array.isArray(touches) ? touches : []) {
     // Trimmed once, as matchesTouchesGlobs trims it, so a quoted entry with spaces is judged as the path it covers.
     const t = String(raw).trim();
@@ -327,7 +316,7 @@ export function touchesEscalations(touches, sensitiveGlobs = []) {
 
 /** Where a diff's paths hit a tripwire path or a `security_sensitive_globs` entry. → [{ path, tw? , glob? }] */
 export function pathEscalations(paths, sensitiveGlobs = []) {
-  const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
+  const compiled = sensitiveGlobs.map((x) => String(x).trim()).filter(Boolean).map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
   const out = [];
   for (const p of paths) {
     const tw = matchTripwires([p]);
@@ -1024,7 +1013,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         'head-snapshot': { type: 'string', default: '' },
         'changed-files-file': { type: 'string', default: '' },
         'no-test-id-check': { type: 'boolean', default: false },
-        // P6: the tracker (Architecture § 7, "Linear") and the repo's security_sensitive_globs (exit 8), one per line.
+        // P6: the tracker (Architecture § 7, "Linear") and the repo's security_sensitive_globs (exit 8), a JSON array file.
         tracker: { type: 'string', default: 'github' },
         'sensitive-globs-file': { type: 'string', default: '' },
         // Removed (Architecture § 6): still accepted so an old caller's `--tier S` is ignored (CT-IG-23), never a bypass.
@@ -1065,15 +1054,19 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   if (values['changed-files'] && values['changed-files-file']) return usageFail(err, '--changed-files and --changed-files-file name two file lists; pass one');
   const tracker = String(values.tracker);
   if (!TRACKERS.includes(tracker)) return usageFail(err, `--tracker must be ${TRACKERS.join(' or ')}, got ${JSON.stringify(tracker.slice(0, 40))}`);
-  // --sensitive-globs-file: the repo's security_sensitive_globs, one per line (blank lines and # comments skipped). An
-  // unreadable or malformed file is a usage error, never an empty list: it can only add escalations.
+  // --sensitive-globs-file: the repo's security_sensitive_globs as a JSON array of strings, every entry kept as written
+  // (no comment syntax, so an entry such as "#ops/**" is never dropped). An unreadable or malformed file is a usage
+  // error, never an empty list: it can only add escalations.
   let sensitiveGlobs = [];
   if (values['sensitive-globs-file']) {
+    let parsedGlobs;
     try {
-      sensitiveGlobs = fs.readFileSync(path.resolve(String(values['sensitive-globs-file'])), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+      parsedGlobs = JSON.parse(fs.readFileSync(path.resolve(String(values['sensitive-globs-file'])), 'utf8'));
     } catch (e) {
-      return usageFail(err, `--sensitive-globs-file unreadable: ${e?.message || e}`);
+      return usageFail(err, `--sensitive-globs-file unreadable or not JSON: ${e?.message || e}`);
     }
+    if (!Array.isArray(parsedGlobs) || parsedGlobs.some((g) => typeof g !== 'string' || !g.trim())) return usageFail(err, '--sensitive-globs-file must hold a JSON array of non-empty strings');
+    sensitiveGlobs = parsedGlobs;
     if (sensitiveGlobs.length > MAX_SENSITIVE_GLOBS || sensitiveGlobs.some((g) => g.length > MAX_GLOB_LENGTH)) return usageFail(err, `--sensitive-globs-file: at most ${MAX_SENSITIVE_GLOBS} globs of at most ${MAX_GLOB_LENGTH} characters`);
   }
 
