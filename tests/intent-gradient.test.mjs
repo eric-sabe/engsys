@@ -1294,7 +1294,9 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     assert.deepEqual(rule('required_status_checks').parameters.required_status_checks, [{ context: 'contained-branch-guard', integration_id: 15368 }]);
     for (const need of ['default_workflow_permissions=read', 'can_approve_pull_request_reviews=false', 'deployment branch policy is the default branch', 'OIDC',
       ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch', 'required-check-skip.yml.example',
-      'only that the GitHub Actions app reported the context', '`checks: write`', '`file_path_restriction`', 'neither is available on every plan']) {
+      'only that the GitHub Actions app reported the context', '`checks: write`', '`file_path_restriction`', 'Neither of the settings below is available on every plan',
+      'push rulesets only for private and internal', '`statuses: write`', 'checks out with `persist-credentials: false`', 'only this one closes the gap',
+      'tests/**/__snapshots__/**']) {
       assert.ok(block.includes(need), `the upgrade block is missing ${need}`);
     }
     assert.ok(!block.includes('can_approve_pull_request_reviews=true'), 'no command turns approvals on');
@@ -1314,7 +1316,7 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     for (const need of [
       'proto/x', 'NA-IG-2', 'BLOCKED', 'statuses/<sha> -f state=success -f context=contained-branch-guard', '`integration_id: 15368`',
       'REVIEW_REQUIRED', 'operators team', '.github/contained-branch-guard.allow', 'not run: no Merge Monster in the sandbox', 'deletes the writer\'s PAT',
-      '4c. **The pin\'s limit', '`permissions: checks: write`', 'check-runs', 'file_path_restriction', 'not run: the plan offers no push rulesets',
+      '4c. **The pin\'s limit', '`permissions: checks: write`', 'check-runs', 'file_path_restriction', '**Existing job.**', '`.git/config`', 'not run: push rulesets need a private or internal repository on a plan that offers them',
     ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });

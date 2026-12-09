@@ -188,7 +188,8 @@ satisfies a required check.
   pull request cannot allow its own marker: merge the allow-file change first, on its own. It never relaxes
   the docs-only rule. A glob fails `allow_file_too_broad` unless its first segment is a plain name (letters,
   digits, `.`, `_`, `-`; not `.` or `..`) and no segment is empty, `.` or `..`: `tests/fixtures/**` is fine;
-  `*`, `**`, `**/*`, `[a-z]*/**` and `**/*.ts` are not.
+  `*`, `**`, `**/*`, `[a-z]*/**` and `**/*.ts` are not. Root a name that recurs at any depth in a literal
+  directory, as in `tests/**/__snapshots__/**` or `src/**/testdata/**`, and write `src/**` rather than `src/`.
 - **On `merge_group`** only the marker scan runs: the queue does not carry the head branch name.
 - **It executes nothing from the pull request.** `pull_request`, never `pull_request_target`; a read-only
   token; a checkout used only for its objects (`persist-credentials: false`); the ref and SHAs only through
@@ -223,16 +224,32 @@ team reviews `.github/**` in the pull request (the guard and its allow file incl
 `contained-branch-guard` context is pinned to GitHub Actions (`integration_id: 15368`).
 
 What the pin means is narrow: it says only that the GitHub Actions app reported the context, not which
-workflow did. A writer can push a side branch whose `push`-triggered workflow asks for `checks: write` and
-creates a check run named `contained-branch-guard`, with conclusion `success`, on a pull request's head
-commit. That workflow never appears in the pull request's diff, so the `.github/**` review never sees it.
-The ruleset therefore stops accidents and status forgery from a token, not a writer set on forging the
-check. Where your plan offers them, two settings close the gap (neither is available on every plan):
+workflow or job did. Any job that holds `checks: write` can create a check run named
+`contained-branch-guard`, with conclusion `success`, on a pull request's head commit, and the most recent
+report wins. Two routes need no change under `.github/**` in that pull request, so the `.github/**` review
+never sees them:
 
-- a **push ruleset** on all branches with a `file_path_restriction` rule for `.github/workflows/**`, the
-  operators team its only bypass, so no branch can carry a new or changed workflow without them;
-- an **organization ruleset that requires the workflow** (`contained-branch-guard.yml` from a fixed ref of a
-  fixed repository), so the check runs from that copy and not from the pull request's or another branch's.
+- a `push`-triggered workflow on a side branch that asks for `checks: write`;
+- an existing job that holds `checks: write` (or `statuses: write`) and runs pull request or branch code.
+  For example, a `pull_request` CI job with `checks: write` that runs `npm test`: the pull request changes
+  only `src/` and the test script, and the script reads the job's token from `.git/config` (checkout's
+  default `persist-credentials`) and creates the check run. Local actions (`uses: ./path/to/action`) are
+  code from the branch too, and they live outside `.github/workflows/**`.
+
+The ruleset therefore stops accidents and status forgery from a personal token, not a writer set on forging
+the check. Neither of the settings below is available on every plan:
+
+- an **organization ruleset that requires the workflow** ("Require workflows to pass before merging"): it
+  runs `contained-branch-guard.yml` from a fixed ref of a fixed repository and requires that run to pass,
+  rather than accepting any report of the context. Of the settings here, only this one closes the gap on
+  its own.
+- a **push ruleset** on all branches with a `file_path_restriction` rule for `.github/workflows/**` and for
+  every directory that holds a local action, the operators team its only bypass. It stops a branch from
+  adding or changing a workflow or local action. GitHub offers push rulesets only for private and internal
+  repositories, so a public repository (engsys is one) cannot use them on any plan. Even where the plan and
+  the repository's visibility allow them, a push ruleset closes the gap only together with two conditions:
+  no job that runs pull request or branch code holds `checks: write` or `statuses: write`, and every such
+  job checks out with `persist-credentials: false`.
 
 ```json
 {
