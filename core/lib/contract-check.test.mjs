@@ -1633,6 +1633,12 @@ describe('CT-IG-41: the bug spec\'s regression id must be in an added line of th
       fs.writeFileSync(path.join(sb.dir, 'outside.txt'), 'CT-FOO-01\n');
       fs.symlinkSync(path.join(sb.dir, 'outside.txt'), path.join(sb.repo, 'core', 'link.test.mjs'));
       assert.equal(check(['core/fix.mjs', 'core/link.test.mjs']).status, 'regression_test_missing');
+      // Nor is a file reached through a symlinked directory (git lists no file under it, and its real path is outside).
+      fs.mkdirSync(path.join(sb.dir, 'outdir'));
+      fs.writeFileSync(path.join(sb.dir, 'outdir', 'x.test.mjs'), 'CT-FOO-01\n');
+      fs.symlinkSync(path.join(sb.dir, 'outdir'), path.join(sb.repo, 'core', 'linkdir'));
+      assert.equal(check(['core/fix.mjs', 'core/linkdir/x.test.mjs']).status, 'regression_test_missing');
+      fs.rmSync(path.join(sb.repo, 'core', 'linkdir'));
       // A tracked file edited in place counts through git diff.
       fs.rmSync(path.join(sb.repo, 'core', 'link.test.mjs'));
       assert.equal(check(['core/existing.test.mjs']).status, 'regression_test_missing');

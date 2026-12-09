@@ -322,6 +322,8 @@ function readAddedLines(repoRoot, { baseRef, source, head, changedFiles }) {
         const abs = path.join(root, rel);
         const st = fs.lstatSync(abs, { throwIfNoEntry: false });
         if (!st || !st.isFile() || st.size > MAX_UNTRACKED_BYTES) continue;
+        // A symlinked directory on the way would lead outside the repository: the file's real path must stay inside.
+        if (!fs.realpathSync(abs).startsWith(`${root}${path.sep}`)) continue;
         lines.push(...fs.readFileSync(abs, 'utf8').split('\n'));
       }
       return { lines };

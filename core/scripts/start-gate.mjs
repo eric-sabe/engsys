@@ -211,6 +211,10 @@ export async function sensitiveGlobsOf({ repo, env }) {
 
 /** Does any of these contracts proceed on a bug spec (contract-check's requiredSpec, `bug_spec`)? */
 const needsBugInputs = (contracts, tracker) => contracts.some((c) => c?.meta && typeof c.meta === 'object' && requiredSpec(c.meta, { tracker }) === 'bug_spec');
+/** Is any of these contracts a bug? Only then can the tracker change the outcome, so only then is it read. */
+const anyBug = (contracts) => contracts.some((c) => c?.meta && typeof c.meta === 'object' && c.meta.track === 'bug');
+/** The tracker for these contracts: read from the default branch when one is a bug, else the default (it cannot matter). */
+const trackerFor = (contracts, root, base, env) => (anyBug(contracts) ? trackerAt(root, base, env) : Promise.resolve({ tracker: 'github' }));
 
 // ---------------------------------------------------------------------------------------------
 // The spec PR for an issue (Product § 9, "Who prints what")
@@ -283,7 +287,7 @@ async function prPhase({ issues, repo, root, env, out, err }) {
     err.write(`start-gate: the base, refs/remotes/origin/${def} (${base.slice(0, 12)}), is the checked-out HEAD${head.code !== 0 ? ' or HEAD cannot be read' : ''}: there is nothing to check. Commit the work on this branch first; if it is committed, the remote-tracking ref was moved: fetch again\n`);
     return 1;
   }
-  const tr = await trackerAt(root, base, env);
+  const tr = await trackerFor(contracts, root, base, env);
   if (tr.error) { err.write(`start-gate: cannot read the tracker setting: ${tr.error}\n`); return 1; }
   let sensitiveGlobs = [];
   if (needsBugInputs(contracts, tr.tracker)) {
@@ -384,7 +388,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   }
 
   // 5. the contract check, on the file just written, against that commit, with the bug branch's inputs (P6)
-  const tr = await trackerAt(root, base, env);
+  const tr = await trackerFor([doc?.contract], root, base, env);
   if (tr.error) { err.write(`start-gate: cannot read the tracker setting: ${tr.error}\n`); return 1; }
   const ccArgs = [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', base, '--issue-json', rel, '--tracker', tr.tracker];
   let globsDir = null;
