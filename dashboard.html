@@ -746,13 +746,41 @@ function renderAll() {
 }
 
 // ── Boot ──────────────────────────────────────────────────────────────────────────
+// The scheduled workflow publishes stats to the dashboard-data branch, because main
+// is protected. On GitHub Pages, read them from that branch, then fall back to the
+// page's own data/stats.json (also the only source for a local preview).
+const DATA_BRANCH = 'dashboard-data';
+function statsUrls() {
+  const urls = [];
+  const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i);
+  if (m) {
+    const seg = location.pathname.split('/').filter(Boolean)[0];
+    const repo = seg && !seg.endsWith('.html') ? seg : `${m[1]}.github.io`;
+    urls.push(`https://raw.githubusercontent.com/${m[1]}/${repo}/${DATA_BRANCH}/data/stats.json`);
+  }
+  urls.push('data/stats.json');
+  return urls;
+}
+
+async function loadStats() {
+  let lastErr;
+  for (const url of statsUrls()) {
+    try {
+      const res = await fetch(url, { cache: 'no-cache' });
+      if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
 async function boot() {
   try {
-    const res = await fetch('data/stats.json');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    DATA = await res.json();
+    DATA = await loadStats();
   } catch (err) {
-    console.warn('Dashboard: could not load data/stats.json —', err.message);
+    console.warn('Dashboard: could not load stats.json —', err.message);
     document.getElementById('loading').hidden = true;
     document.getElementById('no-data').hidden = false;
     return;

@@ -1,5 +1,7 @@
 # .github/workflows/dashboard.yml
-# Refreshes data/stats.json daily and on manual dispatch.
+# Refreshes data/stats.json daily and on manual dispatch, and publishes it to the
+# dashboard-data branch. main is protected (changes only through a pull request), so
+# the stats never land there; dashboard.html reads them from dashboard-data.
 #
 # Required repo secrets (Settings → Secrets and variables → Actions):
 #   DASHBOARD_PAT          read-only PAT, scopes: repo, read:org, read:user
@@ -30,7 +32,14 @@ on:
         default: false
 
 permissions:
-  contents: write   # needed to commit the updated stats.json
+  contents: write   # needed to push stats.json to the dashboard-data branch
+
+concurrency:
+  group: dashboard-stats
+  cancel-in-progress: false
+
+env:
+  DATA_BRANCH: dashboard-data
 
 jobs:
   collect:
@@ -40,12 +49,24 @@ jobs:
 
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version: '22'
+
+      # Delta runs merge into the last published stats. Those live on the data branch;
+      # main's committed data/stats.json is only the seed for the branch's first run.
+      - name: Load the last published stats
+        run: |
+          if git ls-remote --exit-code --heads origin "$DATA_BRANCH" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "$DATA_BRANCH"
+            git show FETCH_HEAD:data/stats.json > data/stats.json
+            echo "Loaded data/stats.json from $DATA_BRANCH"
+          else
+            echo "No $DATA_BRANCH branch yet; starting from main's data/stats.json"
+          fi
 
       - name: Run collector
         env:
@@ -57,9 +78,10 @@ jobs:
           DASHBOARD_OWNERS:        ${{ secrets.DASHBOARD_OWNERS }}
           DASHBOARD_EXTRA_LOGINS:  ${{ secrets.DASHBOARD_EXTRA_LOGINS }}
           DASHBOARD_AGENT_LOGINS:  ${{ secrets.DASHBOARD_AGENT_LOGINS }}
+          FULL_RUN:                ${{ github.event.inputs.full }}
         run: |
           # Daily schedule always runs delta. Manual dispatch can opt into full.
-          if [ "${{ github.event.inputs.full }}" = "true" ]; then
+          if [ "$FULL_RUN" = "true" ]; then
             echo "Running full collection (manual override)"
             node scripts/collect-stats.mjs
           else
@@ -67,15 +89,24 @@ jobs:
             node scripts/collect-stats.mjs --delta
           fi
 
-      - name: Commit updated stats
+      # The data branch holds one file, data/stats.json, as a linear history. The commit
+      # is built with plumbing, so main's checkout and index are never touched.
+      - name: Publish stats to the data branch
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/stats.json
-          # Only commit if stats.json actually changed
-          if git diff --staged --quiet; then
-            echo "No changes to stats.json — skipping commit"
-          else
-            git commit -m "chore: update dashboard stats [skip ci]"
-            git push
+          blob=$(git hash-object -w data/stats.json)
+          inner=$(printf '100644 blob %s\tstats.json\n' "$blob" | git mktree)
+          tree=$(printf '040000 tree %s\tdata\n' "$inner" | git mktree)
+          parent=()
+          if git ls-remote --exit-code --heads origin "$DATA_BRANCH" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "$DATA_BRANCH"
+            if [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$tree" ]; then
+              echo "No changes to stats.json; skipping commit"
+              exit 0
+            fi
+            parent=(-p FETCH_HEAD)
           fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "chore: update dashboard stats")
+          git push origin "$commit:refs/heads/$DATA_BRANCH"
+          echo "Published $commit to $DATA_BRANCH"
