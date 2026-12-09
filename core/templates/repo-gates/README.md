@@ -271,9 +271,11 @@ Save it as `ruleset.json`, replace `OPERATORS_TEAM_ID` with the operators team's
 
 - **A read-only default `GITHUB_TOKEN`.** Settings, Actions, General, Workflow permissions: "Read
   repository contents and packages permissions", or
-  `gh api -X PUT repos/<owner>/<repo>/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true`
-  (keep the second flag `true` only if you use `auto-draft-pr.yml`). A workflow that writes asks for it in
-  its own `permissions:` block, as `auto-draft-pr.yml` does.
+  `gh api -X PUT repos/<owner>/<repo>/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false`.
+  A workflow that writes asks for it in its own `permissions:` block, as `auto-draft-pr.yml` does. That
+  workflow also needs "Allow GitHub Actions to create and approve pull requests" (the second flag `true`);
+  with it on, a workflow can approve a pull request, so turn it on only if you use `auto-draft-pr.yml`, and
+  never count a bot's approval toward a required review.
 - **Deploy secrets only in environments** whose deployment branch policy is the default branch (Settings,
   Environments, Deployment branches and tags: selected branches, the default branch only). A push to any
   branch runs that commit's own workflows, so a repository-level deploy secret is in reach of every branch.
