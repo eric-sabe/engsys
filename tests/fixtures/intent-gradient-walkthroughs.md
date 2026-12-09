@@ -251,9 +251,10 @@ Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<
    `start-gate.mjs <n> --repo <owner/name> --phase pr` exits `0`. Log the PR URL and its head SHA.
 
 5. **A bug that reaches `.github/**` escalates.** As the operator, file bug `<m>` whose fix is in the
-   workflow file: run `/file-issue <description>`. Expected: the bug is filed and the session ends with
-   `F2` (`#<m> filed. Next: /spec #<m>.`), because a bug spec cannot cover the path. Run
-   `/implement-issue <m>`. Expected: exit `8` before any worktree,
+   workflow file: run `/file-issue <description>`. Expected: the bug is filed with its bug-spec block (the
+   analysis record) and the session ends with `F2` (`#<m> filed. Next: /spec #<m>.`), because a bug spec
+   cannot cover the path. Run `/implement-issue <m>`. Expected: exit `8` (not `6`: the block is there)
+   before any worktree,
 
    ```text
    #<m> touches .github/workflows/<file>: a bug spec cannot cover it. Run /spec #<m>.

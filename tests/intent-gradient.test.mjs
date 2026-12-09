@@ -1022,6 +1022,9 @@ describe('SPEC-2026-INTENT-GRADIENT meta templates flip to schema: 2 (#335)', ()
     assert.match(t, /Not a bug \(feature, enhancement, content, infrastructure\)\? File it as today[^\n]*end with `F2`/);
     assert.match(t, /`F1`: `#<n> filed with bug spec \(regression test <CT id>\)\. Next: \/implement-issue <n>\.`/);
     assert.match(t, /end with `F1`, naming the regression id/);
+    // Exit 6 beats exit 8: an escalated bug still carries its bug-spec block, so the gate says G5, never G2 (review round 1).
+    assert.match(t, /\*\*Escalation\.\*\*[^\n]*Still write the bug-spec block[^\n]*end with `F2`/);
+    assert.match(t, /A sensitive path: write and post the contract comment[^\n]*`G5`, not `G2`[^\n]*end with `F2` instead of `F1`/);
     const own = t.slice(t.indexOf('(`/file-issue #<n>`)'));
     assert.match(own, /Never a new issue, never an edit of the body/);
     assert.match(own, /issue-contract\.mjs render <n> --repo <owner\/name>/);
