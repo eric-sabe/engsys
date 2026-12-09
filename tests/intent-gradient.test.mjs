@@ -378,8 +378,8 @@ const ARGV_SCAN = [
   'core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/tripwire-paths.mjs',
   'core/scripts/explore-start.mjs', 'core/scripts/explore-checkpoint.mjs', 'core/scripts/proto-ledger.mjs', 'core/lib/spec-slice.mjs',
 ];
-/** The scanned files whose phase has landed: a missing one fails the scan instead of being skipped (P2, P3, P5 so far). */
-const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs'];
+/** The scanned files whose phase has landed: a missing one fails the scan instead of being skipped (P2, P3, P5, P6 so far). */
+const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs', 'core/lib/tripwire-paths.mjs'];
 const SPAWN_RE = /\b(execFile|execFileSync|spawn|spawnSync)\(/g;
 
 /** The text of the call starting at `open` (the index of its `(`), through the matching `)`; strings and templates skipped. */
