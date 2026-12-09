@@ -397,8 +397,9 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
     if (sg.error) { err.write(`start-gate: cannot read security_sensitive_globs, so bug escalation cannot be decided: ${sg.error}\n`); return 1; }
     // A private temp file, never the worktree's tmp/: nothing else writes it between here and contract-check.
     globsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'start-gate-'));
-    const globsFile = path.join(globsDir, 'sensitive-globs.txt');
-    fs.writeFileSync(globsFile, sg.globs.map((g) => `${g}\n`).join(''), { mode: 0o600, flag: 'wx' });
+    // A JSON array: no comment syntax, so every entry (one starting with `#` included) reaches contract-check as written.
+    const globsFile = path.join(globsDir, 'sensitive-globs.json');
+    fs.writeFileSync(globsFile, JSON.stringify(sg.globs), { mode: 0o600, flag: 'wx' });
     ccArgs.push('--sensitive-globs-file', globsFile);
   }
   let cc;

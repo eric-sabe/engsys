@@ -738,6 +738,15 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
     });
   });
 
+  test('a security_sensitive_globs entry that starts with # reaches contract-check intact: G5 (P6 review round 3)', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('"#ops/deploy.ts"'), rest: mergeConfig('security_sensitive_globs:\n  - "#ops/**"\n') });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 8, r.stderr);
+      assert.equal(r.stderr, '#12 touches #ops/deploy.ts: a bug spec cannot cover it. Run /spec #12.\n');
+    });
+  });
+
   test('a malformed security_sensitive_globs fails a bug closed (exit 1), and does not touch a feature issue', () => {
     withSandbox((sb) => {
       sb.fixture({ body: bugBody('core/**'), rest: mergeConfig('security_sensitive_globs: oops\n') });
