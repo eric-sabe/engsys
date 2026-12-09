@@ -230,14 +230,17 @@ export function sensitiveGlobRegExp(glob) {
 }
 
 /**
- * The overlap test models only this glob syntax (a whitelist, so it is fail-closed by construction): literal characters
- * other than `{ } [ ] ( ) ! \\`, `*` and `?` inside a segment, and `**` as a whole segment, in non-empty segments with no
- * `.` or `..` segment. → the segments, or null for a glob outside it. Anything else (any brace group, class or extglob,
- * a `!`, a backslash, a leading or doubled `/`, `.` or `..`, `**` inside a segment) is not modelled.
+ * The overlap test models only this glob syntax (a whitelist, so it is fail-closed by construction): printable ASCII
+ * literal characters (U+0020 to U+007E) other than `{ } [ ] ( ) ! \\`, `*` and `?` inside a segment, and `**` as a
+ * whole segment, in non-empty segments with no `.` or `..` segment. → the segments, or null for a glob outside it.
+ * Anything else (any character outside printable ASCII, any brace group, class or extglob, a `!`, a backslash, a
+ * leading or doubled `/`, `.` or `..`, `**` inside a segment) is not modelled. ASCII only, because segmentsIntersect
+ * folds case with toLowerCase, which is exact for ASCII but not for the case folding path.matchesGlob applies elsewhere
+ * (on macOS `ς` and `σ`, `µ` and `μ`, `ϐ` and `β` can match one path).
  */
 function modelledSegments(glob) {
   const g = String(glob);
-  if (!g || /[{}[\]()!\\]/.test(g)) return null;
+  if (!g || /[^\x20-\x7e]/.test(g) || /[{}[\]()!\\]/.test(g)) return null;
   const segs = g.split('/');
   for (const x of segs) if (x === '' || x === '.' || x === '..' || (x.includes('**') && x !== '**')) return null;
   return segs;
