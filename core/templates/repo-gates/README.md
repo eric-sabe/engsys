@@ -10,6 +10,7 @@ automatically: **you adopt a piece by copying it into your repo and editing its 
 |---|---|
 | `github/workflows/auto-draft-pr.yml` | Expensive CI (browser matrices, a11y, flake audits) burning minutes on every freshly opened PR. Newly opened PRs are demoted to draft; the author marks Ready when the local review is done. If the repo setting behind the API call is off, the PR gets a comment naming that setting instead of silently staying non-draft. A PR whose head branch starts with `spec/` is exempt (a spec-only PR must stay cheap); the exemption lives only in the job's `if:`, so nothing from the PR is ever expanded into a script. |
 | `github/workflows/secret-scan.yml` | A committed secret that got past the local hook (`--no-verify`, or no gitleaks installed). A non-bypassable CI backstop: the gitleaks CLI in its official container (no licence key), scoped to the commits the event introduces, with a SARIF artifact for triage. |
+| `github/workflows/contained-branch-guard.yml` | Exploration code landing by accident. A pull request from a `spike/`, `proto/` or `spec/` head may change only top-level `docs/specs/*.md` files, and no pull request may add a prototype shortcut marker outside `docs/specs/**`. One unconditional job, `contained-branch-guard`, that executes nothing from the PR. Required, and pinned by the ruleset in "Upgrading for SPEC-2026-INTENT-GRADIENT". |
 | `github/workflows/required-check-skip.yml.example` | A required check that never reports. When the main CI is path-filtered, a docs-only PR never starts it, the required check stays "Expected, waiting for status", and the PR can never merge. The companion satisfies the check only when every changed file is docs-only (it lists the PR's files itself). The file's comment block also documents the `!cancelled()` aggregator pattern (below). |
 | `husky/pre-commit` | Formatting drift and secrets in staged changes. Runs lint-staged, then gitleaks on the staged diff; if gitleaks is missing it warns loudly and lets the commit through (CI is the backstop), so a missing scanner is never silent and never blocks onboarding. |
 | `husky/pre-push` | Pushing something CI will reject. Runs the precheck gate; `PUSH_OVERRIDE=1` is the documented emergency escape. |
@@ -34,6 +35,8 @@ G="$ENGSYS/core/templates/repo-gates"
 # workflows
 cp "$G"/github/workflows/auto-draft-pr.yml   .github/workflows/
 cp "$G"/github/workflows/secret-scan.yml     .github/workflows/
+# containment guard: copy unchanged, then add the ruleset ("Upgrading for SPEC-2026-INTENT-GRADIENT")
+cp "$G"/github/workflows/contained-branch-guard.yml .github/workflows/
 # required-check companion: rename, then edit paths-ignore and the check name
 cp "$G"/github/workflows/required-check-skip.yml.example .github/workflows/ci-summary-skip.yml
 
@@ -159,6 +162,125 @@ Read these before you add a companion; it is a fallback, not a way to skip real 
   or the name of any security check (secret scan, dependency audit, code scanning, a review gate): a
   green here would satisfy a gate that never ran.
 
+## Upgrading for SPEC-2026-INTENT-GRADIENT
+
+Repo gates are copied once and then belong to your project: a plugin update or reinstall does not touch
+them. This release adds `github/workflows/contained-branch-guard.yml` and changes several templates. A
+repository that has not upgraded keeps working safely: nothing new is required of it, and the
+`precheck.sh` it copied earlier runs its full gate selection on a `proto/` branch too (slower than the new
+profiles, never weaker).
+
+### What the guard checks
+
+`contained-branch-guard.yml` is one workflow with one job, `contained-branch-guard`, the single context to
+require. It runs on every pull request (`opened`, `synchronize`, `reopened`, `ready_for_review`, `edited`)
+and on `merge_group`, with no path or branch filter, no job `if:` and no draft gate, because a skipped job
+satisfies a required check.
+
+- **Docs-only heads.** A head branch starting `spike/`, `proto/` or `spec/` (any case) may change only
+  regular files matching `^docs/specs/[^/]+\.md$`. A symlink (mode `120000`) or a submodule (`160000`)
+  fails, and deletions and both sides of a rename count, whatever the base branch.
+- **Marker scan, on every head.** An added line carrying a prototype shortcut marker fails, anywhere
+  outside `docs/specs/**` and the globs in `.github/contained-branch-guard.allow`. Documentation writes the
+  marker as `PROTO(<slug>):`, which the scan cannot match.
+- **The allow file** holds one glob per line (`#` starts a comment), read as git `:(glob)` pathspecs: `*`
+  stays inside one path segment and `**/` crosses directories. It is read from the **base** commit, so a
+  pull request cannot allow its own marker: merge the allow-file change first, on its own. It never relaxes
+  the docs-only rule, and a glob that matches every path at some depth (`*`, `**`, `**/*`) fails
+  `allow_file_too_broad`.
+- **On `merge_group`** only the marker scan runs: the queue does not carry the head branch name.
+- **It executes nothing from the pull request.** `pull_request`, never `pull_request_target`; a read-only
+  token; a checkout used only for its objects (`persist-credentials: false`); the ref and SHAs only through
+  `env:`; every path and ref printed escaped, inside a `::stop-commands::` block. A missing input, tool or
+  merge base fails the check; it never passes.
+
+### Steps
+
+1. **Copy the guard**, unchanged: `cp "$G"/github/workflows/contained-branch-guard.yml .github/workflows/`.
+   If a tracked file outside `docs/specs/` must carry a literal marker (a fixture that tests a scanner,
+   say), merge a narrow glob for it into `.github/contained-branch-guard.allow` first.
+2. **Re-diff the changed templates** against your copies and take the changes:
+   `diff -u "$G"/github/workflows/secret-scan.yml .github/workflows/secret-scan.yml`, and the same for
+   `auto-draft-pr.yml`, `scripts/precheck.sh.tmpl`, `husky/pre-push` and
+   `scripts/worktree-bootstrap.sh.tmpl`.
+3. **Let the guard run on open pull requests** before you require it: push to each one, or close and
+   reopen it, and check that the guard reports on every one, red only where it should be. A required context
+   that has never reported on a pull request leaves that pull request waiting.
+4. **Add the ruleset** below on the default branch.
+
+### The ruleset
+
+Under `pull_request` GitHub runs the pull request's own copy of the workflow, so on its own the guard does
+not bind anyone who edits `.github/**`. And an unpinned required context is satisfied by any token that can
+write commit statuses. The ruleset closes both: a pull request is required, nobody bypasses, the operators
+team reviews `.github/**` (the guard and its allow file included), and the `contained-branch-guard`
+context counts only when GitHub Actions (`integration_id: 15368`) reports it.
+
+```json
+{
+  "name": "default branch: contained-branch guard",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "required_reviewers": [
+          {
+            "file_patterns": [".github/**"],
+            "minimum_approvals": 1,
+            "reviewer": { "type": "Team", "id": OPERATORS_TEAM_ID }
+          }
+        ]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "contained-branch-guard", "integration_id": 15368 }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Save it as `ruleset.json`, replace `OPERATORS_TEAM_ID` with the operators team's numeric id
+(`gh api orgs/<org>/teams/<team-slug> --jq .id`), and create it with
+`gh api -X POST repos/<owner>/<repo>/rulesets --input ruleset.json`.
+
+- `"bypass_actors": []` means no role, team or app bypasses, the repository admin role included. Keep it
+  empty.
+- `required_approving_review_count: 0` leaves your general review policy as it is; raise it if every pull
+  request needs a review. The `.github/**` review applies either way.
+- On a user-owned repository there are no teams, so the `.github/**` review cannot be set, and GitHub Free
+  does not enforce rulesets on a private repository. Containment there stays `advisory`: the check still
+  goes red, and whoever merges is the authority.
+
+### Hardening
+
+- **A read-only default `GITHUB_TOKEN`.** Settings, Actions, General, Workflow permissions: "Read
+  repository contents and packages permissions", or
+  `gh api -X PUT repos/<owner>/<repo>/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true`
+  (keep the second flag `true` only if you use `auto-draft-pr.yml`). A workflow that writes asks for it in
+  its own `permissions:` block, as `auto-draft-pr.yml` does.
+- **Deploy secrets only in environments** whose deployment branch policy is the default branch (Settings,
+  Environments, Deployment branches and tags: selected branches, the default branch only). A push to any
+  branch runs that commit's own workflows, so a repository-level deploy secret is in reach of every branch.
+- **Cloud OIDC trust bound to the default branch or an environment.** The role's subject condition is
+  `repo:<owner>/<repo>:ref:refs/heads/<default>` or `repo:<owner>/<repo>:environment:<env>`, never
+  `repo:<owner>/<repo>:*` and never a `pull_request` subject.
+
 ## Tests
 
 ```bash
@@ -170,7 +292,9 @@ Docker-unavailable diffs; `FAILED` propagation; `PUSH_OVERRIDE`) in a temp repo 
 find, including macOS `/bin/bash` 3.2; the markdown gate (changed files only, literal paths, zero files, the PR event base); the hook
 behaviours; the prune script against merged and unmerged
 branches; the worktree bootstrap (env copy, idempotence, shim link); YAML parsing of the workflows
-(and `actionlint` when installed). It needs no network and touches nothing outside a temp directory.
+(and `actionlint` when installed); the contained-branch guard's YAML contract, and its `run:` block in temp
+repos under every bash (it needs `python3` with PyYAML or `ruby` to extract the block, and `perl`; with
+`CI=true` a missing parser fails rather than skips). It needs no network and touches nothing outside a temp directory.
 Add it to your `npm test` line to run it in CI.
 
 ## Limits

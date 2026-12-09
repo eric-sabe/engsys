@@ -10,7 +10,7 @@
 #      auto-draft exemption; the skip companion's own file check; the README's required-check advice;
 #      the contained-branch guard's YAML contract (CT-IG-50)
 #  6b. the guard's extracted run: block in temp repos under every bash (CT-IG-47, CT-IG-48, CT-IG-49)
-#   7. public-neutrality scan of everything this task ships
+#   7. the README upgrade block (CT-IG-51) and a public-neutrality scan of everything this task ships
 #
 # Sections 2, 4 and 5 run under every bash they can find (PATH bash, and macOS
 # /bin/bash 3.2 when different) so a bash-4-ism cannot slip in.
@@ -997,8 +997,33 @@ elif [ "$GUARD_OK" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 7. public-neutrality scan
+# 7. the README upgrade block (CT-IG-51) and the public-neutrality scan
 # ---------------------------------------------------------------------------
+echo "7. README upgrade block"
+readme="$(cat "$GATES_DIR/README.md")"
+up="${readme#*"## Upgrading for SPEC-2026-INTENT-GRADIENT"}"
+if [ "$up" = "$readme" ]; then
+  bad "CT-IG-51: the README has an \"Upgrading for SPEC-2026-INTENT-GRADIENT\" section"
+else
+  ok "CT-IG-51: the README has an \"Upgrading for SPEC-2026-INTENT-GRADIENT\" section"
+  up="${up%%"${NL}## "*}"
+  case "$up" in
+    *"Copy the guard"*"Re-diff"*"open pull requests"*"Add the ruleset"*) ok "CT-IG-51: the steps run copy, re-diff, run on open PRs, then the ruleset" ;;
+    *) bad "CT-IG-51: the steps run copy, re-diff, run on open PRs, then the ruleset" ;;
+  esac
+  has "CT-IG-51: the ruleset requires a pull request" '"type": "pull_request"' "$up"
+  has "CT-IG-51: the ruleset has no bypass" '"bypass_actors": []' "$up"
+  has "CT-IG-51: .github/** needs the operators team's review" '"file_patterns": [".github/**"]' "$up"
+  has "  …from a team" '"type": "Team"' "$up"
+  has "CT-IG-51: the guard context is required" '"context": "contained-branch-guard"' "$up"
+  has "CT-IG-51: ...pinned to GitHub Actions" '"integration_id": 15368' "$up"
+  has "CT-IG-51: a read-only default GITHUB_TOKEN" "default_workflow_permissions=read" "$up"
+  has "CT-IG-51: deploy secrets only in environments limited to the default branch" "deployment branch policy" "$up"
+  has "CT-IG-51: cloud OIDC trust bound to the default branch or an environment" "OIDC" "$up"
+  has "  …with the subject claims" ":environment:" "$up"
+  has "CT-IG-51: un-upgraded repos keep running safely (the full precheck on proto/)" "full" "$up"
+fi
+
 echo "7. public-neutrality scan"
 # Patterns are assembled from fragments so this file does not contain them itself.
 pat="fee""dfrwd|key""stone|ff-eng""sys|ff""-fleet|#[0-9]{3,}|orb""start|@feed"

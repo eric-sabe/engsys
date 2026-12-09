@@ -1,0 +1,13 @@
+# contained-branch-guard allow file (SPEC-2026-INTENT-GRADIENT, Architecture § 5).
+#
+# One glob per line, read as a git :(glob) pathspec. A file matching a glob here may carry a literal
+# prototype shortcut marker without failing the contained-branch-guard check. docs/specs/** never needs a
+# line: specs are always allowed.
+#
+# The guard reads this file from the pull request's BASE commit, so a new glob takes effect only after it
+# has merged, on its own. It never relaxes the docs-only rule for spike/, proto/ and spec/ heads, and a glob
+# that matches every path (*, **, **/*) fails allow_file_too_broad.
+#
+# engsys needs no glob today: every test builds its marker literals from fragments, and the docs write the
+# marker as PROTO(<slug>):, which the pattern cannot match. tests/intent-gradient.test.mjs (CT-IG-51) fails
+# if a tracked file outside docs/specs/** and these globs ever matches.
