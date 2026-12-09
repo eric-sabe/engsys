@@ -113,8 +113,10 @@ Each is logged with its result and its head SHA, or the issue URL for an issue-l
    Expected, exit code `9` (`missing_issue_meta`), before any worktree:
 
    ```text
-   #<n2> has no trusted engsys meta. Run /spec #<n2>.
+   #<n2> has no trusted engsys meta. Run /spec #<n2>. If it is a bug, run /file-issue #<n2>.
    ```
+
+   (The `/file-issue` clause is P6's; a W1 run logged before P6 shows the message without it.)
 
    Trust is about who wrote the block, not about the schema: a `schema: 1` block from that account is
    ignored the same way. Log the message, the exit code and the issue URL.

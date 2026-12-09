@@ -334,13 +334,13 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
     });
   });
 
-  test('CT-IG-28: exit 9 prints G6, ending `Run /spec #<n>.`', () => {
+  test('CT-IG-28, CT-IG-43: exit 9 prints G6, which from P6 ends with the /file-issue #<n> clause', () => {
     withSandbox((sb) => {
       sb.fixture({ body: 'No meta block here.' });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 9, r.stderr);
-      assert.equal(r.stderr, '#12 has no trusted engsys meta. Run /spec #12.\n');
-      assert.ok(r.stderr.trimEnd().endsWith('Run /spec #12.'));
+      assert.equal(r.stderr, '#12 has no trusted engsys meta. Run /spec #12. If it is a bug, run /file-issue #12.\n');
+      assert.ok(r.stderr.trimEnd().endsWith('If it is a bug, run /file-issue #12.'));
     });
   });
 
@@ -349,7 +349,7 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
       sb.fixture({ graphql: { issue: { ...issueNode(META_OK), author: { __typename: 'User', login: 'mallory', databaseId: 666 } }, 'comments:first': NO_COMMENTS } });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 9, r.stderr);
-      assert.ok(r.stderr.trimEnd().endsWith('#12 has no trusted engsys meta. Run /spec #12.'));
+      assert.ok(r.stderr.trimEnd().endsWith('#12 has no trusted engsys meta. Run /spec #12. If it is a bug, run /file-issue #12.'));
     });
   });
 
@@ -650,6 +650,137 @@ describe('start-gate pure helpers and the message text (#327)', () => {
     assert.equal(MESSAGES.G1b(12, 'docs/specs/a.md', 'main'), '#12 cites docs/specs/a.md, which is not on main and has no open PR. Re-run /spec #12 or close the issue.');
     assert.equal(MESSAGES.G1b(12, 'docs/specs/a.md', 'trunk'), '#12 cites docs/specs/a.md, which is not on trunk and has no open PR. Re-run /spec #12 or close the issue.');
     assert.equal(MESSAGES.G4(12), '#12 has no spec. Run /spec #12.');
-    assert.equal(MESSAGES.G6(12), '#12 has no trusted engsys meta. Run /spec #12.');
+    assert.equal(MESSAGES.G2(12), '#12 is a bug with no bug spec. Run /file-issue #12 to analyse it, then re-run /implement-issue 12.');
+    assert.equal(MESSAGES.G3(12, 'malformed_block'), 'A bug-spec block on #12 was ignored: malformed_block.');
+    assert.equal(MESSAGES.G5(12, '.github/workflows/x.yml'), '#12 touches .github/workflows/x.yml: a bug spec cannot cover it. Run /spec #12.');
+    assert.equal(MESSAGES.G6(12), '#12 has no trusted engsys meta. Run /spec #12. If it is a bug, run /file-issue #12.');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// CT-IG-43: the bug messages G2, G3, G5 and the G6 clause; the bug branch's inputs (#339)
+// ---------------------------------------------------------------------------------------------
+
+const BUG_OPEN = ['<', '!-- engsys:', 'bug-spec -->'].join('');
+const BUG_CLOSE = ['<', '!-- /engsys:', 'bug-spec -->'].join('');
+const bugBlock = (regression = 'CT-FOO-01') => [BUG_OPEN, '### Root cause', 'r', '### Fix', 'f', '### Out of scope', 'o', '### Regression test', regression, BUG_CLOSE].join('\n');
+const bugMetaLines = (touches = 'core/**') => ['schema: 2', 'track: bug', 'touches:', `  - ${touches}`];
+const bugBody = (touches, block = bugBlock()) => `${meta(bugMetaLines(touches))}\n\n${block}`;
+const commentNode = (i, login, id, body) => ({ id: `C${i}`, databaseId: 500 + i, url: `https://github.com/acme/widget/issues/12#issuecomment-${500 + i}`, createdAt: `2026-11-0${i + 1}T00:00:00Z`, body,
+  authorAssociation: 'COLLABORATOR', lastEditedAt: null, author: { __typename: 'User', login, databaseId: id }, userContentEdits: { totalCount: 0, nodes: [] } });
+/** Commit `files` on origin/trunk (the default branch), as the operator would have merged them. */
+function onDefaultBranch(sb, files) {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(sb.repo, rel)), { recursive: true });
+    fs.writeFileSync(path.join(sb.repo, rel), text);
+  }
+  gitC(sb.repo, ['add', '-A']);
+  gitC(sb.repo, ['commit', '-q', '-m', 'config']);
+  gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+}
+const mergeConfig = (extra) => ({ '/repos/acme/widget/contents/.claude/merge-monster.yml?ref=trunk': contentsOf('.claude/merge-monster.yml', `operators:\n  - solo:42\n${extra}`) });
+
+describe('CT-IG-43: start-gate bug messages (#339)', () => {
+  test('CT-IG-43: exit 6 with an ignored malformed_block gives G3 naming malformed_block, then G2', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('core/**', bugBlock('no id here')) });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 6, r.stderr);
+      assert.equal(r.stderr, 'A bug-spec block on #12 was ignored: malformed_block.\n#12 is a bug with no bug spec. Run /file-issue #12 to analyse it, then re-run /implement-issue 12.\n');
+    });
+  });
+
+  test('CT-IG-43: exit 6 with no block gives G2 only', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: meta(bugMetaLines()) });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 6, r.stderr);
+      assert.equal(r.stderr, '#12 is a bug with no bug spec. Run /file-issue #12 to analyse it, then re-run /implement-issue 12.\n');
+      assert.equal(sb.log().some((a) => a[0] === 'pr'), false, 'no PR lookup');
+    });
+  });
+
+  test('CT-IG-43: an outsider\'s bug-spec comment gives G3 naming untrusted_author, then G2', () => {
+    withSandbox((sb) => {
+      sb.fixture({ graphql: { issue: issueNode(meta(bugMetaLines())), 'comments:first': { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [commentNode(0, 'mallory', 666, bugBody('core/**'))] } } });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 6, r.stderr);
+      assert.equal(r.stderr, 'A bug-spec block on #12 was ignored: untrusted_author.\n#12 is a bug with no bug spec. Run /file-issue #12 to analyse it, then re-run /implement-issue 12.\n');
+    });
+  });
+
+  test('CT-IG-43: exit 8 on .github/workflows/x.yml gives G5 naming the path', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('.github/workflows/x.yml') });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 8, r.stderr);
+      assert.equal(r.stderr, '#12 touches .github/workflows/x.yml: a bug spec cannot cover it. Run /spec #12.\n');
+    });
+  });
+
+  test('CT-IG-43 control: a trusted bug spec with clean touches passes, silent', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('core/**') });
+      const r = sb.gate(ARGS());
+      assert.deepEqual([r.code, r.stderr], [0, '']);
+    });
+  });
+
+  test('security_sensitive_globs come from the merge config on the default branch: an entry the touches reach gives G5', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('services/payments/**'), rest: mergeConfig('security_sensitive_globs:\n  - services/payments/**\n') });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 8, r.stderr);
+      assert.equal(r.stderr, '#12 touches services/payments/**: a bug spec cannot cover it. Run /spec #12.\n');
+      // Control: without the entry the same bug passes.
+      sb.fixture({ body: bugBody('services/payments/**'), rest: mergeConfig('') });
+      assert.equal(sb.gate(ARGS()).code, 0);
+    });
+  });
+
+  test('a malformed security_sensitive_globs fails a bug closed (exit 1), and does not touch a feature issue', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('core/**'), rest: mergeConfig('security_sensitive_globs: oops\n') });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /cannot read security_sensitive_globs, so bug escalation cannot be decided/);
+      sb.fixture({ rest: mergeConfig('security_sensitive_globs: oops\n') });
+      assert.equal(sb.gate(ARGS()).code, 0, 'a feature issue does not read the globs');
+    });
+  });
+
+  test('the tracker comes from engsys.config.yaml on the default branch: on Linear a bug with no spec is G4, never G2', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: meta(bugMetaLines()) });
+      // An uncommitted working-tree config changes nothing.
+      fs.writeFileSync(path.join(sb.repo, 'engsys.config.yaml'), 'issue_tracker: linear\n');
+      assert.equal(sb.gate(ARGS()).code, 6);
+      onDefaultBranch(sb, { 'engsys.config.yaml': 'issue_tracker: linear\n' });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 7, r.stderr);
+      assert.equal(r.stderr, '#12 has no spec. Run /spec #12.\n');
+      // Linear and GitHub both: bug specs live on GitHub issues, so the bug rule stands.
+      onDefaultBranch(sb, { 'engsys.config.yaml': 'issue_tracker: [linear, github]\n' });
+      assert.equal(sb.gate(ARGS()).code, 6);
+    });
+  });
+
+  test('--phase pr passes the tracker and the globs: a bug spec whose diff adds the regression id passes; a diff hitting Dockerfile is 8', () => {
+    withSandbox((sb) => {
+      sb.fixture({ body: bugBody('core/**') });
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'fix.test.mjs'), '// CT-FOO-01\n');
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'fix']);
+      let r = sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']);
+      assert.equal(r.code, 0, r.stderr);
+      fs.writeFileSync(path.join(sb.repo, 'Dockerfile'), 'FROM scratch\n');
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'docker']);
+      r = sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']);
+      assert.equal(r.code, 8, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout).escalations.map((x) => [x.path, x.source]), [['Dockerfile', 'diff']]);
+      assert.doesNotMatch(r.stderr, /Run \/spec #12\.\n$/, 'the pr phase prints no G message');
+    });
   });
 });
