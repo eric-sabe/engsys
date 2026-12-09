@@ -229,40 +229,80 @@ export function sensitiveGlobRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
-/** The segments of a glob before its first segment that holds a wildcard, and whether it has one. */
-function staticPrefix(glob) {
-  const segs = String(glob).replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '').split('/').filter((x) => x !== '' && x !== '.');
-  const k = segs.findIndex((x) => /[*?[{]/.test(x));
-  return { segs: k === -1 ? segs : segs.slice(0, k), wild: k !== -1 };
+/**
+ * A glob as segments for the overlap test, widened where the two dialects differ so the test can only over-detect: `..`
+ * is resolved lexically, and one that climbs above the root makes the whole glob `**`; a segment holding `**` is `**`;
+ * in a `touches` glob (path.matchesGlob) a segment with a class, brace or extglob character is `*`; in a
+ * security_sensitive_globs entry every such character is literal, as its dialect says.
+ */
+function globSegments(glob, { touches }) {
+  const stack = [];
+  for (const x of String(glob).replace(/\\/g, '/').split('/')) {
+    if (x === '' || x === '.') continue;
+    if (x === '..') { if (!stack.length) return ['**']; stack.pop(); continue; }
+    stack.push(x.includes('**') ? '**' : touches && /[[\]{}()!+@]/.test(x) ? '*' : x);
+  }
+  return stack;
+}
+
+/** Can one path segment match both segment patterns (`*` any run, `?` one character, the rest literal, case folded)? */
+function segmentsIntersect(a, b) {
+  const la = a.length;
+  const lb = b.length;
+  // dp[p][q]: some string matches both a[p..] and b[q..]. Filled from the ends; linear in la * lb.
+  let next = new Array(lb + 1).fill(false);
+  for (let p = la; p >= 0; p--) {
+    const row = new Array(lb + 1).fill(false);
+    for (let q = lb; q >= 0; q--) {
+      if (p === la && q === lb) row[q] = true;
+      else if (p < la && a[p] === '*') row[q] = next[q] || (q < lb && row[q + 1]);
+      else if (q < lb && b[q] === '*') row[q] = row[q + 1] || (p < la && next[q]);
+      else if (p === la || q === lb) row[q] = false;
+      else row[q] = (a[p] === '?' || b[q] === '?' || a[p].toLowerCase() === b[q].toLowerCase()) && next[q + 1];
+    }
+    next = row;
+  }
+  return next[0];
+}
+
+/** Can a `touches` glob and a security_sensitive_globs entry match one path? `**` spans zero or more segments. */
+export function globsOverlap(touchesGlob, sensitiveGlob) {
+  const A = globSegments(touchesGlob, { touches: true });
+  const B = globSegments(sensitiveGlob, { touches: false });
+  let next = new Array(B.length + 1).fill(false);
+  for (let i = A.length; i >= 0; i--) {
+    const row = new Array(B.length + 1).fill(false);
+    for (let j = B.length; j >= 0; j--) {
+      if (i === A.length && j === B.length) row[j] = true;
+      else if (i < A.length && A[i] === '**') row[j] = next[j] || (j < B.length && row[j + 1]);
+      else if (j < B.length && B[j] === '**') row[j] = row[j + 1] || (i < A.length && next[j]);
+      else if (i === A.length || j === B.length) row[j] = false;
+      else row[j] = segmentsIntersect(A[i], B[j]) && next[j + 1];
+    }
+    next = row;
+  }
+  return next[0];
 }
 
 /**
  * Where a bug's `touches` can reach a sensitive path (Architecture § 6, exit 8). A glob hits when, read as a path, it is a
  * tripwire path (a CI directory, a lockfile); when it matches one of the root-level tripwire probes with the matcher that
- * decides undeclared touches (`**`, `*.json`); or when it can overlap a `security_sensitive_globs` entry
- * (as a path it matches the entry; the entry is a literal path the glob matches; or both have wildcards and one's
- * leading literal segments are a prefix of the other's). Over-detects on purpose: the pr-phase diff check is exact.
+ * decides undeclared touches (`**`, `*.json`); or when it can match a path a `security_sensitive_globs` entry matches
+ * (globsOverlap: `src/lib/*.ts` cannot meet an entry for .bicep files at any depth, a whole deploy directory can). Where the two dialects
+ * differ the test widens, so it over-detects, never under-detects; the pr-phase diff check is exact.
  * → [{ path: <the touches glob>, tw? , glob?, probe? }]
  */
 export function touchesEscalations(touches, sensitiveGlobs = []) {
   const out = [];
-  const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g), pre: staticPrefix(g) }));
+  const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
   for (const raw of Array.isArray(touches) ? touches : []) {
     const t = String(raw);
     const literal = matchTripwires([t]);
     if (literal.length) { out.push({ path: t, tw: literal[0].tw }); continue; }
     const probe = TRIPWIRE_PROBES.find((p) => matchesTouchesGlobs(p, [t]));
     if (probe) { out.push({ path: t, tw: matchTripwires([probe])[0].tw, probe }); continue; }
-    const tp = staticPrefix(t);
     const norm = t.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
-    const hit = compiled.find(({ g, re, pre }) => {
-      if (re.test(norm)) return true;
-      if (!pre.wild) return matchesTouchesGlobs(pre.segs.join('/'), [t]);
-      if (!tp.wild) return false;
-      const n = Math.min(tp.segs.length, pre.segs.length);
-      for (let i = 0; i < n; i++) if (tp.segs[i].toLowerCase() !== pre.segs[i].toLowerCase()) return false;
-      return true;
-    });
+    const hit = compiled.find(({ g, re }) => re.test(norm) || globsOverlap(t, g));
     if (hit) out.push({ path: t, glob: hit.g });
   }
   return out;
@@ -763,7 +803,7 @@ export function verifyContract({
     coCommitAllowed = hasCoCommitJustification(prBody);
     if (undeclaredTouches.length > 0 && !coCommitAllowed) {
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')} (add a ### Co-commit justification section in the PR body if intentional)`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')}. If they are intentional, explain them in a ### Co-commit justification section of the PR body: a check given that body (--pr-body-file, as the merge gate passes it) then permits them, but a check given none (start-gate.mjs --phase pr) still lists them as undeclared.`,
       );
     } else if (undeclaredTouches.length > 0 && coCommitAllowed) {
       warnings.push(
