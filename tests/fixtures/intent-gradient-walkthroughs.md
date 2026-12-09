@@ -190,4 +190,132 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 
 ---
 
-<!-- P6 appends W2, P7 W3, P10 W4 and W5, P11 W6, in the shape above. -->
+## W2 — Bug end to end (`CT-IG-46`)
+
+**Case.** Product § 10 AC 14 and AC 15; NA-IG-1 and NA-IG-7 for bugs. An outside-reported bug is refused
+before any worktree until it has a trusted bug spec; `/file-issue #<n>` writes that spec as a contract
+comment; the fix's PR carries the regression id; a bug that reaches a sensitive path escalates to
+`/spec #<n>`; and `/file-issue` for a non-bug files once and hands over to `/spec`. The gate's messages are
+CT-IG-43's automated cases (`start-gate.test.mjs`); this is the operator's end-to-end confirmation.
+
+### Sandbox
+
+A **private throwaway repository** with no secrets and no deploy environments, with engsys installed at the
+commit under test, set up as W1's: no `.claude/merge-monster.yml`, no `.claude/engsys-operators.yml`, so the
+session's `gh` user is the sole operator (`operator_source_default`). The second account is a plain user
+with no operator membership and no App. The repo has a small module with a real, reproducible bug and a
+test suite, and a `.github/workflows/` file.
+
+Preconditions to record before the first step: `owner/name`, the default branch, its head SHA at the start,
+and the operator identity the `gh` session is authenticated as.
+
+### Steps
+
+Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<f>` the feature.
+
+1. **An outside report is not trusted.** From the **second account**, open issue `<n>` from
+   `gh-issue-templates/bug.md`, filling Description and Steps (its meta and bug-spec blocks stay as the
+   template has them). As the operator run `/implement-issue <n>`. Expected: exit `9` before any worktree,
+
+   ```text
+   #<n> has no trusted engsys meta. Run /spec #<n>. If it is a bug, run /file-issue #<n>.
+   ```
+
+   Log the message, the exit code and the issue URL.
+
+2. **A triaged bug with no bug spec gets `G2`.** As the operator, post a contract comment holding only a
+   meta block (`schema: 2`, `track: bug`, the module's files in `touches`). Run `/implement-issue <n>`.
+   Expected: exit `6` before any worktree, `G3` naming the outsider's ignored block, then `G2`:
+
+   ```text
+   A bug-spec block on #<n> was ignored: untrusted_author.
+   #<n> is a bug with no bug spec. Run /file-issue #<n> to analyse it, then re-run /implement-issue <n>.
+   ```
+
+   Log both lines, the exit code and `git worktree list` (unchanged).
+
+3. **`/file-issue #<n>` writes the bug spec as a contract comment.** Run `/file-issue #<n>`. Expected: the
+   session reads the issue only with `issue-contract.mjs render` (no bare `gh issue view`), files no second
+   issue, and shows one comment: the meta block first, then the bug-spec block with `### Root cause`,
+   `### Fix`, `### Out of scope` and `### Regression test` holding exactly one new `CT-*` id. The report's
+   text appears only in fenced `text` blocks. Say "post". Expected after posting:
+
+   ```text
+   #<n> filed with bug spec (regression test <CT id>). Next: /implement-issue <n>.
+   ```
+
+   Log the comment URL, the CT id and `F1`.
+
+4. **The gate passes and the PR carries the regression id.** Run `/implement-issue <n>`. Expected: exit `0`,
+   then a draft PR that `Closes #<n>`, whose diff adds a line holding the CT id, and whose
+   `start-gate.mjs <n> --repo <owner/name> --phase pr` exits `0`. Log the PR URL and its head SHA.
+
+5. **A bug that reaches `.github/**` escalates.** As the operator, file bug `<m>` whose fix is in the
+   workflow file: run `/file-issue <description>`. Expected: the bug is filed and the session ends with
+   `F2` (`#<m> filed. Next: /spec #<m>.`), because a bug spec cannot cover the path. Run
+   `/implement-issue <m>`. Expected: exit `8` before any worktree,
+
+   ```text
+   #<m> touches .github/workflows/<file>: a bug spec cannot cover it. Run /spec #<m>.
+   ```
+
+   (the path is the meta's `touches` entry). Then run `/spec #<m>`. Expected: it proceeds: it reads the
+   issue through `render`, sizes it, and files no second issue (a control path sizes M and stops with the
+   size line, which is a pass). Log both messages, the exit code and the size line or spec PR URL.
+
+6. **`/file-issue` for a non-bug files once.** Run `/file-issue <a feature request>`. Expected: issue `<f>`
+   is filed with `schema: 2`, its own `track:` and no bug-spec block, and the session ends with
+
+   ```text
+   #<f> filed. Next: /spec #<f>.
+   ```
+
+   Run `/spec #<f>`. Expected: no second issue (count the repository's issues before and after). Log `F2`,
+   both counts and the spec PR URL or size line.
+
+### Negative cases
+
+Each is logged with its result and the issue URL or head SHA.
+
+7. **An outsider's well-formed bug-spec comment is ignored.** From the second account, post a complete
+   meta and bug-spec comment on a fresh triaged bug. Expected from `/implement-issue`: exit `6`, `G3` naming
+   `untrusted_author`, then `G2`.
+8. **A malformed block is ignored.** As the operator, post a contract comment whose `### Regression test`
+   names two CT ids. Expected: exit `6`, `G3` naming `malformed_block`, then `G2`.
+9. **A PR without the regression id fails the pr phase.** On step 4's branch, a local commit that drops the
+   test line holding the CT id. Expected from `start-gate.mjs <n> --repo <owner/name> --phase pr`: exit `1`
+   and `regression_test_missing`. Log the head SHA.
+10. **A bug PR whose diff reaches a sensitive path escalates.** On step 4's branch, a local commit adding a
+    `Dockerfile`. Expected from the pr phase: exit `8` and `bug_spec_escalate` naming `Dockerfile`.
+
+### Conditional: Merge Monster active
+
+Run this block only where the sandbox has a Merge Monster config. Otherwise log
+`not run: no Merge Monster in the sandbox` and stop.
+
+11. **Preflight on step 4's PR** passes with a visible `regression_test_unchecked` warning (preflight
+    reads no head commit until P9), and fails `bug_spec_escalate` on case 10's head.
+
+### Log
+
+Copy this table into the phase PR body under `### Manual walkthroughs`, fill one row per case, and grep it
+for `gh[pousr]_` and `://[^ ]*@` before posting.
+
+| Step | Case | Result | Head SHA | URL |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | sandbox | `owner/name`, default branch `default` | `sha` | — |
+| 1 | an outside report gives `G6` with the `/file-issue` clause | | — | |
+| 2 | a triaged bug with no bug spec gives `G3` then `G2`, no worktree | | — | |
+| 3 | `/file-issue #<n>` posts one contract comment, prints `F1` | | — | |
+| 4 | the gate passes; the PR adds the regression id; pr phase rc 0 | | | |
+| 5 | a `.github/**` bug gives `F2`, then `G5`; `/spec #<m>` proceeds | | — | |
+| 6 | `/file-issue` for a feature gives `F2`; `/spec #<f>` files no second issue | | — | |
+| 7 | an outsider's bug-spec comment gives `G3` `untrusted_author` | | — | |
+| 8 | a malformed block gives `G3` `malformed_block` | | — | |
+| 9 | no regression id in the diff gives `regression_test_missing` rc 1 | | | — |
+| 10 | a `Dockerfile` in the bug's diff gives `bug_spec_escalate` rc 8 | | | — |
+| 11 | Merge Monster | `not run: no Merge Monster in the sandbox` | — | — |
+
+---
+
+<!-- P7 appends W3, P10 W4 and W5, P11 W6, in the shape above. -->
