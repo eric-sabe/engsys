@@ -5,8 +5,9 @@
 # line: specs are always allowed.
 #
 # The guard reads this file from the pull request's BASE commit, so a new glob takes effect only after it
-# has merged, on its own. It never relaxes the docs-only rule for spike/, proto/ and spec/ heads, and a glob
-# that matches every path (*, **, **/*) fails allow_file_too_broad.
+# has merged, on its own. It never relaxes the docs-only rule for spike/, proto/ and spec/ heads. A glob fails
+# allow_file_too_broad unless its first segment is a plain name (letters, digits, . _ -; not . or ..) and no
+# segment is empty, . or .. : tests/fixtures/** is fine; *, **, **/*, [a-z]*/** and **/*.ts are not.
 #
 # engsys needs no glob today: every test builds its marker literals from fragments, and the docs write the
 # marker as PROTO(<slug>):, which the pattern cannot match. tests/intent-gradient.test.mjs (CT-IG-51) fails

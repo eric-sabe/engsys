@@ -9,10 +9,14 @@ name: Contained Branch Guard
 #   - Marker scan, on every head. An added line carrying a prototype shortcut marker fails, in any file
 #     except docs/specs/** and the globs in .github/contained-branch-guard.allow. Documentation writes the
 #     marker as PROTO(<slug>):, which the pattern cannot match. The allow file is read from the BASE
-#     commit (a PR cannot allow its own marker), never relaxes the docs-only rule, and a glob that matches
-#     every path at some depth (`*`, `**`, `**/*`) fails allow_file_too_broad. Allow globs use git's
-#     `:(glob)` pathspec reading: `*` stays inside one path segment, `**/` crosses directories.
+#     commit (a PR cannot allow its own marker) and never relaxes the docs-only rule. Allow globs use git's
+#     `:(glob)` pathspec reading: `*` stays inside one path segment, `**/` crosses directories. A glob
+#     fails allow_file_too_broad unless its first segment is a plain literal (letters, digits, . _ -; not
+#     . or ..) and no segment is empty, . or .. : `tests/fixtures/**` is allowed; `*`, `**`, `**/*`,
+#     `[a-z]*/**` and `**/*.ts` are not.
 #   - On merge_group only the marker scan runs: the queue does not carry the head branch name.
+#   - A base and head with more than one merge base (a criss-cross merge) fail closed: the three-dot diff
+#     would pick one of them and could miss a change the other one sees.
 #
 # It executes nothing from the PR. Trigger pull_request, never pull_request_target; the token can only
 # read. The checkout is used to get objects: no install, no repo scripts, no local actions. Paths and
@@ -95,7 +99,7 @@ jobs:
               echo "::error title=contained-branch-guard::prototype shortcut marker in an added line outside docs/specs/** and the base allow globs. Remove it; the lines are listed above." ;;
             esac
             case " $FAILED " in *" allow_file_too_broad "*)
-              echo "::error title=contained-branch-guard::allow_file_too_broad: a glob in .github/contained-branch-guard.allow matches every path. Use narrow globs." ;;
+              echo "::error title=contained-branch-guard::allow_file_too_broad: a glob in .github/contained-branch-guard.allow is too broad. Start each glob with a plain directory or file name (letters, digits, . _ -), such as tests/fixtures/**." ;;
             esac
             if [ -n "$FAILED" ] && [ "$rc" = 0 ]; then rc=1; fi
             if [ "$rc" = 0 ]; then echo "contained-branch-guard: PASS"; else echo "contained-branch-guard: FAIL"; fi
@@ -130,8 +134,11 @@ jobs:
           cd "$top" || closed not_a_repository
           git cat-file -e "$BASE_SHA^{commit}" || closed base_commit_missing
           git cat-file -e "$HEAD_SHA^{commit}" || closed head_commit_missing
-          mb="$(git merge-base "$BASE_SHA" "$HEAD_SHA")" || closed no_merge_base
-          is_sha "$mb" || closed no_merge_base
+          # Exactly one merge base. With several (a criss-cross merge), `<base>...<head>` would diff against
+          # whichever git picks, and a change the other base sees could pass unseen.
+          mbs="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA")" || closed no_merge_base
+          case "$mbs" in *"$NL"*) closed multiple_merge_bases ;; esac
+          is_sha "$mbs" || closed no_merge_base
           RANGE="$BASE_SHA...$HEAD_SHA"
           WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cbg.XXXXXX")" || closed no_temp_dir
 
@@ -190,38 +197,27 @@ jobs:
             done <"$WORK/allow"
           fi
 
-          # A glob is too broad when it matches every probe path at some depth. The probes go into a
-          # scratch index and git's own pathspec matcher decides, the same one the scan's exclusions use.
+          # A glob is too broad unless its first segment is a plain literal ([A-Za-z0-9._-], not . or ..)
+          # and no segment is empty, . or .. : such a glob reaches only paths under one named entry, so it
+          # cannot match every path (`*`, `**`, `**/*`), nor nearly every path (`[a-z]*/**`, `**/*.ts`).
+          literal_root() {
+            local seg rest="$1/"
+            case "${1%%/*}" in '' | . | .. | *[!A-Za-z0-9._-]*) return 1 ;; esac
+            while [ -n "$rest" ]; do
+              seg="${rest%%/*}"; rest="${rest#*/}"
+              case "$seg" in '' | . | ..) return 1 ;; esac
+            done
+          }
           EXCLUDES=(":(exclude,glob)docs/specs/**")
-          if [ "${#ALLOW[@]}" -gt 0 ]; then
-            r="${token:0:8}"
-            P1=("a$r" ".b$r" "C-$r.x")
-            P2=("d$r/e$r" ".f$r/.g$r.y" "H$r/I-$r.z")
-            P3=("j$r/.k$r/l$r.m" "N$r/o$r/.p$r" ".q$r/r$r/S-$r")
-            empty_blob="$(git hash-object -w --stdin </dev/null)" || closed probe_index_failed
-            for p in "${P1[@]}" "${P2[@]}" "${P3[@]}"; do
-              GIT_INDEX_FILE="$WORK/probe-index" git update-index --add --cacheinfo "100644,$empty_blob,$p" || closed probe_index_failed
-            done
-            for g in "${ALLOW[@]}"; do
-              hits="$(GIT_INDEX_FILE="$WORK/probe-index" git ls-files -z -- ":(glob)$g" | tr '\0' '\n')" || closed allow_glob_unreadable
-              broad=0
-              for depth in 1 2 3; do
-                all=1
-                case "$depth" in 1) set -- "${P1[@]}" ;; 2) set -- "${P2[@]}" ;; 3) set -- "${P3[@]}" ;; esac
-                for p in "$@"; do
-                  case "$NL$hits$NL" in *"$NL$p$NL"*) ;; *) all=0 ;; esac
-                done
-                [ "$all" = 1 ] && broad=1
-              done
-              if [ "$broad" = 1 ]; then
-                printf 'allow_file_too_broad: %s\n' "$(q "$g")"
-                FAILED="${FAILED/allow_file_too_broad/} allow_file_too_broad"
-              else
-                printf 'allow glob (base): %s\n' "$(q "$g")"
-                EXCLUDES+=(":(exclude,glob)$g")
-              fi
-            done
-          fi
+          for g in ${ALLOW[@]+"${ALLOW[@]}"}; do
+            if literal_root "$g"; then
+              printf 'allow glob (base): %s\n' "$(q "$g")"
+              EXCLUDES+=(":(exclude,glob)$g")
+            else
+              printf 'allow_file_too_broad: %s\n' "$(q "$g")"
+              FAILED="${FAILED/allow_file_too_broad/} allow_file_too_broad"
+            fi
+          done
 
           # ---- Marker scan, every head: the added lines of each file outside docs/specs/** and the allow globs.
           git diff --name-only -z "${DIFF_OPTS[@]}" "$RANGE" -- . "${EXCLUDES[@]}" >"$WORK/scan" || closed diff_failed

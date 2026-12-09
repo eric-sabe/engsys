@@ -886,6 +886,26 @@ t_guard() {
   GB="$(git -C "$GR" rev-parse HEAD)"; git -C "$GR" checkout -q -b proto/x
   add_line src/a.ts 'export const p = 1;'; g_head; run_guard pull_request proto/x
   g_fail "CT-IG-47 [$SH]: proto/x into base agent/5-y fails, naming NA-IG-2 (whatever the base)" NA-IG-2
+  # The diff is <base>...<head>: a base that moved on after the head forked brings none of its own changes in.
+  g_new; git -C "$GR" checkout -q -b spike/x; echo '# x' >"$GR/docs/specs/x.md"; g_head
+  git -C "$GR" checkout -q main; echo 'export const m = 1;' >"$GR/src/moved.ts"; commit "$GR" moved-on
+  run_guard pull_request spike/x "$(git -C "$GR" rev-parse HEAD)" "$GH"
+  g_pass "CT-IG-47 [$SH]: spike/x adding a spec passes against a base that changed src/ after the fork (three dots)"
+  # Exactly one merge base. A criss-cross history (main merged spike/x, spike/x then merged main's older tip and
+  # reverted it) has two, and a three-dot diff against either one would miss the revert: fail closed, both rules.
+  g_new; echo 'const v = "c";' >"$GR/src/f.ts"; commit "$GR" R0; local r0; r0="$(git -C "$GR" rev-parse HEAD)"
+  echo 'const v = "d";' >"$GR/src/f.ts"; commit "$GR" M1; local m1; m1="$(git -C "$GR" rev-parse HEAD)"
+  git -C "$GR" checkout -q -b spike/x "$r0"; echo '# s' >"$GR/docs/specs/s.md"; commit "$GR" S1
+  git -C "$GR" checkout -q main; git -C "$GR" merge -q --no-ff -m M2 spike/x; local m2; m2="$(git -C "$GR" rev-parse HEAD)"
+  git -C "$GR" checkout -q spike/x; git -C "$GR" merge -q --no-ff --no-commit "$m1" >/dev/null 2>&1
+  echo 'const v = "c";' >"$GR/src/f.ts"; echo "$m" >"$GR/src/g.ts"; commit "$GR" S2; GH="$(git -C "$GR" rev-parse HEAD)"
+  eq "CT-IG-47 [$SH]: the criss-cross fixture has two merge bases" 2 "$(git -C "$GR" merge-base --all "$m2" "$GH" | wc -l | tr -d ' ')"
+  run_guard pull_request spike/x "$m2" "$GH"
+  g_closed "CT-IG-47 [$SH]: two merge bases fail closed on a docs-only head (a reverted src/ change cannot pass)" multiple_merge_bases
+  run_guard pull_request feature/x "$m2" "$GH"
+  g_closed "CT-IG-48 [$SH]: two merge bases fail closed for the marker scan too" multiple_merge_bases
+  run_guard merge_group "" "$m2" "$GH"
+  g_closed "CT-IG-49 [$SH]: ...and on merge_group" multiple_merge_bases
 
   # CT-IG-48: the marker scan on every head (feature/x, adding in src/). Fail x4 ...
   g_new; add_line src/a.ts "$m"; g_head; run_guard pull_request feature/x
@@ -918,6 +938,16 @@ t_guard() {
   done
   g_new "# comment${NL}src/fixtures/**${NL}"; add_line src/a.ts 'export const b = 2;'; g_head; run_guard pull_request feature/x
   g_pass "CT-IG-48 control [$SH]: a comment and a narrow glob are not too broad"
+  # ... a glob whose first segment is not a plain literal is too broad even when it misses some paths: each of
+  #     these would hide the markers in src/a.ts and lib/deep/er/x.ts, and both are still reported.
+  for glob in '[a-z]*/**' '[!.]*/**' '**/*.*' '**/*.ts' '../**' 'src/../**' '/src/**' 'src//**'; do
+    g_new "$glob"; mkdir -p "$GR/lib/deep/er"; echo "$m" >"$GR/lib/deep/er/x.ts"; add_line src/a.ts "$m"; g_head
+    run_guard pull_request feature/x
+    g_fail "CT-IG-48 [$SH]: base allow glob '$glob' fails allow_file_too_broad" allow_file_too_broad
+    has "  …and the markers it would hide are still found" "marker: lib/deep/er/x.ts" "$GOUT"
+  done
+  g_new '.github/fixtures/**'; mkdir -p "$GR/.github/fixtures"; echo "$m" >"$GR/.github/fixtures/m.ts"; g_head; run_guard pull_request feature/x
+  g_pass "CT-IG-48 control [$SH]: a dotted literal first segment (.github/fixtures/**) is narrow"
   # ... fail: the allow file never relaxes the docs-only rule.
   g_new 'src/**'; add_line src/a.ts 'export const b = 2;'; g_head; run_guard pull_request proto/x
   g_fail "CT-IG-48 [$SH]: allow glob src/** on head proto/x fails the docs-only rule" NA-IG-2
@@ -970,6 +1000,29 @@ t_guard() {
     "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>&1)"; GRC=$?
   g_fail "CT-IG-49 [$SH]: a perl module in the PR checkout is never loaded, even with PERL5LIB=. and PERL_USE_UNSAFE_INC=1" "marker: src/a.ts"
   lacks "  …it never ran" "planted Encode.pm" "$GOUT"
+  # Git's own stderr goes into the block too: with GIT_TRACE on, git echoes each argv, paths included, on stderr.
+  g_new; echo "$m" >"$GR/::error::trace.ts"; g_head
+  GOUT="$(cd "$GR" && env GIT_TRACE=1 EVENT_NAME=pull_request HEAD_REF=feature/x BASE_SHA="$GB" HEAD_SHA="$GH" \
+    "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>"$T/guard-stderr-$SHNAME")"; GRC=$?
+  g_fail "CT-IG-49 [$SH]: with GIT_TRACE=1 the marker in ::error::trace.ts still fails" "marker: ::error::trace.ts"
+  has "  …git's trace (it names the path) was printed" "trace:" "$GOUT"
+  eq "CT-IG-49 [$SH]: the guard writes nothing to stderr: git's messages stay inside the block" "" "$(cat "$T/guard-stderr-$SHNAME")"
+  eq "  …and outside the block only the guard's own lines print" "" "$(foreign_outside)"
+  # A truncated patch is a parse error, never a pass: a git that drops the last line of every -U0 patch.
+  mkdir -p "$T/trunc-git-$SHNAME"
+  printf '#!/bin/sh\ncase " $* " in *" -U0 "*) "$REAL_GIT" "$@" | sed '"'"'$d'"'"'; exit 0 ;; esac\nexec "$REAL_GIT" "$@"\n' >"$T/trunc-git-$SHNAME/git"
+  chmod +x "$T/trunc-git-$SHNAME/git"
+  g_new; add_line src/a.ts "$m"; add_line src/a.ts 'export const z = 9;'; g_head
+  GOUT="$(cd "$GR" && env REAL_GIT="$(command -v git)" PATH="$T/trunc-git-$SHNAME:$PATH" EVENT_NAME=pull_request HEAD_REF=feature/x \
+    BASE_SHA="$GB" HEAD_SHA="$GH" "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>&1)"; GRC=$?
+  g_closed "CT-IG-49 [$SH]: a truncated -U0 patch fails closed" scan_parse_error
+  # The allow file must be a regular file on the base: a symlink whose target text reads as a glob is not one.
+  g_new; mkdir -p "$GR/.github"; ln -s 'src/**' "$GR/.github/contained-branch-guard.allow"; commit "$GR" symlink-allow
+  GB="$(git -C "$GR" rev-parse HEAD)"; add_line src/a.ts "$m"; g_head; run_guard pull_request feature/x
+  g_closed "CT-IG-49 [$SH]: a base allow file that is a symlink fails closed" allow_file_unreadable
+  g_new; mkdir -p "$GR/.github/contained-branch-guard.allow"; echo 'src/**' >"$GR/.github/contained-branch-guard.allow/x"
+  commit "$GR" dir-allow; GB="$(git -C "$GR" rev-parse HEAD)"; add_line src/a.ts "$m"; g_head; run_guard pull_request feature/x
+  g_closed "CT-IG-49 [$SH]: a base allow file that is a directory fails closed" allow_file_unreadable
   # fail closed
   g_new; add_line src/a.ts 'export const b = 2;'; g_head
   run_guard pull_request feature/x ""; g_closed "CT-IG-49 [$SH]: an empty BASE_SHA fails closed" bad_base_sha
@@ -1027,6 +1080,16 @@ else
   has "CT-IG-51: the guard context is required" '"context": "contained-branch-guard"' "$up"
   has "CT-IG-51: ...pinned to GitHub Actions" '"integration_id": 15368' "$up"
   has "CT-IG-51: a read-only default GITHUB_TOKEN" "default_workflow_permissions=read" "$up"
+  has "CT-IG-51: ...and Actions may not approve pull requests by default" "can_approve_pull_request_reviews=false" "$up"
+  lacks "  …never set true in a command" "can_approve_pull_request_reviews=true" "$up"
+  has "CT-IG-51: path-filtered required checks get the skip companion for spec PRs (Infrastructure § 2)" "required-check-skip.yml.example" "$up"
+  case "$up" in
+    *"Copy the guard"*"skip companion"*"Add the ruleset"*) ok "CT-IG-51: the skip companion step comes before the ruleset" ;;
+    *) bad "CT-IG-51: the skip companion step comes before the ruleset" ;;
+  esac
+  has "CT-IG-51: the pinned context is said to mean only the GitHub Actions app" "only that the GitHub Actions app reported the context" "$up"
+  has "  …a side-branch push workflow with checks: write can still forge it" "checks: write" "$up"
+  has "  …and the plan-dependent hardening is named" "file_path_restriction" "$up"
   has "CT-IG-51: deploy secrets only in environments limited to the default branch" "deployment branch policy" "$up"
   has "CT-IG-51: cloud OIDC trust bound to the default branch or an environment" "OIDC" "$up"
   has "  …with the subject claims" ":environment:" "$up"
