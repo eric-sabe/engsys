@@ -765,6 +765,18 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
     });
   });
 
+  test('a malformed engsys.config.yaml on the default branch fails a bug closed (exit 1) and is never read for a feature', () => {
+    withSandbox((sb) => {
+      onDefaultBranch(sb, { 'engsys.config.json': '{ "issue_tracker": ' });
+      sb.fixture({ body: meta(bugMetaLines()) });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /cannot read the tracker setting: engsys\.config\.json at the default branch does not parse/);
+      sb.fixture();
+      assert.equal(sb.gate(ARGS()).code, 0, 'a feature issue does not read the tracker');
+    });
+  });
+
   test('--phase pr passes the tracker and the globs: a bug spec whose diff adds the regression id passes; a diff hitting Dockerfile is 8', () => {
     withSandbox((sb) => {
       sb.fixture({ body: bugBody('core/**') });
