@@ -179,13 +179,12 @@ describe('CT-IG-28: start-gate.mjs runs the whole start gate and prints the cata
     });
   });
 
-  test('CT-IG-28 (review round 2 F5): a trusted bug with no spec_refs passes with a bug_spec_deferred warning; a feature stays silent', () => {
+  test('CT-IG-28 (review round 2 F5, rewritten by CT-IG-40): a trusted bug with no spec_refs and no bug spec stops with exit 6; a feature stays silent', () => {
     withSandbox((sb) => {
       sb.fixture({ body: meta(['schema: 2', 'track: bug', 'touches:', '  - core/**']) });
       const r = sb.gate(ARGS());
-      assert.equal(r.code, 0, r.stderr);
-      assert.match(r.stderr, /^start-gate: warning: bug_spec_deferred \(#12 is a trusted bug with no spec_refs/);
-      assert.equal(r.stderr.split('\n').filter(Boolean).length, 1, 'one line, nothing else');
+      assert.equal(r.code, 6, r.stderr);
+      assert.doesNotMatch(r.stderr, /bug_spec_deferred/);
       sb.fixture();
       assert.equal(sb.gate(ARGS()).stderr, '', 'a passing feature issue is still silent');
     });

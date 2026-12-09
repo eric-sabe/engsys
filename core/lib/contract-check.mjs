@@ -185,18 +185,155 @@ function collectRepoTestFiles(dir, out = []) {
 
 const MAX_SPEC_BYTES = 4 * 1024 * 1024;
 
+/** The trackers contract-check knows (`--tracker`). Bug specs are GitHub-only (Architecture § 7, "Linear"). */
+export const TRACKERS = Object.freeze(['github', 'linear']);
+
 /**
- * What spec an issue needs (Architecture § 6). `none_legacy` is a trusted `schema: 1` issue.
- * In this phase a `schema: 2` bug without refs still answers `none_legacy`; P6 adds the `bug_spec` branch.
+ * What spec an issue needs (Architecture § 6). `none_legacy` is a trusted `schema: 1` issue. A `schema: 2` bug with no
+ * `spec_refs` needs a trusted bug spec (`bug_spec`); anything else needs `spec_refs`. On a Linear tracker author
+ * identity and edit history cannot be verified, so there is no bug spec: every track needs `spec_refs`, and a bug with
+ * no spec is exit 7 (`G4`), never 6.
  */
-export function requiredSpec(meta) {
+export function requiredSpec(meta, { tracker = 'github' } = {}) {
   if (String(meta?.schema ?? '1') === '1') return 'none_legacy';
-  if (meta?.track === 'bug' && !(meta.spec_refs?.length)) return 'none_legacy'; // P6: 'bug_spec'
-  return 'spec_refs';
+  if (tracker === 'linear') return 'spec_refs';
+  return meta?.track === 'bug' && !(Array.isArray(meta.spec_refs) && meta.spec_refs.length) ? 'bug_spec' : 'spec_refs';
 }
 
 /** Exit code of each status that is not a plain failure (Architecture § 6). Everything else is 1. */
-export const STATUS_EXIT = Object.freeze({ spec_not_on_base: 5, spec_missing: 7, missing_issue_meta: 9 });
+export const STATUS_EXIT = Object.freeze({ spec_not_on_base: 5, bug_spec_missing: 6, spec_missing: 7, bug_spec_escalate: 8, missing_issue_meta: 9 });
+
+/** A contract test case id, as read from a Testing Strategy table and from a bug spec. Used with matchAll only. */
+const CASE_ID_RE = /\bCT-[A-Z0-9-]+\b/g;
+/** A bug spec's regression id, as issue-contract.mjs writes it. */
+const REGRESSION_ID_RE = /^CT-[A-Z0-9-]{1,96}$/;
+/** The most `security_sensitive_globs` entries, and the longest one, read from --sensitive-globs-file. */
+const MAX_SENSITIVE_GLOBS = 1000;
+const MAX_GLOB_LENGTH = 500;
+
+/**
+ * A `security_sensitive_globs` entry as an anchored RegExp, in the fleet's glob dialect (security-sensitive.mjs
+ * `compileGlob`, which mm-preflight uses; it is not importable here because it loads mm-config.mjs, which copy mode does
+ * not install, so contract-check.test.mjs checks the two agree): `*` and `?` stay in one segment, `**` crosses segments,
+ * a leading `**` followed by a slash also matches at the root, and every other character is literal.
+ */
+export function sensitiveGlobRegExp(glob) {
+  let re = '';
+  const g = String(glob);
+  for (let i = 0; i < g.length;) {
+    if (g.startsWith('**/', i)) { re += '(?:.*/)?'; i += 3; continue; }
+    if (g.startsWith('**', i)) { re += '.*'; i += 2; continue; }
+    const c = g[i++];
+    re += c === '*' ? '[^/]*' : c === '?' ? '[^/]' : c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** The segments of a glob before its first segment that holds a wildcard, and whether it has one. */
+function staticPrefix(glob) {
+  const segs = String(glob).replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '').split('/').filter((x) => x !== '' && x !== '.');
+  const k = segs.findIndex((x) => /[*?[{]/.test(x));
+  return { segs: k === -1 ? segs : segs.slice(0, k), wild: k !== -1 };
+}
+
+/**
+ * Where a bug's `touches` can reach a sensitive path (Architecture § 6, exit 8). A glob hits when, read as a path, it is a
+ * tripwire path (a CI directory, a lockfile); when it matches one of the root-level tripwire probes with the matcher that
+ * decides undeclared touches (`**`, `*.json`); or when it can overlap a `security_sensitive_globs` entry
+ * (as a path it matches the entry; the entry is a literal path the glob matches; or both have wildcards and one's
+ * leading literal segments are a prefix of the other's). Over-detects on purpose: the pr-phase diff check is exact.
+ * → [{ path: <the touches glob>, tw? , glob?, probe? }]
+ */
+export function touchesEscalations(touches, sensitiveGlobs = []) {
+  const out = [];
+  const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g), pre: staticPrefix(g) }));
+  for (const raw of Array.isArray(touches) ? touches : []) {
+    const t = String(raw);
+    const literal = matchTripwires([t]);
+    if (literal.length) { out.push({ path: t, tw: literal[0].tw }); continue; }
+    const probe = TRIPWIRE_PROBES.find((p) => matchesTouchesGlobs(p, [t]));
+    if (probe) { out.push({ path: t, tw: matchTripwires([probe])[0].tw, probe }); continue; }
+    const tp = staticPrefix(t);
+    const norm = t.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
+    const hit = compiled.find(({ g, re, pre }) => {
+      if (re.test(norm)) return true;
+      if (!pre.wild) return matchesTouchesGlobs(pre.segs.join('/'), [t]);
+      if (!tp.wild) return false;
+      const n = Math.min(tp.segs.length, pre.segs.length);
+      for (let i = 0; i < n; i++) if (tp.segs[i].toLowerCase() !== pre.segs[i].toLowerCase()) return false;
+      return true;
+    });
+    if (hit) out.push({ path: t, glob: hit.g });
+  }
+  return out;
+}
+
+/** Where a diff's paths hit a tripwire path or a `security_sensitive_globs` entry. → [{ path, tw? , glob? }] */
+export function pathEscalations(paths, sensitiveGlobs = []) {
+  const compiled = sensitiveGlobs.map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
+  const out = [];
+  for (const p of paths) {
+    const tw = matchTripwires([p]);
+    if (tw.length) { out.push({ path: String(p), tw: tw[0].tw }); continue; }
+    const norm = String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+    const hit = compiled.find(({ re }) => re.test(norm));
+    if (hit) out.push({ path: String(p), glob: hit.g });
+  }
+  return out;
+}
+
+/**
+ * The added lines of a unified diff (`git diff -U0`): `+` lines inside a hunk, never a `+++` file header. Linear.
+ */
+export function addedLinesOf(diffText) {
+  const out = [];
+  let inHunk = false;
+  for (const line of String(diffText ?? '').split('\n')) {
+    if (line.startsWith('diff --git ')) inHunk = false;
+    else if (line.startsWith('@@')) inHunk = true;
+    else if (inHunk && line.startsWith('+')) out.push(line.slice(1));
+  }
+  return out;
+}
+
+const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--find-renames', '-U0'];
+const MAX_DIFF_BUFFER = 256 * 1024 * 1024;
+const MAX_UNTRACKED_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The diff's added lines, for the regression-id rule. → { lines } | { error }. Never throws.
+ *   - git base and HEAD (start-gate --phase pr, the CLI): `git diff -U0 <base>...HEAD`;
+ *   - a git base and a working-tree head (worker-run: uncommitted edits on the frozen head): `git diff -U0 <ref>` for
+ *     tracked files, and every line of each untracked regular file in `changedFiles` (inside the repo, no symlink,
+ *     at most MAX_UNTRACKED_BYTES; a larger one adds nothing, which can only fail the rule);
+ *   - otherwise there is no diff to read.
+ */
+function readAddedLines(repoRoot, { baseRef, source, head, changedFiles }) {
+  const opts = { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE, maxBuffer: MAX_DIFF_BUFFER };
+  try {
+    if (source.kind === 'git' && head?.kind === 'fs' && Array.isArray(changedFiles)) {
+      if (baseRefProblem(source.ref) && source.ref !== 'HEAD') return { error: `unusable base ${JSON.stringify(String(source.ref).slice(0, 80))}` };
+      const lines = addedLinesOf(hermeticGit(repoRoot, ['diff', ...DIFF_FLAGS, source.ref, '--'], opts));
+      const untracked = new Set(hermeticGit(repoRoot, ['ls-files', '--others', '--exclude-standard', '-z'], opts).split('\0').filter(Boolean));
+      const root = fs.realpathSync(repoRoot);
+      for (const f of changedFiles) {
+        const rel = String(f).replace(/\\/g, '/');
+        if (!untracked.has(rel) || path.isAbsolute(rel) || rel.split('/').includes('..')) continue;
+        const abs = path.join(root, rel);
+        const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+        if (!st || !st.isFile() || st.size > MAX_UNTRACKED_BYTES) continue;
+        lines.push(...fs.readFileSync(abs, 'utf8').split('\n'));
+      }
+      return { lines };
+    }
+    if (baseRef && !baseRefProblem(baseRef)) {
+      return { lines: addedLinesOf(hermeticGit(repoRoot, ['diff', ...DIFF_FLAGS, `${baseRef}...HEAD`, '--'], opts)) };
+    }
+  } catch (e) {
+    return { error: String(e?.stderr || e?.message || e).trim().split('\n')[0].slice(0, 200) };
+  }
+  return { error: 'no diff was given (a changed-file list alone has no lines)' };
+}
 
 function coded(code, message) {
   const err = new Error(message);
@@ -354,6 +491,14 @@ export function readIssueContract(doc) {
       }
     }
   }
+  // The bug spec issue-contract.mjs resolved (P6): null, or the four fields with one regression id. A file written
+  // before P6 has no key, which reads as null.
+  const b = c.bugSpec;
+  if (b !== undefined && b !== null) {
+    if (!plain(b) || Object.getPrototypeOf(b) !== Object.prototype) return { error: '`contract.bugSpec` must be an object or null' };
+    for (const k of ['rootCause', 'fix', 'outOfScope', 'regressionCaseId']) if (typeof b[k] !== 'string' || !b[k].trim()) return { error: `\`contract.bugSpec.${k}\` must be a non-empty string` };
+    if (!REGRESSION_ID_RE.test(b.regressionCaseId)) return { error: '`contract.bugSpec.regressionCaseId` must be one CT-* id' };
+  }
   return { contract: c };
 }
 
@@ -465,6 +610,9 @@ export function verifyContract({
   phase = 'pr',
   specSource = null,
   headSource = null,
+  tracker = 'github',
+  sensitiveGlobs = [],
+  addedLines = null,
 } = {}) {
   const errors = [];
   const warnings = [];
@@ -486,6 +634,7 @@ export function verifyContract({
       specEdits: [],
       missingCaseIds: [],
       resolvedSpecSlices: [],
+      escalations: [],
       errors,
       warnings,
       ...extra,
@@ -510,14 +659,14 @@ export function verifyContract({
       return result('issue_json_required');
     }
     bodiesWithMeta += 1;
-    metas.push({ label: `Issue[${idx + 1}]`, meta: parsed.meta });
+    metas.push({ label: `Issue[${idx + 1}]`, meta: parsed.meta, bugSpec: null, ignored: [] });
   }
   for (const [idx, c] of issueContracts.entries()) {
     if (c.meta === null) {
       const why = (c.ignored ?? []).map((x) => x?.reason).filter(Boolean);
       fail('missing_issue_meta', `Issue-json[${idx + 1}]: no trusted <!-- engsys:issue-meta --> block${why.length ? ` (ignored: ${why.join(', ')})` : ''}.`);
     } else {
-      metas.push({ label: `Issue-json[${idx + 1}]`, meta: c.meta });
+      metas.push({ label: `Issue-json[${idx + 1}]`, meta: c.meta, bugSpec: c.bugSpec ?? null, ignored: Array.isArray(c.ignored) ? c.ignored : [] });
     }
   }
   if (bodiesWithMeta === 0 && issueContracts.length === 0) {
@@ -528,13 +677,23 @@ export function verifyContract({
   const strictRefs = new Set(); // refs a schema-2 issue requires
   const implicitTouches = []; // exact spec paths cited by schema-2 issues (Architecture § 6)
   const allRefs = new Set();
-  for (const { label, meta } of metas) {
-    const req = requiredSpec(meta);
+  const bugIssues = []; // the issues that proceed on a bug spec (requiredSpec 'bug_spec')
+  const escalations = [];
+  for (const m of metas) {
+    const { label, meta } = m;
+    const req = requiredSpec(meta, { tracker });
     const refs = Array.isArray(meta.spec_refs) ? meta.spec_refs : [];
     if (req === 'none_legacy') {
-      if (String(meta.schema ?? '1') === '1' && !warnings.includes('legacy_meta')) warnings.push('legacy_meta');
-      // A trusted schema 2 bug with no spec_refs needs no spec until P6 adds the bug-spec rule; say so (review F5).
-      else if (String(meta.schema) !== '1' && !warnings.includes('bug_spec_deferred')) warnings.push('bug_spec_deferred');
+      if (!warnings.includes('legacy_meta')) warnings.push('legacy_meta');
+    } else if (req === 'bug_spec') {
+      // Architecture § 6, exits 6 and 8 (P6): a bug with no spec_refs proceeds only on a trusted bug spec, and never
+      // when its touches reach a sensitive path. Both are checked whatever the other says; the lowest exit wins.
+      bugIssues.push(m);
+      if (!m.bugSpec) {
+        const why = m.ignored.filter((x) => x?.block === 'bug_spec').map((x) => `${x.where}: ${x.reason}`);
+        fail('bug_spec_missing', `${label}: a bug with no spec_refs needs a trusted bug spec on the issue (run /file-issue #<n>)${why.length ? `; ignored: ${why.join(', ')}` : ''}.`);
+      }
+      for (const h of touchesEscalations(meta.touches, sensitiveGlobs)) escalations.push({ issue: label, source: 'touches', ...h });
     } else if (req === 'spec_refs') {
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
       for (const r of refs) {
@@ -578,6 +737,25 @@ export function verifyContract({
       for (const f of files) {
         const norm = String(f).replace(/\\/g, '/').replace(/^\.\//, '');
         if (!matchesTouchesGlobs(f, allTouches) && !implicitTouches.includes(norm)) undeclaredTouches.push(f);
+      }
+    }
+    // A bug's diff (Architecture § 6, exit 8): every changed path the bug's touches cover, or no issue's touches cover,
+    // that is a tripwire path or a security_sensitive_globs entry. A path only another issue of the batch declares is
+    // that issue's. Both sides of a rename count: a diff git computed here is re-listed without rename detection.
+    if (bugIssues.length) {
+      let paths = files;
+      if (!Array.isArray(changedFiles) && baseRef && !baseRefProblem(baseRef)) {
+        try {
+          paths = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE, maxBuffer: MAX_DIFF_BUFFER }).split('\0').filter(Boolean);
+        } catch (e) {
+          errors.push(`could not list ${baseRef}...HEAD without rename detection in ${repoRoot}: ${e?.message || e}`);
+        }
+      }
+      const others = metas.filter((m) => !bugIssues.includes(m)).flatMap(({ meta }) => (Array.isArray(meta.touches) ? meta.touches : []));
+      for (const { label, meta } of bugIssues) {
+        const own = Array.isArray(meta.touches) ? meta.touches : [];
+        const mine = paths.filter((f) => matchesTouchesGlobs(f, own) || !matchesTouchesGlobs(f, others));
+        for (const h of pathEscalations(mine, sensitiveGlobs)) escalations.push({ issue: label, source: 'diff', ...h });
       }
     }
     coCommitAllowed = hasCoCommitJustification(prBody);
@@ -687,6 +865,31 @@ export function verifyContract({
     specEdits.sort();
   }
 
+  if (escalations.length) {
+    const named = escalations.slice(0, 5).map((x) => `${x.path} (${x.tw ?? `security_sensitive_globs: ${x.glob}`}, ${x.source})`);
+    fail('bug_spec_escalate', `${[...new Set(escalations.map((x) => x.issue))].join(', ')}: a bug spec cannot cover a sensitive path: ${named.join(', ')}${escalations.length > 5 ? `, and ${escalations.length - 5} more` : ''}. Run /spec #<n>.`);
+  }
+
+  // Bug regression test (Architecture § 6): at --phase pr, each bug spec's CT-* id appears in an added line of the diff,
+  // in any file. A removed line or a context line does not count. With no diff to read the rule fails closed, unless the
+  // caller turned test-id checks off (mm-preflight, which reads no head commit until P9): then it says so in `warnings`.
+  const missingRegressionIds = [];
+  const withSpec = bugIssues.filter((m) => m.bugSpec);
+  if (!start && withSpec.length) {
+    const read = Array.isArray(addedLines) ? { lines: addedLines } : readAddedLines(repoRoot, { baseRef, source, head, changedFiles });
+    if (read.error && !checkTestIds) {
+      if (!warnings.includes('regression_test_unchecked')) warnings.push('regression_test_unchecked');
+    } else {
+      const added = new Set();
+      for (const l of read.lines ?? []) for (const x of String(l).matchAll(CASE_ID_RE)) added.add(x[0]);
+      for (const { label, bugSpec } of withSpec) {
+        if (added.has(bugSpec.regressionCaseId)) continue;
+        missingRegressionIds.push(bugSpec.regressionCaseId);
+        errors.push(`regression_test_missing: ${label}'s bug spec names ${bugSpec.regressionCaseId}, which no added line of the diff holds${read.error ? ` (the diff could not be read: ${read.error})` : ''}; add the regression test that fails before the fix.`);
+      }
+    }
+  }
+
   const missingCaseIds = [];
   if (!start && checkTestIds && requiredCaseIds.size > 0) {
     const testFiles = collectRepoTestFiles(repoRoot);
@@ -715,7 +918,9 @@ export function verifyContract({
         ? 'invalid_spec_path'
         : specNotShipped
           ? 'spec_not_shipped'
-          : missingCaseIds.length > 0
+          : missingRegressionIds.length > 0
+            ? 'regression_test_missing'
+            : missingCaseIds.length > 0
             ? 'missing_test_case_ids'
             : 'contract_error';
 
@@ -724,6 +929,8 @@ export function verifyContract({
     implicitTouches: start ? [] : implicitTouches,
     specEdits,
     missingCaseIds,
+    escalations,
+    missingRegressionIds,
     resolvedSpecSlices: resolvedSpecSlices.map((s) => ({
       specPath: s.specPath,
       heading: s.heading,
@@ -758,6 +965,9 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         'head-snapshot': { type: 'string', default: '' },
         'changed-files-file': { type: 'string', default: '' },
         'no-test-id-check': { type: 'boolean', default: false },
+        // P6: the tracker (Architecture § 7, "Linear") and the repo's security_sensitive_globs (exit 8), one per line.
+        tracker: { type: 'string', default: 'github' },
+        'sensitive-globs-file': { type: 'string', default: '' },
         // Removed (Architecture § 6): still accepted so an old caller's `--tier S` is ignored (CT-IG-23), never a bypass.
         tier: { type: 'string' },
       },
@@ -765,7 +975,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
       allowPositionals: false,
       tokens: true,
     }));
-    if (tokens.filter((t) => t.kind === 'option' && t.name === 'phase').length > 1) throw new Error('--phase given more than once');
+    for (const once of ['phase', 'tracker']) if (tokens.filter((t) => t.kind === 'option' && t.name === once).length > 1) throw new Error(`--${once} given more than once`);
   } catch (e) {
     return usageFail(err, String(e?.message || e).split('\n')[0]);
   }
@@ -794,6 +1004,19 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     return usageFail(err, '--phase pr with --spec-snapshot needs --head-snapshot: the head is never read from the working tree');
   }
   if (values['changed-files'] && values['changed-files-file']) return usageFail(err, '--changed-files and --changed-files-file name two file lists; pass one');
+  const tracker = String(values.tracker);
+  if (!TRACKERS.includes(tracker)) return usageFail(err, `--tracker must be ${TRACKERS.join(' or ')}, got ${JSON.stringify(tracker.slice(0, 40))}`);
+  // --sensitive-globs-file: the repo's security_sensitive_globs, one per line (blank lines and # comments skipped). An
+  // unreadable or malformed file is a usage error, never an empty list: it can only add escalations.
+  let sensitiveGlobs = [];
+  if (values['sensitive-globs-file']) {
+    try {
+      sensitiveGlobs = fs.readFileSync(path.resolve(String(values['sensitive-globs-file'])), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    } catch (e) {
+      return usageFail(err, `--sensitive-globs-file unreadable: ${e?.message || e}`);
+    }
+    if (sensitiveGlobs.length > MAX_SENSITIVE_GLOBS || sensitiveGlobs.some((g) => g.length > MAX_GLOB_LENGTH)) return usageFail(err, `--sensitive-globs-file: at most ${MAX_SENSITIVE_GLOBS} globs of at most ${MAX_GLOB_LENGTH} characters`);
+  }
 
   let specSource;
   if (kind === 'snapshot') {
@@ -900,6 +1123,8 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     phase,
     specSource,
     headSource: kind === 'git' ? { kind: 'git', root: repoRoot, ref: 'HEAD' } : headSnapshot,
+    tracker,
+    sensitiveGlobs,
   });
 
   out.write(JSON.stringify(res, null, 2) + '\n');

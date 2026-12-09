@@ -462,7 +462,10 @@ fails `issue_trust_unreadable` (commit `.claude/engsys-operators.yml` on the
 default branch to fix it). When it
 runs, a cited spec that is 404 at the base fails `spec_not_on_base` (so does a
 spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
-passes with a visible `bug_spec_deferred` warning until P6.
+needs a trusted bug spec on the issue (`bug_spec_missing`, exit 6) and fails
+`bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path;
+its regression id is not checked here until P9 (a visible
+`regression_test_unchecked` warning).
 
 **`spec_only`.** A PR is `spec_only` when all of these hold, from complete API
 facts: at least one changed file; the paginated `pulls/<n>/files` list is as long

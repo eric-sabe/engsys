@@ -90,8 +90,9 @@
 #     contract-check's fall-back to one is unreachable from here.
 # The CT-* test-id check stays OFF (--no-test-id-check): it needs the head commit's test files, which only a git object
 # source can give, and preflight reads no working tree and runs no git in a tree a worker could have written. It returns
-# with the fleet-owned mirror (P9). A trusted schema 2 bug with no spec_refs is a visible `bug_spec_deferred` warning
-# (stderr, and `warnings` in contractCheck) until P6.
+# with the fleet-owned mirror (P9). So does the bug spec's regression-id rule, which needs the diff's added lines: until
+# then it is a visible `regression_test_unchecked` warning (stderr, and `warnings` in contractCheck). A trusted schema 2
+# bug with no spec_refs needs a trusted bug spec (bug_spec_missing) and escalates on a sensitive path (bug_spec_escalate).
 #
 # The spec gate (engsys#331, Architecture § 8, NA-IG-9): `specGate` says whether the PR needs an operator's approval because of
 # what it does to specs, as {gated: false} or {gated: true, kind: "spec_only"|"spec_edit", files, warnings, head, mergeBy:
@@ -546,7 +547,7 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
     if jq -e 'type == "object" and .ok == false' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then echo "$CONTRACT_JSON" >&2; exit 1; fi
     contract_fail contract_check_failed "contract-check exited $CC_RC: $(head -c 400 "$CC_WORK/cc.err")"
   fi
-  cat "$CC_WORK/cc.err" >&2   # warnings (legacy_meta, bug_spec_deferred) stay visible
+  cat "$CC_WORK/cc.err" >&2   # warnings (legacy_meta, regression_test_unchecked) stay visible
 fi
 
 # The spec gate. kind spec_only: the contract is skipped, each changed spec is validated at the head SHA, and a violation the same

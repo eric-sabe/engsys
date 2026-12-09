@@ -97,7 +97,8 @@ const OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
 const meta = (track, refs, touches) => [OPEN, `schema: ${kind === 'legacy' ? 1 : 2}`, `track: ${track}`, 'touches:', `  - ${touches}`, ...(refs ? ['spec_refs:', `  - ${refs}`] : []), '-->'].join('\n');
 const user = (login, id) => ({ __typename: 'User', login, databaseId: id });
 const author = kind === 'forged' ? user('mallory', 66) : user('op', 42);
-const body = `${kind === 'bug' ? meta('bug', null, 'src/**') : meta('feature', 'docs/specs/feat.md#Goal', kind === 'docsonly' ? 'docs/**' : 'src/**')}\n\nDo the thing.`;
+const BUG_SPEC = [['<', '!-- engsys:', 'bug-spec -->'].join(''), '### Root cause', 'r', '### Fix', 'f', '### Out of scope', 'o', '### Regression test', 'CT-FOO-01', ['<', '!-- /engsys:', 'bug-spec -->'].join('')].join('\n');
+const body = `${kind === 'bug' || kind === 'bugspec' ? meta('bug', null, 'src/**') : meta('feature', 'docs/specs/feat.md#Goal', kind === 'docsonly' ? 'docs/**' : 'src/**')}\n\nDo the thing.${kind === 'bugspec' ? `\n\n${BUG_SPEC}` : ''}`;
 const issue = kind === 'gone' ? { __status: 502 } : { number: 1, title: 'Test issue', url: 'https://github.com/acme/app/issues/1', state: 'OPEN',
   createdAt: '2026-11-01T00:00:00Z', body, authorAssociation: kind === 'forged' ? 'NONE' : 'OWNER', lastEditedAt: null, author, userContentEdits: { totalCount: 0, nodes: [] } };
 const graphql = { issue, 'comments:first': { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } };
@@ -614,8 +615,11 @@ CLOSING='[{"number":1,"repository":{"name":"other","owner":{"login":"evil"}}}]' 
 rc_is "a closing reference to another repository's issue 1 is not this repository's issue 1" 1
 has "  …missing_issue_meta" 'missing_issue_meta'
 ic_fixture bug; view; run --check-contract
-rc_is "a trusted schema 2 bug with no spec_refs passes until P6…" 0
-has "  …with a visible bug_spec_deferred warning" 'bug_spec_deferred'
+rc_is "a trusted schema 2 bug with no spec_refs and no bug spec fails (P6, CT-IG-40)…" 1
+has "  …as bug_spec_missing" '"status": "bug_spec_missing"'
+ic_fixture bugspec; view; run --check-contract
+rc_is "a trusted bug spec passes; preflight cannot read added lines until P9…" 0
+has "  …so the regression-id rule is a visible regression_test_unchecked warning" 'regression_test_unchecked'
 ic_fixture trusted; view
 
 echo "engsys#330: spec presence and the full file list (CT-IG-31)"
@@ -1052,7 +1056,7 @@ doc_has "spec_only and its gate" '`spec_only`'
 doc_has "the session-side checks are advisory" 'are advisory'
 doc_has "the unsandboxed worker adapters get no pre-push credit" '`anthropic`, `deepseek`'
 doc_has "  …until #367" '#367'
-doc_has "the visible bug_spec_deferred warning" 'bug_spec_deferred'
+doc_has "a bug with no spec_refs needs a trusted bug spec" 'bug_spec_missing'
 doc_has "base equals head or is a descendant" 'base_not_before_head'
 doc_has "contract-check unloadable" 'contract_check_unavailable'
 doc_has "closing issues unreadable" 'closing_issues_unreadable'
