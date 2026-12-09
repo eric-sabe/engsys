@@ -837,8 +837,12 @@ run_guard() { # <event> <head ref> [base sha] [head sha]; sets GOUT and GRC. Run
 }
 tail_of() { printf '%s' "$GOUT" | tail -n 8 | tr '\n' '~'; }
 g_pass() { if [ "$GRC" = 0 ]; then ok "$1"; else bad "$1" "rc $GRC: $(tail_of)"; fi; }
-g_fail() { # <desc> <needle>: a non-zero rc AND the needle printed
-  if [ "$GRC" != 0 ]; then has "$1" "$2" "$GOUT"; else bad "$1" "rc 0: $(tail_of)"; fi
+g_fail() { # <desc> <needle>: a rule failure: rc 1, the needle printed, and the run did not fail closed
+  if [ "$GRC" != 1 ]; then bad "$1" "rc $GRC (want 1): $(tail_of)"
+  else case "$GOUT" in *"fail closed"*) bad "$1" "failed closed, not on the rule: $(tail_of)" ;; *) has "$1" "$2" "$GOUT" ;; esac; fi
+}
+g_closed() { # <desc> <reason>: a fail-closed run: rc 2 and "fail closed: <reason>" printed
+  if [ "$GRC" = 2 ]; then has "$1" "fail closed: $2" "$GOUT"; else bad "$1" "rc $GRC (want 2): $(tail_of)"; fi
 }
 outside_block() { # the lines of $GOUT outside the ::stop-commands:: block
   printf '%s\n' "$GOUT" | awk '
@@ -961,23 +965,28 @@ t_guard() {
   check "  …a leading-dash path is never an option (no pwned2 file)" test ! -e "$GR/pwned2"
   lacks "  …a format character never reaches the log raw (paths print escaped)" "$rlo" "$GOUT"
   eq "  …outside the block only the guard's own lines print" "" "$(foreign_outside)"
+  g_new; printf 'package Encode; die "planted Encode.pm loaded\\n";\n' >"$GR/Encode.pm"; add_line src/a.ts "$m"; g_head
+  GOUT="$(cd "$GR" && env PERL_USE_UNSAFE_INC=1 PERL5LIB=. EVENT_NAME=pull_request HEAD_REF=feature/x BASE_SHA="$GB" HEAD_SHA="$GH" \
+    "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>&1)"; GRC=$?
+  g_fail "CT-IG-49 [$SH]: a perl module in the PR checkout is never loaded, even with PERL5LIB=. and PERL_USE_UNSAFE_INC=1" "marker: src/a.ts"
+  lacks "  …it never ran" "planted Encode.pm" "$GOUT"
   # fail closed
   g_new; add_line src/a.ts 'export const b = 2;'; g_head
-  run_guard pull_request feature/x ""; g_fail "CT-IG-49 [$SH]: an empty BASE_SHA fails closed" "fail closed"
-  run_guard pull_request feature/x "$GB" ""; g_fail "CT-IG-49 [$SH]: an empty HEAD_SHA fails closed" "fail closed"
-  run_guard pull_request feature/x "--output=$GR/pwned3"; g_fail "CT-IG-49 [$SH]: a BASE_SHA that reads as an option fails closed" bad_base_sha
+  run_guard pull_request feature/x ""; g_closed "CT-IG-49 [$SH]: an empty BASE_SHA fails closed" bad_base_sha
+  run_guard pull_request feature/x "$GB" ""; g_closed "CT-IG-49 [$SH]: an empty HEAD_SHA fails closed" bad_head_sha
+  run_guard pull_request feature/x "--output=$GR/pwned3"; g_closed "CT-IG-49 [$SH]: a BASE_SHA that reads as an option fails closed" bad_base_sha
   check "  …and was never passed to git (no pwned3 file)" test ! -e "$GR/pwned3"
-  run_guard pull_request feature/x "$(printf '%040d' 7)"; g_fail "CT-IG-49 [$SH]: a BASE_SHA missing from the repo fails closed" base_commit_missing
-  run_guard pull_request ""; g_fail "CT-IG-49 [$SH]: a pull_request with an empty head ref fails closed" empty_head_ref
-  run_guard push feature/x; g_fail "CT-IG-49 [$SH]: an unknown event fails closed" unknown_event
+  run_guard pull_request feature/x "$(printf '%040d' 7)"; g_closed "CT-IG-49 [$SH]: a BASE_SHA missing from the repo fails closed" base_commit_missing
+  run_guard pull_request ""; g_closed "CT-IG-49 [$SH]: a pull_request with an empty head ref fails closed" empty_head_ref
+  run_guard push feature/x; g_closed "CT-IG-49 [$SH]: an unknown event fails closed" unknown_event
   git -C "$GR" checkout -q --orphan lonely; git -C "$GR" rm -rqf . >/dev/null; echo z >"$GR/z.txt"; commit "$GR" lonely
   run_guard pull_request feature/x "$GB" "$(git -C "$GR" rev-parse HEAD)"
-  g_fail "CT-IG-49 [$SH]: unrelated histories (no merge base) fail closed" no_merge_base
+  g_closed "CT-IG-49 [$SH]: unrelated histories (no merge base) fail closed" no_merge_base
   P="$T/noperl-$SHNAME"; mkdir -p "$P"
   for tool in git od tr mktemp rm; do ln -sf "$(command -v "$tool")" "$P/$tool"; done
   GOUT="$(cd "$GR" && env PATH="$P" EVENT_NAME=pull_request HEAD_REF=feature/x BASE_SHA="$GB" HEAD_SHA="$GH" \
     "$SH" --noprofile --norc -eo pipefail "$GUARD_RUN" 2>&1)"; GRC=$?
-  g_fail "CT-IG-49 [$SH]: a missing tool (perl) fails closed" missing_tool_perl
+  g_closed "CT-IG-49 [$SH]: a missing tool (perl) fails closed" missing_tool_perl
   # merge_group: only the marker scan runs.
   g_new; add_line src/a.ts 'export const b = 2;'; g_head
   run_guard merge_group ""; g_pass "CT-IG-49 [$SH]: merge_group, empty head ref, a src/a.ts change passes (path rule skipped)"

@@ -65,6 +65,7 @@ jobs:
           set -euo pipefail
           export LC_ALL=C
           unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS
+          unset PERL5LIB PERLLIB PERL5OPT PERL5DB PERL_USE_UNSAFE_INC
           export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0
 
           # The two rules, written once (Architecture § 5). Tests grep for both literals.
@@ -107,7 +108,7 @@ jobs:
           for tool in git perl od tr mktemp; do
             command -v "$tool" >/dev/null 2>&1 || closed "missing_tool_$tool"
           done
-          perl -MEncode -e 1 >/dev/null 2>&1 || closed missing_tool_perl_encode
+          (cd / && perl -MEncode -e 1) >/dev/null 2>&1 || closed missing_tool_perl_encode
 
           token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || token=""
           case "$token" in *[!0-9a-f]*|'') closed no_stop_commands_token ;; esac
@@ -226,6 +227,7 @@ jobs:
           git diff --name-only -z "${DIFF_OPTS[@]}" "$RANGE" -- . "${EXCLUDES[@]}" >"$WORK/scan" || closed diff_failed
           # Reads one file's -U0 patch on stdin, walks its hunks by their line counts (so a header line never
           # passes for content), strips Unicode format characters, prints the new line numbers that match.
+          # Perl runs in $WORK, never in the PR checkout, so no module file from the PR can be loaded.
           # shellcheck disable=SC2016 # Perl code: the $ are Perl's
           SCAN='use strict; use warnings; use Encode qw(decode);
             my $re = qr/$ENV{MARKER_RE}/; my ($old, $new, $ln) = (0, 0, 0);
@@ -246,7 +248,7 @@ jobs:
           while IFS= read -r -d '' path; do
             n_scanned=$((n_scanned + 1))
             git diff -U0 --text "${DIFF_OPTS[@]}" "$RANGE" -- ":(literal)$path" >"$WORK/patch" || closed diff_failed
-            MARKER_RE="$MARKER_RE" perl -e "$SCAN" <"$WORK/patch" >"$WORK/lines" || closed scan_parse_error
+            (cd "$WORK" && MARKER_RE="$MARKER_RE" perl -e "$SCAN" <"$WORK/patch" >"$WORK/lines") || closed scan_parse_error
             if [ -s "$WORK/lines" ]; then
               lines="$(tr '\n' ' ' <"$WORK/lines")"
               printf 'marker: %s line(s) %s\n' "$(q "$path")" "${lines% }"
