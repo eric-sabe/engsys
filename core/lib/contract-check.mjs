@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isMainEntry } from './is-main.mjs';
+// The one sensitive-path list (Architecture § 6): bug escalation reads it here and keeps no copy of its own.
+import { TRIPWIRE_PROBES, matchTripwires } from './tripwire-paths.mjs';
 import {
   isOutcomeFilled,
   parseSpecFrontmatter,

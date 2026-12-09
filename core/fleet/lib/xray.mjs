@@ -1671,6 +1671,7 @@ export function inspectSddAndContracts(ctx) {
     'core/lib/spec-slice.mjs',
     'core/lib/contract-check.mjs',
     'core/lib/issue-contract.mjs',
+    'core/lib/tripwire-paths.mjs',
     'core/lib/gate-check.mjs',
     'core/lib/claim.mjs',
     'core/scripts/memory-brief.mjs',
