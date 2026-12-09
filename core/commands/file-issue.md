@@ -14,7 +14,7 @@ Issue context: $ARGUMENTS
 1. **Investigate** the codebase for the real root cause — no surface-level fixes, no band-aids. Prove it with `file:line`.
 2. **Classify it.** Not a bug (feature, enhancement, content, infrastructure)? File it as today: meta block first with `schema: 2` and its `track:`, no bug-spec block, then end with `F2`. Do not write a spec here.
 3. **Write the body** to `tmp/issue-body-<slug>.md` with the Write tool (no heredocs): the meta block first (`schema: 2`, `track: bug`), then the bug-spec block with `### Root cause`, `### Fix`, `### Out of scope`, `### Regression test` (exactly one new `CT-*` id), as in `bert.md`. Title `🐛 Bug: ...`.
-4. **Escalation.** If the fix's `touches` reach a sensitive path (`tripwire-paths.mjs`), a bug spec cannot cover it. Still write the bug-spec block (it is the analysis record, and without it the start gate stops at `G2`, which sends the operator back here, instead of `G5`), file the bug, and end with `F2`, whose next step is `/spec #<n>`.
+4. **Escalation.** If the fix's `touches` reach a sensitive path (one on the `tripwire-paths.mjs` list, or one the project's `security_sensitive_globs` in its merge config names), a bug spec cannot cover it. Still write the bug-spec block (it is the analysis record, and without it the start gate stops at `G2`, which sends the operator back here, instead of `G5`), file the bug, and end with `F2`, whose next step is `/spec #<n>`.
 5. **Create the issue** with the skill's `create-issue` operation (GitHub: `gh issue create -R <owner/name> --body-file tmp/issue-body-<slug>.md`), labels `bug[,<area>]`.
 6. **Report** the URL, a short RCA and fix summary, then end with `F1`, naming the regression id.
 
