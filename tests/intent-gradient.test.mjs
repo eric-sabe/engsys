@@ -120,13 +120,16 @@ const OWNERS = {
   S1: 'core/lib/spec-slice.mjs',
   G1: 'core/scripts/start-gate.mjs',
   G1b: 'core/scripts/start-gate.mjs',
+  G2: 'core/scripts/start-gate.mjs',
+  G3: 'core/scripts/start-gate.mjs',
   G4: 'core/scripts/start-gate.mjs',
+  G5: 'core/scripts/start-gate.mjs',
+  // G6 with its bugs-phase clause (` If it is a bug, run /file-issue #<n>.`), which start-gate.mjs prints from P6 on.
   G6: 'core/scripts/start-gate.mjs',
   R1: 'core/workflows/spec-workflow.md',
 };
-// Catalog IDs whose owner prints only the first N code spans so far. G6's second span (the bugs-phase clause,
-// ` If it is a bug, run /file-issue #<n>.`) is P6's: start-gate.mjs prints it from P6 on, and the entry goes then.
-const OWNED_SPANS = { G6: 1 };
+// Catalog IDs whose owner prints only the first N code spans so far (none since P6, when G6 gained its clause).
+const OWNED_SPANS = {};
 
 // Split a Markdown table row on unescaped pipes; `\|` becomes `|` inside a cell.
 function cells(row) {

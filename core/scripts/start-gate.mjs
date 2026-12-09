@@ -19,8 +19,15 @@
 //
 //   Exit 0 and silence when the issue passes. On contract-check exit 5 it looks up an open spec PR (head
 //   `spec/<slug>` or `spec/<fleet>/<slug>`, the slug taken from the issue's spec_refs path) and prints `G1`
-//   naming the PR, or `G1b`; exit 7 prints `G4`; exit 9 prints `G6`. Messages go to stderr and the exit code is
-//   contract-check's. A failed fetch is exit 1, never 0. Exit 2 is bad arguments.
+//   naming the PR, or `G1b`; exit 6 prints `G3` for each ignored bug-spec block, then `G2`; exit 7 prints `G4`;
+//   exit 8 prints `G5` naming the first path that hits; exit 9 prints `G6` (with its /file-issue clause). Messages go
+//   to stderr and the exit code is contract-check's. A failed fetch is exit 1, never 0. Exit 2 is bad arguments.
+//
+//   Two inputs of the bug branch (P6) come from the default branch, never the working tree: `--tracker` from the
+//   project's engsys.config.{yaml,yml,json} `issue_tracker` at the base commit (Linear only when it names linear and not
+//   github), and, for an issue that proceeds on a bug spec, the repo's `security_sensitive_globs` from the merge
+//   configs issue-contract.mjs discovers (the API copy on the default branch and the host-level copies). A config that
+//   cannot be read fails the gate (exit 1): it can only add escalations, so it is never read as empty.
 //
 // `start-gate.mjs <n>... --repo <owner/name> --phase pr` is the Phase 3 (pre-push) check: the same fetch, trust
 // decision and base resolution, then contract-check's pr phase against that base, all in this process with no file
@@ -38,11 +45,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { DEFAULT_BRANCH_RE, verifyContract } from '../lib/contract-check.mjs';
+import os from 'node:os';
+import { createRequire } from 'node:module';
+import { DEFAULT_BRANCH_RE, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
 import { ghApiClient } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { ISSUE_NUMBER_RE, REPO_RE, contractRecord, fetchIssue, ghRunner, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, contractRecord, discoverMergeConfigs, fetchIssue, ghRunner, readCommittedConfig, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
+import { defang } from '../lib/untrusted.mjs';
+
+const { parseYaml } = createRequire(import.meta.url)('../lib/yaml.js');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ISSUE_CONTRACT = path.join(HERE, '..', 'lib', 'issue-contract.mjs');
@@ -67,7 +79,8 @@ const USAGE = `usage:
       contract-check.mjs --phase start. --repo is required and comes from the caller's task context, never
       from origin. Silent and exit 0 when the issue may start; otherwise prints one message on stderr that
       says what to do next, and exits with contract-check's code (5 spec not on the default branch,
-      7 no spec, 9 no trusted meta; 1 any other failure, including a failed fetch; 2 bad arguments).
+      6 a bug with no trusted bug spec, 7 no spec, 8 a bug that reaches a sensitive path, 9 no trusted meta;
+      1 any other failure, including a failed fetch; 2 bad arguments).
   start-gate.mjs --help
 `;
 
@@ -78,9 +91,18 @@ const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/
 export const MESSAGES = Object.freeze({
   G1: (n, pr) => `Spec PR #${pr} for #${n} is open, not merged. Merge it to approve the spec.`,
   G1b: (n, specPath, def) => `#${n} cites ${specPath}, which is not on ${def} and has no open PR. Re-run /spec #${n} or close the issue.`,
+  G2: (n) => `#${n} is a bug with no bug spec. Run /file-issue #${n} to analyse it, then re-run /implement-issue ${n}.`,
+  G3: (n, reason) => `A bug-spec block on #${n} was ignored: ${reason}.`,
   G4: (n) => `#${n} has no spec. Run /spec #${n}.`,
-  G6: (n) => `#${n} has no trusted engsys meta. Run /spec #${n}.`,
+  G5: (n, p) => `#${n} touches ${p}: a bug spec cannot cover it. Run /spec #${n}.`,
+  // The bugs phase (P6) appends the /file-issue clause to G6.
+  G6: (n) => `#${n} has no trusted engsys meta. Run /spec #${n}. If it is a bug, run /file-issue #${n}.`,
 });
+
+/** The reasons an ignored block can carry (issue-contract.mjs, Architecture § 7); anything else prints as `unreadable`. */
+const IGNORE_REASONS = new Set(['untrusted_author', 'untrusted_editor', 'not_leading', 'ambiguous_markers', 'malformed_block', 'unreadable']);
+/** The most G3 lines printed for one issue. */
+const MAX_G3 = 5;
 
 // ---------------------------------------------------------------------------------------------
 // Spawning (argv only, scrubbed environment)
@@ -131,6 +153,64 @@ async function remoteTrackingSha(root, branch, env) {
   const commit = await git(root, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`], env);
   return commit.code === 0 && commit.stdout.trim() === sha ? sha : null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The bug branch's inputs (P6): the tracker and security_sensitive_globs, from the default branch
+// ---------------------------------------------------------------------------------------------
+
+const MAX_CONFIG_BYTES = 65536;
+
+/**
+ * The project's tracker, from `issue_tracker` in engsys.config.{yaml,yml,json} at the base commit (never the working
+ * tree): 'linear' only when it names linear and not github, as the installer reads it; 'github' otherwise, and when no
+ * such file is committed. → { tracker } | { error } (a file that is not a small regular blob, or does not parse).
+ */
+export async function trackerAt(root, base, env) {
+  for (const name of ['engsys.config.yaml', 'engsys.config.yml', 'engsys.config.json']) {
+    const ls = await git(root, ['ls-tree', '-z', base, '--', name], env);
+    if (ls.code !== 0) return { error: `cannot list ${name} at ${base.slice(0, 12)}: ${oneLine(ls.stderr)}` };
+    if (!ls.stdout) continue;
+    const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t/.exec(ls.stdout);
+    if (!m || m[1] !== '100644') return { error: `${name} at the default branch is not a regular file` };
+    const size = await git(root, ['cat-file', '-s', m[2]], env);
+    if (size.code !== 0 || Number(size.stdout.trim()) > MAX_CONFIG_BYTES) return { error: `${name} at the default branch is unreadable or larger than ${MAX_CONFIG_BYTES} bytes` };
+    const blob = await git(root, ['cat-file', 'blob', m[2]], env);
+    if (blob.code !== 0) return { error: `cannot read ${name} at the default branch: ${oneLine(blob.stderr)}` };
+    let cfg;
+    try { cfg = name.endsWith('.json') ? JSON.parse(blob.stdout) : parseYaml(blob.stdout); } catch (e) { return { error: `${name} at the default branch does not parse: ${oneLine(e?.message || e, 120)}` }; }
+    const raw = cfg && typeof cfg === 'object' && !Array.isArray(cfg) && Object.prototype.hasOwnProperty.call(cfg, 'issue_tracker') ? cfg.issue_tracker : 'github';
+    const list = [].concat(raw ?? 'github').map((t) => String(t).toLowerCase());
+    return { tracker: list.includes('linear') && !list.includes('github') ? 'linear' : 'github' };
+  }
+  return { tracker: 'github' };
+}
+
+/**
+ * The repo's security_sensitive_globs: every merge config issue-contract.mjs discovers (the repo's own copy read through
+ * the API on the default branch, $ENGSYS_MM_CONFIG and the fleet-config-dir copy), united, since the strictest wins.
+ * → { globs } | { error }. A config that cannot be read, or a key that is not a list of non-empty strings, is an error.
+ */
+export async function sensitiveGlobsOf({ repo, env }) {
+  try {
+    const api = ghApiClient({ gh: ghRunner({ bin: resolveGh(env), env: childEnv(env) }) });
+    const committed = await readCommittedConfig({ repo, api });
+    const configs = await discoverMergeConfigs({ repo, committed: committed.files.mergeMonster, env });
+    const globs = new Set();
+    for (const c of configs) {
+      const cfg = parseYaml(String(c.text ?? ''));
+      const g = cfg && typeof cfg === 'object' && Object.prototype.hasOwnProperty.call(cfg, 'security_sensitive_globs') ? cfg.security_sensitive_globs : [];
+      if (g === null || g === undefined) continue;
+      if (!Array.isArray(g) || g.some((x) => typeof x !== 'string' || !x.trim() || /[\r\n]/.test(x))) return { error: `${c.source}: security_sensitive_globs must be a list of non-empty strings` };
+      for (const x of g) globs.add(x.trim());
+    }
+    return { globs: [...globs] };
+  } catch (e) {
+    return { error: oneLine(e?.message || e) };
+  }
+}
+
+/** Does any of these contracts proceed on a bug spec (contract-check's requiredSpec, `bug_spec`)? */
+const needsBugInputs = (contracts, tracker) => contracts.some((c) => c?.meta && typeof c.meta === 'object' && requiredSpec(c.meta, { tracker }) === 'bug_spec');
 
 // ---------------------------------------------------------------------------------------------
 // The spec PR for an issue (Product § 9, "Who prints what")
@@ -203,6 +283,14 @@ async function prPhase({ issues, repo, root, env, out, err }) {
     err.write(`start-gate: the base, refs/remotes/origin/${def} (${base.slice(0, 12)}), is the checked-out HEAD${head.code !== 0 ? ' or HEAD cannot be read' : ''}: there is nothing to check. Commit the work on this branch first; if it is committed, the remote-tracking ref was moved: fetch again\n`);
     return 1;
   }
+  const tr = await trackerAt(root, base, env);
+  if (tr.error) { err.write(`start-gate: cannot read the tracker setting: ${tr.error}\n`); return 1; }
+  let sensitiveGlobs = [];
+  if (needsBugInputs(contracts, tr.tracker)) {
+    const sg = await sensitiveGlobsOf({ repo, env });
+    if (sg.error) { err.write(`start-gate: cannot read security_sensitive_globs, so bug escalation cannot be decided: ${sg.error}\n`); return 1; }
+    sensitiveGlobs = sg.globs;
+  }
   const saved = process.env.GIT_NO_REPLACE_OBJECTS;
   process.env.GIT_NO_REPLACE_OBJECTS = '1'; // verifyContract's diff and test-file scan run git in this process
   let res;
@@ -210,6 +298,7 @@ async function prPhase({ issues, repo, root, env, out, err }) {
     res = verifyContract({
       repoRoot: root, issueContracts: contracts, baseRef: base, phase: 'pr',
       specSource: { kind: 'git', root, ref: base }, headSource: { kind: 'git', root, ref: 'HEAD' },
+      tracker: tr.tracker, sensitiveGlobs,
     });
   } finally {
     if (saved === undefined) delete process.env.GIT_NO_REPLACE_OBJECTS; else process.env.GIT_NO_REPLACE_OBJECTS = saved;
@@ -294,19 +383,28 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
     }
   }
 
-  // 5. the contract check, on the file just written, against that commit
-  const cc = await run(process.execPath, [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', base, '--issue-json', rel], { cwd: root, env });
-  const rc = cc.code;
-  if (rc === 0) {
-    // Silent, except for contract-check's bug_spec_deferred: a trusted bug with no spec_refs passes only until P6
-    // adds the bug-spec rule, and the session starting the work should hear that (review round 2, Nyx F5).
-    let warnings = [];
-    try { warnings = JSON.parse(cc.stdout).warnings ?? []; } catch { warnings = []; }
-    if (Array.isArray(warnings) && warnings.includes('bug_spec_deferred')) {
-      err.write(`start-gate: warning: bug_spec_deferred (#${n} is a trusted bug with no spec_refs; no spec is required until the bug-spec rule lands in P6, so write down the root cause and the regression test in the issue before you start)\n`);
-    }
-    return 0;
+  // 5. the contract check, on the file just written, against that commit, with the bug branch's inputs (P6)
+  const tr = await trackerAt(root, base, env);
+  if (tr.error) { err.write(`start-gate: cannot read the tracker setting: ${tr.error}\n`); return 1; }
+  const ccArgs = [CONTRACT_CHECK, '--repo-root', root, '--phase', 'start', '--spec-source', 'git', '--base', base, '--issue-json', rel, '--tracker', tr.tracker];
+  let globsDir = null;
+  if (needsBugInputs([doc?.contract], tr.tracker)) {
+    const sg = await sensitiveGlobsOf({ repo, env });
+    if (sg.error) { err.write(`start-gate: cannot read security_sensitive_globs, so bug escalation cannot be decided: ${sg.error}\n`); return 1; }
+    // A private temp file, never the worktree's tmp/: nothing else writes it between here and contract-check.
+    globsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'start-gate-'));
+    const globsFile = path.join(globsDir, 'sensitive-globs.txt');
+    fs.writeFileSync(globsFile, sg.globs.map((g) => `${g}\n`).join(''), { mode: 0o600, flag: 'wx' });
+    ccArgs.push('--sensitive-globs-file', globsFile);
   }
+  let cc;
+  try {
+    cc = await run(process.execPath, ccArgs, { cwd: root, env });
+  } finally {
+    if (globsDir) fs.rmSync(globsDir, { recursive: true, force: true });
+  }
+  const rc = cc.code;
+  if (rc === 0) return 0;
 
   if (rc === 5) {
     // Which cited specs are missing from the default branch, and is a spec PR open for each?
@@ -326,7 +424,25 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
     }
     return rc;
   }
+  if (rc === 6) {
+    // G3 for each bug-spec block the trust rule ignored, naming its reason, then G2.
+    const ignored = Array.isArray(doc?.contract?.ignored) ? doc.contract.ignored.filter((x) => x && x.block === 'bug_spec') : [];
+    for (const x of ignored.slice(0, MAX_G3)) err.write(`${MESSAGES.G3(n, IGNORE_REASONS.has(x.reason) ? x.reason : 'unreadable')}\n`);
+    err.write(`${MESSAGES.G2(n)}\n`);
+    return rc;
+  }
   if (rc === 7) { err.write(`${MESSAGES.G4(n)}\n`); return rc; }
+  if (rc === 8) {
+    // G5 naming the first path that hits (contract-check's `escalations`, touches before the diff).
+    let first = null;
+    try { first = JSON.parse(cc.stdout).escalations?.[0]?.path ?? null; } catch { first = null; }
+    if (typeof first !== 'string' || !first) {
+      err.write(`${cc.stderr.trim() || 'start-gate: contract-check exited 8 but named no path'}\n`);
+      return rc;
+    }
+    err.write(`${MESSAGES.G5(n, defang(oneLine(first, 200)))}\n`);
+    return rc;
+  }
   if (rc === 9) { err.write(`${MESSAGES.G6(n)}\n`); return rc; }
 
   // contract-check's own usage exit 2 would read as start-gate's "bad arguments": it is start-gate's failure to
