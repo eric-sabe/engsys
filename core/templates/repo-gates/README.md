@@ -186,13 +186,15 @@ satisfies a required check.
 - **The allow file** holds one glob per line (`#` starts a comment), read as git `:(glob)` pathspecs: `*`
   stays inside one path segment and `**/` crosses directories. It is read from the **base** commit, so a
   pull request cannot allow its own marker: merge the allow-file change first, on its own. It never relaxes
-  the docs-only rule, and a glob that matches every path at some depth (`*`, `**`, `**/*`) fails
-  `allow_file_too_broad`.
+  the docs-only rule. A glob fails `allow_file_too_broad` unless its first segment is a plain name (letters,
+  digits, `.`, `_`, `-`; not `.` or `..`) and no segment is empty, `.` or `..`: `tests/fixtures/**` is fine;
+  `*`, `**`, `**/*`, `[a-z]*/**` and `**/*.ts` are not.
 - **On `merge_group`** only the marker scan runs: the queue does not carry the head branch name.
 - **It executes nothing from the pull request.** `pull_request`, never `pull_request_target`; a read-only
   token; a checkout used only for its objects (`persist-credentials: false`); the ref and SHAs only through
   `env:`; every path and ref printed escaped, inside a `::stop-commands::` block. A missing input, tool or
-  merge base fails the check; it never passes.
+  merge base fails the check, and so does a history with more than one merge base (a criss-cross merge),
+  which the three-dot diff cannot read reliably. It never passes on what it could not read.
 
 ### Steps
 
@@ -206,15 +208,31 @@ satisfies a required check.
 3. **Let the guard run on open pull requests** before you require it: push to each one, or close and
    reopen it, and check that the guard reports on every one, red only where it should be. A required context
    that has never reported on a pull request leaves that pull request waiting.
-4. **Add the ruleset** below on the default branch.
+4. **Add the skip companion if your required checks are path-filtered.** Spec PRs (a `spec/` head that
+   changes only `docs/specs/*.md`) never start a path-filtered CI, so its required context would stay
+   pending: copy `github/workflows/required-check-skip.yml.example` as "The required-check patterns" below
+   describes. A repository with no path-filtered required check skips this step.
+5. **Add the ruleset** below on the default branch.
 
 ### The ruleset
 
 Under `pull_request` GitHub runs the pull request's own copy of the workflow, so on its own the guard does
 not bind anyone who edits `.github/**`. And an unpinned required context is satisfied by any token that can
-write commit statuses. The ruleset closes both: a pull request is required, nobody bypasses, the operators
-team reviews `.github/**` (the guard and its allow file included), and the `contained-branch-guard`
-context counts only when GitHub Actions (`integration_id: 15368`) reports it.
+write commit statuses. The ruleset narrows both: a pull request is required, nobody bypasses, the operators
+team reviews `.github/**` in the pull request (the guard and its allow file included), and the
+`contained-branch-guard` context is pinned to GitHub Actions (`integration_id: 15368`).
+
+What the pin means is narrow: it says only that the GitHub Actions app reported the context, not which
+workflow did. A writer can push a side branch whose `push`-triggered workflow asks for `checks: write` and
+creates a check run named `contained-branch-guard`, with conclusion `success`, on a pull request's head
+commit. That workflow never appears in the pull request's diff, so the `.github/**` review never sees it.
+The ruleset therefore stops accidents and status forgery from a token, not a writer set on forging the
+check. Where your plan offers them, two settings close the gap (neither is available on every plan):
+
+- a **push ruleset** on all branches with a `file_path_restriction` rule for `.github/workflows/**`, the
+  operators team its only bypass, so no branch can carry a new or changed workflow without them;
+- an **organization ruleset that requires the workflow** (`contained-branch-guard.yml` from a fixed ref of a
+  fixed repository), so the check runs from that copy and not from the pull request's or another branch's.
 
 ```json
 {

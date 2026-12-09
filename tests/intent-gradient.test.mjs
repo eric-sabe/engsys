@@ -1209,8 +1209,9 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
   const COPY = '.github/workflows/contained-branch-guard.yml';
   const ALLOW = '.github/contained-branch-guard.allow';
   const DOCS_ONLY = '^docs/specs/[^/]+\\.md$';
-  // A glob made of nothing but wildcards, dots and slashes matches every path at some depth.
-  const TOO_BROAD = /^[*?./]+$/;
+  // The guard's rule: a glob is too broad unless its first segment is a plain literal ([A-Za-z0-9._-], not . or ..)
+  // and no segment is empty, . or .. (Architecture § 5's three examples, and near-everything globs like [a-z]*/**).
+  const tooBroad = (g) => !/^[A-Za-z0-9._-]+$/.test(g.split('/')[0]) || g.split('/').some((seg) => ['', '.', '..'].includes(seg));
   const allowGlobs = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
   const specPattern = () => {
     const m = read(SPEC).match(/an added line matching\s+`([^`]+)`/);
@@ -1235,12 +1236,20 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
   });
 
   it('CT-IG-51: the allow file exists and holds no too-broad glob', () => {
-    for (const g of allowGlobs(read(ALLOW))) assert.doesNotMatch(g, TOO_BROAD, `${ALLOW}: ${g} matches every path`);
+    for (const g of allowGlobs(read(ALLOW))) assert.ok(!tooBroad(g), `${ALLOW}: ${g} is too broad`);
   });
 
-  it('CT-IG-51 control: *, **, **/*, */** and . are each too broad; a narrow glob and a comment are not', () => {
-    for (const g of ['*', '**', '**/*', '*/**', '.']) assert.match(g, TOO_BROAD, g);
-    assert.deepEqual(allowGlobs('# a comment\n  tests/fixtures/scan/**  \n\n').filter((g) => TOO_BROAD.test(g)), []);
+  it('CT-IG-51 control: the spec\'s three, near-everything globs and dot segments are too broad; a narrow glob and a comment are not', () => {
+    for (const g of ['*', '**', '**/*', '*/**', '.', '[a-z]*/**', '[!.]*/**', '**/*.*', '**/*.ts', '../**', 'src/../**', '/src/**', 'src//**', ':(top)**', '!x']) {
+      assert.ok(tooBroad(g), g);
+    }
+    assert.deepEqual(allowGlobs('# a comment\n  tests/fixtures/scan/**  \n.github/fixtures/*.md\n').filter(tooBroad), []);
+  });
+
+  it('CT-IG-51: this file\'s too-broad rule is the guard\'s: the same character class and segment checks', () => {
+    const guard = read(TEMPLATE);
+    assert.ok(guard.includes("case \"${1%%/*}\" in '' | . | .. | *[!A-Za-z0-9._-]*) return 1 ;; esac"), 'the first-segment rule');
+    assert.ok(guard.includes("case \"$seg\" in '' | . | ..) return 1 ;; esac"), 'the every-segment rule');
   });
 
   it('CT-IG-51: no tracked file outside docs/specs/** and the allow globs matches the marker pattern', () => {
@@ -1283,9 +1292,13 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     assert.ok(rule('pull_request'), 'a pull request is required');
     assert.deepEqual(rule('pull_request').parameters.required_reviewers.map((r) => [r.file_patterns, r.reviewer.type]), [[['.github/**'], 'Team']]);
     assert.deepEqual(rule('required_status_checks').parameters.required_status_checks, [{ context: 'contained-branch-guard', integration_id: 15368 }]);
-    for (const need of ['default_workflow_permissions=read', 'deployment branch policy is the default branch', 'OIDC', ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch']) {
+    for (const need of ['default_workflow_permissions=read', 'can_approve_pull_request_reviews=false', 'deployment branch policy is the default branch', 'OIDC',
+      ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch', 'required-check-skip.yml.example',
+      'only that the GitHub Actions app reported the context', '`checks: write`', '`file_path_restriction`', 'neither is available on every plan']) {
       assert.ok(block.includes(need), `the upgrade block is missing ${need}`);
     }
+    assert.ok(!block.includes('can_approve_pull_request_reviews=true'), 'no command turns approvals on');
+    assert.ok(block.indexOf('**Add the skip companion') > 0 && block.indexOf('**Add the skip companion') < block.indexOf('**Add the ruleset**'), 'the skip companion comes before the ruleset');
   });
 
   it('CT-IG-52: W3 is scripted in the walkthrough fixture with its cases, and leaks nothing', () => {
@@ -1301,6 +1314,7 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     for (const need of [
       'proto/x', 'NA-IG-2', 'BLOCKED', 'statuses/<sha> -f state=success -f context=contained-branch-guard', '`integration_id: 15368`',
       'REVIEW_REQUIRED', 'operators team', '.github/contained-branch-guard.allow', 'not run: no Merge Monster in the sandbox', 'deletes the writer\'s PAT',
+      '4c. **The pin\'s limit', '`permissions: checks: write`', 'check-runs', 'file_path_restriction', 'not run: the plan offers no push rulesets',
     ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });

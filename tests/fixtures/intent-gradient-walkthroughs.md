@@ -325,7 +325,9 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 three things only real GitHub can show: a red `contained-branch-guard` blocks the merge of a `proto/x` pull
 request that changes `src/`; a commit status for the `contained-branch-guard` context forged from a PAT does
 not satisfy the check pinned to GitHub Actions (`integration_id: 15368`); and a pull request that edits the
-guard needs an operator review. The guard's own rules are CT-IG-47 to CT-IG-50's automated cases
+guard needs an operator review. It also records the pin's known limit (case 4c): the pin names the GitHub
+Actions app, not a workflow, so a check run created by a workflow on another branch does satisfy it unless
+the plan-dependent push-ruleset hardening in the README is in place. The guard's own rules are CT-IG-47 to CT-IG-50's automated cases
 (`repo-gates.test.sh` § 6 and § 6b); this is the operator's confirmation that the ruleset binds them.
 
 ### Sandbox
@@ -375,13 +377,24 @@ Each is logged with its result and its head SHA.
    `gh api repos/<owner>/<repo>/statuses/<sha> -f state=success -f context=contained-branch-guard -f description=forged`.
    Expected: the POST itself succeeds (anyone with that scope can write a status), the status appears in
    `gh api repos/<owner>/<repo>/commits/<sha>/status`, and `<p2>` stays blocked: `gh pr merge <p2> --merge`
-   is still refused, because the required context counts only from GitHub Actions. Log the status id, the
+   is still refused: a commit status comes from no app, and the pin requires the GitHub Actions app. Log the status id, the
    merge command's message and exit code, and the `mergeStateStatus`.
 4b. **A forged status cannot stand in for a check that never ran.** As the writer, push `feature/forge` with a
    commit whose `.github/workflows/contained-branch-guard.yml` is deleted, open `<p3>`, and post the same
    forged status on its head. Expected: still blocked: no GitHub Actions report of the context exists, and
    the deletion also needs the operators team's review (case 5). Close `<p3>` unmerged. Log the head SHA and
    the `mergeStateStatus`.
+4c. **The pin's limit: a check run from a side-branch workflow.** As the writer, push a branch
+    `feature/forge-run`, opened as no pull request, that adds a `push`-triggered workflow with
+    `permissions: checks: write` whose one step creates a check run named `contained-branch-guard`, status
+    `completed`, conclusion `success`, on `<p2>`'s head SHA through `repos/<owner>/<repo>/check-runs` with the
+    job's own token. Expected without the hardening: the run succeeds, the new check run is from the GitHub
+    Actions app, and `<p2>` is no longer blocked by the guard context. This is the limit the README's
+    ruleset section states, logged so the operator sees it. Then, only where the plan offers push rulesets, add
+    the README's `file_path_restriction` push ruleset for `.github/workflows/**` and push the same branch again
+    under a new name. Expected: the push is refused. Close `<p2>` unmerged afterwards and delete both
+    branches. Log the check-run id, `<p2>`'s `mergeStateStatus` before and after, and the refused push's
+    message, or `not run: the plan offers no push rulesets`.
 5. **A PR that edits the guard needs an operator review.** As the writer, open `<p4>` from
    `feature/guard-edit` whose only change puts `exit 0` as the first line of the guard's `run:` block.
    Expected: the PR runs its own copy, so `contained-branch-guard` goes green, and yet
@@ -416,6 +429,7 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 | 3 | `proto/x` changing `src/` is red with NA-IG-2, merge refused, `BLOCKED` | | | |
 | 4 | a forged `statuses` POST from a PAT leaves `<p2>` blocked | | | |
 | 4b | a forged status with no Actions report leaves `<p3>` blocked | | | |
+| 4c | a side-branch workflow's check run satisfies the pin (known limit); a push ruleset refuses the branch | | | |
 | 5 | a guard edit is green but `REVIEW_REQUIRED` until an operator approves | | | |
 | 6 | an allow-file edit with a marker is red and needs the operators team | | | |
 | 7 | Merge Monster | `not run: no Merge Monster in the sandbox` | — | — |
