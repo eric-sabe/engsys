@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
-import { addedLinesOf, baseRefProblem, main, parseIssueMeta, requiredSpec, sensitiveGlobRegExp, touchesEscalations, verifyContract } from './contract-check.mjs';
+import { addedLinesOf, baseRefProblem, globsOverlap, main, parseIssueMeta, requiredSpec, sensitiveGlobRegExp, touchesEscalations, verifyContract } from './contract-check.mjs';
 import { contractRecord } from './issue-contract.mjs';
 import { compileGlob } from './security-sensitive.mjs';
 import { isOutcomeFilled } from './spec-slice.mjs';
@@ -1510,6 +1510,10 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
       const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [bugContract({ touches: ['core/**'] }), feature]);
       assert.deepEqual([r.code, r.res.escalations], [0, []], r.stderr);
       // Control: alone, the bug owns every changed path, so the same diff escalates it.
+      // (Without the PR body the undeclared touch fails too; the message never promises the body clears a check given none.)
+      const bare = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract(m2({ touches: ['core/**'] }))]);
+      assert.equal(bare.res.status, 'undeclared_touches', bare.stderr);
+      assert.match(bare.stderr, /a check given none \(start-gate\.mjs --phase pr\) still lists them as undeclared/);
       assert.equal(run(sb.repo, ['--phase', 'pr', '--no-test-id-check', '--pr-body-file', writeCoCommit(sb)], [bugContract({ touches: ['core/**'] })]).code, 8);
     } finally {
       sb.done();
@@ -1559,6 +1563,44 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     assert.deepEqual(tw('services/billing/**', ['services/payments/**']), []);
     assert.deepEqual(tw('services/payments/key.ts', ['services/payments/*.ts']), ['services/payments/*.ts']);
     assert.deepEqual(tw('services/**', ['services/payments/key.ts']), ['services/payments/key.ts'], 'a literal entry the glob covers');
+  });
+
+  it('touchesEscalations: a **-leading glob on either side escalates only where the two can match one path (P6 review round 1)', () => {
+    const tw = (t, g) => touchesEscalations([t], g).map((x) => x.tw ?? x.glob);
+    // A **-leading security_sensitive_globs entry (config.example.yml's **/*.bicep).
+    assert.deepEqual(tw('src/lib/*.ts', ['**/*.bicep']), [], 'a .ts glob can never name a .bicep file');
+    assert.deepEqual(tw('src/lib/parser.ts', ['**/*.bicep']), []);
+    assert.deepEqual(tw('src/**/*.ts', ['**/*.bicep']), []);
+    assert.deepEqual(tw('deploy/**', ['**/*.bicep']), ['**/*.bicep']);
+    assert.deepEqual(tw('deploy/*.bicep', ['**/*.bicep']), ['TW-6'], '.bicep is IaC on the tripwire list as well');
+    assert.deepEqual(tw('deploy/main.bicep', ['**/*.bicep']), ['TW-6']);
+    assert.deepEqual(tw('deploy/*.bicep', ['**/*.bicep', 'x']).length, 1);
+    assert.deepEqual(tw('infra/**', ['**/*.bicep']), ['TW-6'], 'infra/ is a tripwire path itself');
+    // A **-leading touches glob.
+    assert.deepEqual(tw('**/*.go', ['services/payments/**']), ['services/payments/**']);
+    assert.deepEqual(tw('**/*.go', ['services/payments/*.ts']), [], 'a .go glob can never name a .ts file');
+    assert.deepEqual(tw('**/handler.go', ['services/payments/*.go']), ['services/payments/*.go']);
+    // Overlaps that are not prefixes, and the widening where the dialects differ.
+    assert.deepEqual(tw('src/**', ['src/auth/**']), ['src/auth/**']);
+    assert.deepEqual(tw('src/*/x.ts', ['src/auth/**']), ['src/auth/**']);
+    assert.deepEqual(tw('src/[ab]/x.ts', ['src/a/*.ts']), ['src/a/*.ts'], 'a class is widened to *');
+    assert.deepEqual(tw('lib/../services/**', ['services/payments/**']), ['services/payments/**'], '.. is resolved');
+    assert.deepEqual(tw('../elsewhere/**', ['services/payments/**']), ['TW-3'], 'climbing out is a tripwire hit first');
+    assert.equal(globsOverlap('../elsewhere/**', 'services/payments/**'), true, 'and, alone, overlaps everything');
+  });
+
+  it('a bug touching src/lib/*.ts with security_sensitive_globs **/*.bicep passes; deploy/** escalates (P6 review round 1)', () => {
+    const sb = sandbox();
+    try {
+      const globs = path.join(sb.dir, 'globs.txt');
+      fs.writeFileSync(globs, '**/*.bicep\n');
+      let r = run(sb.repo, ['--phase', 'start', '--sensitive-globs-file', globs], [bugContract({ touches: ['src/lib/*.ts'] })]);
+      assert.deepEqual([r.code, r.res.escalations], [0, []], r.stderr);
+      r = run(sb.repo, ['--phase', 'start', '--sensitive-globs-file', globs], [bugContract({ touches: ['deploy/**'] })]);
+      assert.deepEqual([r.code, r.res.escalations], [8, [{ issue: 'Issue-json[1]', source: 'touches', path: 'deploy/**', glob: '**/*.bicep' }]], r.stderr);
+    } finally {
+      sb.done();
+    }
   });
 
   it('security_sensitive_globs are matched in security-sensitive.mjs\'s dialect (the two compilers agree)', () => {
