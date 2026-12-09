@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
+import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { createRequire } from 'node:module';
 
@@ -127,6 +128,8 @@ const OWNERS = {
   // G6 with its bugs-phase clause (` If it is a bug, run /file-issue #<n>.`), which start-gate.mjs prints from P6 on.
   G6: 'core/scripts/start-gate.mjs',
   R1: 'core/workflows/spec-workflow.md',
+  F1: 'core/commands/file-issue.md',
+  F2: 'core/commands/file-issue.md',
 };
 // Catalog IDs whose owner prints only the first N code spans so far (none since P6, when G6 gained its clause).
 const OWNED_SPANS = {};
@@ -988,10 +991,65 @@ describe('SPEC-2026-INTENT-GRADIENT meta templates flip to schema: 2 (#335)', ()
     assert.notDeepEqual(unslicedAnchors(read(JODY).replace('#Architecture Specification\n', '#Architecture Specification (Melvin)\n'), read(SPEC_TEMPLATE_OF[JODY])), [], 'control: the old anchor fails');
   });
 
-  it('CT-IG-36: bert.md stays at schema: 1 and issue-tracking.md carries no schema: 2 (P6 flips bert)', () => {
-    assert.deepEqual(metaTemplateProblems(read(BERT), { schema: '1' }), [], BERT);
+  it('CT-IG-36, CT-IG-45: bert.md is flipped to schema: 2 (P6); issue-tracking.md and CLAUDE.md.tmpl carry no schema: 2', () => {
+    assert.deepEqual(metaTemplateProblems(read(BERT)), [], BERT);
     assert.deepEqual(metaTemplateProblems(read(TRACKING), { schema: '1', requireTrack: false }), [], TRACKING);
-    for (const f of [BERT, TRACKING, CLAUDE_TMPL]) assert.ok(!/schema:\s*2/.test(read(f)), `${f} has no schema: 2`);
+    for (const f of [TRACKING, CLAUDE_TMPL]) assert.ok(!/schema:\s*2/.test(read(f)), `${f} has no schema: 2`);
+  });
+
+  // CT-IG-45 (P6): Bert, /file-issue and the bug issue template write bug specs. Each template is resolved by the real
+  // parser as an operator's body, so "meta first, then the bug-spec delimiters" is what issue-contract.mjs reads.
+  const BUG_TMPL = 'core/templates/gh-issue-templates/bug.md';
+  const FILE_ISSUE = 'core/commands/file-issue.md';
+  const OPERATOR = { status: 'ok', operators: ['alice:1'], operatorsTeam: null, trustedApps: [], fleetApps: [], membership: {} };
+  const asOperatorBody = (body) => resolveIssueContract({ issue: { where: 'body', url: 'u', createdAt: '2026-11-01T00:00:00Z', title: 't', body, author: { type: 'User', login: 'alice', id: 1 }, edits: { totalCount: 0, nodes: [] }, lastEditedAt: null, unreadable: null }, comments: [], commentsComplete: true }, OPERATOR);
+  const bertBugTemplate = (text) => fences(text).map((b) => b.body).find((b) => /track: bug/.test(b) && /engsys:bug-spec/.test(b));
+
+  it('CT-IG-45: bert.md\'s bug template is schema: 2, track: bug, meta first, then a bug-spec block the parser accepts', () => {
+    const tmpl = bertBugTemplate(read(BERT));
+    assert.ok(tmpl, 'bert.md holds a bug template with a bug-spec block');
+    const r = asOperatorBody(tmpl);
+    assert.deepEqual([r.metaSource, r.meta?.schema, r.meta?.track, r.ignored], ['body', '2', 'bug', []]);
+    assert.match(r.bugSpec?.regressionCaseId ?? '', /^CT-[A-Z0-9-]+$/, 'exactly one CT id in ### Regression test');
+    for (const need of ['fenced `text` blocks, defanged', '<!-- engsys:bug-outcome -->', '`/file-issue #<n>`', 'one contract comment', 'issue-contract.mjs render <n> --repo <owner/name>']) {
+      assert.ok(read(BERT).includes(need), `bert.md is missing ${need}`);
+    }
+  });
+
+  it('CT-IG-45: /file-issue is bugs only: a non-bug ends with F2, F1 names the regression CT id, #<n> posts a contract comment and files nothing', () => {
+    const t = read(FILE_ISSUE);
+    assert.match(t, /handles \*\*bugs only\*\*/);
+    assert.match(t, /Not a bug \(feature, enhancement, content, infrastructure\)\? File it as today[^\n]*end with `F2`/);
+    assert.match(t, /`F1`: `#<n> filed with bug spec \(regression test <CT id>\)\. Next: \/implement-issue <n>\.`/);
+    assert.match(t, /end with `F1`, naming the regression id/);
+    const own = t.slice(t.indexOf('(`/file-issue #<n>`)'));
+    assert.match(own, /Never a new issue, never an edit of the body/);
+    assert.match(own, /issue-contract\.mjs render <n> --repo <owner\/name>/);
+    assert.match(own, /the meta block first, then the bug-spec block/);
+    assert.match(own, /gh issue comment <n> -R <owner\/name> --body-file tmp\/comment-bug-<n>\.md/);
+    assert.match(own, /after the operator says|operator to say "post"/);
+    assert.doesNotMatch(own, /gh issue create|create-issue/, '/file-issue #<n> never files an issue');
+  });
+
+  it('CT-IG-45: bug.md leads with a schema: 2 bug meta block, then the bug-spec delimiters; left unfilled it fails closed', () => {
+    const t = read(BUG_TMPL);
+    const r = asOperatorBody(t);
+    assert.deepEqual([r.metaSource, r.meta?.schema, r.meta?.track, r.bugSpec], ['body', '2', 'bug', null]);
+    assert.deepEqual(r.ignored.map((x) => [x.reason, x.block]), [['malformed_block', 'bug_spec']]);
+    assert.match(r.ignored[0].detail, /names 0 CT-\* ids/, 'only the unfilled regression id is missing');
+    assert.ok(t.indexOf('engsys:issue-meta') < t.indexOf('engsys:bug-spec'));
+  });
+
+  it('CT-IG-45 control: a template at schema: 1, a bug-spec block before the meta, or a missing section each fail', () => {
+    const tmpl = bertBugTemplate(read(BERT));
+    assert.notDeepEqual(metaTemplateProblems(read(BERT).replace('<!-- engsys:issue-meta\nschema: 2', '<!-- engsys:issue-meta\nschema: 1')), [], 'bert at schema: 1');
+    const open = tmpl.indexOf(['<', '!-- engsys:', 'bug-spec'].join(''));
+    const close = tmpl.indexOf(['<', '!-- /engsys:', 'bug-spec -->'].join('')) + 25;
+    const block = tmpl.slice(open, close);
+    const moved = `${block}\n\n${tmpl.replace(block, '')}`;
+    assert.equal(asOperatorBody(moved).meta, null, 'a block before the meta makes the meta not leading');
+    assert.equal(asOperatorBody(tmpl.replace('### Out of scope', '### Notes')).bugSpec, null);
+    assert.equal(parseBugSpecBlock(read(BUG_TMPL).replace('### Fix', '#### Fix'), 0).reason, 'malformed_block');
   });
 
   it('CT-IG-36: the block is first in the body wherever it is documented, and never described as ending it', () => {
@@ -1021,12 +1079,10 @@ describe('SPEC-2026-INTENT-GRADIENT meta templates flip to schema: 2 (#335)', ()
       'jody with a ** touches': [JODY, jody.replace('  - src/example/file.ts', '  - src/**')],
       'jody with a control-path touches': [JODY, jody.replace('  - src/example/file.ts', '  - .github/workflows/ci.yml')],
       'wf at schema: 1': [WF, wf.replace('<!-- engsys:issue-meta\nschema: 2', '<!-- engsys:issue-meta\nschema: 1')],
-      'bert at schema: 2': [BERT, read(BERT).replace('schema: 1', 'schema: 2')],
+      'bert at schema: 1': [BERT, read(BERT).replace('<!-- engsys:issue-meta\nschema: 2', '<!-- engsys:issue-meta\nschema: 1')],
+      'bert with a control-path touches': [BERT, read(BERT).replace('  - path/to/affected-file.ts\n', '  - .github/workflows/ci.yml\n')],
     };
-    for (const [label, [file, text]] of Object.entries(mutants)) {
-      const opts = file === BERT ? { schema: '1' } : undefined;
-      assert.notDeepEqual(metaTemplateProblems(text, opts), [], label);
-    }
+    for (const [label, [, text]] of Object.entries(mutants)) assert.notDeepEqual(metaTemplateProblems(text), [], label);
     // The same rules pass on the untouched files, so a mutant is caught by the rule it breaks.
     assert.deepEqual(metaTemplateProblems(jody), [], JODY);
   });
@@ -1098,5 +1154,43 @@ describe('SPEC-2026-INTENT-GRADIENT W1 walkthrough script (#335)', () => {
     for (const bad of ['token ghp_0000000000000000000000000000000000000', 'clone https://user:pass@example.test/x.git']) {
       assert.ok(LEAKS.some((re) => re.test(bad)), `the grep would miss ${bad.slice(0, 20)}`);
     }
+  });
+});
+
+// P6: W2, the manual bug walkthrough (CT-IG-46). As W1: checked for shape and for the messages it quotes, run by the operator.
+describe('SPEC-2026-INTENT-GRADIENT W2 walkthrough script (#340)', () => {
+  const FIXTURE = 'tests/fixtures/intent-gradient-walkthroughs.md';
+  const all = fs.readFileSync(path.join(ROOT, FIXTURE), 'utf8');
+  const text = all.slice(all.indexOf('## W2 — '));
+  const catalog = parseCatalog();
+  const fill = (id, subs = {}) => catalog.get(id).map((s) => Object.entries(subs).reduce((acc, [k, v]) => acc.split(`<${k}>`).join(v), s));
+
+  it('CT-IG-46: W2 names its case and has W1\'s sections, in order', () => {
+    assert.match(text, /^## W2 — Bug end to end \(`CT-IG-46`\)$/m);
+    let at = 0;
+    for (const section of ['### Sandbox', '### Steps', '### Negative cases', '### Conditional: Merge Monster active', '### Log']) {
+      const i = text.indexOf(`\n${section}\n`);
+      assert.ok(i > at, `W2 has ${section} after the previous section`);
+      at = i;
+    }
+  });
+
+  it('CT-IG-46: W2 quotes G6 (with its clause), G3, G2, F1, F2 and G5 exactly as the catalog defines them', () => {
+    const quotes = [
+      ['G6', { n: '<n>' }], ['G3', { n: '<n>', reason: 'untrusted_author' }], ['G2', { n: '<n>' }],
+      ['F1', { n: '<n>' }], ['F2', { n: '<f>' }], ['G5', { n: '<m>', path: '.github/workflows/<file>' }],
+    ];
+    for (const [id, subs] of quotes) for (const line of fill(id, subs)) assert.ok(text.includes(line), `${id}: ${line}`);
+    assert.ok(text.includes(fill('F2', { n: '<m>' })[0]), 'the escalated bug ends with F2 too');
+  });
+
+  it('CT-IG-46: W2 covers the four AC rows and the negatives, and refuses before any worktree', () => {
+    for (const need of [
+      'private throwaway repository', 'no secrets and no deploy environments', 'operator_source_default', '`issue-contract.mjs render`',
+      'files no second issue', 'Say "post"', 'regression_test_missing', 'bug_spec_escalate', '`malformed_block`', '`untrusted_author`',
+      'regression_test_unchecked', 'not run: no Merge Monster in the sandbox', '`.github/**`', 'no second issue',
+    ]) assert.ok(text.includes(need), `W2 is missing ${need}`);
+    assert.match(text, /before any worktree/);
+    assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });
 });
