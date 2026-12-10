@@ -5,11 +5,12 @@
 #   2. precheck.sh.tmpl gate matrix in a temp git repo (stub gate table)
 #   3. husky hooks (pre-push override + propagation, pre-commit gitleaks handling)
 #   4. git-prune-merged-branches.sh in a temp repo
-#   5. worktree-bootstrap.sh.tmpl in a temp repo + worktree
+#   5. worktree-bootstrap.sh.tmpl in a temp repo + worktree; no env file in a contained worktree (CT-IG-56)
 #   6. workflow YAML parses (+ actionlint when installed); JSON/JSONC configs parse; the spec-PR
 #      auto-draft exemption; the skip companion's own file check; the README's required-check advice;
 #      the contained-branch guard's YAML contract (CT-IG-50)
 #  6b. the guard's extracted run: block in temp repos under every bash (CT-IG-47, CT-IG-48, CT-IG-49)
+#  6c. secret-scan.yml: no push filter, and the extracted range step under every bash (CT-IG-53)
 #   7. the README upgrade block (CT-IG-51) and a public-neutrality scan of everything this task ships
 #
 # Sections 2, 4 and 5 run under every bash they can find (PATH bash, and macOS
@@ -541,6 +542,34 @@ EOF
   check "bootstrap re-run: shim still a symlink" test -L "$W/.husky/_"
   has "bootstrap re-run: says the shim is already present" "already present" "$out"
 
+  # CT-IG-56: a contained worktree gets no env file from the main checkout (the main checkout holds .env,
+  # .env.staging and pkg/a/.env.local), any case of the prefix; everything else bootstraps as on feat.
+  local CB Wc n_env
+  for CB in proto/x spike/x Proto/Y SPIKE/z; do
+    Wc="$T/bs-wtc-$SHNAME-$(printf '%s' "$CB" | tr -c 'A-Za-z0-9' '_')"
+    git -C "$M" worktree add -q "$Wc" -b "$CB"
+    out="$(cd "$Wc" && "$SH" scripts/worktree-bootstrap.sh 2>&1)"; rc=$?
+    eq "CT-IG-56 [$CB]: bootstrap in a contained worktree: rc 0" 0 "$rc"
+    n_env="$(cd "$Wc" && find . -name '.env*' -not -path './.git' | wc -l | tr -d ' ')"
+    eq "CT-IG-56 [$CB]: no env file copied into the worktree" 0 "$n_env"
+    check "CT-IG-56 [$CB]: ...not .env" test ! -e "$Wc/.env"
+    check "CT-IG-56 [$CB]: ...not the nested pkg/a/.env.local" test ! -e "$Wc/pkg/a/.env.local"
+    has "CT-IG-56 [$CB]: says the env sync was skipped" "env sync skipped" "$out"
+    lacks "CT-IG-56 [$CB]: never reports a copy" "+ copied" "$out"
+    check "CT-IG-56 [$CB]: dependencies still install (the sentinel exists)" test -e "$Wc/installed.marker"
+    check "CT-IG-56 [$CB]: the husky shim is still linked" test -L "$Wc/.husky/_"
+    # Remove the branch too: proto/x and Proto/Y would share one loose-ref directory on a case-insensitive disk.
+    git -C "$M" worktree remove --force "$Wc"; git -C "$M" branch -q -D "$CB"
+  done
+  # Controls: a name that only contains the prefix, or starts with a near miss, is not contained.
+  for CB in wip/spike/x spikes/x protox; do
+    Wc="$T/bs-wtc-$SHNAME-$(printf '%s' "$CB" | tr -c 'A-Za-z0-9' '_')"
+    git -C "$M" worktree add -q "$Wc" -b "$CB"
+    out="$(cd "$Wc" && "$SH" scripts/worktree-bootstrap.sh 2>&1)"; rc=$?
+    eq "CT-IG-56 control [$CB]: .env is copied as on feat" "SECRET=main" "$(cat "$Wc/.env" 2>/dev/null)"
+    git -C "$M" worktree remove --force "$Wc"; git -C "$M" branch -q -D "$CB"
+  done
+
   # Missing shim in the main checkout: warn, do not fail.
   local W2="$T/bs-wt2-$SHNAME"
   rm -rf "$M/.husky/_"
@@ -1056,6 +1085,156 @@ if [ "$GUARD_OK" = 1 ] && command -v perl >/dev/null 2>&1; then
   done
 elif [ "$GUARD_OK" = 1 ]; then
   if [ "${CI:-}" = true ]; then bad "CT-IG-47: CI=true and no perl: the guard's run: block cannot be tested"; else echo "  skip 6b: perl not installed"; fi
+fi
+
+# ---------------------------------------------------------------------------
+# 6c. secret-scan.yml (CT-IG-53, NA-IG-4): the YAML contract, then the extracted range step run the way the
+#     runner runs it (bash --noprofile --norc -eo pipefail) with a temp GITHUB_OUTPUT, under every bash, in a
+#     clone whose origin's default branch is trunk.
+# ---------------------------------------------------------------------------
+echo "6c. secret-scan range"
+SS="$WF_DIR/secret-scan.yml"
+if command -v node >/dev/null 2>&1; then
+  eq "CT-IG-53: push: carries no filter at all (no branches, branches-ignore, tags or paths)" "null" "$(wf_js "$SS" 'JSON.stringify(d.on.push)')"
+  eq "CT-IG-53: pull_request keeps its branches filter (PR ranges unchanged)" '{"branches":["main"]}' "$(wf_js "$SS" 'JSON.stringify(d.on.pull_request)')"
+  # shellcheck disable=SC2016 # a literal ${{ is the needle
+  eq "CT-IG-53: no \${{ in any run:" 0 "$(wf_js "$SS" 'd.jobs.gitleaks.steps.filter((s) => s.run && s.run.includes("${{")).length')"
+  eq "CT-IG-53: the ref, the default branch and the SHAs reach the range step only through env:" \
+    "DEFAULT_BRANCH EVENT_NAME PR_BASE_SHA PR_HEAD_SHA PUSH_AFTER PUSH_BEFORE PUSH_REF" \
+    "$(wf_js "$SS" 'Object.keys(d.jobs.gitleaks.steps.find((s) => s.id === "range").env).sort().join(" ")')"
+  eq "CT-IG-53: the gitleaks step skips only on the range step's skip output (a deleted ref)" "\${{ steps.range.outputs.skip != 'true' }}" \
+    "$(wf_js "$SS" 'd.jobs.gitleaks.steps.find((s) => s.name === "Run gitleaks").if')"
+fi
+yaml_step_run() { # <file> <job> <step id> -> that step's run: block; rc 99 with no parser
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    python3 -c 'import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+r = [s["run"] for s in d["jobs"][sys.argv[2]]["steps"] if s.get("id") == sys.argv[3] and "run" in s]
+sys.exit(1) if len(r) != 1 else sys.stdout.write(r[0])' "$1" "$2" "$3"
+  elif command -v ruby >/dev/null 2>&1; then
+    ruby -ryaml -e 'd = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+r = d["jobs"][ARGV[1]]["steps"].select { |s| s["id"] == ARGV[2] }.map { |s| s["run"] }.compact
+exit 1 unless r.length == 1
+print r[0]' "$1" "$2" "$3"
+  else
+    return 99
+  fi
+}
+RANGE_RUN="$T/range-run.sh"
+RANGE_OK=0
+yaml_step_run "$SS" gitleaks range >"$RANGE_RUN"; rrc=$?
+if [ "$rrc" = 99 ]; then
+  if [ "${CI:-}" = true ]; then bad "CT-IG-53: CI=true and no YAML parser: the range step cannot be tested"; else echo "  skip 6c: neither python3 yaml nor ruby available"; fi
+elif [ "$rrc" = 0 ] && [ -s "$RANGE_RUN" ]; then
+  ok "CT-IG-53: the range step's run: block extracts"
+  RANGE_OK=1
+  # shellcheck disable=SC2016 # a literal ${{ is the needle
+  lacks "CT-IG-53: no \${{ in the range step" '${{' "$(cat "$RANGE_RUN")"
+  if command -v shellcheck >/dev/null 2>&1; then
+    if out="$(shellcheck -s bash "$RANGE_RUN" 2>&1)"; then ok "CT-IG-53: the range step is shellcheck-clean (default severity)"; else bad "CT-IG-53: shellcheck on the range step" "$out"; fi
+  fi
+else
+  bad "CT-IG-53: the gitleaks job must have exactly one run: step with id range"
+fi
+
+ZERO40="0000000000000000000000000000000000000000"
+# run_range <env...>: sets ROUT, RRC and RLOG (the log_opts line written to GITHUB_OUTPUT, or "")
+run_range() {
+  local o="$T/ghout-$SHNAME"; : >"$o"
+  ROUT="$(cd "$SR" && env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
+    GITHUB_OUTPUT="$o" "$@" "$SH" --noprofile --norc -eo pipefail "$RANGE_RUN" 2>&1)"; RRC=$?
+  RLOG="$(sed -n 's/^log_opts=//p' "$o")"
+  RSKIP="$(sed -n 's/^skip=//p' "$o")"
+}
+in_range() { # <range> -> the commits git log would read, one SHA per line
+  local r="${1% --no-merges}"
+  git -C "$SR" rev-list "${r}"
+}
+t_secret_range() {
+  local O="$T/ss-origin-$SHNAME.git" W="$T/ss-work-$SHNAME" t1 t2 s1 s2 s3 old p3 lone n
+  SR="$T/ss-clone-$SHNAME"
+  git init -q --bare "$O"; git -C "$O" symbolic-ref HEAD refs/heads/trunk
+  git init -q "$W"; git -C "$W" checkout -q -b trunk
+  echo t1 >"$W/f"; commit "$W" T1; t1="$(git -C "$W" rev-parse HEAD)"
+  git -C "$W" remote add origin "$O"
+  # spike/x: three commits off T1, the middle one carrying the "secret"
+  git -C "$W" checkout -q -b spike/x
+  echo s1 >"$W/s1"; commit "$W" S1; s1="$(git -C "$W" rev-parse HEAD)"
+  echo 'AWS_SECRET=fake' >"$W/s2"; commit "$W" S2; s2="$(git -C "$W" rev-parse HEAD)"
+  echo old >"$W/old"; commit "$W" OLD; old="$(git -C "$W" rev-parse HEAD)"   # the tip before a force-push
+  git -C "$W" reset -q --hard "$s2"; echo s3 >"$W/s3"; commit "$W" S3; s3="$(git -C "$W" rev-parse HEAD)"
+  git -C "$W" checkout -q -b Proto/x "$t1"
+  echo p1 >"$W/p1"; commit "$W" P1; echo p2 >"$W/p2"; commit "$W" P2; echo p3 >"$W/p3"; commit "$W" P3
+  p3="$(git -C "$W" rev-parse HEAD)"
+  # trunk moves on after both forked, so origin/trunk's tip is not the merge base
+  git -C "$W" checkout -q trunk; echo t2 >"$W/f"; commit "$W" T2; t2="$(git -C "$W" rev-parse HEAD)"
+  git -C "$W" checkout -q --orphan lonely; git -C "$W" rm -rqf . >/dev/null; echo z >"$W/z"; commit "$W" lonely
+  lone="$(git -C "$W" rev-parse HEAD)"
+  git -C "$W" push -q origin trunk "$old:refs/heads/old-spike" spike/x Proto/x lonely 2>/dev/null
+  git clone -q "$O" "$SR"   # the runner's checkout: fetch-depth 0, every branch under refs/remotes/origin/
+  eq "CT-IG-53 fixture [$SH]: the clone's origin default branch is trunk" "refs/remotes/origin/trunk" "$(git -C "$SR" symbolic-ref refs/remotes/origin/HEAD)"
+
+  # A first push of spike/x: before is all zeros, three commits.
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$s3" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: first push of spike/x (before all zeros): rc 0" 0 "$RRC"
+  eq "CT-IG-53 [$SH]: ...log_opts is <merge-base(origin/trunk, after)>..<after>" "$t1..$s3" "$RLOG"
+  eq "CT-IG-53 [$SH]: ...all 3 commits are in range" 3 "$(in_range "$RLOG" | wc -l | tr -d ' ')"
+  has "  …the middle commit (the secret) included" "$s2" "$(in_range "$RLOG")"
+  has "  …and the first" "$s1" "$(in_range "$RLOG")"
+  # A force-push of spike/x from OLD (which already held S1 and S2) to S3: before..after would read S3 alone.
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$old" PUSH_AFTER="$s3" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: force-push of spike/x: log_opts is the merge-base range, not before..after" "$t1..$s3" "$RLOG"
+  eq "CT-IG-53 [$SH]: ...all 3 commits in range" 3 "$(in_range "$RLOG" | wc -l | tr -d ' ')"
+  has "  …the secret in the middle commit is in range" "$s2" "$(in_range "$RLOG")"
+  eq "  …control: before..after would have read 1 commit" 1 "$(git -C "$SR" rev-list "$old..$s3" | wc -l | tr -d ' ')"
+  # A push to Proto/x (mixed case): every non-default ref takes the merge-base range.
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/Proto/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$p3" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: push to Proto/x: log_opts is <merge-base>..<after>" "$t1..$p3" "$RLOG"
+  eq "CT-IG-53 [$SH]: ...all 3 commits in range" 3 "$(in_range "$RLOG" | wc -l | tr -d ' ')"
+
+  # Unchanged ranges: the default branch and pull_request.
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/trunk PUSH_BEFORE="$t1" PUSH_AFTER="$t2" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: push to the default branch: before..after, unchanged" "$t1..$t2 --no-merges" "$RLOG"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/trunk PUSH_BEFORE="$ZERO40" PUSH_AFTER="$t2" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: first push of the default branch: the tip-commit fallback, unchanged" "$t2~1..$t2 --no-merges" "$RLOG"
+  run_range EVENT_NAME=pull_request PR_BASE_SHA="$t1" PR_HEAD_SHA="$s3" PUSH_REF=refs/pull/7/merge DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: pull_request: base..head, unchanged" "$t1..$s3 --no-merges" "$RLOG"
+
+  # Fail closed: never an empty or guessed range.
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/lonely PUSH_BEFORE="$ZERO40" PUSH_AFTER="$lone" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: no merge base (unrelated history): fails closed (rc 2)" 2 "$RRC"
+  has "  …naming the reason" "fail closed (no_merge_base)" "$ROUT"
+  eq "  …and writes no log_opts" "" "$RLOG"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$s3" DEFAULT_BRANCH=
+  eq "CT-IG-53 [$SH]: an empty default branch fails closed" "2 " "$RRC $RLOG"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$s3" DEFAULT_BRANCH=nope
+  eq "CT-IG-53 [$SH]: a default branch that is not fetched fails closed" "2 " "$RRC $RLOG"
+  has "  …naming the reason" "default_branch_not_fetched" "$ROUT"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$s3" DEFAULT_BRANCH=--output=pwned
+  eq "CT-IG-53 [$SH]: a default branch that reads as an option fails closed" "2 " "$RRC $RLOG"
+  # shellcheck disable=SC2016 # the $( ) is the payload, never expanded here
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$s3" DEFAULT_BRANCH='$(touch pwned)'
+  eq "CT-IG-53 [$SH]: a default branch carrying \$( ) fails closed" "2 " "$RRC $RLOG"
+  check "  …and nothing ran (no pwned file)" test ! -e "$SR/pwned" -a ! -e "$SR/--output=pwned"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="--output=pwned" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: an after SHA that reads as an option fails closed" "2 " "$RRC $RLOG"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$ZERO40" PUSH_AFTER="$(printf '%040d' 7)" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: an after SHA missing from the checkout fails closed" "2 " "$RRC $RLOG"
+  run_range EVENT_NAME=push PUSH_REF=refs/heads/spike/x PUSH_BEFORE="$s3" PUSH_AFTER="$ZERO40" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: a deleted ref (after all zeros) pushes nothing: skip=true, no log_opts, rc 0" "0 true " "$RRC $RSKIP $RLOG"
+  # shellcheck disable=SC2016
+  run_range EVENT_NAME=push PUSH_REF='refs/heads/spike/$(touch pwned)' PUSH_BEFORE="$ZERO40" PUSH_AFTER="$s3" DEFAULT_BRANCH=trunk
+  eq "CT-IG-53 [$SH]: a ref carrying \$( ) is data: the merge-base range" "$t1..$s3" "$RLOG"
+  check "  …and nothing ran" test ! -e "$SR/pwned"
+  n="$(grep -c '' "$T/ghout-$SHNAME")"
+  eq "CT-IG-53 [$SH]: one GITHUB_OUTPUT line per run" 1 "$n"
+}
+if [ "$RANGE_OK" = 1 ]; then
+  for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
+    SHNAME="$(printf '%s' "$SH" | tr -c 'A-Za-z0-9' '_')"
+    echo "6c. secret-scan range step [$SH]"
+    t_secret_range
+  done
 fi
 
 # ---------------------------------------------------------------------------

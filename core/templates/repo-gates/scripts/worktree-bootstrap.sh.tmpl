@@ -83,7 +83,20 @@ else
 fi
 
 # 2 — Env files. Copy whatever the main checkout has that the worktree lacks.
-echo "==> [2/4] Syncing env files from the main checkout..."
+#     Never into a contained worktree: on a spike/ or proto/ branch (any case,
+#     as the contained-branch guard matches heads) the env sync is skipped, so
+#     installing dependencies there does not bring real credentials in. A
+#     prototype that needs config gets it from a committed .env.example.
+branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
+branch_lc="$(printf '%s' "$branch" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+contained=0
+case "$branch_lc" in spike/*|proto/*) contained=1 ;; esac
+if [ "$contained" = 1 ]; then
+  echo "==> [2/4] Contained branch ($branch): env sync skipped; no env file is copied into a spike or prototype worktree."
+  ENV_GLOBS=()
+else
+  echo "==> [2/4] Syncing env files from the main checkout..."
+fi
 copied=0
 shopt -s nullglob
 for pat in ${ENV_GLOBS[@]+"${ENV_GLOBS[@]}"}; do
@@ -101,7 +114,7 @@ for pat in ${ENV_GLOBS[@]+"${ENV_GLOBS[@]}"}; do
   done
 done
 shopt -u nullglob
-if [ "$copied" -eq 0 ]; then
+if [ "$copied" -eq 0 ] && [ "$contained" = 0 ]; then
   echo "          nothing to copy (already present, or none in the main checkout)."
 fi
 
