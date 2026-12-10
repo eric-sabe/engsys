@@ -21,11 +21,13 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-// Anything that names the memory refs or their fetch/list/read helpers.
+// Anything that names the memory refs or their fetch/list/read helpers. Three other namespaces under refs/engsys/ are not memory:
+// leases, batons, and contained/ (the keep refs the contained-branch prune pushes and Merge Monster's preflight lists, engsys#346
+// and #347, operator decision 2026-12-10); only exactly `refs/engsys/contained/` is excluded.
 // Includes the ref store's own reader API (createMemoryRefStore().readEvents(), EVENTS_REF, tailRef): a reader
 // does not need to spell the ref path at all.
 const REF_TOKENS =
-	/refs\/engsys\/(?!leases\b|batons\b)|engsys\/memory|memory-incoming|MEMORY_REF_PREFIX|MEMORY_FETCH_REFSPEC|fetchMemoryRefs|listMemoryRefShas|loadClassBEvents|\bcreateMemoryRefStore\b|\breadEvents\b|\bEVENTS_REF\b|\btailRef\b/;
+	/refs\/engsys\/(?!leases\b|batons\b|contained\/)|engsys\/memory|memory-incoming|MEMORY_REF_PREFIX|MEMORY_FETCH_REFSPEC|fetchMemoryRefs|listMemoryRefShas|loadClassBEvents|\bcreateMemoryRefStore\b|\breadEvents\b|\bEVENTS_REF\b|\btailRef\b/;
 // Reading a ref's content through the store API (a non-consumer may publish, never read back).
 const READ_TOKENS = /\breadEvents\b|listMemoryRefShas|loadClassBEvents/;
 // The subset that FETCHES (or stages a fetch of) the refs.
@@ -143,6 +145,13 @@ describe('refs/engsys/memory/* consumer guard (engsys#188)', () => {
 	it('negative: reading a ref by name (git show / for-each-ref) without verifyMemoryRefTip fails', () => {
 		assert.equal(findRefConsumerViolations({ 'x.sh': 'git show refs/engsys/memory/events:events.jsonl' }).length, 1);
 		assert.equal(findRefConsumerViolations({ 'y.mjs': "const p = 'refs/engsys/' + 'memory';\nlistMemoryRefShas(r)" }).length, 1);
+	});
+	it('the contained keep refs (refs/engsys/contained/<sha>) are not memory refs; anything else under refs/engsys/ still is', () => {
+		assert.equal(findRefConsumerViolations({ 'p.sh': 'git push origin "$f:refs/engsys/contained/$f"\ngit fetch origin x' }).length, 0);
+		assert.equal(findRefConsumerViolations({ 'q.sh': "git ls-remote origin 'refs/engsys/contained/*'" }).length, 0);
+		for (const ref of ['refs/engsys/memory/events', 'refs/engsys/containedx/a', 'refs/engsys/contained']) {
+			assert.equal(findRefConsumerViolations({ 'r.sh': `git show ${ref}` }).length, 1, ref);
+		}
 	});
 	it('negative: a mention of verifyMemoryRefTip only in a comment does not exempt a reader', () => {
 		const src = "// goes through verifyMemoryRefTip\n/* verifyMemoryRefTip( */\nfetchMemoryRefs(root);\n";
