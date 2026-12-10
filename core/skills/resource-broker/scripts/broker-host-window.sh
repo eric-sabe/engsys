@@ -83,7 +83,9 @@ for n in "$DRAIN_SECS" "$HEALTH_SECS" "$WINDOW_MIN"; do
 done
 [ -n "$RESTART_CMD" ] || { echo "broker-host-window: no restart command (host.restart_cmd in resource-broker.yml, or --restart-cmd): a host-tier action is not configured for this host" >&2; exit 2; }
 # Defence in depth for the hard rule: a host window restarts things, it never destroys data.
-if printf '%s' "$RESTART_CMD" | grep -Eiq '(^|[^a-z])(delete|destroy|prune|wipe|purge|rm)([^a-z]|$)'; then
+# A here-string, not a pipe: under pipefail an early grep -q match could SIGPIPE the writer and let a
+# destructive command through (SC2337).
+if grep -Eiq '(^|[^a-z])(delete|destroy|prune|wipe|purge|rm)([^a-z]|$)' <<<"$RESTART_CMD"; then
   echo "broker-host-window: refusing a restart command that reads as destructive: $RESTART_CMD" >&2
   exit 2
 fi
