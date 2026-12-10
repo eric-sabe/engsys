@@ -1458,6 +1458,28 @@ ancestry_pr "$A8" agent/8-y
 PATH="$T/gitrace:$PATH" runj
 rc_is "  …positive control: agent/8-y still passes under the same wrapper" 0
 
+echo "  review round 3, W1 and I3: nothing in the mirror is read as config or refs (the borrowing fetch lists no alternate refs)"
+# runj_bounded: runj under a 60 s alarm (perl's alarm survives exec), so a run that hangs fails the row instead of the suite
+runj_bounded() { RC=0; JOUT="$(perl -e 'alarm shift; exec @ARGV' 60 bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 2>"$T/stderr")" || RC=$?; OUT="$JOUT"$'\n'"$(cat "$T/stderr")"; }
+ancestry_pr "$A8" agent/8-y; runj                            # a mirror that exists, then the hostile entries
+cp "$MIRROR/config" "$T/mirror-config.saved"
+mkdir -p "$MIRROR/refs/heads"; printf '%s\n' "$(printf 'b%.0s' $(seq 1 40))" >"$MIRROR/refs/heads/planted"
+rm -f "$T/mirror.fifo"; mkfifo "$T/mirror.fifo"; printf '[include]\n\tpath = %s\n' "$T/mirror.fifo" >>"$MIRROR/config"
+ancestry_pr "$A7" agent/7-x; runj_bounded
+rc_is "W1: a ref at a missing object planted in the mirror and an include.path FIFO in its config: agent/7-x still fails (rc 1, no hang)" 1
+has "  …as contained_commit_ancestry" '"reason":"contained_commit_ancestry"'
+ancestry_pr "$A8" agent/8-y; runj_bounded
+rc_is "  …and agent/8-y still passes (not contained_ancestry_unreadable)" 0
+rm -f "$MIRROR/refs/heads/planted"; cp "$T/mirror-config.saved" "$MIRROR/config"
+rm -f "$MIRROR/mm-keep-base"; mkfifo "$MIRROR/mm-keep-base"
+ancestry_pr "$A8" agent/8-y; runj_bounded
+rc_is "I3: a FIFO at the mirror's mm-keep-base: agent/8-y still passes, no hang" 0
+rm -f "$MIRROR/mm-keep-base"; ln -s /dev/zero "$MIRROR/mm-keep-base"
+ancestry_pr "$A8" agent/8-y; KB0="$(date +%s)"; runj_bounded; KB1="$(date +%s)"
+rc_is "I3: a symlink to /dev/zero at mm-keep-base: agent/8-y still passes" 0
+if [ $((KB1 - KB0)) -lt 10 ]; then ok "  …in under 10 s ($((KB1 - KB0)) s): the link is not read"; else bad "  …in under 10 s" "$((KB1 - KB0)) s"; fi
+rm -f "$MIRROR/mm-keep-base"; rm -f "$T/mirror.fifo"
+
 echo "  review round 1, I7: the mirror is repacked past a bound"
 ancestry_pr "$A8" agent/8-y; runj
 mkdir -p "$T/junk"; for i in $(seq 1 2001); do printf 'junk %s\n' "$i" >"$T/junk/$i"; done

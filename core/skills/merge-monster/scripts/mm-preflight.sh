@@ -134,7 +134,7 @@
 # branch records (so a pruned branch still counts; operator decisions 2026-12-10): code reaches the default branch from a prototype only through /promote, never by merging
 # its history. The objects are cached in a bare mirror ($XDG_CACHE_HOME or ~/.cache, engsys/mm-preflight/<owner>/<name>.git), never a
 # session's clone or worktree. The mirror is only a cache: any process of this OS user can write it at any moment (same-user is not a
-# boundary in this project), so no git process ever runs in it (its config is never read), a symlink below the cache directory, an
+# boundary in this project), so no git process ever runs in it (its config and refs are never read), a symlink below the cache directory, an
 # object alternate or a shallow file in it fails closed, and no decision reads its objects. Every git call has every GIT_* variable
 # removed, no system or global config, and names each transport it allows (https, or the file protocol for a local-path clone URL)
 # and refuses the rest. `git ls-remote` of the branches and keep refs runs in a store of this run against the clone URL the API gives for the base
@@ -207,8 +207,11 @@ ANC_PROTO=(-c protocol.allow=never -c protocol.https.allow=always -c protocol.ht
   -c protocol.ext.allow=never -c protocol.ssh.allow=never -c protocol.git.allow=never)
 LOCAL_PROTO=(-c protocol.allow=never -c protocol.file.allow=always -c protocol.https.allow=never -c protocol.http.allow=never
   -c protocol.ext.allow=never -c protocol.ssh.allow=never -c protocol.git.allow=never)
+# ngit empties core.alternateRefsCommand: a fetch from a store with an alternate otherwise spawns `git --git-dir=<mirror>
+# for-each-ref` for the alternate's refs, which reads the mirror's config and refs (review round 3, W1). The run supplies its own
+# negotiation haves as refs/have/* instead.
 ngit() {
-  "${GIT_SCRUB[@]}" git --git-dir="$ANC_NET" -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false \
+  "${GIT_SCRUB[@]}" git --git-dir="$ANC_NET" -c core.alternateRefsCommand=true -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false \
     -c fetch.recurseSubmodules=false -c transfer.unpackLimit=1 "${ANC_PROTO[@]}" -c credential.helper= -c core.askPass= \
     ${ANC_CRED[@]+"${ANC_CRED[@]}"} "$@"
 }
@@ -670,7 +673,7 @@ ancestry_check() {
   [ -n "$base_tip" ] || anc_fail "$BASE_REPO has no branch $base_ref"
   # Negotiation: the SHAs this run knows (the remote's, and the base tip the mirror last recorded, as a plain file) that the mirror
   # holds become refs of the net store, so the fetch from GitHub is incremental. They only steer what GitHub sends.
-  { cat "$CC_WORK/tips.txt"; printf '%s\n%s\n' "$base_tip" "$PR_HEAD_SHA"; head -n 1 "$ANC_MIRROR/mm-keep-base" 2>/dev/null || true; } \
+  { cat "$CC_WORK/tips.txt"; printf '%s\n%s\n' "$base_tip" "$PR_HEAD_SHA"; keep_base; } \
     | LC_ALL=C grep -E '^([0-9a-f]{40}|[0-9a-f]{64})$' | sort -u | ngit cat-file --batch-check 2>/dev/null \
     | awk '$2 == "commit" { printf "create refs/have/%d %s\n", NR, $1 }' >"$CC_WORK/haves.txt" || true
   ngit update-ref --stdin <"$CC_WORK/haves.txt" >/dev/null 2>&1 || true
@@ -777,6 +780,13 @@ mirror_unsound() {
     if [ -e "$ANC_MIRROR/objects/info/$p" ]; then MIRROR_WHY="it names another object store (objects/info/$p)"; return 0; fi
   done
   return 1
+}
+# keep_base: the base tip the mirror last recorded, read only from a regular file and at most 65 bytes (a FIFO or a symlink to a
+# device there must not hang or slow the run; review round 3, I3).
+keep_base() {
+  local k="$ANC_MIRROR/mm-keep-base"
+  if [ -f "$k" ] && [ ! -L "$k" ]; then head -c 65 "$k" 2>/dev/null | head -n 1; fi
+  return 0
 }
 # verify_fetch < refspecs: fetch <sha>:<ref> lines from the net store into the verified store (local transport only).
 verify_fetch() {

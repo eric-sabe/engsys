@@ -640,22 +640,31 @@ How it reads the history. Objects are cached in a bare mirror
 Every git call has every `GIT_*` variable removed and reads no system or global
 config, graft file or commit-graph. Over https, git asks the same `gh` identity
 preflight uses for a token. Every network call names the one transport it
-allows (https, or the file protocol when the clone URL is itself a local
-path) and refuses `file`, `ext`, `ssh`, `git` and `http` by name.
+allows and refuses the others by name. For an https clone URL it allows
+https and refuses `file`, `ext`, `ssh`, `git` and `http`. For a local-path
+clone URL (only a test's `gh` gives one) it allows `file` and refuses
+`https`, `http`, `ext`, `ssh` and `git`.
 
 **The mirror is an untrusted network cache.** Any process running as the
 fleet's OS user can write to it at any moment, and same-user is not a
 security boundary in this project. So no git process ever runs in the
-mirror, and its config is never read: a config swapped in during a run
-changes nothing (review round 2). Preflight also fails closed when a path
+mirror, and its config and refs are never read: a config swapped in during
+a run changes nothing (review round 2). The network store's fetches empty
+`core.alternateRefsCommand`, so git does not list the mirror's refs, as it
+otherwise would for a borrowed object store (review round 3); a ref or an
+`include.path` planted in the mirror changes nothing either. Preflight also fails closed when a path
 from `<cache>/engsys` down to the mirror's own files is a symlink, when the
 mirror is not the user's, when it names another object store
 (`objects/info/alternates`), or when it holds a `shallow` file. Each run
 owns two stores in its own 0700 temp directory, removed on exit, on error
 and on HUP, INT or TERM:
 
-- **The network store** runs `git ls-remote --heads` against the clone URL
-  the API gives (it must end in `<owner>/<name>`). It then fetches
+- **The network store** runs `git ls-remote --refs <url> 'refs/heads/*'
+  'refs/engsys/contained/*'` against the clone URL the API gives (it must
+  end in `<owner>/<name>`). `ls-remote` matches those patterns at the tail and
+  sends GitHub no ref prefix, so GitHub lists every ref of the repository on
+  each run; preflight keeps only names that start exactly with
+  `refs/heads/` or `refs/engsys/contained/`. It then fetches
   `refs/pull/<n>/head`, the base branch and each contained tip (by its SHA:
   no branch name from the remote ever reaches a refspec) from GitHub. It
   borrows the mirror's objects through an alternate for negotiation only,
@@ -712,7 +721,10 @@ garbage-collected its commits. Do not merge around it by hand. Instead:
 
 1. From any clone that still has the commit (`git cat-file -e <sha>` succeeds
    there), push the keep ref:
-   `git push origin <sha>:refs/engsys/contained/<sha>`. The next preflight
+   `git push --force-with-lease=refs/engsys/contained/<sha>: origin '<sha>^{commit}:refs/engsys/contained/<sha>'`.
+   The `^{commit}` makes git push that commit even when a local ref is
+   named for the SHA, and the empty lease refuses to overwrite an existing
+   keep ref. The next preflight
    fetches it and passes the rule again.
 2. If no clone has it, the commits are gone. The operator fixes the spec on
    the base branch (for example, archives it without the `final_sha`) and
