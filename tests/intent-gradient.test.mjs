@@ -1353,19 +1353,35 @@ describe('#380 the start gate\'s exits in the docs that run it (drift test)', ()
     return out;
   };
   /**
-   * Every exit code start-gate.mjs can produce (review round 1, W2): each literal `return N` and `exitCode = N` in its
-   * source, and, where it passes contract-check's code through (`return rc`, `return res.exitCode`), every code
-   * contract-check can give: its STATUS_EXIT values, the literals its main and usageFail return, and the literals of
-   * its `exitCode:` fields.
+   * Every exit code start-gate.mjs can produce (review rounds 1 and 2, W2), read from the source:
+   * - in start-gate.mjs: each `return X;`, `exitCode = X` and `process.exit(X)`, where X is a number or a name bound by
+   *   `const NAME = <number>` in the same file;
+   * - where it passes contract-check's code through (`return rc`, `return res.exitCode`), every code contract-check can
+   *   give: its STATUS_EXIT values, the same forms in usageFail and main (with its own constants), every
+   *   `process.exit(X)` anywhere in the file (one before main() would reach start-gate as the child's code), and the
+   *   numbers in its `exitCode:` fields.
+   * Known limits, not covered (low realism): a parenthesized or computed value (`return (10)`, `return a ? 10 : 1`),
+   * `||=` and other compound assignments, a statement with no semicolon after `return N`, and a constant bound by
+   * anything but `const NAME = <number>`.
    */
   const allExitCodes = (STATUS_EXIT) => {
-    const literals = (src) => [...src.matchAll(/\breturn (\d+);|\bexitCode\s*=\s*(\d+)\b/g)].map((m) => Number(m[1] ?? m[2]));
+    const X = '(\\d+|[A-Za-z_$][\\w$]*)';
+    const resolve = (src, x) => {
+      if (/^\d+$/.test(x)) return Number(x);
+      const m = new RegExp(`\\bconst ${x.replace(/\$/g, '\\$')}\\s*=\\s*(\\d+)\\s*;`).exec(src);
+      return m ? Number(m[1]) : null; // a variable such as rc is passed through, not a code of its own
+    };
+    const forms = (src, scope, { exits = true } = {}) => {
+      const out = [];
+      for (const m of scope.matchAll(new RegExp(`\\breturn ${X};|\\bexitCode\\s*=\\s*${X}\\b`, 'g'))) out.push(resolve(src, m[1] ?? m[2]));
+      if (exits) for (const m of src.matchAll(new RegExp(`\\bprocess\\.exit\\(\\s*${X}\\s*\\)`, 'g'))) out.push(resolve(src, m[1]));
+      return out.filter((c) => c !== null);
+    };
     const gate = read380('core/scripts/start-gate.mjs');
-    const codes = new Set(literals(gate));
+    const codes = new Set(forms(gate, gate));
     if (/\breturn (?:rc|res\.exitCode);/.test(gate)) {
       const cc = read380('core/lib/contract-check.mjs');
-      const main = cc.slice(cc.indexOf('function usageFail('));
-      for (const c of literals(main)) codes.add(c);
+      for (const c of forms(cc, cc.slice(cc.indexOf('function usageFail(')))) codes.add(c);
       for (const m of cc.matchAll(/\bexitCode: ([^,\n}]+)/g)) for (const d of m[1].matchAll(/\b(\d+)\b/g)) codes.add(Number(d[1]));
       for (const c of Object.values(STATUS_EXIT)) codes.add(c);
     }
