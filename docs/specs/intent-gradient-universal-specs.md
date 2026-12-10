@@ -1259,3 +1259,20 @@ set on every item. One phase is one PR; each issue is one commit, in issue order
 ## Outcome
 
 Not yet shipped.
+
+Decisions recorded before closeout:
+
+- **#377 (P9b): a co-commit justification at the pre-push check.**
+  - `start-gate.mjs <n>... --phase pr --pr-body-file <file>` passes the PR body to the same check the merge gate runs
+    (Merge Monster's preflight passes the PR's own body to contract-check `--pr-body-file`). A non-empty
+    `### Co-commit justification` section clears undeclared touches there exactly as it does at the merge gate: the
+    files stay listed, with a warning, and the check passes.
+  - The implementing session writes the body at both gates, so authorship does not tell them apart. The start gate is
+    advisory and the merge gate is the authority (Architecture § 6 and § 8, Security § 7). Clearing the pre-push check
+    therefore grants nothing the merge gate would not grant, and the merge gate judges the body that is pushed.
+  - "Only a warning" at the pre-push check was the other option. It is the output contract-check already gives a
+    justified touch (`ok`, with a "permitted via" warning), so the two options are one behaviour.
+  - What a justification must say is unchanged: `NA-SDD-4` accepts any non-empty section and does not require it to
+    name the files. #377's criterion that "a body naming other files does not clear them" therefore holds only for
+    text outside the section. Requiring the section to name each undeclared file would change `NA-SDD-4` at both gates.
+    That is left to the operator.
