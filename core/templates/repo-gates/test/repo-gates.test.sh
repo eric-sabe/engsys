@@ -622,6 +622,7 @@ t_hooks() { # <runner> <tag>
   # A failed branch listing refuses (review round 2, W-1): a shim git whose for-each-ref --contains exits 128,
   # as a corrupt repo or a missing object would.
   mkdir -p "$T/contains-fail"
+  # shellcheck disable=SC2016 # the shim's own script text, written literally
   printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = --contains ] && { echo "fatal: simulated" >&2; exit 128; }; done\nexec "$REAL_GIT" "$@"\n' \
     >"$T/contains-fail/git"
   chmod +x "$T/contains-fail/git"
