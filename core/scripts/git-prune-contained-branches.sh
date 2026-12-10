@@ -16,10 +16,17 @@
 #   - the branch is checked out in no worktree of THIS clone (worktrees of other clones are not
 #     seen: run it from the clone that has them);
 #   - no open pull request has it as its head (a failed lookup keeps it).
-# Each delete is its own `git push --force-with-lease=refs/heads/<branch>:<verified tip>`, so a
+# Before each delete, the spec's final_sha is kept on origin under a hidden ref,
+# refs/engsys/contained/<final_sha>, pushed create-only (`--force-with-lease=<ref>:`, which refuses
+# to overwrite). Merge Monster's preflight counts every such ref as a contained tip, and the ref keeps
+# the commits reachable, so GitHub never garbage-collects them (operator decision 2026-12-10). A keep
+# ref already on origin at the same SHA is fine; a failed push, or one already there at another
+# SHA, keeps the branch (keep_ref_failed).
+# Each delete is then its own `git push --force-with-lease=refs/heads/<branch>:<verified tip>`, so a
 # branch that moved after it was checked is kept.
 #
-# DRY RUN BY DEFAULT: it prints what it would delete and deletes nothing until you pass --apply.
+# DRY RUN BY DEFAULT: it prints what it would delete, and the keep ref it would push, and pushes
+# nothing until you pass --apply.
 # Never run it from a scheduled workflow. Both modes run `git fetch origin`, which updates this
 # clone's remote-tracking refs; only --apply also prunes the ones whose branch is gone (--prune).
 #
@@ -187,8 +194,17 @@ while IFS=' ' read -r tip ref; do
   if ! [[ $b =~ $BRANCH_RE ]] || ! "${G[@]}" check-ref-format "refs/heads/$b" 2>/dev/null; then keep "$b" "invalid_name"; continue; fi
   why="$(keep_reason "$b" "$tip")"
   if [ -n "$why" ]; then keep "$b" "$why"; continue; fi
+  # the final_sha keep_reason validated (40 hex, as preflight counts it), read again and checked again
+  final="$(jq -r --arg b "$b" '.specs[] | select(.names | index($b)) | .final_sha // ""' <<<"$SPECS")"
+  [[ $final =~ ^[0-9a-f]{40}$ ]] || { keep "$b" "no_final_sha"; continue; }
+  keepref="refs/engsys/contained/$final"
   if [ "$APPLY" -eq 0 ]; then
-    printf 'would delete %s @ %s\n' "$b" "$tip"; would=$((would + 1)); continue
+    printf 'would push %s, then delete %s @ %s\n' "$keepref" "$b" "$tip"; would=$((would + 1)); continue
+  fi
+  # The keep ref, create-only: a new ref (*) or one already at this SHA (=) is success; anything else keeps the branch.
+  pushed="$("${G[@]}" push --porcelain --force-with-lease="$keepref:" origin "$final:$keepref" 2>/dev/null)" || pushed=""
+  if ! printf '%s\n' "$pushed" | awk -F '\t' -v want="$final:$keepref" '($1 == "*" || $1 == "=") && $2 == want { ok = 1 } END { exit !ok }'; then
+    keep "$b" "keep_ref_failed (origin did not take $keepref create-only, or holds it at another SHA)"; continue
   fi
   # Compare-and-swap: one ref per push, deleted only while origin still holds the tip verified above.
   if "${G[@]}" push --quiet --force-with-lease="refs/heads/$b:$tip" origin ":refs/heads/$b" 2>/dev/null; then
