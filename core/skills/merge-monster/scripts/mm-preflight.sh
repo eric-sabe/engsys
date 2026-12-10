@@ -119,6 +119,22 @@
 # it off. Modes are not in the REST list; a changed spec that is a symlink or a submodule at the head fails the spec validation
 # below (spec_only_not_regular).
 #
+# Contained history (Architecture § 5, NA-IG-3, Security § 7): on EVERY PR, contained_commit_ancestry (with the same M1 bounce)
+# when a commit of base..head is reachable from any spike/ or proto/ branch tip of the base repository (the prefix folded in ASCII
+# only): code reaches the default branch from a prototype only through /promote, never by merging its history. The git runs in
+# preflight's own bare mirror ($XDG_CACHE_HOME or ~/.cache, engsys/mm-preflight/<owner>/<name>.git), never in a session's clone or
+# worktree, with every GIT_* variable removed and no system or global git config: `git ls-remote --heads` lists the branches of
+# the clone URL the API gives for the base repository (it must end in <owner>/<name>), and one `git fetch --no-tags` brings the PR
+# head (refs/pull/N/head), the base branch and each contained tip, by its SHA, into a private namespace (refs/mm-preflight/<run>/),
+# deleted on exit, on error and on HUP, INT or TERM. No branch name from the remote reaches a refspec or an argument: tips are
+# fetched by validated SHA, the base branch name must pass a strict pattern and check-ref-format. Then base..head (commits on the
+# base branch's current tip excluded: they are already on the default branch) less what any tip reaches. The PR's own head branch
+# is not counted against itself when the head is in the base repository (a spike/ head with only its spec is judged by the
+# docs-only rule above). Any failure to list, fetch or verify (the fetched head is not head.sha, the base commit is missing) is
+# contained_ancestry_unreadable: fail closed, without a bounce, since the next run can succeed. The mirror keeps its objects and
+# one ref (refs/mm-keep/base) between runs, so a fetch after the first is incremental. A human who merges such a PR by hand
+# bypasses this check (Security § 7, accepted).
+#
 # Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs, security-review-request,
 #                                           ruleset-review-gates and contained-branch, exit 0; unknown flag = old kit)
 #        mm-preflight.sh --repo owner/name --pr N [--full] [--config FILE]
@@ -153,10 +169,31 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REPO" ] && [ -n "$PR" ] || { echo "usage: mm-preflight.sh --repo owner/name --pr N [--full] [--check-contract]" >&2; exit 2; }
 
-# Everything this script creates is removed on exit; CC_WORK is the contract check's own directory (below).
+# git for the ancestry check (NA-IG-3): every GIT_* variable that could point git at another repository, config, object store,
+# namespace or helper removed, no system or global config, no prompt, no replace objects, and the mirror named explicitly.
+GIT_SCRUB=(env)
+for v in $(compgen -e); do case "$v" in GIT_*) GIT_SCRUB+=(-u "$v") ;; esac; done
+GIT_SCRUB+=(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 LC_ALL=C)
+ANC_MIRROR="" ANC_NS="" ANC_CRED=()
+mgit() {
+  "${GIT_SCRUB[@]}" git --git-dir="$ANC_MIRROR" -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false \
+    -c fetch.recurseSubmodules=false -c protocol.allow=never -c protocol.https.allow=always -c protocol.file.allow=always \
+    -c credential.helper= ${ANC_CRED[@]+"${ANC_CRED[@]}"} "$@"
+}
+
+# Everything this script creates is removed on exit; CC_WORK is the contract check's own directory (below), ANC_NS the ancestry
+# check's private ref namespace in the mirror.
 CC_WORK="" SS_FILES_TMP="" PR_BODY_TMP=""
-cleanup() { rm -rf "${CC_WORK:-}"; rm -f "${SS_FILES_TMP:-}" "${PR_BODY_TMP:-}"; }
+cleanup() {
+  if [ -n "$ANC_NS" ] && [ -n "$ANC_MIRROR" ]; then
+    mgit for-each-ref --format='delete %(refname)' "$ANC_NS/" 2>/dev/null | mgit update-ref --stdin 2>/dev/null || true
+  fi
+  rm -rf "${CC_WORK:-}"; rm -f "${SS_FILES_TMP:-}" "${PR_BODY_TMP:-}"
+}
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # contract_fail <reason> <detail>: the contract check cannot be trusted or run, so the PR does not pass (exit 1).
 contract_fail() {
   jq -n -c --arg r "$1" --arg d "${2:-}" '{ok: false, state: "error", reason: $r, detail: $d}' >&2
@@ -482,6 +519,81 @@ case "$CHANGED_N" in ""|*[!0-9]*) contract_fail file_list_unreadable "pulls/$PR 
 PULL_HEAD_REF="$(jq -r '.head.ref | if type == "string" then . else "" end' "$CC_WORK/pull.json" 2>/dev/null)" || PULL_HEAD_REF=""
 if [ "$CONTAINED_CHECKED" -eq 0 ] && [ -n "$PULL_HEAD_REF" ] && contained_head "$PULL_HEAD_REF"; then contained_check; fi
 
+# Contained history (NA-IG-3), on every PR: see the header. anc_fail: the check could not be made, so the PR does not pass.
+anc_fail() { contract_fail contained_ancestry_unreadable "$1"; }
+CONTAINMENT_JSON="null"
+ancestry_check() {
+  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref same own fetched n_tips n_pr shared
+  owner="${BASE_REPO%%/*}" name="${BASE_REPO#*/}"
+  { [[ $owner =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && [[ $name =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$name" != . ] && [ "$name" != .. ]; } \
+    || anc_fail "the base repository name cannot name a mirror"
+  [[ $PR =~ ^[1-9][0-9]{0,9}$ ]] || anc_fail "the PR number is not a number"
+  # The base branch, as pulls/N names it: a strict pattern, then git's own rule, before it reaches a refspec.
+  base_ref="$(jq -r '.base.ref | if type == "string" then . else "" end' "$CC_WORK/pull.json" 2>/dev/null)" || base_ref=""
+  { [[ $base_ref =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$ ]] && "${GIT_SCRUB[@]}" git check-ref-format "refs/heads/$base_ref" >/dev/null 2>&1; } \
+    || anc_fail "pulls/$PR names no usable base branch"
+  # The clone URL the API gives for the base repository, which must name it: https://<host>/<owner>/<name>[.git], or an absolute
+  # local path ending the same way (only a test's gh serves one).
+  url="$("$FLEET_GH" api "repos/$BASE_REPO" --jq '.clone_url' 2>"$CC_WORK/err")" || anc_fail "reading repos/$BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
+  { [[ $url =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._/-]+$ ]] || [[ $url =~ ^/[A-Za-z0-9._/+-]+$ ]]; } \
+    || anc_fail "repos/$BASE_REPO gives an unusable clone URL"
+  lc_url="$(printf '%s' "$url" | LC_ALL=C tr '[:upper:]' '[:lower:]')"; lc_repo="$(printf '%s' "$BASE_REPO" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$lc_url" in */"$lc_repo"|*/"$lc_repo".git) ;; *) anc_fail "the clone URL does not name $BASE_REPO" ;; esac
+  # The mirror: preflight's own bare repository, never a clone a session or worker can write to.
+  cache="${XDG_CACHE_HOME:-${HOME:-}/.cache}"
+  case "$cache" in /*) ;; *) anc_fail "no cache directory for the mirror (HOME is not set)" ;; esac
+  lc_owner="${lc_repo%%/*}" lc_name="${lc_repo#*/}"
+  ANC_MIRROR="$cache/engsys/mm-preflight/$lc_owner/$lc_name.git"
+  [ ! -L "$ANC_MIRROR" ] || anc_fail "the mirror $ANC_MIRROR is a symlink"
+  if [ ! -d "$ANC_MIRROR" ]; then
+    (umask 077 && mkdir -p "$(dirname "$ANC_MIRROR")" && "${GIT_SCRUB[@]}" git init -q --bare --template= "$ANC_MIRROR") >/dev/null 2>"$CC_WORK/err" \
+      || anc_fail "creating the mirror failed: $(head -c 300 "$CC_WORK/err")"
+  fi
+  [ "$(mgit rev-parse --is-bare-repository 2>/dev/null)" = true ] || anc_fail "the mirror $ANC_MIRROR is not a bare repository"
+  # Over https, git asks the same gh identity this script uses for a token; any other path is left with no helper.
+  if [[ $FLEET_GH =~ ^[A-Za-z0-9_./+-]+$ ]]; then ANC_CRED=(-c "credential.helper=!'$FLEET_GH' auth git-credential"); fi
+  ANC_NS="refs/mm-preflight/$$.$RANDOM$RANDOM"
+  # Every branch of the base repository: a tip is contained when its name, folded in ASCII, starts spike/ or proto/. Names are
+  # only compared, never passed on; a line that is not <sha><TAB>refs/heads/<name> fails closed. The PR's own head branch does not
+  # count against itself when the head is in this repository.
+  mgit ls-remote --heads "$url" >"$CC_WORK/heads.txt" 2>"$CC_WORK/err" || anc_fail "listing the branches of $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
+  same=0
+  [ "$(jq -r '(.head.repo.full_name // "") | ascii_downcase' "$CC_WORK/pull.json")" != "$lc_repo" ] || same=1
+  own="refs/heads/$PULL_HEAD_REF"; [ -n "$PULL_HEAD_REF" ] || own=""
+  SAME="$same" OWN="$own" LC_ALL=C awk -F '\t' '
+    { if (NF != 2 || (length($1) != 40 && length($1) != 64) || $1 ~ /[^0-9a-f]/ || index($2, "refs/heads/") != 1 || length($2) < 12) { bad = 1; exit } }
+    { l = tolower($2) }
+    (index(l, "refs/heads/spike/") == 1 || index(l, "refs/heads/proto/") == 1) && !(ENVIRON["SAME"] == "1" && $2 == ENVIRON["OWN"]) { print $1 }
+    END { exit bad }' "$CC_WORK/heads.txt" >"$CC_WORK/tips.raw" || anc_fail "the branch list of $BASE_REPO is unreadable"
+  sort -u "$CC_WORK/tips.raw" >"$CC_WORK/tips.txt"
+  n_tips="$(wc -l <"$CC_WORK/tips.txt" | tr -d ' ')"
+  # One fetch into the private namespace: the PR head, the base branch, and each contained tip by its (validated) SHA.
+  {
+    printf '+refs/pull/%s/head:%s/head\n' "$PR" "$ANC_NS"
+    printf '+refs/heads/%s:%s/base\n' "$base_ref" "$ANC_NS"
+    awk -v ns="$ANC_NS" '{ printf "+%s:%s/tip/%d\n", $1, ns, NR }' "$CC_WORK/tips.txt"
+  } >"$CC_WORK/refspecs.txt"
+  mgit fetch --no-tags --no-write-fetch-head --quiet --stdin "$url" <"$CC_WORK/refspecs.txt" >/dev/null 2>"$CC_WORK/err" \
+    || anc_fail "fetching the PR head, the base branch and $n_tips contained tip(s) of $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
+  fetched="$(mgit rev-parse --verify --quiet "$ANC_NS/head^{commit}" 2>/dev/null)" || fetched=""
+  [ "$fetched" = "$PR_HEAD_SHA" ] || anc_fail "refs/pull/$PR/head is not the head pulls/$PR names (it moved?)"
+  mgit cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || anc_fail "the base commit $BASE_SHA is not in the base branch's history"
+  mgit update-ref refs/mm-keep/base "$ANC_NS/base" 2>/dev/null || true   # only a cache: the next fetch negotiates from it
+  # base..head, without what the base branch already holds; then the same less what any contained tip reaches.
+  printf '%s\n' "$PR_HEAD_SHA" "^$BASE_SHA" "^$ANC_NS/base" | mgit rev-list --stdin 2>"$CC_WORK/err" | sort >"$CC_WORK/pr-commits.txt" \
+    || anc_fail "listing base..head failed: $(head -c 300 "$CC_WORK/err")"
+  { printf '%s\n' "$PR_HEAD_SHA" "^$BASE_SHA" "^$ANC_NS/base"; sed 's/^/^/' "$CC_WORK/tips.txt"; } | mgit rev-list --stdin 2>"$CC_WORK/err" | sort >"$CC_WORK/pr-own.txt" \
+    || anc_fail "listing base..head less the contained tips failed: $(head -c 300 "$CC_WORK/err")"
+  shared="$(comm -23 "$CC_WORK/pr-commits.txt" "$CC_WORK/pr-own.txt")"
+  n_pr="$(wc -l <"$CC_WORK/pr-commits.txt" | tr -d ' ')"
+  if [ -n "$shared" ]; then
+    bounce_fail contained_commit_ancestry "$(printf '%s\n' "$shared" | wc -l | tr -d ' ') of the $n_pr commit(s) in base..head are reachable from a spike/ or proto/ branch tip (NA-IG-3: contained history reaches the default branch only through /promote): $(printf '%s\n' "$shared" | head -n 5 | tr '\n' ' ')"
+  fi
+  CONTAINMENT_JSON="$(jq -n -c --arg h "$PULL_HEAD_REF" --argjson c "$CONTAINED_CHECKED" --argjson t "$n_tips" --argjson n "$n_pr" \
+    '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, commits: $n, shared: 0}}')"
+}
+ancestry_check
+
 # The file list: paginated REST, renames' old paths included (list_pr_files). A read that fails fails the preflight. A list that
 # is not the whole PR (shorter than changed_files, or GitHub's cap of 3000) is kept as what it is: the contract check refuses it
 # below, and a PR whose list is incomplete is never classified as a spec PR.
@@ -725,7 +837,7 @@ if [ "$REVIEW_NEEDED" -eq 1 ]; then
   jq -c -n --argjson s "$SECURITY_JSON" --arg h "$(jq -r '.headRefOid // ""' <<<"$VIEW")" \
     '{ok: false, state: ($s.state // "missing"), reason: "security_review_required", verdictReason: ($s.reason // "no_valid_verdict"), reviewLabel: $s.reviewLabel, head: $h, requiredBy: ($s.requiredBy // [])}' >&2
 fi
-jq -n --argjson view "$VIEW" --argjson security "$SECURITY_JSON" --argjson threads "$THREADS" --argjson full "$FULL" --argjson contract "$CONTRACT_JSON" --argjson rulesets "$RULESET_JSON" --argjson specgate "$SPEC_GATE_JSON" '
+jq -n --argjson view "$VIEW" --argjson security "$SECURITY_JSON" --argjson threads "$THREADS" --argjson full "$FULL" --argjson contract "$CONTRACT_JSON" --argjson rulesets "$RULESET_JSON" --argjson specgate "$SPEC_GATE_JSON" --argjson containment "$CONTAINMENT_JSON" '
   def leading_markers: (capture("^(?<lead>(\\s*<!--[\\s\\S]*?-->)+)")? // {lead: ""}).lead
     | [scan("<!--[\\s\\S]*?-->") | gsub("\\s+"; " ") | .[0:200]];
   def project:
@@ -738,7 +850,7 @@ jq -n --argjson view "$VIEW" --argjson security "$SECURITY_JSON" --argjson threa
         markers: (reduce ($all[].markers[]) as $m ({}; .[$m] += 1)),
         findingAcks: ([$all[].findingAcks[]] | length),
         items: [ $all[] | select((.markers | length) > 0 or (.findingAcks | length) > 0) ] };
-  $view + {reviewThreads: $threads, rulesetGate: $rulesets, specGate: $specgate}
+  $view + {reviewThreads: $threads, rulesetGate: $rulesets, specGate: $specgate, containment: $containment}
   | if $contract != null then . + {contractCheck: $contract} else . end
   | if $security != null then . + {securityVerdict: $security} else . end
   | if $full == 1 then . else .comments |= ((. // []) | project) end'

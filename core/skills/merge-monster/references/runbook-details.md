@@ -522,8 +522,10 @@ flag). A fleet App or `trusted_apps` bot is not an operator here.
 
 **Reasons preflight can print** (exit 1 unless noted; remove `mm:ready`,
 comment, nudge): the containment bounces `contained_branch_non_spec_paths`,
-`contained_branch_unreadable` and `contained_file_list_unreadable` (§
-Containment: terminal for that head, relay `bounce`); `issue_file_not_accepted`; `pull_unreadable`;
+`contained_branch_unreadable`, `contained_file_list_unreadable` and
+`contained_commit_ancestry` (§ Containment: terminal for that head, relay
+`bounce`); `contained_ancestry_unreadable` (the history could not be read: no
+bounce, retry on the next run); `issue_file_not_accepted`; `pull_unreadable`;
 `pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
 read, or it is not the whole PR on a PR that is not `spec_only`: shorter than
 `changed_files`, or over 3000 files; with the contract on, also a path with a
@@ -583,6 +585,45 @@ author's: land the spec with `land-spec.mjs` (a `spec/` PR built from the
 default branch), or `/promote`. A new head, or the author's re-ready, starts
 over. Modes are not in the REST list; a changed spec that is a symlink or a
 submodule at the head fails the spec validation (`spec_only_not_regular`).
+
+**Contained history (NA-IG-3, Security § 7).** Code reaches the default branch
+from a prototype only through `/promote`. An `agent/` branch that merges
+`proto/` history and then deletes the markers passes the guard; preflight is
+the only layer that sees the history. On **every** PR it fails
+`contained_commit_ancestry`, with the same `bounce` (M1), when a commit of
+`base..head` is reachable from any `spike/` or `proto/` branch tip of the base
+repository (the prefix folded in ASCII only). Commits already on the base
+branch's current tip are not counted, and neither is the PR's own head branch
+when the head is in the base repository (a `spike/` head carrying only its
+spec is judged by the docs-only rule). The detail names up to five of the
+shared commits. Bringing the same content over without the history (`git
+checkout <sha> -- <paths>`, then a new commit) passes; that is what `/promote`
+does.
+
+How it reads the history: preflight's own bare mirror
+(`$XDG_CACHE_HOME`, else `~/.cache`, then
+`engsys/mm-preflight/<owner>/<name>.git`), never a session's clone or worktree.
+Every `GIT_*` variable is removed and no system or global git config is read;
+over https git asks the same `gh` identity preflight uses for a token. `git
+ls-remote --heads` lists the base repository's branches (from the clone URL
+the API gives, which must end in `<owner>/<name>`), and one `git fetch
+--no-tags` brings `refs/pull/<n>/head`, the base branch and each contained tip
+(by its SHA: no branch name from the remote ever reaches a refspec) into a
+private namespace, `refs/mm-preflight/<run>/`, deleted on exit, on error and
+on HUP, INT or TERM. The mirror keeps its objects and one ref
+(`refs/mm-keep/base`), so every fetch after the first is incremental: the cost
+is one `ls-remote` and one incremental fetch per preflight. The snapshot
+carries `containment`: `{head, docsOnlyChecked, ancestry: {containedTips,
+commits, shared: 0}}`.
+
+It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
+the next run can succeed, so handle it like any transient preflight failure)
+when the branch list or the fetch fails, the fetched
+`refs/pull/<n>/head` is not the API's `head.sha` (the head moved), the base
+commit is missing, the base branch name or the clone URL is unusable, or the
+mirror cannot be created. **Accepted risk:** the rule is enforced only here. A
+human who merges such a PR by hand bypasses it, and a contained branch that
+was deleted before the PR is checked is no longer seen.
 
 ### Security review requests (engsys#231, #240, #241)
 
