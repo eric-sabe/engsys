@@ -465,9 +465,30 @@ default branch to fix it). When it
 runs, a cited spec that is 404 at the base fails `spec_not_on_base` (so does a
 spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
 needs a trusted bug spec on the issue (`bug_spec_missing`, exit 6) and fails
-`bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path;
-its regression id is not checked here until P9 (a visible
-`regression_test_unchecked` warning).
+`bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path.
+
+**Bug rules at the merge gate (engsys#376, Architecture § 6).** Preflight is
+the authority for both P6 bug rules, which the start gate only previews. For
+a closing issue whose trusted meta is `track: bug`:
+
+- **Regression id.** contract-check reads the PR's added lines itself
+  (`git diff <base.sha>...<head.sha>` in a throwaway repository on the
+  ancestry check's mirror, § Containment). A bug spec whose regression `CT-*`
+  id no added line holds fails `regression_test_missing` (exit 1), not a
+  warning. Added lines that cannot be read fail `added_lines_unreadable`:
+  there is no fallback to the `regression_test_unchecked` warning.
+- **Sensitive paths.** The diff and the bug's `touches` are checked against
+  the tripwire list and the repository's `security_sensitive_globs`: the
+  merge configs `start-gate.mjs` reads (the copy on the default branch, read
+  through the API, `$ENGSYS_MM_CONFIG` and the fleet-config-dir copy) and the
+  `--config` and in-repo files preflight discovers, united. A hit is
+  `bug_spec_escalate` (exit 8). A source that cannot be read fails
+  `sensitive_globs_unreadable`; it is never read as an empty list.
+
+Relay either failure like any contract failure: remove `mm:ready`, comment the
+reason and the id or path it names, and nudge the author (a regression test
+that fails before the fix, or `/spec #<n>` for an escalation). A feature PR
+is unaffected.
 
 **`spec_only`.** A PR is `spec_only` when all of these hold, from complete API
 facts: at least one changed file; the paginated `pulls/<n>/files` list is as long
@@ -525,7 +546,9 @@ comment, nudge): the containment bounces `contained_branch_non_spec_paths`,
 `contained_branch_unreadable`, `contained_file_list_unreadable` and
 `contained_commit_ancestry` (§ Containment: terminal for that head, relay
 `bounce`); `contained_ancestry_unreadable` (the history could not be read: no
-bounce, retry on the next run); `issue_file_not_accepted`; `pull_unreadable`;
+bounce, retry on the next run); `added_lines_unreadable` and
+`sensitive_globs_unreadable` (a bug's inputs could not be read; § Bug rules at
+the merge gate); `issue_file_not_accepted`; `pull_unreadable`;
 `pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
 read, or it is not the whole PR on a PR that is not `spec_only`: shorter than
 `changed_files`, or over 3000 files; with the contract on, also a path with a

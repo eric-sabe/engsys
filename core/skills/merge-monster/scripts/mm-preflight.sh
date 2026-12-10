@@ -88,11 +88,18 @@
 #   - fail closed: no node, no contract-check, issue-contract or spec-slice, an unreadable fetch, snapshot or file list, a result
 #     that is not a JSON verdict: exit 1 with the reason on stderr. A recorded base in a fetched file is dropped, so
 #     contract-check's fall-back to one is unreachable from here.
-# The CT-* test-id check stays OFF (--no-test-id-check): it needs the head commit's test files, which only a git object
-# source can give, and preflight reads no working tree and runs no git in a tree a worker could have written. It returns
-# with the fleet-owned mirror (P9). So does the bug spec's regression-id rule, which needs the diff's added lines: until
-# then it is a visible `regression_test_unchecked` warning (stderr, and `warnings` in contractCheck). A trusted schema 2
-# bug with no spec_refs needs a trusted bug spec (bug_spec_missing) and escalates on a sensitive path (bug_spec_escalate).
+# The CT-* test-id check stays OFF (--no-test-id-check): it reads the head's test files from a working tree, and preflight
+# reads none. The bug rules (Architecture § 6, engsys#376) run here in full, since the merge gate is their authority. For a
+# closing issue whose trusted meta is track: bug, contract-check gets --base <base.sha> and, as --repo-root, a throwaway bare
+# repository whose objects are the ancestry mirror's (below) and whose HEAD is head.sha, so it reads the PR's added lines
+# itself (`git diff base...HEAD`): a bug spec's regression id that no added line holds is regression_test_missing (exit 1),
+# and added lines it cannot read fail the preflight (added_lines_unreadable), never the regression_test_unchecked warning. It
+# also gets the repository's security_sensitive_globs (--sensitive-globs-file, a JSON array, every entry as written): those of
+# the merge configs start-gate.mjs reads (its own sensitiveGlobsOf: the copy on the default branch through the API,
+# $ENGSYS_MM_CONFIG and the fleet-config-dir copy) united with the --config and in-repo files preflight discovers; a source
+# that cannot be read fails the preflight (sensitive_globs_unreadable). A trusted schema 2 bug with no spec_refs needs a trusted
+# bug spec (bug_spec_missing) and escalates (bug_spec_escalate, exit 8) when its touches or the diff reach a tripwire path or
+# one of those globs.
 #
 # The spec gate (engsys#331, Architecture § 8, NA-IG-9): `specGate` says whether the PR needs an operator's approval because of
 # what it does to specs, as {gated: false} or {gated: true, kind: "spec_only"|"spec_edit", files, warnings, head, mergeBy:
@@ -136,14 +143,15 @@
 # bypasses this check (Security § 7, accepted).
 #
 # Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs, security-review-request,
-#                                           ruleset-review-gates and contained-branch, exit 0; unknown flag = old kit)
+#                                           ruleset-review-gates, contained-branch, bug-regression-test and
+#                                           bug-sensitive-globs, exit 0; unknown flag = old kit)
 #        mm-preflight.sh --repo owner/name --pr N [--full] [--config FILE]
 #                        [--check-contract (forces the contract check on; nothing turns it off)] [--security-verdict [--require-security-verdict] [--security-key-file PATH]]
 #        (--issue-file is refused: the contract is fetched here, never read from the session)
 set -euo pipefail
 # --capabilities (engsys#229): one token per line, no GitHub, no config. An older kit has no such flag and exits 2
 # ("unknown arg"), which is how a caller tells the two apart without grepping source text.
-if [ "${1:-}" = --capabilities ] && [ $# -eq 1 ]; then printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\n'; exit 0; fi
+if [ "${1:-}" = --capabilities ] && [ $# -eq 1 ]; then printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\nbug-regression-test\nbug-sensitive-globs\n'; exit 0; fi
 # The docs-only rule and the bounce text, written once. The test suite checks DOCS_ONLY_RE against the guard and the spec, and
 # M1_BOUNCE against the message catalog (Product § 9), so neither can drift.
 DOCS_ONLY_RE='^docs/specs/[^/]+\.md$'
@@ -495,6 +503,24 @@ if (cmd === "validate") {
   const t = ic.authorTrust({ type: "User", login, id: Number(id) }, config, membership);
   if (!t.trusted && t.reason === "unreadable") die("operator_source_unreadable", t.detail);
   out({ operator: t.trusted === true, source: config.source, warnings });
+} else if (cmd === "globs") {
+  // security_sensitive_globs for bug escalation: the reader start-gate.mjs uses (the same sources), united with the files
+  // named (--config and the in-repo copy). Every entry is kept as written; a source that cannot be read is an error, never [].
+  const [repo, ...files] = args;
+  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.js`);
+  let sg;
+  try { sg = await (await load("../scripts/start-gate.mjs")).sensitiveGlobsOf({ repo, env: process.env }); } catch (e) { die("sensitive_globs_unreadable", e?.message ?? e); }
+  if (!sg || sg.error) die("sensitive_globs_unreadable", sg?.error ?? "no answer");
+  const globs = new Set(sg.globs);
+  for (const f of files) {
+    let cfg;
+    try { cfg = parseYaml(fs.readFileSync(f, "utf8")); } catch (e) { die("sensitive_globs_unreadable", `${f}: ${e?.message ?? e}`); }
+    const g = cfg && typeof cfg === "object" && Object.prototype.hasOwnProperty.call(cfg, "security_sensitive_globs") ? cfg.security_sensitive_globs : [];
+    if (g === null || g === undefined) continue;
+    if (!Array.isArray(g) || g.some((x) => typeof x !== "string" || !x.trim() || /[\r\n]/.test(x))) die("sensitive_globs_unreadable", `${f}: security_sensitive_globs must be a list of non-empty strings`);
+    for (const x of g) globs.add(x.trim());
+  }
+  out([...globs]);
 } else die("helper_usage", cmd);
 '
 mm_helper() { MM_LIB="$LIB_DIR" FLEET_GH="$FLEET_GH" node --input-type=module -e "$MM_HELPER_JS" -- "$@"; }
@@ -617,6 +643,7 @@ ISSUE_NUMS="$(jq -r --arg repo "$BASE_REPO" '[.closingIssuesReferences[]?
   | .number] | unique | .[]' <<<"$VIEW")" || contract_fail issue_fetch_failed "closingIssuesReferences is unreadable"
 CC_ARGS=()
 SCHEMA2=0
+BUG=0
 for n in $ISSUE_NUMS; do
   # cwd is the script's own directory, not a clone; the ceiling stops git looking above it for one
   ( cd "$CC_WORK/run" && GIT_CEILING_DIRECTORIES="$CC_WORK" node "$IC_SCRIPT" fetch "$n" --repo "$BASE_REPO" ) >"$CC_WORK/fetch.out" 2>"$CC_WORK/fetch.err" \
@@ -635,6 +662,8 @@ for n in $ISSUE_NUMS; do
   CC_ARGS+=(--issue-json "$CC_WORK/issue-$n.json")
   # a trusted meta (never a forged one: `contract.meta` is null then) that is not schema 1 turns the contract check on
   if jq -e '.contract.meta != null and (((.contract.meta.schema // "1") | tostring) != "1")' "$CC_WORK/issue-$n.json" >/dev/null 2>&1; then SCHEMA2=1; fi
+  # a trusted bug turns on the bug rules' inputs below (engsys#376): the added lines and security_sensitive_globs
+  if jq -e '.contract.meta != null and .contract.meta.track == "bug"' "$CC_WORK/issue-$n.json" >/dev/null 2>&1; then BUG=1; fi
 done
 
 # Is this a spec-only PR (NA-IG-9)? Every one of these, from the API's own facts: at least one file, the list is the whole PR (as long as
@@ -733,19 +762,42 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
     done
   done <<<"$ALL_SPECS"
 
+  # The bug rules' inputs (engsys#376). The added lines: a throwaway bare repository on the mirror's objects (every commit of the PR
+  # is there: the ancestry check fetched head.sha and the base branch), HEAD at head.sha, so contract-check diffs base.sha...HEAD.
+  # security_sensitive_globs: start-gate's sources and preflight's own, united. Either failing fails the preflight.
+  CC_ROOT="$CC_WORK/run" BUG_ARGS=()
+  if [ "$BUG" -eq 1 ]; then
+    CC_ROOT="$CC_WORK/view.git"
+    { "${GIT_SCRUB[@]}" git init -q --bare --template= "$CC_ROOT" && mkdir -p "$CC_ROOT/objects/info" \
+        && printf '%s\n' "$ANC_MIRROR/objects" >"$CC_ROOT/objects/info/alternates" \
+        && "${GIT_SCRUB[@]}" git --git-dir="$CC_ROOT" update-ref --no-deref HEAD "$PR_HEAD_SHA"; } >/dev/null 2>"$CC_WORK/err" \
+      || contract_fail added_lines_unreadable "the head commit could not be set up for the diff: $(head -c 300 "$CC_WORK/err")"
+    GLOBS_JSON="$(mm_helper globs "$BASE_REPO" ${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"} 2>"$CC_WORK/err")" \
+      || { if jq -e 'type == "object" and .ok == false' "$CC_WORK/err" >/dev/null 2>&1; then cat "$CC_WORK/err" >&2; exit 1; fi
+           contract_fail sensitive_globs_unreadable "$(head -c 300 "$CC_WORK/err")"; }
+    jq -e 'type == "array" and all(.[]; type == "string")' <<<"$GLOBS_JSON" >/dev/null 2>&1 \
+      || contract_fail sensitive_globs_unreadable "security_sensitive_globs did not come back as a list"
+    printf '%s\n' "$GLOBS_JSON" >"$CC_WORK/globs.json"
+    BUG_ARGS=(--base "$BASE_SHA" --sensitive-globs-file "$CC_WORK/globs.json")
+  fi
   PR_BODY_TMP="$(mktemp)"
   jq -r '.body // ""' <<<"$VIEW" >"$PR_BODY_TMP"
   CC_RC=0
-  CONTRACT_JSON="$(cd "$CC_WORK/run" && GIT_NO_REPLACE_OBJECTS=1 node "$CC_SCRIPT" --repo-root "$CC_WORK/run" --phase pr --pr-body-file "$PR_BODY_TMP" \
+  CONTRACT_JSON="$(cd "$CC_WORK/run" && "${GIT_SCRUB[@]}" node "$CC_SCRIPT" --repo-root "$CC_ROOT" --phase pr --pr-body-file "$PR_BODY_TMP" \
     --changed-files-file "$CC_WORK/changed.txt" --spec-snapshot "$CC_WORK/base-snap.json" --head-snapshot "$CC_WORK/head-snap.json" --no-test-id-check \
-    ${CC_ARGS[@]+"${CC_ARGS[@]}"} 2>"$CC_WORK/cc.err")" || CC_RC=$?
+    ${BUG_ARGS[@]+"${BUG_ARGS[@]}"} ${CC_ARGS[@]+"${CC_ARGS[@]}"} 2>"$CC_WORK/cc.err")" || CC_RC=$?
   rm -f "$PR_BODY_TMP"; PR_BODY_TMP=""
   if [ "$CC_RC" -ne 0 ] || ! jq -e 'type == "object" and .ok == true' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then
     # a verdict is printed as is; anything else (a usage error, a crash) is its own failure
     if jq -e 'type == "object" and .ok == false' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then echo "$CONTRACT_JSON" >&2; exit 1; fi
     contract_fail contract_check_failed "contract-check exited $CC_RC: $(head -c 400 "$CC_WORK/cc.err")"
   fi
-  cat "$CC_WORK/cc.err" >&2   # warnings (legacy_meta, regression_test_unchecked) stay visible
+  # The merge gate is the authority for the regression-id rule: a diff contract-check could not read is a failure here, never
+  # the regression_test_unchecked warning (engsys#376).
+  if jq -e '(.warnings // []) | index("regression_test_unchecked") != null' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then
+    contract_fail added_lines_unreadable "the PR's added lines could not be read, so a bug spec's regression id cannot be checked: $(head -c 300 "$CC_WORK/cc.err")"
+  fi
+  cat "$CC_WORK/cc.err" >&2   # warnings (legacy_meta) stay visible
 fi
 
 # The spec gate. kind spec_only: the contract is skipped, each changed spec is validated at the head SHA, and a violation the same

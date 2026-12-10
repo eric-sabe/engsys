@@ -375,7 +375,7 @@ run --config "$CFG" --require-security-verdict --security-key-file "$KEY"
 rc_is "the flag still requires a verdict when nothing sensitive changed" 3
 # the capability the fleet probes for, and the signing grant
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
-if [ "$RC" = 0 ] && [ "$OUT" = "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch')" ]; then ok "--capabilities reports the tokens the fleet probes for"; else bad "capabilities tokens" "$OUT"; fi
+if [ "$RC" = 0 ] && [ "$OUT" = "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\nbug-regression-test\nbug-sensitive-globs')" ]; then ok "--capabilities reports the tokens the fleet probes for"; else bad "capabilities tokens" "$OUT"; fi
 printf 'review\n' >"$T/body.md"
 RC=0; OUT="$(env -u ENGSYS_SECURITY_VERDICT_KEY_FILE node "$SV" post --repo acme/app --pr 7 --sha "$HEAD_SHA" --verdict PASS --body-file "$T/body.md" 2>&1)" || RC=$?
 rc_is "security-verdict post refuses without ENGSYS_SECURITY_VERDICT_KEY_FILE" 1
@@ -421,7 +421,7 @@ echo "engsys#229 review round: capabilities, pruned env config, repointed config
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
 rc_is "--capabilities exits 0 without touching GitHub (no gh, no repo)" 0
 eq_out() { if [ "$OUT" = "$2" ]; then ok "$1"; else bad "$1" "$OUT"; fi; }
-eq_out "…and prints exactly the five tokens, one per line" "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch')"
+eq_out "…and prints exactly the seven tokens, one per line" "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\nbug-regression-test\nbug-sensitive-globs')"
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities --repo a/b 2>&1)" || RC=$?
 rc_is "…and only as the sole argument (anything else is the normal usage path)" 2
 # a pruned ENGSYS_MM_CONFIG falls back to the discovered copy, with a warning
@@ -634,8 +634,8 @@ ic_fixture bug; view; run --check-contract
 rc_is "a trusted schema 2 bug with no spec_refs and no bug spec fails (P6, CT-IG-40)…" 1
 has "  …as bug_spec_missing" '"status": "bug_spec_missing"'
 ic_fixture bugspec; view; run --check-contract
-rc_is "a trusted bug spec passes; preflight cannot read added lines until P9…" 0
-has "  …so the regression-id rule is a visible regression_test_unchecked warning" 'regression_test_unchecked'
+rc_is "a trusted bug spec whose regression id no added line holds fails at the merge gate (engsys#376; until P9 a warning)" 1
+has "  …as regression_test_missing" 'regression_test_missing'
 ic_fixture trusted; view
 
 echo "engsys#330: spec presence and the full file list (CT-IG-31)"
@@ -1287,6 +1287,68 @@ for r in "${HOSTILE[@]}"; do
   tgit -C "$W" push -q "$ORIGIN" ":refs/heads/$r"
 done
 CLOSING="$SAVED_CLOSING"
+
+echo "engsys#376: the P6 bug rules at the merge gate (regression id on added lines, security_sensitive_globs)"
+ORIG_HEAD376="$HEAD_SHA"
+# bug_pr <sha> <path>...: PR 7 is that commit, closing the trusted bug issue 1 (touches src/**, bug spec CT-FOO-01), changing those paths
+bug_pr() {
+  HEAD_SHA="$1"; shift; tgit -C "$W" push -q -f "$ORIGIN" "$HEAD_SHA:refs/pull/7/head"
+  pr_setup "$#"; files_json "$@" >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view
+}
+# (a merge config on the default branch is also the operator source, so each IC_MM below names the operator, op:42)
+# B_TEST: src/a.ts plus src/a.test.ts whose added line holds the bug spec's regression id; B_NOTEST is HEAD_SHA (src/a.ts only)
+tgit -C "$W" checkout -q -B agent/bug-1 "$BASE_SHA"; mkdir -p "$W/src"
+printf 'export const a = 2;\n' >"$W/src/a.ts"; printf "it('CT-FOO-01: a is 2', () => {});\n" >"$W/src/a.test.ts"
+tgit -C "$W" add -A; tgit -C "$W" commit -q -m "fix a, with its regression test"; B_TEST="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" agent/bug-1
+ic_fixture bugspec
+
+bug_pr "$ORIG_HEAD376" src/a.ts; runj
+rc_is "#376: a trusted bug PR whose added lines lack the regression id fails at the merge gate" 1
+has "  …as regression_test_missing (not a warning)" '"status": "regression_test_missing"'
+has "  …naming the id" 'CT-FOO-01'
+hasnt "  …never regression_test_unchecked" 'regression_test_unchecked'
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "#376 control: the same bug with src/a.test.ts adding the id passes" 0
+jq_is "  …the contract check ran and is ok" '.contractCheck.status' ok
+hasnt "  …with no regression_test_unchecked warning" 'regression_test_unchecked'
+
+mkdir -p "$T/gitnodiff"; REAL_GIT="$(command -v git)"
+# shellcheck disable=SC2016 # the shim's own script text, written literally
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = diff ] && { echo "fatal: bad object (test)" >&2; exit 128; }; done\nexec %q "$@"\n' "$REAL_GIT" >"$T/gitnodiff/git"
+chmod +x "$T/gitnodiff/git"
+bug_pr "$B_TEST" src/a.ts src/a.test.ts
+PATH="$T/gitnodiff:$PATH" runj
+rc_is "#376: added lines that cannot be read fail closed" 1
+has "  …as added_lines_unreadable" 'added_lines_unreadable'
+
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "src/**"\n' ic_fixture bugspec
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "#376: a bug PR whose diff reaches a security_sensitive_globs entry (on the default branch's config) escalates" 1
+has "  …as bug_spec_escalate" '"status": "bug_spec_escalate"'
+has "  …naming the glob" 'security_sensitive_globs: src/**'
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "lib/**"\n' ic_fixture bugspec
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "  …control: a glob the diff does not reach does not" 0
+printf 'security_sensitive_globs:\n  - "src/**"\n' >"$T/globs-only.yml"
+ic_fixture bugspec; bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj --config "$T/globs-only.yml"
+rc_is "  …and a --config file's globs count too (united with the default branch's)" 1
+has "  …as bug_spec_escalate" '"status": "bug_spec_escalate"'
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs: oops\n' ic_fixture bugspec
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "#376: a security_sensitive_globs source that cannot be read fails closed" 1
+has "  …as sensitive_globs_unreadable" 'sensitive_globs_unreadable'
+hasnt "  …never read as no globs" '"contractCheck"'
+
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "src/**"\n' ic_fixture trusted
+bug_pr "$ORIG_HEAD376" src/a.ts; runj
+rc_is "#376: a feature PR is unaffected (no regression id, globs not applied)" 0
+jq_is "  …its contract check is ok" '.contractCheck.status' ok
+hasnt "  …and there is no bug-rule failure" 'added_lines_unreadable'
+NL=$'\n'; RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
+case "$NL$OUT$NL" in *"${NL}bug-regression-test${NL}bug-sensitive-globs${NL}"*) ok "#376: --capabilities lists bug-regression-test and bug-sensitive-globs" ;;
+  *) bad "#376: --capabilities lists the bug checks" "$OUT" ;; esac
+HEAD_SHA="$ORIG_HEAD376"; tgit -C "$W" push -q -f "$ORIGIN" "$ORIG_HEAD376:refs/pull/7/head"; ic_fixture trusted; CLOSING="$SAVED_CLOSING"
 
 echo "engsys#331: the docs leave the model no way to open the gate"
 MM_DIR="$HERE/.."
