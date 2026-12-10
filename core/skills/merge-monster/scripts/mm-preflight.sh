@@ -136,9 +136,10 @@
 # head (refs/pull/N/head), the base branch and each contained tip, by its SHA, into a private namespace (refs/mm-preflight/<run>/),
 # deleted on exit, on error and on HUP, INT or TERM. No branch name from the remote reaches a refspec or an argument: tips are
 # fetched by validated SHA, the base branch name must pass a strict pattern and check-ref-format. Then base..head (commits on the
-# base branch's current tip excluded: they are already on the default branch) less what any tip reaches. The PR's own head branch
-# is not counted against itself when the head is in the base repository (a spike/ head with only its spec is judged by the
-# docs-only rule above). Any failure to list, fetch or verify (the fetched head is not head.sha, the base commit is missing) is
+# base branch's current tip excluded: they are already on the default branch) less what any tip reaches. On a contained head that
+# passed the docs-only rule, a shared commit that has one parent and changes only docs/specs/<name>.md files is let through (a
+# spike/ branch's own spec-first commit); every other shared commit bounces. History is read with no graft file and no
+# commit-graph, and a shallow mirror fails. Any failure to list, fetch or verify (the fetched head is not head.sha, the base commit is missing) is
 # contained_ancestry_unreadable: fail closed, without a bounce, since the next run can succeed. The mirror keeps its objects and
 # one ref (refs/mm-keep/base) between runs, so a fetch after the first is incremental. A human who merges such a PR by hand
 # bypasses this check (Security § 7, accepted).
@@ -182,7 +183,9 @@ done
 # namespace or helper removed, no system or global config, no prompt, no replace objects, and the mirror named explicitly.
 GIT_SCRUB=(env)
 for v in $(compgen -e); do case "$v" in GIT_*) GIT_SCRUB+=(-u "$v") ;; esac; done
-GIT_SCRUB+=(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 LC_ALL=C)
+# History is read as the objects state it: no graft file, no commit-graph (a planted one could hide a parent; review W2).
+GIT_SCRUB+=(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.commitGraph GIT_CONFIG_VALUE_0=false LC_ALL=C)
 ANC_MIRROR="" ANC_NS="" ANC_CRED=()
 mgit() {
   "${GIT_SCRUB[@]}" git --git-dir="$ANC_MIRROR" -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false \
@@ -551,7 +554,7 @@ if [ "$CONTAINED_CHECKED" -eq 0 ] && [ -n "$PULL_HEAD_REF" ] && contained_head "
 anc_fail() { contract_fail contained_ancestry_unreadable "$1"; }
 CONTAINMENT_JSON="null"
 ancestry_check() {
-  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref same own fetched n_tips n_pr shared
+  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref fetched n_tips n_pr shared n_spec=0
   owner="${BASE_REPO%%/*}" name="${BASE_REPO#*/}"
   { [[ $owner =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && [[ $name =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$name" != . ] && [ "$name" != .. ]; } \
     || anc_fail "the base repository name cannot name a mirror"
@@ -578,20 +581,19 @@ ancestry_check() {
       || anc_fail "creating the mirror failed: $(head -c 300 "$CC_WORK/err")"
   fi
   [ "$(mgit rev-parse --is-bare-repository 2>/dev/null)" = true ] || anc_fail "the mirror $ANC_MIRROR is not a bare repository"
+  # a shallow mirror cuts history at its boundary, so a contained commit behind it would not be seen (review W2)
+  [ "$(mgit rev-parse --is-shallow-repository 2>/dev/null)" = false ] || anc_fail "the mirror $ANC_MIRROR is shallow"
   # Over https, git asks the same gh identity this script uses for a token; any other path is left with no helper.
   if [[ $FLEET_GH =~ ^[A-Za-z0-9_./+-]+$ ]]; then ANC_CRED=(-c "credential.helper=!'$FLEET_GH' auth git-credential"); fi
   ANC_NS="refs/mm-preflight/$$.$RANDOM$RANDOM"
   # Every branch of the base repository: a tip is contained when its name, folded in ASCII, starts spike/ or proto/. Names are
-  # only compared, never passed on; a line that is not <sha><TAB>refs/heads/<name> fails closed. The PR's own head branch does not
-  # count against itself when the head is in this repository.
+  # only compared, never passed on; a line that is not <sha><TAB>refs/heads/<name> fails closed. Every contained tip counts, the
+  # PR's own head branch included (review W3).
   mgit ls-remote --heads "$url" >"$CC_WORK/heads.txt" 2>"$CC_WORK/err" || anc_fail "listing the branches of $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
-  same=0
-  [ "$(jq -r '(.head.repo.full_name // "") | ascii_downcase' "$CC_WORK/pull.json")" != "$lc_repo" ] || same=1
-  own="refs/heads/$PULL_HEAD_REF"; [ -n "$PULL_HEAD_REF" ] || own=""
-  SAME="$same" OWN="$own" LC_ALL=C awk -F '\t' '
+  LC_ALL=C awk -F '\t' '
     { if (NF != 2 || (length($1) != 40 && length($1) != 64) || $1 ~ /[^0-9a-f]/ || index($2, "refs/heads/") != 1 || length($2) < 12) { bad = 1; exit } }
     { l = tolower($2) }
-    (index(l, "refs/heads/spike/") == 1 || index(l, "refs/heads/proto/") == 1) && !(ENVIRON["SAME"] == "1" && $2 == ENVIRON["OWN"]) { print $1 }
+    index(l, "refs/heads/spike/") == 1 || index(l, "refs/heads/proto/") == 1 { print $1 }
     END { exit bad }' "$CC_WORK/heads.txt" >"$CC_WORK/tips.raw" || anc_fail "the branch list of $BASE_REPO is unreadable"
   sort -u "$CC_WORK/tips.raw" >"$CC_WORK/tips.txt"
   n_tips="$(wc -l <"$CC_WORK/tips.txt" | tr -d ' ')"
@@ -614,11 +616,34 @@ ancestry_check() {
     || anc_fail "listing base..head less the contained tips failed: $(head -c 300 "$CC_WORK/err")"
   shared="$(comm -23 "$CC_WORK/pr-commits.txt" "$CC_WORK/pr-own.txt")"
   n_pr="$(wc -l <"$CC_WORK/pr-commits.txt" | tr -d ' ')"
+  # A contained head that passed the docs-only rule may carry spec-only commits a contained branch also holds (its own spec-first
+  # commit, a land-spec conclusion): each such shared commit is let through only when it has one parent and changes only
+  # docs/specs/<name>.md regular files. Any other shared commit, code that was added and later removed included, still bounces.
+  if [ -n "$shared" ] && [ "$CONTAINED_CHECKED" -eq 1 ]; then
+    n_spec="$(printf '%s\n' "$shared" | wc -l | tr -d ' ')"
+    shared="$(export LC_ALL=C; while IFS= read -r c; do spec_only_commit "$c" || printf '%s\n' "$c"; done <<<"$shared")"
+    n_spec=$((n_spec - $(printf '%s' "$shared" | grep -c . || true)))
+  fi
   if [ -n "$shared" ]; then
     bounce_fail contained_commit_ancestry "$(printf '%s\n' "$shared" | wc -l | tr -d ' ') of the $n_pr commit(s) in base..head are reachable from a spike/ or proto/ branch tip (NA-IG-3: contained history reaches the default branch only through /promote): $(printf '%s\n' "$shared" | head -n 5 | tr '\n' ' ')"
   fi
   CONTAINMENT_JSON="$(jq -n -c --arg h "$PULL_HEAD_REF" --argjson c "$CONTAINED_CHECKED" --argjson t "$n_tips" --argjson n "$n_pr" \
-    '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, commits: $n, shared: 0}}')"
+    --argjson s "$n_spec" '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, commits: $n, shared: 0, sharedSpecOnly: $s}}')"
+}
+# spec_only_commit <sha>: one parent, and every path it changes is docs/specs/<name>.md, a regular file on both sides.
+spec_only_commit() {
+  local parents meta path n=0
+  parents="$(mgit rev-list --parents -n 1 "$1" 2>/dev/null)" || return 1
+  [ "$(printf '%s' "$parents" | wc -w | tr -d ' ')" = 2 ] || return 1
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    n=$((n + 1))
+    [[ $path =~ $DOCS_ONLY_RE ]] || return 1
+    case "${meta:1:6} ${meta:8:6}" in
+      000000\ 100644|000000\ 100755|100644\ 000000|100755\ 000000|100644\ 100644|100644\ 100755|100755\ 100644|100755\ 100755) ;;
+      *) return 1 ;;
+    esac
+  done < <(mgit diff-tree --no-commit-id --no-renames -r -z --raw "$1" 2>/dev/null)
+  [ "$n" -gt 0 ]
 }
 ancestry_check
 

@@ -1258,18 +1258,42 @@ rc_is "a PR that merged the moved base branch, which a proto/ branch also forked
 jq_is "  …only its own two commits were counted" '.containment.ancestry.commits' 2
 tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" :refs/heads/proto/z
 
-echo "  the PR's own contained head"
-tgit -C "$W" push -q "$ORIGIN" "$ORIG_HEAD:refs/heads/spike/x"
-HEAD_SHA="$ORIG_HEAD"; tgit -C "$W" push -q -f "$ORIGIN" "$ORIG_HEAD:refs/pull/7/head"
-contained_pr spike/x "$SPEC_ONLY_FILES"; blob "$BASE_SHA" docs/specs/x.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/x.md "$SPEC_VALID"
+echo "  the PR's own contained head (every tip counts; a contained head may carry spec-only shared commits)"
+# S1: spike/x's spec-first commit (docs/specs/x.md only). Z3: spike/z adds src/z.ts, removes it, then adds docs/specs/z.md.
+tgit -C "$W" checkout -q -B spike/x "$BASE_SHA"; mkdir -p "$W/docs/specs"; printf '%s' "$SPEC_VALID" >"$W/docs/specs/x.md"
+tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(x): open"; S1="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" checkout -q -B spike/z "$BASE_SHA"; mkdir -p "$W/src"; printf 'export const z = 1;\n' >"$W/src/z.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "code z"
+tgit -C "$W" rm -q src/z.ts; tgit -C "$W" commit -q -m "drop z"
+mkdir -p "$W/docs/specs"; printf '%s' "$SPEC_VALID" >"$W/docs/specs/z.md"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(z)"; Z3="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" spike/x spike/z
+spec_head_pr() { # spec_head_pr <sha> <head ref> <spec path>: PR 7 is that commit, its REST list that one spec, closing nothing
+  HEAD_SHA="$1"; tgit -C "$W" push -q -f "$ORIGIN" "$1:refs/pull/7/head"
+  contained_pr "$2" "$(files_json "$3")"; blob "$BASE_SHA" "$3" "$SPEC_VALID"; blob "$HEAD_SHA" "$3" "$SPEC_VALID"
+}
+spec_head_pr "$S1" spike/x docs/specs/x.md; runj
+rc_is "a spike/x head whose one commit is its spec-first commit passes" 0
+jq_is "  …its own tip counted: one shared commit, spec-only" '.containment.ancestry.sharedSpecOnly' 1
+spec_head_pr "$S1" spike/x docs/specs/x.md; jq '.head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
 runj
-rc_is "a spike/x head is not counted against its own branch" 0
-contained_pr spike/x "$SPEC_ONLY_FILES"; jq '.head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
-blob "$BASE_SHA" docs/specs/x.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/x.md "$SPEC_VALID"
-bounced "  …but a fork's spike/x whose commits are this repository's spike/x is" contained_commit_ancestry
-contained_pr agent/1-x "$(files_json src/a.ts)"
-bounced "  …and so is an agent/ head on a spike/ branch's commits" contained_commit_ancestry
-tgit -C "$W" push -q "$ORIGIN" :refs/heads/spike/x
+rc_is "  …and so does a fork's spike/x carrying the same spec-only commit" 0
+spec_head_pr "$Z3" spike/z docs/specs/z.md
+bounced "review W3: a spike/z head whose net diff is one spec, but whose history added and removed code" contained_commit_ancestry
+HEAD_SHA="$S1"; tgit -C "$W" push -q -f "$ORIGIN" "$S1:refs/pull/7/head"
+pr_setup; files_json docs/specs/x.md >"$T/files.json"; CLOSING='[]' view; blob "$HEAD_SHA" docs/specs/x.md "$SPEC_VALID"
+bounced "  …and an agent/ head on spike/x's spec-only commit is held to the strict rule" contained_commit_ancestry
+tgit -C "$W" push -q "$ORIGIN" :refs/heads/spike/x :refs/heads/spike/z
+
+echo "  the mirror's own files cannot change the history it reads (review W2)"
+ancestry_pr "$A7" agent/7-x; runj   # the mirror now holds A7's history
+M7="$(tgit -C "$W" rev-parse "$A7^")"   # the merge of proto/x
+mkdir -p "$MIRROR/info"; printf '%s %s\n' "$M7" "$BASE_SHA" >"$MIRROR/info/grafts"
+ancestry_pr "$A7" agent/7-x
+bounced "a planted info/grafts that drops the merge's proto/x parent changes nothing" contained_commit_ancestry
+rm -f "$MIRROR/info/grafts"
+printf '%s\n' "$BASE_SHA" >"$MIRROR/shallow"; ancestry_pr "$A8" agent/8-y
+closed_no_bounce "a shallow mirror fails closed"
+has "  …named" 'is shallow'
+rm -f "$MIRROR/shallow"
 
 echo "  hermetic git"
 tgit init -q --bare "$T/decoy.git"

@@ -616,18 +616,21 @@ from a prototype only through `/promote`. An `agent/` branch that merges
 the only layer that sees the history. On **every** PR it fails
 `contained_commit_ancestry`, with the same `bounce` (M1), when a commit of
 `base..head` is reachable from any `spike/` or `proto/` branch tip of the base
-repository (the prefix folded in ASCII only). Commits already on the base
-branch's current tip are not counted, and neither is the PR's own head branch
-when the head is in the base repository (a `spike/` head carrying only its
-spec is judged by the docs-only rule). The detail names up to five of the
-shared commits. Bringing the same content over without the history (`git
+repository (the prefix folded in ASCII only), the PR's own head branch
+included. Commits already on the base branch's current tip are not counted.
+On a contained head that passed the docs-only rule, a shared commit that has
+one parent and changes only `docs/specs/<name>.md` regular files (a `spike/`
+branch's own spec-first commit) is let through; any other shared commit,
+code that was added and later removed included, bounces. The detail names up
+to five of the shared commits. Bringing the same content over without the history (`git
 checkout <sha> -- <paths>`, then a new commit) passes; that is what `/promote`
 does.
 
 How it reads the history: preflight's own bare mirror
 (`$XDG_CACHE_HOME`, else `~/.cache`, then
 `engsys/mm-preflight/<owner>/<name>.git`), never a session's clone or worktree.
-Every `GIT_*` variable is removed and no system or global git config is read;
+Every `GIT_*` variable is removed, no system or global git config, graft file
+or commit-graph is read, and a shallow mirror fails closed;
 over https git asks the same `gh` identity preflight uses for a token. `git
 ls-remote --heads` lists the base repository's branches (from the clone URL
 the API gives, which must end in `<owner>/<name>`), and one `git fetch
@@ -638,7 +641,7 @@ on HUP, INT or TERM. The mirror keeps its objects and one ref
 (`refs/mm-keep/base`), so every fetch after the first is incremental: the cost
 is one `ls-remote` and one incremental fetch per preflight. The snapshot
 carries `containment`: `{head, docsOnlyChecked, ancestry: {containedTips,
-commits, shared: 0}}`.
+commits, shared: 0, sharedSpecOnly}}`.
 
 It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
 the next run can succeed, so handle it like any transient preflight failure)
