@@ -111,7 +111,8 @@ why each is there:
   themselves when the tool is absent (see the `workflows` row); required runtime is what `@docker` is for.
 - **Fail closed on an unresolvable base.** If `origin/main` cannot be resolved the script cannot tell
   what changed, so it runs every gate rather than gating on an empty diff.
-- **`PUSH_OVERRIDE=1`** skips everything (no audit trail; CI is the only safety net). `--full` runs
+- **`PUSH_OVERRIDE=1`** skips every precheck gate (no audit trail; CI is the only safety net). It does
+  not skip the pre-push hook's containment rules, which run first on every push. `--full` runs
   every gate regardless of the diff; `--dry-run` prints what would run.
 - **Profiles.** The checked-out branch picks the profile before the base is resolved: a `spike/` branch
   (any case) runs only the gates flagged `@spike`, a `proto/` branch only those flagged `@proto`, and any
