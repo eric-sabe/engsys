@@ -1272,7 +1272,7 @@ Decisions recorded before closeout:
     therefore grants nothing the merge gate would not grant, and the merge gate judges the body that is pushed.
   - "Only a warning" at the pre-push check was the other option. It is the output contract-check already gives a
     justified touch (`ok`, with a "permitted via" warning), so the two options are one behaviour.
-  - What a justification must say is unchanged: `NA-SDD-4` accepts any non-empty section and does not require it to
-    name the files. #377's criterion that "a body naming other files does not clear them" therefore holds only for
-    text outside the section. Requiring the section to name each undeclared file would change `NA-SDD-4` at both gates.
-    That is left to the operator.
+  - What a justification must say is unchanged (the operator's decision, option A): `NA-SDD-4` stays as written at
+    both gates and accepts any non-empty section without requiring it to name the files. #377's criterion that "a body
+    naming other files does not clear them" is held in its weak form: an empty section, or text outside the section,
+    clears nothing. The strict form, a section that must name each undeclared file at both gates, moved to #387.
