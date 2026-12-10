@@ -908,7 +908,8 @@ pc_spec() {
 }
 # pc_branch <branch> <final|concl|badparent>: build the branch from trunk's base (spec-first commit, one code commit = final_sha,
 # then the tip) and push it. Prints final_sha. concl: a spec-only conclusion commit on final_sha; final: the tip is final_sha;
-# badparent: a spec-only commit whose parent is a later code commit; codetip: a conclusion commit on final_sha that also changes code.
+# badparent: a spec-only commit whose parent is a later code commit; codetip: a conclusion commit on final_sha that also changes code;
+# nlpath: a conclusion commit on final_sha whose one file is src/evil.ts under a directory named "a.md<newline>src" in docs/specs.
 pc_branch() {
   local b="$1" slug f
   slug="$(printf '%s' "${1#*/}" | tr '/' '-')"
@@ -919,6 +920,7 @@ pc_branch() {
   f="$(git -C "$PR_R" rev-parse HEAD)"
   case "$2" in
     concl) pc_spec "$slug" "$b" concluded killed "$(days_ago 15)" "$f" >"$PR_R/docs/specs/$slug.md"; pc_commit "spec($slug): conclude" ;;
+    nlpath) mkdir -p "$PR_R/docs/specs/a.md"$'\n'"src"; printf 'x\n' >"$PR_R/docs/specs/a.md"$'\n'"src/evil.ts"; pc_commit "conclude, oddly" ;;
     codetip) printf 'more\n' >>"$PR_R/src/$slug.ts"
       pc_spec "$slug" "$b" concluded killed "$(days_ago 15)" "$f" >"$PR_R/docs/specs/$slug.md"; pc_commit "spec($slug): conclude, and code" ;;
     badparent) printf 'more\n' >>"$PR_R/src/$slug.ts"; pc_commit "more $slug"
@@ -953,6 +955,7 @@ t_prune_contained() {
   b="$(pc_branch proto/nocc final)";              pc_trunk nocc.md "$(pc_spec nocc proto/nocc concluded killed "$(days_ago 15)" "$b")"
   b="$(pc_branch proto/badparent badparent)";     pc_trunk badparent.md "$(pc_spec badparent proto/badparent concluded killed "$(days_ago 15)" "$b")"
   b="$(pc_branch proto/codetip codetip)";         pc_trunk codetip.md "$(pc_spec codetip proto/codetip concluded killed "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/nl nlpath)";               pc_trunk nl.md "$(pc_spec nl proto/nl concluded killed "$(days_ago 15)" "$b")"
   f_moved="$(pc_branch proto/moved concl)";       pc_trunk moved.md "$(pc_spec moved proto/moved concluded killed "$(days_ago 15)" "$f_moved")"
   b="$(pc_branch proto/promo concl)";             pc_trunk promo.md "$(pc_spec promo proto/promo concluded promoted "$(days_ago 15)" "$b")"
   pc_trunk product.md "$(printf -- '---\nspec_id: SPEC-2026-PRODUCT\nstatus: active\ntier: M\nowners: [t]\ngenerated: 2026-01-01\npromoted_from: SPEC-2026-PROMO\n---\n# p\n')"
@@ -999,7 +1002,7 @@ SH
   eq "  …and pushes nothing" "" "$(cat "$PR_L/push.log")"
   has "CT-IG-59: the dry run prints the rotate-secret line" "deleting a branch does not remove pushed objects: rotate any secret that was pushed." "$OUT"
   has "  …and reads the default branch from origin (trunk)" "Default branch: trunk" "$OUT"
-  for want in "proto/recent: too_recent" "proto/nocc: tip_not_conclusion" "proto/badparent: tip_not_conclusion" "proto/codetip: tip_not_conclusion" "proto/promo: promoted_not_shipped" \
+  for want in "proto/recent: too_recent" "proto/nocc: tip_not_conclusion" "proto/badparent: tip_not_conclusion" "proto/codetip: tip_not_conclusion" "proto/nl: tip_not_conclusion" "proto/promo: promoted_not_shipped" \
     "spike/nospec: no_spec" "spike/two: two_specs" "spike/branchonly: not_concluded" "proto/wt: in_worktree" "proto/openpr: open_pr" \
     "proto/ghfail: pr_list_unreadable"; do
     has "CT-IG-59: keep $want" "keep    $want" "$OUT"

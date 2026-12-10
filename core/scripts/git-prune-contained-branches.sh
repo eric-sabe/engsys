@@ -126,7 +126,7 @@ keep() { printf 'keep    %s: %s\n' "$(show "$1")" "$2"; }
 
 # keep_reason <branch> <tip>: the first rule that keeps the branch, empty when none does. Only a valid name gets here.
 keep_reason() {
-  local b="$1" tip="$2" n spec status deletable final outcome sid parents raw bad
+  local b="$1" tip="$2" n spec status deletable final outcome sid parents meta path entries bad
   n="$(jq --arg b "$b" '[.specs[] | select(.branch == $b)] | length' <<<"$SPECS")"
   [ "$n" -gt 0 ] || { echo "no_spec (no spec on $DEFAULT names it in branch:)"; return; }
   [ "$n" -eq 1 ] || { echo "two_specs ($n specs on $DEFAULT name it in branch:)"; return; }
@@ -148,10 +148,14 @@ keep_reason() {
   # The tip: one parent, final_sha; and it changes only docs/specs/<name>.md files, each a regular file.
   parents="$("${G[@]}" rev-list --parents -n 1 "$tip")" || { echo "tip_unreadable"; return; }
   [ "$parents" = "$tip $final" ] || { echo "tip_not_conclusion (the tip is not one commit on final_sha $final)"; return; }
-  raw="$("${G[@]}" diff-tree --no-commit-id --no-renames -r -z --raw "$tip" | tr '\0' '\n')" || { echo "tip_unreadable"; return; }
-  [ -n "$raw" ] || { echo "tip_not_conclusion (the tip changes nothing)"; return; }
-  bad="$(printf '%s\n' "$raw" | awk -v re="$SPEC_PATH_RE" 'NR % 2 == 1 { meta = $0; next } { split(meta, f, " "); if (f[2] != "100644" || $0 !~ re) print }')"
-  [ -z "$bad" ] || { echo "tip_not_conclusion (the tip changes more than specs)"; return; }
+  # NUL-separated and read in (meta, path) pairs, since a path may hold a newline. A read that fails yields no entry: kept.
+  entries=0 bad=0
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    entries=$((entries + 1))
+    if ! [[ $path =~ $SPEC_PATH_RE ]] || [ "${meta:8:6}" != 100644 ]; then bad=1; fi
+  done < <("${G[@]}" diff-tree --no-commit-id --no-renames -r -z --raw "$tip" 2>/dev/null)
+  [ "$entries" -gt 0 ] || { echo "tip_not_conclusion (the tip changes nothing)"; return; }
+  [ "$bad" -eq 0 ] || { echo "tip_not_conclusion (the tip changes more than specs)"; return; }
   if [ -n "$WORKTREES" ] && grep -Fxq -- "$b" <<<"$WORKTREES"; then echo "in_worktree"; return; fi
   local prs
   prs="$(gh pr list --repo "$REPO" --head "$b" --state open --json number --limit 1 2>/dev/null)" || { echo "pr_list_unreadable (gh pr list failed)"; return; }
