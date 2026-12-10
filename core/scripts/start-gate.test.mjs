@@ -692,9 +692,11 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
         'no section': '## Summary\n\nevil/x.sh changed too.\n',
         'an empty section': '## Summary\n\nThe fix.\n\n### Co-commit justification\n\n## Test plan\n\nevil/x.sh\n',
         'the heading in a list item': '- ### Co-commit justification evil/x.sh\n',
+        // Review round 1 (W1): contract-check keeps a leading BOM, so the heading does not match there; nor here.
+        'a leading BOM': '\ufeff### Co-commit justification\n\nevil/x.sh: the hook the fix needs.\n',
         empty: '',
       };
-      const want = { justified: 0, 'no section': 1, 'an empty section': 1, 'the heading in a list item': 1, empty: 1 };
+      const want = { justified: 0, 'no section': 1, 'an empty section': 1, 'the heading in a list item': 1, 'a leading BOM': 1, empty: 1 };
       for (const [label, text] of Object.entries(bodies)) {
         const f = sb.body(text);
         const gate = sb.gate(PR('--pr-body-file', f));
@@ -737,7 +739,8 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
         symlink: [link, /is a symbolic link/],
         'non-UTF-8': [sb.body(Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]), 'bad.md'), /is not valid UTF-8/],
         'over 65,536 characters': [sb.body('x'.repeat(MAX_PR_BODY_CHARS + 1), 'big.md'), /more than GitHub's 65536-character PR body limit/],
-        'over 4 bytes a character': [sb.body(Buffer.alloc(MAX_PR_BODY_CHARS * 4 + 1, 0x78), 'huge.md'), /bytes, more than a 65536-character PR body can be/],
+        // The byte rule, on the bounded read: the message is its own, so the character check below does not stand in for it.
+        'over 4 bytes a character': [sb.body(Buffer.alloc(MAX_PR_BODY_CHARS * 4 + 1, 0x78), 'huge.md'), /is more than 262144 bytes, more than a 65536-character PR body can be/],
         empty: ['', /is not a regular file/],
       };
       fs.writeFileSync(sb.env.IC_LOG, '');
@@ -760,6 +763,8 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
       try { assert.equal(readCapped(fd, 100).length, 101, 'stops one byte past the cap'); } finally { fs.closeSync(fd); }
       const fd2 = fs.openSync(sb.body('y'.repeat(100), 'exact.md'), 'r');
       try { assert.equal(readCapped(fd2, 100).length, 100, 'a file at the cap is read whole'); } finally { fs.closeSync(fd2); }
+      // A BOM is kept (as contract-check keeps it), not stripped.
+      assert.equal(readPrBodyFile(sb.body('\ufeffx', 'bom.md'), sb.dir).body, '\ufeffx');
       // At the limit is accepted, and a relative path is read from the caller's directory.
       assert.equal(readPrBodyFile(sb.body('é'.repeat(MAX_PR_BODY_CHARS), 'limit.md'), sb.dir).body?.length, MAX_PR_BODY_CHARS);
       assert.equal(readPrBodyFile('pr-body.md', sb.dir).body, fs.readFileSync(path.join(sb.dir, 'pr-body.md'), 'utf8'));
@@ -885,6 +890,47 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       const r = sb.gate(ARGS());
       assert.equal(r.code, 8, r.stderr);
       assert.equal(r.stderr, '#12 touches #ops/deploy.ts: a bug spec cannot cover it. Run /spec #12.\n');
+    });
+  });
+
+  test('security_sensitive_globs past contract-check\'s limits fail a bug closed, named, at both phases (review round 1, I5)', () => {
+    withSandbox((sb) => {
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'fix.test.mjs'), '// CT-FOO-01\n');
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'fix']);
+      const long = `svc/${'a'.repeat(497)}`; // 501 characters
+      const many = Array.from({ length: 1001 }, (_, i) => `  - svc/${i}/**`).join('\n');
+      for (const [label, cfg, re] of [
+        ['an entry of 501 characters', `security_sensitive_globs:\n  - ${long}\n`, /security_sensitive_globs_too_large: .* has an entry of 501 characters \(at most 500\)/],
+        ['1,001 entries', `security_sensitive_globs:\n${many}\n`, /security_sensitive_globs_too_large: 1001 entries in all \(at most 1000\)/],
+      ]) {
+        sb.fixture({ body: bugBody('core/**'), rest: mergeConfig(cfg) });
+        for (const args of [ARGS(), ['12', '--repo', 'acme/widget', '--phase', 'pr']]) {
+          const r = sb.gate(args);
+          assert.equal(r.code, 1, `${label} ${args.join(' ')}: ${r.stderr}`);
+          assert.match(r.stderr, /cannot read security_sensitive_globs, so bug escalation cannot be decided: /, label);
+          assert.match(r.stderr, re, label);
+          assert.equal(r.stdout, '', `${label}: no verdict`);
+        }
+      }
+      // The host-level config ($ENGSYS_MM_CONFIG) has no 64 KB cap of its own: an entry of 200,000 characters, which threw
+      // a RangeError at the pr phase before, is the same named error.
+      const host = path.join(sb.dir, 'host-mm.yml');
+      fs.writeFileSync(host, `security_sensitive_globs:\n  - svc/${'a'.repeat(200000)}\n`);
+      sb.fixture({ body: bugBody('core/**'), rest: mergeConfig('') });
+      for (const [label, cfg, re] of [['an entry of 200,000 characters (host config)', null, /security_sensitive_globs_too_large: .* has an entry of 200004 characters \(at most 500\)/]]) {
+        for (const args of [ARGS(), ['12', '--repo', 'acme/widget', '--phase', 'pr']]) {
+          const r = sb.gate(args, { extraEnv: { ENGSYS_MM_CONFIG: host } });
+          assert.equal(r.code, 1, `${label} ${args.join(' ')}: ${r.stderr}`);
+          assert.match(r.stderr, /cannot read security_sensitive_globs, so bug escalation cannot be decided: /, label);
+          assert.match(r.stderr, re, label);
+          assert.equal(r.stdout, '', `${label}: no verdict`);
+        }
+      }
+      // At the limits is accepted.
+      sb.fixture({ body: bugBody('core/**'), rest: mergeConfig(`security_sensitive_globs:\n  - svc/${'a'.repeat(496)}\n`) });
+      assert.equal(sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']).code, 0);
     });
   });
 
