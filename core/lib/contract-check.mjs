@@ -1155,7 +1155,7 @@ export function verifyContract({
     coCommitAllowed = hasCoCommitJustification(prBody);
     if (undeclaredTouches.length > 0 && !coCommitAllowed) {
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')}. If they are intentional, explain them in a ### Co-commit justification section of the PR body: a check given that body (--pr-body-file, as the merge gate passes it) then permits them, but a check given none (start-gate.mjs --phase pr) still lists them as undeclared.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')}. If they are intentional, explain them in a ### Co-commit justification section of the PR body and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared.`,
       );
     } else if (undeclaredTouches.length > 0 && coCommitAllowed) {
       warnings.push(

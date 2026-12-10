@@ -1515,7 +1515,8 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
       // (Without the PR body the undeclared touch fails too; the message never promises the body clears a check given none.)
       const bare = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract(m2({ touches: ['core/**'] }))]);
       assert.equal(bare.res.status, 'undeclared_touches', bare.stderr);
-      assert.match(bare.stderr, /a check given none \(start-gate\.mjs --phase pr\) still lists them as undeclared/);
+      // #377: the message names the flag that carries the body to the pre-push check.
+      assert.match(bare.stderr, /pass that body to the check with --pr-body-file <file> \(start-gate\.mjs <n>\.\.\. --phase pr --pr-body-file <file>;[^)]*\): a check given the body permits them, one given no body still lists them as undeclared/);
       assert.equal(run(sb.repo, ['--phase', 'pr', '--no-test-id-check', '--pr-body-file', writeCoCommit(sb)], [bugContract({ touches: ['core/**'] })]).code, 8);
     } finally {
       sb.done();
