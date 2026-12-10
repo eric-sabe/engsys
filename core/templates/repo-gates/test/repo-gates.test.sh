@@ -1217,6 +1217,11 @@ if [ "$GUARD_OK" = 1 ]; then
   gr="$(cat "$GUARD_RUN")"
   has "CT-IG-50: the run: block holds the docs-only literal (Architecture § 5)" '^docs/specs/[^/]+\.md$' "$gr"
   has "CT-IG-50: ...and applies it with [[ =~ ]] to each path" '[[ $path =~ $DOCS_ONLY_RE ]]' "$gr"
+  # Merge Monster's preflight applies the same rule from the plugin (Architecture § 5): the same literal, no drift.
+  mp="$(cat "$CORE/skills/merge-monster/scripts/mm-preflight.sh")"
+  has "CT-IG-50: mm-preflight.sh holds the guard's docs-only literal" "DOCS_ONLY_RE='^docs/specs/[^/]+\.md\$'" "$mp"
+  # shellcheck disable=SC2016 # the script's own text, matched literally
+  has "CT-IG-50: ...and applies it with [[ =~ ]] to each path" '[[ $p =~ $DOCS_ONLY_RE ]]' "$mp"
   lacks "CT-IG-50: no \${{ in the run: block" '${{' "$gr"
   if command -v shellcheck >/dev/null 2>&1; then
     if out="$(shellcheck -s bash -S warning "$GUARD_RUN" 2>&1)"; then

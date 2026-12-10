@@ -359,7 +359,7 @@ run --config "$CFG" --require-security-verdict --security-key-file "$KEY"
 rc_is "the flag still requires a verdict when nothing sensitive changed" 3
 # the capability the fleet probes for, and the signing grant
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
-if [ "$RC" = 0 ] && [ "$OUT" = "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates')" ]; then ok "--capabilities reports the tokens the fleet probes for"; else bad "capabilities tokens" "$OUT"; fi
+if [ "$RC" = 0 ] && [ "$OUT" = "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch')" ]; then ok "--capabilities reports the tokens the fleet probes for"; else bad "capabilities tokens" "$OUT"; fi
 printf 'review\n' >"$T/body.md"
 RC=0; OUT="$(env -u ENGSYS_SECURITY_VERDICT_KEY_FILE node "$SV" post --repo acme/app --pr 7 --sha "$HEAD_SHA" --verdict PASS --body-file "$T/body.md" 2>&1)" || RC=$?
 rc_is "security-verdict post refuses without ENGSYS_SECURITY_VERDICT_KEY_FILE" 1
@@ -405,7 +405,7 @@ echo "engsys#229 review round: capabilities, pruned env config, repointed config
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
 rc_is "--capabilities exits 0 without touching GitHub (no gh, no repo)" 0
 eq_out() { if [ "$OUT" = "$2" ]; then ok "$1"; else bad "$1" "$OUT"; fi; }
-eq_out "…and prints exactly the four tokens, one per line" "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates')"
+eq_out "…and prints exactly the five tokens, one per line" "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch')"
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities --repo a/b 2>&1)" || RC=$?
 rc_is "…and only as the sole argument (anything else is the normal usage path)" 2
 # a pruned ENGSYS_MM_CONFIG falls back to the discovered copy, with a warning
@@ -1022,18 +1022,109 @@ if grep -Eq -- '--(no|skip|disable|without)[-a-z]*contract|--contract-off' "$HER
 runj; jq_is "  …positive control: with nothing on, a plain PR is unaffected" '.specGate.gated' false
 
 echo "  a spec/ head cannot close an issue"
+# (P9, NA-IG-2: a spec/ head may change only docs/specs/<name>.md, so these PRs change the cited spec, not src/a.ts)
 for h in spec/land-x Spec/Land-X; do
-  pr_setup; jq --arg h "$h" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+  pr_setup; files_json docs/specs/feat.md >"$T/files.json"
+  jq --arg h "$h" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
   runj
   rc_is "a land-spec PR ($h) whose body was edited to Closes #7 is rc 1" 1
   has "  …as spec_pr_closes_issue" 'spec_pr_closes_issue'
 done
-pr_setup; jq '.head.ref = "spec/x" | .head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+pr_setup; files_json docs/specs/feat.md >"$T/files.json"
+jq '.head.ref = "spec/x" | .head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
 runj
 rc_is "  …a fork's spec/ head is not a land-spec branch of this repository" 0
 pr_setup; jq '.head.ref = "agent/spec/x"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
 runj
 rc_is "  …nor is agent/spec/x" 0
+CLOSING="$SAVED_CLOSING"
+
+echo "CT-IG-57: preflight refuses docs-only heads (NA-IG-2) on the full REST file list; every failure carries M1 as bounce"
+# M1, read from the message catalog (Product § 9), never typed here: the bounce must equal the catalog's text.
+IG_SPEC="$HERE/../../../../docs/specs/intent-gradient-universal-specs.md"
+# shellcheck disable=SC2016 # the backticks are the catalog's Markdown, matched literally
+M1="$(sed -n 's/^| `M1` | [^|]* | `\(.*\)` |$/\1/p' "$IG_SPEC")"
+if [ -n "$M1" ]; then ok "CT-IG-57: M1 read from the catalog ($M1)"; else bad "CT-IG-57: M1 read from the catalog"; fi
+# contained_pr <head ref> <files json> [changed_files]: PR 7 from that head (the view and the API agree), closing nothing
+contained_pr() {
+  pr_setup "${3:-$(jq 'length' <<<"$2")}"; printf '%s\n' "$2" >"$T/files.json"
+  jq --arg h "$1" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+  HEAD_REF="$1" CLOSING='[]' view
+}
+# bounced <label> <reason>: rc 1, that reason on stderr, its bounce field M1 verbatim, and no snapshot
+bounced() {
+  local obj
+  runj
+  rc_is "$1: rc 1" 1
+  obj="$(jq -R -c --arg r "$2" 'fromjson? | select(type == "object" and .reason == $r)' "$T/stderr")"
+  if [ -n "$obj" ]; then ok "  …as $2"; else bad "  …as $2" "$OUT"; fi
+  if [ "$(jq -r '.bounce // ""' <<<"${obj:-null}")" = "$M1" ]; then ok "  …its bounce field carries M1 verbatim"; else bad "  …bounce is M1" "$OUT"; fi
+  if [ -z "$JOUT" ]; then ok "  …and no snapshot is printed"; else bad "  …and no snapshot is printed" "$JOUT"; fi
+}
+SPEC_ONLY_FILES='[{"filename":"docs/specs/x.md","status":"modified"}]'
+
+contained_pr proto/x "$(files_json src/a.ts)"
+bounced "CT-IG-57: headRefName proto/x changing src/a.ts" contained_branch_non_spec_paths
+has "  …naming the path" 'src/a.ts'
+case "$(cat "$T/gh.log")" in *"pulls/7/files?per_page=100 --paginate"*) ok "  …from the paginated REST list" ;; *) bad "  …from the paginated REST list" "$(cat "$T/gh.log")" ;; esac
+contained_pr spike/x "$SPEC_ONLY_FILES"; blob "$BASE_SHA" docs/specs/x.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/x.md "$SPEC_VALID"
+runj
+rc_is "CT-IG-57: spike/x changing only docs/specs/x.md passes" 0
+hasnt "  …no bounce" '"bounce"'
+jq_is "  …and is still a gated spec_only PR" '.specGate.kind' spec_only
+grep_n() { grep -c -F -- "$1" "$T/gh.log" || true; }
+if [ "$(grep_n 'pulls/7/files?per_page=100')" = 1 ]; then ok "  …the file list was read once for the whole run"; else bad "  …the file list was read once" "$(cat "$T/gh.log")"; fi
+contained_pr Spec/X "$(files_json docs/specs/x.md src/a.ts)"
+bounced "CT-IG-57: Spec/X (any case) changing a spec and src/a.ts" contained_branch_non_spec_paths
+contained_pr SPIKE/x "$(files_json src/a.ts)"
+bounced "  SPIKE/x" contained_branch_non_spec_paths
+contained_pr proto/x '[{"filename":"docs/specs/x.md","previous_filename":"src/x.ts","status":"renamed"}]'
+bounced "CT-IG-57: a rename src/x.ts -> docs/specs/x.md (both sides count)" contained_branch_non_spec_paths
+has "  …naming the old path" 'src/x.ts'
+contained_pr proto/x '[{"filename":"src/x.ts","previous_filename":"docs/specs/x.md","status":"renamed"}]'
+bounced "  …and a rename out of docs/specs/" contained_branch_non_spec_paths
+contained_pr spike/x '[{"filename":"src/old.ts","status":"removed"}]'
+bounced "  a deletion counts" contained_branch_non_spec_paths
+contained_pr spec/x "$(files_json docs/specs/a/b.md)"
+bounced "  a nested docs/specs/a/b.md is not docs/specs/<name>.md" contained_branch_non_spec_paths
+contained_pr spec/x "$(files_json docs/specs/x.txt)"
+bounced "  docs/specs/x.txt is not .md" contained_branch_non_spec_paths
+contained_pr spec/x "$(jq -n -c --arg p $'docs/specs/x.md\n' '[{filename: $p, status: "modified"}]')"
+bounced "  a path with a trailing newline (jq's \$ would accept it)" contained_branch_non_spec_paths
+contained_pr proto/x "$(files_json src/a.ts)"; jq '.head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+bounced "  a fork's proto/x head is contained too (the rule applies to the name, whatever the repository)" contained_branch_non_spec_paths
+contained_pr proto/x "$(files_json src/a.ts)"; HEAD_REF=agent/1-x CLOSING='[]' view
+bounced "  the view says agent/1-x but the API's head.ref is proto/x: either name counts" contained_branch_non_spec_paths
+
+echo "  the list must be the whole PR"
+contained_pr spike/x "$SPEC_ONLY_FILES" 2
+bounced "CT-IG-57: REST count 1 below changed_files 2" contained_file_list_unreadable
+contained_pr spike/x "$SPEC_ONLY_FILES"; jq --arg o "$OLD_SHA" '.head.sha = $o' "$T/pull.json" >"$T/pull.next.json"
+bounced "CT-IG-57: the head moved while the files were listed" contained_file_list_unreadable
+rm -f "$T/pull.next.json"
+contained_pr spike/x "$SPEC_ONLY_FILES" 3001
+bounced "CT-IG-57: 3001 changed files" contained_file_list_unreadable
+contained_pr spike/x "$(jq -n -c '[range(3001) | {filename: "docs/specs/s\(.).md", status: "modified"}]')"
+bounced "  …even when the list holds all 3001 (more than GitHub lists is never the whole PR)" contained_file_list_unreadable
+contained_pr spike/x "$SPEC_ONLY_FILES"; touch "$T/files-fail"
+bounced "  an unreadable list (API error)" contained_file_list_unreadable
+rm -f "$T/files-fail"
+contained_pr spike/x "$SPEC_ONLY_FILES"; jq --arg o "$OLD_SHA" '.head.sha = $o' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+bounced "  the API's head is not the view's" contained_file_list_unreadable
+
+echo "  an empty head name"
+contained_pr agent/1-x "$(files_json src/a.ts)"; jq '.headRefName = ""' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+bounced "CT-IG-57: an empty headRefName" contained_branch_unreadable
+jq '.headRefName = null' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+bounced "  …and a missing one" contained_branch_unreadable
+contained_pr agent/1-x "$(files_json src/a.ts)"; runj
+rc_is "  …positive control: agent/1-x changing src/a.ts passes" 0
+hasnt "  …no bounce" '"bounce"'
+
+NL=$'\n'; RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
+rc_is "CT-IG-57: --capabilities exits 0" 0
+case "$NL$OUT$NL" in *"${NL}contained-branch${NL}"*) ok "  …and lists contained-branch" ;; *) bad "  …and lists contained-branch" "$OUT" ;; esac
+if grep -Fq -- "DOCS_ONLY_RE='^docs/specs/[^/]+\\.md\$'" "$HERE/mm-preflight.sh"; then ok "CT-IG-57: mm-preflight.sh holds the guard's docs-only literal"; else bad "CT-IG-57: mm-preflight.sh holds the docs-only literal"; fi
 CLOSING="$SAVED_CLOSING"
 
 echo "engsys#331: the docs leave the model no way to open the gate"
@@ -1095,7 +1186,7 @@ done
 case "$CFGX" in *"read from the default branch through the GitHub"*) ok "config.example.yml: operator keys are read from the default branch through the API" ;; *) bad "config.example.yml: operator keys are read from the default branch through the API" ;; esac
 [ "$(grep -c '^trusted_apps:' "$MM_DIR/config.example.yml")" = 1 ] && ok "config.example.yml has the trusted_apps key beside operators" || bad "config.example.yml has the trusted_apps key"
 # every reason mm-preflight.sh can print is described somewhere in SKILL.md or the runbook
-REASONS="$( { grep -oE 'contract_fail [a-z_]+' "$HERE/mm-preflight.sh" | awk '{print $2}'; grep -oE '"reason":"[a-z_]+|reason: "[a-z_]+|sec_fail "[a-z_]+' "$HERE/mm-preflight.sh" | sed -E 's/.*"//'; } | sort -u)"
+REASONS="$( { grep -oE '(contract_fail|bounce_fail) [a-z_]+' "$HERE/mm-preflight.sh" | awk '{print $2}'; grep -oE '"reason":"[a-z_]+|reason: "[a-z_]+|sec_fail "[a-z_]+' "$HERE/mm-preflight.sh" | sed -E 's/.*"//'; } | sort -u)"
 [ "$(printf '%s\n' "$REASONS" | wc -l | tr -d ' ')" -ge 25 ] && ok "found the reason literals of mm-preflight.sh ($(printf '%s\n' "$REASONS" | wc -l | tr -d ' '))" || bad "found the reason literals" "$REASONS"
 for r in $REASONS; do
   if grep -Fq -- "$r" "$MM_DIR/SKILL.md" "$MM_DIR/references/runbook-details.md"; then :; else bad "reason $r is described in SKILL.md or the runbook"; fi

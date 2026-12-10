@@ -108,15 +108,30 @@
 # the start and once at the end; if it moved, head_moved. A spec/ head of this repository that closes an issue is
 # spec_pr_closes_issue.
 #
-# Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs and security-review-request,
-#                                           exit 0; unknown flag = old kit)
+# Containment (Architecture § 5, the "Merge Monster" row; NA-IG-2). Merge Monster runs from the plugin, so a PR cannot edit
+# this rule. A head whose name starts spike/, proto/ or spec/ (the prefix folded in ASCII only, as the guard folds it) may change
+# only paths matching DOCS_ONLY_RE below, both sides of a rename counted, on the full paginated REST file list. It fails
+# contained_branch_non_spec_paths for any other path, contained_branch_unreadable when the view's headRefName is empty (on any
+# PR: whether the head is contained cannot be decided), and contained_file_list_unreadable when the list is not the whole PR
+# (fewer entries than changed_files, more than 3000 files, or the head moved while it was read). These failures print, on
+# stderr, the usual {ok: false, reason, detail} object plus a `bounce` field carrying catalog message M1 verbatim (Product § 9):
+# the PR can never merge from that head, so the merge session relays M1 and does not retry. Not opt-in: no flag or config turns
+# it off. Modes are not in the REST list; a changed spec that is a symlink or a submodule at the head fails the spec validation
+# below (spec_only_not_regular).
+#
+# Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs, security-review-request,
+#                                           ruleset-review-gates and contained-branch, exit 0; unknown flag = old kit)
 #        mm-preflight.sh --repo owner/name --pr N [--full] [--config FILE]
 #                        [--check-contract (forces the contract check on; nothing turns it off)] [--security-verdict [--require-security-verdict] [--security-key-file PATH]]
 #        (--issue-file is refused: the contract is fetched here, never read from the session)
 set -euo pipefail
 # --capabilities (engsys#229): one token per line, no GitHub, no config. An older kit has no such flag and exits 2
 # ("unknown arg"), which is how a caller tells the two apart without grepping source text.
-if [ "${1:-}" = --capabilities ] && [ $# -eq 1 ]; then printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\n'; exit 0; fi
+if [ "${1:-}" = --capabilities ] && [ $# -eq 1 ]; then printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\n'; exit 0; fi
+# The docs-only rule and the bounce text, written once. The test suite checks DOCS_ONLY_RE against the guard and the spec, and
+# M1_BOUNCE against the message catalog (Product § 9), so neither can drift.
+DOCS_ONLY_RE='^docs/specs/[^/]+\.md$'
+M1_BOUNCE='This PR can never merge (NA-IG-2): land the spec with land-spec, or /promote.'
 # shellcheck source=../../../lib/fleet-gh.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/fleet-gh.sh"
 fleet_gh_resolve
@@ -149,6 +164,71 @@ contract_fail() {
 }
 # A session-supplied issue file is never the contract, whatever else is passed (engsys#330, NA-IG-7).
 [ "$ISSUE_FILE_GIVEN" -eq 0 ] || contract_fail issue_file_not_accepted "mm-preflight fetches each closing issue itself; --issue-file is not accepted"
+# bounce_fail <reason> <detail>: a containment failure (NA-IG-2): this head can never merge, so the object carries M1 (exit 1).
+bounce_fail() {
+  jq -n -c --arg r "$1" --arg d "${2:-}" --arg b "$M1_BOUNCE" '{ok: false, state: "error", reason: $r, detail: $d, bounce: $b}' >&2
+  exit 1
+}
+CC_WORK="$(mktemp -d)"
+mkdir "$CC_WORK/run"   # where fetch writes tmp/issue-<n>.json and contract-check runs: a directory only this script wrote to
+
+# The PR's changed files, read once per run over the paginated REST endpoint (pulls/N/files: renames' old paths included, never
+# the 100-file-capped view) into $CC_WORK/files.json as [{filename, previous_filename, status}]. A failed read is remembered, so
+# each caller fails with its own reason and nothing reads the list twice.
+FILES_STATE=""
+list_pr_files() {
+  if [ -z "$FILES_STATE" ]; then
+    if "$FLEET_GH" api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate 2>"$CC_WORK/files.err" \
+      | jq -s -c 'add // [] | map({filename, previous_filename, status})' >"$CC_WORK/files.json" 2>>"$CC_WORK/files.err"; then
+      FILES_STATE=ok
+    else
+      FILES_STATE=fail
+    fi
+  fi
+  [ "$FILES_STATE" = ok ]
+}
+
+# contained_head <name>: is it a spike/, proto/ or spec/ head? The prefix is folded in ASCII only, as the guard folds it.
+contained_head() {
+  local lc
+  lc="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$lc" in spike/*|proto/*|spec/*) return 0 ;; esac
+  return 1
+}
+# contained_check: the docs-only rule (NA-IG-2) on the whole PR, as the API states it. Every failure is a bounce.
+CONTAINED_CHECKED=0
+contained_check() {
+  local n head head2 listed bad
+  CONTAINED_CHECKED=1
+  "$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/cpull.json" 2>"$CC_WORK/err" \
+    || bounce_fail contained_file_list_unreadable "reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
+  head="$(jq -r '.head.sha // ""' "$CC_WORK/cpull.json" 2>/dev/null)" || head=""
+  n="$(jq -r '.changed_files // ""' "$CC_WORK/cpull.json" 2>/dev/null)" || n=""
+  case "$n" in ""|*[!0-9]*) bounce_fail contained_file_list_unreadable "pulls/$PR has no changed_files count" ;; esac
+  { [ -n "$head" ] && [ "$head" = "$(jq -r '.headRefOid // ""' <<<"$VIEW")" ]; } \
+    || bounce_fail contained_file_list_unreadable "the PR head moved while it was read"
+  [ "$n" -le 3000 ] || bounce_fail contained_file_list_unreadable "the PR changes $n files; GitHub lists at most 3000, so the docs-only rule cannot see them all"
+  list_pr_files || bounce_fail contained_file_list_unreadable "listing the PR files failed: $(head -c 300 "$CC_WORK/files.err")"
+  listed="$(jq 'length' "$CC_WORK/files.json")"
+  [ "$listed" = "$n" ] || bounce_fail contained_file_list_unreadable "the file list has $listed entries, the PR changes $n"
+  # the list describes the head it was read at: read the head again, after the list
+  "$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/cpull2.json" 2>"$CC_WORK/err" \
+    || bounce_fail contained_file_list_unreadable "re-reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
+  head2="$(jq -r '.head.sha // ""' "$CC_WORK/cpull2.json" 2>/dev/null)" || head2=""
+  [ "$head2" = "$head" ] || bounce_fail contained_file_list_unreadable "the PR head moved while its files were listed; it was $head"
+  # one path per line below, so a path that is not text or holds a control character fails here (no spec name has one)
+  jq -e 'all(.[]; [.filename, (.previous_filename // empty)] | all(.[]; type == "string" and (test("[\u0001-\u001f\u007f]") or contains("\u0000") | not)))' \
+    "$CC_WORK/files.json" >/dev/null 2>&1 \
+    || bounce_fail contained_branch_non_spec_paths "a changed path is not text or holds a control character"
+  # every path, both sides of a rename, against the guard's literal, bytewise (LC_ALL=C, as the guard)
+  bad="$(export LC_ALL=C; c=0
+    while IFS= read -r p; do
+      [[ $p =~ $DOCS_ONLY_RE ]] && continue
+      c=$((c + 1)); [ "$c" -gt 20 ] || printf '%s\n' "$p"
+    done < <(jq -r '.[] | .filename, (.previous_filename // empty)' "$CC_WORK/files.json"))"
+  [ -z "$bad" ] || bounce_fail contained_branch_non_spec_paths \
+    "a spike/, proto/ or spec/ head may change only $DOCS_ONLY_RE (deletions and both sides of a rename count): $(printf '%s\n' "$bad" | jq -R . | jq -r -s 'join(", ")')"
+}
 
 OWNER="${REPO%%/*}"
 NAME="${REPO##*/}"
@@ -167,13 +247,19 @@ THREADS=$("$FLEET_GH" api graphql -f owner="$OWNER" -f name="$NAME" -F number="$
     }
   }' --jq '.data.repository.pullRequest.reviewThreads')
 
+# Containment first (NA-IG-2): a contained head that can never merge bounces before anything is asked of anyone (a security
+# review, an operator gate). An empty head name cannot be classified, on any PR.
+HEAD_REF_NAME="$(jq -r '.headRefName | if type == "string" then . else "" end' <<<"$VIEW" 2>/dev/null)" || HEAD_REF_NAME=""
+[ -n "$HEAD_REF_NAME" ] || bounce_fail contained_branch_unreadable "the PR's headRefName is empty: whether it is a spike/, proto/ or spec/ head cannot be decided"
+if contained_head "$HEAD_REF_NAME"; then contained_check; fi
+
 # Which ruleset review rules this PR's files hit (engsys#271). Never fails the preflight.
 RG_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/ruleset-gates.mjs"
 RULESET_JSON='{"gated":false,"unreadable":"node or ruleset-gates.mjs not found"}'
 if command -v node >/dev/null && [ -f "$RG_SCRIPT" ]; then
   RG_FILES="$(jq -c '[.files[]?.path // empty]' <<<"$VIEW")"
   if [ "$(jq 'length' <<<"$RG_FILES")" -ge 100 ]; then
-    RG_FILES="$("$FLEET_GH" api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate 2>/dev/null | jq -s -c 'add // [] | [.[] | .filename, (.previous_filename // empty)]' 2>/dev/null)" || RG_FILES=""
+    if list_pr_files; then RG_FILES="$(jq -c '[.[] | .filename, (.previous_filename // empty)]' "$CC_WORK/files.json" 2>/dev/null)" || RG_FILES=""; else RG_FILES=""; fi
   fi
   if [ -n "$RG_FILES" ]; then
     RULESET_JSON="$(printf '%s' "$RG_FILES" | node "$RG_SCRIPT" gate --repo "$REPO" --base "$(jq -r '.baseRefName // "main"' <<<"$VIEW")" 2>/dev/null)" \
@@ -247,7 +333,8 @@ if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
     SS_FILES_TMP="$(mktemp)"
     echo "[]" >"$SS_FILES_TMP"; SS_COUNT="null"
     if [ "$SS_GLOBS" -gt 0 ]; then
-      "$FLEET_GH" api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate | jq -s -c 'add // [] | map({filename, previous_filename})' >"$SS_FILES_TMP" || sec_fail "security_file_list_unreadable: listing the PR files failed"
+      list_pr_files || sec_fail "security_file_list_unreadable: listing the PR files failed"
+      jq -c 'map({filename, previous_filename})' "$CC_WORK/files.json" >"$SS_FILES_TMP" || sec_fail "security_file_list_unreadable: the file list is unreadable"
       [ -s "$SS_FILES_TMP" ] || sec_fail "security_file_list_unreadable: the file list is empty"
       # read after the file list, with the head it describes: if the head moved since `pr view`, the verdict check below
       # would be judging another commit than the file list, so fail closed (the next tick sees the new head)
@@ -310,8 +397,6 @@ CC_SCRIPT="$LIB_DIR/contract-check.mjs" IC_SCRIPT="$LIB_DIR/issue-contract.mjs" 
 command -v node >/dev/null && [ -f "$CC_SCRIPT" ] && [ -f "$IC_SCRIPT" ] \
   || contract_fail contract_check_unavailable "node, contract-check.mjs or issue-contract.mjs not found"
 [ -f "$SL_SCRIPT" ] || contract_fail spec_validator_unavailable "spec-slice.mjs not found: spec PRs cannot be validated, so none is passed"
-CC_WORK="$(mktemp -d)"
-mkdir "$CC_WORK/run"   # where fetch writes tmp/issue-<n>.json and contract-check runs: a directory only this script wrote to
 
 # The node helper for what needs the GitHub API or the spec validator (argv only; nothing from the PR reaches a shell parser).
 MM_HELPER_JS='
@@ -393,13 +478,14 @@ case "$BASE_REPO" in *[!A-Za-z0-9._/-]*) contract_fail pull_unreadable "pulls/$P
 case "$CHANGED_N" in ""|*[!0-9]*) contract_fail file_list_unreadable "pulls/$PR has no changed_files count" ;; esac
 # The head the view (and so any signed verdict) describes is the head this check reads; if it moved, the next tick sees the new one.
 [ "$PR_HEAD_SHA" = "$(jq -r '.headRefOid // ""' <<<"$VIEW")" ] || contract_fail pr_head_moved "the PR head moved while it was read"
+# The API's own name for the head counts too: either name being contained makes the head contained (fail closed).
+PULL_HEAD_REF="$(jq -r '.head.ref | if type == "string" then . else "" end' "$CC_WORK/pull.json" 2>/dev/null)" || PULL_HEAD_REF=""
+if [ "$CONTAINED_CHECKED" -eq 0 ] && [ -n "$PULL_HEAD_REF" ] && contained_head "$PULL_HEAD_REF"; then contained_check; fi
 
-# The file list: paginated REST, renames' old paths included. A read that fails fails the preflight. A list that is not the whole
-# PR (shorter than changed_files, or GitHub's cap of 3000) is kept as what it is: the contract check refuses it below, and a PR
-# whose list is incomplete is never classified as a spec PR.
-"$FLEET_GH" api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate 2>"$CC_WORK/err" \
-  | jq -s -c 'add // [] | map({filename, previous_filename, status})' >"$CC_WORK/files.json" \
-  || contract_fail file_list_unreadable "listing the PR files failed: $(head -c 300 "$CC_WORK/err")"
+# The file list: paginated REST, renames' old paths included (list_pr_files). A read that fails fails the preflight. A list that
+# is not the whole PR (shorter than changed_files, or GitHub's cap of 3000) is kept as what it is: the contract check refuses it
+# below, and a PR whose list is incomplete is never classified as a spec PR.
+list_pr_files || contract_fail file_list_unreadable "listing the PR files failed: $(head -c 300 "$CC_WORK/files.err")"
 FILES_N="$(jq 'length' "$CC_WORK/files.json")"
 
 # The closing list: read from the view, as a list. Anything else is unreadable, which fails closed (a PR whose closing list is not

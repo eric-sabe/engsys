@@ -871,7 +871,7 @@ rm -rf "$T/state"/baton-* "$T/state/.watch"
 
 echo "preflight comment projection (engsys#126)"
 BIG="$(printf 'finding detail %.0s' $(seq 1 2000))"
-jq -n --arg big "$BIG" '{isDraft: true, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", baseRefName: "main", body: "Closes #1", files: [], commits: [],
+jq -n --arg big "$BIG" '{isDraft: true, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", baseRefName: "main", headRefName: "agent/x", body: "Closes #1", files: [], commits: [],
   comments: [
     {author: {login: "alice"}, createdAt: "t1", url: "u1", body: ("<!-- review-findings -->\n## Findings\n" + $big)},
     {author: {login: "bob"}, createdAt: "t2", url: "u2", body: "<!-- mm-handoff -->\ndepends_on: [7]\nmigration: true\n"},

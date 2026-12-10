@@ -179,7 +179,9 @@ engsys (spec travels with the skill; the config travels with the repo).
      the operator gate, or for `mergeBy: "operator"` post no gate request and
      never merge). Fail → remove `mm:ready`, comment exactly what's missing, then
      **nudge the author** (§ Cross-session messaging) — a bounce is the case
-     where notification latency costs the most. Exit 3
+     where notification latency costs the most. A failure carrying a
+     `bounce` field (§ Preflight, Containment) is terminal for that head:
+     relay the `bounce` text and do not retry it. Exit 3
      (`security_review_required`) with nothing else failing is not a bounce:
      § Preflight, Security review requests.
    - `CHECK_FAIL #N <name>: <conclusion>` → a check on the active PR ended
@@ -519,7 +521,9 @@ flag). A fleet App or `trusted_apps` bot is not an operator here.
   request, and never merge. Merge Monster has no second operator to approve it.
 
 **Reasons preflight can print** (exit 1 unless noted; remove `mm:ready`,
-comment, nudge): `issue_file_not_accepted`; `pull_unreadable`;
+comment, nudge): the containment bounces `contained_branch_non_spec_paths`,
+`contained_branch_unreadable` and `contained_file_list_unreadable` (§
+Containment: terminal for that head, relay `bounce`); `issue_file_not_accepted`; `pull_unreadable`;
 `pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
 read, or it is not the whole PR on a PR that is not `spec_only`: shorter than
 `changed_files`, or over 3000 files; with the contract on, also a path with a
@@ -542,6 +546,43 @@ name); `merge_config_unreadable`;
 its table; and the security ones (`security_config_unreadable`,
 `security_file_list_unreadable`, `security_verdict_unconfigured`,
 `security_verdict_check_failed`, and `security_review_required` as exit 3).
+
+### Containment (NA-IG-2, Architecture § 5)
+
+Merge Monster runs from the plugin, so a PR cannot edit the rule it is
+judged by. `mm-preflight.sh` applies the docs-only rule on every run, with no
+flag and no config key: a head whose name starts `spike/`, `proto/` or
+`spec/` (the prefix folded in ASCII only, as the `contained-branch-guard`
+folds it) may change only paths matching `^docs/specs/[^/]+\.md$`. Deletions
+and both paths of a rename count, and the rule holds whatever the base branch
+is. The head is contained when either name the API gives for it (the view's
+`headRefName` or `pulls/<n>` `head.ref`) is, a fork's head included. The file
+list is the paginated `pulls/<n>/files` list, read once per run and shared
+with the ruleset and security checks.
+
+It fails, before any security review or operator gate is asked for:
+
+- `contained_branch_non_spec_paths`: a path outside `docs/specs/<name>.md`,
+  or a path that is not text or holds a control character (the detail names
+  up to 20 paths);
+- `contained_branch_unreadable`: the view's `headRefName` is empty or
+  missing, on any PR (whether the head is contained cannot be decided);
+- `contained_file_list_unreadable`: the list is not the whole PR (fewer
+  entries than `changed_files`, more than 3000 files, which GitHub cannot
+  list), the list or `pulls/<n>` could not be read, or the head moved while
+  it was read.
+
+Each prints the usual `{"ok":false,"state":"error","reason":…,"detail":…}`
+object on stderr (exit 1) with one more field, `bounce`, holding catalog
+message `M1` verbatim: "This PR can never merge (NA-IG-2): land the spec with
+land-spec, or /promote." **A `bounce` is terminal for that head.** Remove
+`mm:ready`, comment with the `bounce` text, nudge the author with it, and stop:
+do not re-run preflight on that head, do not rebase it, do not dispatch a fix
+agent, and do not escalate it as a failure to diagnose. The way out is the
+author's: land the spec with `land-spec.mjs` (a `spec/` PR built from the
+default branch), or `/promote`. A new head, or the author's re-ready, starts
+over. Modes are not in the REST list; a changed spec that is a symlink or a
+submodule at the head fails the spec validation (`spec_only_not_regular`).
 
 ### Security review requests (engsys#231, #240, #241)
 
