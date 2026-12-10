@@ -629,50 +629,61 @@ to five of the shared commits. Bringing the same content over without the histor
 checkout <sha> -- <paths>`, then a new commit) passes; that is what `/promote`
 does.
 
-How it reads the history. The network side runs in a bare mirror
+How it reads the history. Objects are cached in a bare mirror
 (`$XDG_CACHE_HOME`, else `~/.cache`, then
 `engsys/mm-preflight/<owner>/<name>.git`), never a session's clone or worktree.
-Every `GIT_*` variable is removed, no system or global git config, graft file
-or commit-graph is read, and over https git asks the same `gh` identity
-preflight uses for a token. The file protocol is allowed only when the clone
-URL is itself a local path. `git ls-remote --heads` lists the base
-repository's branches (from the clone URL the API gives, which must end in
-`<owner>/<name>`), and one `git fetch --no-tags` brings `refs/pull/<n>/head`,
-the base branch and each contained tip (by its SHA: no branch name from the
-remote ever reaches a refspec) into a private namespace,
-`refs/mm-preflight/<run>/`, deleted on exit, on error and on HUP, INT or TERM.
+Every git call has every `GIT_*` variable removed and reads no system or global
+config, graft file or commit-graph. Over https, git asks the same `gh` identity
+preflight uses for a token. Every network call names the one transport it
+allows (https, or the file protocol when the clone URL is itself a local
+path) and refuses `file`, `ext`, `ssh`, `git` and `http` by name.
 
-**The mirror is a cache, not a trusted store.** Any process running as the
-fleet's OS user can write to it, and same-user is not a security boundary in
-this project. So preflight rewrites the mirror's config on every run (an
-`insteadOf`, an `alternateRefsCommand` or any other planted key is gone). It
-fails closed when a path from `<cache>/engsys` down to the mirror's own files
-is a symlink, when the mirror is not the user's, when it names another object
-store (`objects/info/alternates`), or when it is shallow. It decides nothing
-from the mirror's objects: a second fetch copies `head.sha`, `base.sha`, the
-base branch's tip and every contained tip, by the SHAs GitHub gave, into a
-fresh store owned by this run. `index-pack` hashes every object as it
-arrives, so a forged or missing object fails that fetch. The rules, and the
-bug rules' diff (§ Bug rules at the merge gate), read only that store.
-`base.sha` must be the base branch's tip or in its history. The recorded
-`final_sha` values are read from the base tip in that store, every file under
-`docs/specs/` at any depth, with spec-slice's frontmatter reader. A value
-that is not 40 hex is skipped and counted in the snapshot
-(`finalsSkipped`); the prune script never deletes such a branch, so its tip
-still counts. Each one is fetched from GitHub by its SHA and then into the
-run's store. This buys
-integrity against an accident or a careless process, not against a hostile
-one running as the same user, which could also replace this script.
+**The mirror is an untrusted network cache.** Any process running as the
+fleet's OS user can write to it at any moment, and same-user is not a
+security boundary in this project. So no git process ever runs in the
+mirror, and its config is never read: a config swapped in during a run
+changes nothing (review round 2). Preflight also fails closed when a path
+from `<cache>/engsys` down to the mirror's own files is a symlink, when the
+mirror is not the user's, when it names another object store
+(`objects/info/alternates`), or when it holds a `shallow` file. Each run
+owns two stores in its own 0700 temp directory, removed on exit, on error
+and on HUP, INT or TERM:
 
-Cost: one `ls-remote` and one incremental fetch from GitHub, then one local
-copy of the history the rules need. The local copy took 0.3 s for engsys,
-because the mirror's packs are reused. The mirror never runs git's automatic
-gc. Past 2000 loose objects or 20 packs, preflight repacks it (`git repack
--adq`) and prunes unreachable loose objects older than an hour; a failure
-there only warns. To reclaim the space by hand, delete the mirror directory:
-the next preflight rebuilds it. The snapshot carries `containment`: `{head,
-docsOnlyChecked, ancestry: {containedTips, recordedFinals, finalsSkipped,
-commits, shared: 0, sharedSpecOnly}}`.
+- **The network store** runs `git ls-remote --heads` against the clone URL
+  the API gives (it must end in `<owner>/<name>`). It then fetches
+  `refs/pull/<n>/head`, the base branch and each contained tip (by its SHA:
+  no branch name from the remote ever reaches a refspec) from GitHub. It
+  borrows the mirror's objects through an alternate for negotiation only,
+  and its new packs are then copied into the mirror as plain files.
+- **The verified store** receives `head.sha`, `base.sha`, the base
+  branch's tip and every contained tip from the network store, by the SHAs
+  GitHub gave. `index-pack` hashes every object as it arrives, so a forged
+  or missing object, in the mirror or anywhere else, fails that fetch.
+
+The rules, and the bug rules' diff (§ Bug rules at the merge gate), read
+only the verified store. `base.sha` must be the base branch's tip or in its
+history. The recorded `final_sha` values are read from the base tip in that
+store, every file under `docs/specs/` at any depth, with spec-slice's
+frontmatter reader. A value that is not 40 hex is skipped and counted in the
+snapshot (`finalsSkipped`); the prune script never deletes such a branch, so
+its tip still counts. Each one is fetched from GitHub by its SHA, then into
+the verified store. This buys integrity against an accident or a careless
+process, not against a hostile one running as the same user, which could
+also replace this script. Known limits: concurrent runs can make each other
+fail closed (never pass), and the run's stores are protected only by their
+0700 temp directory and its random path.
+
+Cost: one `ls-remote` and one incremental fetch from GitHub (the network
+store negotiates from the SHAs the mirror already holds, and from the base
+tip it last recorded in its `mm-keep-base` file), then one local copy of the
+history the rules need. That local copy took 0.3 s for engsys. The mirror
+never runs git's automatic gc. Past 2000 loose objects or 20 packs (counted
+as files), the verified store is repacked and its pack replaces the mirror's
+objects, swapped in by rename; a failure there only warns. To reclaim the
+space by hand, delete the mirror directory: the next preflight rebuilds it.
+The snapshot carries `containment`: `{head, docsOnlyChecked, ancestry:
+{containedTips, recordedFinals, finalsSkipped, commits, shared: 0,
+sharedSpecOnly}}`.
 
 It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
 the next run can succeed, so handle it like any transient preflight failure)

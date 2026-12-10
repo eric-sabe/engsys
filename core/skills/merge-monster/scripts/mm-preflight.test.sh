@@ -1196,7 +1196,7 @@ runj
 rc_is "CT-IG-58: agent/8-y built with git checkout <sha> -- <paths> passes" 0
 jq_is "  …the snapshot says what was checked" '.containment.ancestry | "\(.containedTips) \(.commits) \(.shared)"' "1 1 0"
 if [ -z "$(ns_refs)" ]; then ok "  …the private namespace is gone after a pass"; else bad "  …namespace gone" "$(ns_refs)"; fi
-if [ "$(tgit --git-dir="$MIRROR" for-each-ref --format='%(refname)')" = refs/mm-keep/base ]; then ok "  …the mirror keeps only refs/mm-keep/base"; else bad "  …the mirror keeps only refs/mm-keep/base" "$(tgit --git-dir="$MIRROR" for-each-ref)"; fi
+if [ -z "$(tgit --git-dir="$MIRROR" for-each-ref --format='%(refname)')" ] && [ -s "$MIRROR/mm-keep-base" ]; then ok "  …the mirror holds no ref, only objects and its mm-keep-base file"; else bad "  …the mirror holds no ref" "$(tgit --git-dir="$MIRROR" for-each-ref)"; fi
 if [ -z "$(tgit --git-dir="$ORIGIN" for-each-ref refs/mm-preflight/)" ]; then ok "  …and nothing was written to the origin"; else bad "  …nothing written to the origin"; fi
 
 echo "  fail closed"
@@ -1303,8 +1303,7 @@ echo "  review round 1, W1: the mirror is an untrusted cache (same-user is not a
 tgit --git-dir="$T/origin/evil/app.git" update-ref refs/pull/7/head "$A7"   # the decoy serves the PR head, and has no proto/x
 printf '[url "%s"]\n\tinsteadOf = %s\n' "$T/origin/evil/app.git" "$T/origin/acme/app.git" >>"$MIRROR/config"
 ancestry_pr "$A7" agent/7-x
-bounced "W1: an insteadOf in the mirror's config that sends the fetch to a clone with no proto/x changes nothing (the config is rewritten)" contained_commit_ancestry
-if tgit --git-dir="$MIRROR" config --get-regexp '^url\.' >/dev/null 2>&1; then bad "  …and the planted key is gone" "$(cat "$MIRROR/config")"; else ok "  …and the planted key is gone"; fi
+bounced "W1: an insteadOf in the mirror's config that sends the fetch to a clone with no proto/x changes nothing (no git process runs in the mirror)" contained_commit_ancestry
 mkdir -p "$MIRROR/objects/info"; printf '%s\n' "$ORIGIN/objects" >"$MIRROR/objects/info/alternates"
 printf '[core]\n\talternateRefsCommand = touch %s\n' "$T/pwned-altrefs" >>"$MIRROR/config"
 ancestry_pr "$A8" agent/8-y
@@ -1352,12 +1351,13 @@ printf '%s\n' 'https://github.example/acme/app.git' >"$T/clone_url"; ancestry_pr
 PATH="$T/gitargs:$PATH" closed_no_bounce "W1: an https clone URL (ls-remote refused by the shim)"
 LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
 case "$LSR" in *protocol.https.allow=always*) ok "  …git may use https" ;; *) bad "  …git may use https" "$LSR" ;; esac
-case "$LSR" in *protocol.file.allow*) bad "  …and not the file protocol" "$LSR" ;; *) ok "  …and not the file protocol" ;; esac
+case "$LSR" in *protocol.file.allow=never*) ok "  …and refuses the file protocol by name (review round 2)" ;; *) bad "  …and refuses the file protocol by name" "$LSR" ;; esac
+case "$LSR" in *protocol.ext.allow=never*protocol.ssh.allow=never*protocol.git.allow=never*) ok "  …and ext, ssh and git" ;; *) bad "  …and ext, ssh and git" "$LSR" ;; esac
 rm -f "$T/clone_url"; ancestry_pr "$A8" agent/8-y; : >"$T/gitargs.log"
 PATH="$T/gitargs:$PATH" runj
 LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
 case "$LSR" in *protocol.file.allow=always*) ok "  …a local-path clone URL may use the file protocol" ;; *) bad "  …local path: file protocol" "$LSR" ;; esac
-case "$LSR" in *protocol.https.allow*) bad "  …and nothing else" "$LSR" ;; *) ok "  …and nothing else" ;; esac
+case "$LSR" in *protocol.https.allow=always*) bad "  …and nothing else" "$LSR" ;; *protocol.https.allow=never*) ok "  …and refuses https by name" ;; *) bad "  …refuses https by name" "$LSR" ;; esac
 
 echo "  review round 1, W2 (operator decision 2026-12-10): a deleted contained branch counts through its concluded spec's final_sha"
 # x_spec <final_sha>: proto/x's spec, concluded, recording that final_sha
@@ -1381,6 +1381,26 @@ rc_is "W2: a final_sha that is not 40 hex is skipped (prune never deletes such a
 jq_is "  …and counted as skipped" '.containment.ancestry.finalsSkipped' 1
 tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" "$P2:refs/heads/proto/x"
 
+echo "  review round 2, C1: a config swapped into the mirror at any moment changes nothing (no git process runs there)"
+# The racing loop of the review, made deterministic: a git wrapper writes the hostile config into the mirror right before every git
+# call of the run. The config sends the base repository to a decoy with no proto/x (its trunk is the base), allows the file protocol,
+# and names an upload-pack and an ssh command that would leave a file behind.
+EVIL_CFG="$T/evil-mirror.cfg"
+printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tsshCommand = touch %s\n[protocol "file"]\n\tallow = always\n[url "%s"]\n\tinsteadOf = %s\n[remote "%s"]\n\turl = %s\n\tuploadpack = touch %s\n' \
+  "$T/pwned-ssh" "$T/origin/evil/app.git" "$T/origin/acme/app.git" "$T/origin/acme/app.git" "$T/origin/evil/app.git" "$T/pwned-up" >"$EVIL_CFG"
+mkdir -p "$T/gitrace"
+# shellcheck disable=SC2016 # the wrapper's own script text, written literally
+printf '#!/usr/bin/env bash\n[ ! -d %q ] || cp %q %q 2>/dev/null\nexec %q "$@"\n' "$MIRROR" "$EVIL_CFG" "$MIRROR/config" "$REAL_GIT" >"$T/gitrace/git"
+chmod +x "$T/gitrace/git"
+ancestry_pr "$A7" agent/7-x
+PATH="$T/gitrace:$PATH" bounced "C1: the mirror's config rewritten to a decoy with no proto/x before every git call: agent/7-x still fails" contained_commit_ancestry
+check_none "$T/pwned-up" "  …no upload-pack named there ran"
+check_none "$T/pwned-ssh" "  …nor an ssh command"
+if cmp -s "$EVIL_CFG" "$MIRROR/config"; then ok "  (the hostile config was in place when the run ended)"; else bad "  (the wrapper wrote the config)"; fi
+ancestry_pr "$A8" agent/8-y
+PATH="$T/gitrace:$PATH" runj
+rc_is "  …positive control: agent/8-y still passes under the same wrapper" 0
+
 echo "  review round 1, I7: the mirror is repacked past a bound"
 ancestry_pr "$A8" agent/8-y; runj
 mkdir -p "$T/junk"; for i in $(seq 1 2001); do printf 'junk %s\n' "$i" >"$T/junk/$i"; done
@@ -1401,10 +1421,11 @@ rc_is "a decoy GIT_DIR, GIT_NAMESPACE, GIT_OBJECT_DIRECTORY and GIT_CONFIG_PARAM
 if [ -z "$(tgit --git-dir="$T/decoy.git" for-each-ref)" ] && [ -z "$(find "$T/decoy.git/objects" -type f)" ]; then ok "  …and the decoy repository was not written (no ref, no object)"; else bad "  …decoy not written" "$(find "$T/decoy.git/objects" -type f | head -3)"; fi
 if [ -z "$(tgit --git-dir="$MIRROR" for-each-ref refs/namespaces/)" ]; then ok "  …and no namespaced ref landed in the mirror"; else bad "  …no namespaced ref" "$(tgit --git-dir="$MIRROR" for-each-ref refs/namespaces/)"; fi
 ancestry_pr "$A8" agent/8-y
-printf '%s\n' 2 >"$T/term-at-pull"; rm -f "$T/pull.count"
-runj
+printf '%s\n' 2 >"$T/term-at-pull"; rm -f "$T/pull.count"; rm -rf "$T/runtmp"; mkdir -p "$T/runtmp"
+TMPDIR="$T/runtmp" runj
 rc_is "TERM after the fetch (at the final head read): the run ends 143" 143
-if [ -z "$(ns_refs)" ]; then ok "  …and the private namespace is removed on the signal"; else bad "  …namespace removed on TERM" "$(ns_refs)"; fi
+LEFT="$(ls -A "$T/runtmp" | grep -v '^engsys-mm-rulesets' || true)"   # the ruleset cache stays by design
+if [ -z "$LEFT" ]; then ok "  …and the run's stores and namespace (its temp directory) are removed on the signal"; else bad "  …temp dir removed on TERM" "$LEFT"; fi
 rm -f "$T/term-at-pull" "$T/pull.count"
 
 HEAD_SHA="$ORIG_HEAD"; tgit -C "$W" push -q -f "$ORIGIN" "$ORIG_HEAD:refs/pull/7/head" :refs/heads/proto/x
