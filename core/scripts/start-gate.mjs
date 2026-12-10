@@ -325,7 +325,24 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = '' }) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Read the PR body for --phase pr. The file must be a regular file (a symlink is refused, and O_NOFOLLOW keeps a swap
+ * Read at most `maxBytes` + 1 bytes from an open file → the bytes. The extra byte tells a file that grew past the cap
+ * (after fstat said it was within it) from one exactly at it, without reading the rest.
+ */
+export function readCapped(fd, maxBytes) {
+  const buf = Buffer.alloc(maxBytes + 1);
+  let n = 0;
+  for (;;) {
+    const got = fs.readSync(fd, buf, n, buf.length - n, null);
+    if (got === 0) break;
+    n += got;
+    if (n === buf.length) break;
+  }
+  return buf.subarray(0, n);
+}
+
+/**
+ * Read the PR body for --phase pr. The cap is GitHub's 65,536-character PR body limit: mm-preflight.sh judges the body
+ * the API returns, which GitHub never lets exceed it (contract-check's own --pr-body-file reads without a cap). The file must be a regular file (a symlink is refused, and O_NOFOLLOW keeps a swap
  * between the check and the open from following one), at most 4 bytes per character of the limit before decoding,
  * valid UTF-8, and at most MAX_PR_BODY_CHARS characters. → { body } | { error }.
  */
@@ -343,7 +360,8 @@ export function readPrBodyFile(file, cwd) {
     fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     const fst = fs.fstatSync(fd);
     if (!fst.isFile() || fst.size > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} changed while it was read` };
-    bytes = fs.readFileSync(fd);
+    bytes = readCapped(fd, MAX_PR_BODY_CHARS * 4);
+    if (bytes.length > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} grew past ${MAX_PR_BODY_CHARS * 4} bytes while it was read` };
   } catch (e) {
     return { error: `--pr-body-file ${shown} cannot be read: ${e?.code || oneLine(e?.message || e)}` };
   } finally {

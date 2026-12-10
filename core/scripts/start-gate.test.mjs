@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
-import { MAX_PR_BODY_CHARS, MESSAGES, isSpecHead, readPrBodyFile, specSlug } from './start-gate.mjs';
+import { MAX_PR_BODY_CHARS, MESSAGES, isSpecHead, readCapped, readPrBodyFile, specSlug } from './start-gate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GATE = path.join(HERE, 'start-gate.mjs');
@@ -755,6 +755,11 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
       r = sb.gate(PR('--pr-body-file', real, '--pr-body-file', sb.body('', 'other.md')));
       assert.equal(r.code, 2);
       assert.match(r.stderr, /--pr-body-file given more than once/);
+      // The read itself is capped: never more than the cap plus one byte, whatever the file holds when it is read.
+      const fd = fs.openSync(sb.body('y'.repeat(5000), 'grow.md'), 'r');
+      try { assert.equal(readCapped(fd, 100).length, 101, 'stops one byte past the cap'); } finally { fs.closeSync(fd); }
+      const fd2 = fs.openSync(sb.body('y'.repeat(100), 'exact.md'), 'r');
+      try { assert.equal(readCapped(fd2, 100).length, 100, 'a file at the cap is read whole'); } finally { fs.closeSync(fd2); }
       // At the limit is accepted, and a relative path is read from the caller's directory.
       assert.equal(readPrBodyFile(sb.body('é'.repeat(MAX_PR_BODY_CHARS), 'limit.md'), sb.dir).body?.length, MAX_PR_BODY_CHARS);
       assert.equal(readPrBodyFile('pr-body.md', sb.dir).body, fs.readFileSync(path.join(sb.dir, 'pr-body.md'), 'utf8'));
