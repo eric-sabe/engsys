@@ -1123,7 +1123,10 @@ bounced "CT-IG-57: 3001 changed files" contained_file_list_unreadable
 contained_pr spike/x "$(jq -n -c '[range(3001) | {filename: "docs/specs/s\(.).md", status: "modified"}]')"
 bounced "  …even when the list holds all 3001 (more than GitHub lists is never the whole PR)" contained_file_list_unreadable
 contained_pr spike/x "$SPEC_ONLY_FILES"; touch "$T/files-fail"
-bounced "  an unreadable list (API error)" contained_file_list_unreadable
+runj
+rc_is "  an API error reading the PR fails closed (review W1)" 1
+has "  …as pull_unreadable" '"reason":"pull_unreadable"'
+hasnt "  …without a bounce: a transient error is not a fact about the head, so the next run retries" '"bounce"'
 rm -f "$T/files-fail"
 contained_pr spike/x "$SPEC_ONLY_FILES"; jq --arg o "$OLD_SHA" '.head.sha = $o' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
 bounced "  the API's head is not the view's" contained_file_list_unreadable

@@ -594,8 +594,9 @@ It fails, before any security review or operator gate is asked for:
   missing, on any PR (whether the head is contained cannot be decided);
 - `contained_file_list_unreadable`: the list is not the whole PR (fewer
   entries than `changed_files`, more than 3000 files, which GitHub cannot
-  list), the list or `pulls/<n>` could not be read, or the head moved while
-  it was read.
+  list), or the head moved while it was read. A read of `pulls/<n>` or of the
+  list that fails is `pull_unreadable` or `file_list_unreadable` instead,
+  with no `bounce`: an API error is not a fact about the head, so retry.
 
 Each prints the usual `{"ok":false,"state":"error","reason":…,"detail":…}`
 object on stderr (exit 1) with one more field, `bounce`, holding catalog

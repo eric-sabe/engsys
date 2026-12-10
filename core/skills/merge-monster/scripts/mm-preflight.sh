@@ -120,7 +120,8 @@
 # only paths matching DOCS_ONLY_RE below, both sides of a rename counted, on the full paginated REST file list. It fails
 # contained_branch_non_spec_paths for any other path, contained_branch_unreadable when the view's headRefName is empty (on any
 # PR: whether the head is contained cannot be decided), and contained_file_list_unreadable when the list is not the whole PR
-# (fewer entries than changed_files, more than 3000 files, or the head moved while it was read). These failures print, on
+# (fewer entries than changed_files, more than 3000 files, or the head moved while it was read). A read of pulls/N or of the
+# list that fails is pull_unreadable or file_list_unreadable, without a bounce (a retry can pass). These failures print, on
 # stderr, the usual {ok: false, reason, detail} object plus a `bounce` field carrying catalog message M1 verbatim (Product § 9):
 # the PR can never merge from that head, so the merge session relays M1 and does not retry. Not opt-in: no flag or config turns
 # it off. Modes are not in the REST list; a changed spec that is a symlink or a submodule at the head fails the spec validation
@@ -245,20 +246,21 @@ CONTAINED_CHECKED=0
 contained_check() {
   local n head head2 listed bad
   CONTAINED_CHECKED=1
+  # a read that fails is not a fact about the PR: it fails closed without a bounce, so the next run can retry (review W1)
   "$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/cpull.json" 2>"$CC_WORK/err" \
-    || bounce_fail contained_file_list_unreadable "reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
+    || contract_fail pull_unreadable "reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
   head="$(jq -r '.head.sha // ""' "$CC_WORK/cpull.json" 2>/dev/null)" || head=""
   n="$(jq -r '.changed_files // ""' "$CC_WORK/cpull.json" 2>/dev/null)" || n=""
   case "$n" in ""|*[!0-9]*) bounce_fail contained_file_list_unreadable "pulls/$PR has no changed_files count" ;; esac
   { [ -n "$head" ] && [ "$head" = "$(jq -r '.headRefOid // ""' <<<"$VIEW")" ]; } \
     || bounce_fail contained_file_list_unreadable "the PR head moved while it was read"
   [ "$n" -le 3000 ] || bounce_fail contained_file_list_unreadable "the PR changes $n files; GitHub lists at most 3000, so the docs-only rule cannot see them all"
-  list_pr_files || bounce_fail contained_file_list_unreadable "listing the PR files failed: $(head -c 300 "$CC_WORK/files.err")"
+  list_pr_files || contract_fail file_list_unreadable "listing the PR files failed: $(head -c 300 "$CC_WORK/files.err")"
   listed="$(jq 'length' "$CC_WORK/files.json")"
   [ "$listed" = "$n" ] || bounce_fail contained_file_list_unreadable "the file list has $listed entries, the PR changes $n"
   # the list describes the head it was read at: read the head again, after the list
   "$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/cpull2.json" 2>"$CC_WORK/err" \
-    || bounce_fail contained_file_list_unreadable "re-reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
+    || contract_fail pull_unreadable "re-reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
   head2="$(jq -r '.head.sha // ""' "$CC_WORK/cpull2.json" 2>/dev/null)" || head2=""
   [ "$head2" = "$head" ] || bounce_fail contained_file_list_unreadable "the PR head moved while its files were listed; it was $head"
   # one path per line below, so a path that is not text or holds a control character fails here (no spec name has one)
