@@ -1,20 +1,214 @@
 #!/usr/bin/env sh
+# shellcheck shell=bash # sh only until the re-exec below; everything after it runs under bash
 # pre-push — copy to .husky/pre-push (and make it executable).
 #
 # Written for husky v9+, which needs no `. "$(dirname -- "$0")/_/husky.sh"`
 # line. On husky v8, add that line right below this header.
 #
-# Runs the shift-left precheck gate before every push. The gate selects the
-# subset of CI checks relevant to your diff (see scripts/precheck.sh, from
-# precheck.sh.tmpl).
+# 1. Two containment rules (SPEC-2026-INTENT-GRADIENT, Architecture § 5) run
+#    on every push, before anything else. PUSH_OVERRIDE skips NEITHER:
 #
-# Emergency bypass: PUSH_OVERRIDE=1 git push ...
+#    NA-IG-2  No push to the default branch ref from a spike/, proto/ or spec/
+#             branch, or while this worktree's HEAD is on one (any case). The
+#             default branch is the remote's own HEAD (refs/remotes/<remote>/HEAD,
+#             never a typed name). When it cannot be resolved, such a push may
+#             go only to another spike/, proto/ or spec/ branch.
+#    NA-IG-8  A push of a spike/ or proto/ branch (either side of the push, any
+#             case) may not add, modify or delete a control path, compared as
+#             trees between its merge base with the default branch and the
+#             pushed tip (both sides of a rename count; any case, because a
+#             case-insensitive disk makes .Husky/ the same directory as .husky/):
+#               .github/**  .husky/**  .githooks/**  .claude/**  .agents/**
+#               .mcp.json  CLAUDE.md  AGENTS.md  .gitlab-ci.yml  .circleci/**
+#             A push runs the pushed commit's workflows with repo secrets, and a
+#             resumed worktree would run the branch's own hooks. A ref deletion
+#             pushes no commits and is not checked. If the merge base cannot be
+#             computed, the push is refused.
+#
+#    `git push --no-verify` skips every hook, this one included; CI (the
+#    contained-branch guard and the secret scan) still applies.
+#
+# 2. Then the shift-left precheck gate, which selects the subset of CI checks
+#    relevant to your diff (see scripts/precheck.sh, from precheck.sh.tmpl).
+#
+# Emergency bypass of the precheck gate only: PUSH_OVERRIDE=1 git push ...
 # Use only when you are certain CI will pass and local execution is blocked
 # (for example, a container engine is unavailable). CI is then the only safety
 # net.
 #
 # Override the gate command without editing this file:
 #   PRECHECK_CMD="npm run precheck" git push ...
+
+# husky runs this file with sh; the rules read NUL-separated paths, which needs
+# bash (the precheck gate needs bash anyway). Without bash the push is refused.
+# An sh that is bash (macOS /bin/sh) runs in POSIX mode, which is switched off.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+set +o posix
+set -u
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_EXTERNAL_DIFF
+
+REMOTE="${1:-}"
+REFUSED=0
+refuse() { printf 'pre-push: REFUSED: %s\n' "$1" >&2; REFUSED=1; }
+q() { printf '%q' "$1"; }   # one line, every control or non-ASCII byte escaped
+
+is_sha() { case "$1" in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]; }
+is_zero() { case "$1" in *[!0]* | '') return 1 ;; esac; }
+# Case-insensitive prefix tests, as the contained-branch guard matches heads.
+is_docs_only_head() { local r=1; shopt -s nocasematch; case "$1" in spike/* | proto/* | spec/*) r=0 ;; esac; shopt -u nocasematch; return "$r"; }
+is_contained() { local r=1; shopt -s nocasematch; case "$1" in spike/* | proto/*) r=0 ;; esac; shopt -u nocasematch; return "$r"; }
+# The control paths of Architecture § 5, root-relative, any case. The bare directory name counts too (a file or
+# symlink named .github replaces the directory).
+is_control_path() {
+  local r=1
+  shopt -s nocasematch
+  case "$1" in
+    .github | .github/* | .husky | .husky/* | .githooks | .githooks/* | .claude | .claude/* | .agents | .agents/* | \
+      .circleci | .circleci/* | .mcp.json | CLAUDE.md | AGENTS.md | .gitlab-ci.yml) r=0 ;;
+  esac
+  shopt -u nocasematch
+  return "$r"
+}
+
+# This worktree's branch. `symbolic-ref -q` exits 1 on a detached HEAD; anything else is an unreadable repo.
+HEAD_REF="$(git symbolic-ref -q HEAD 2>/dev/null)"; hrc=$?
+HEAD_BRANCH=""
+if [ "$hrc" = 0 ]; then
+  case "$HEAD_REF" in refs/heads/?*) HEAD_BRANCH="${HEAD_REF#refs/heads/}" ;; esac
+elif [ "$hrc" != 1 ]; then
+  refuse "cannot read this worktree's HEAD (git symbolic-ref exit $hrc)"
+fi
+
+# The default branch: the remote's HEAD as this clone recorded it. Resolved once, on first use.
+DEFAULT=""; DEFAULT_TIP=""; DEFAULT_TRIED=0
+resolve_default() {
+  [ "$DEFAULT_TRIED" = 1 ] && { [ -n "$DEFAULT" ]; return; }
+  DEFAULT_TRIED=1
+  local sym d tip
+  case "$REMOTE" in '' | -*) return 1 ;; esac
+  git config --get "remote.$REMOTE.url" >/dev/null 2>&1 || return 1   # a URL, not a named remote
+  sym="$(git symbolic-ref -q "refs/remotes/$REMOTE/HEAD" 2>/dev/null)" || return 1
+  case "$sym" in "refs/remotes/$REMOTE/"?*) d="${sym#"refs/remotes/$REMOTE/"}" ;; *) return 1 ;; esac
+  case "$d" in -*) return 1 ;; esac
+  git check-ref-format "refs/heads/$d" >/dev/null 2>&1 || return 1
+  is_docs_only_head "$d" && return 1   # a contained branch is never the default, whatever HEAD says
+  tip="$(git rev-parse -q --verify "$sym^{commit}" 2>/dev/null)" || return 1
+  is_sha "$tip" || return 1
+  DEFAULT="$d"; DEFAULT_TIP="$tip"
+}
+no_default_msg() {
+  printf 'cannot resolve the default branch of remote %s (refs/remotes/<remote>/HEAD). Run: git remote set-head <remote> --auto' "$(q "$REMOTE")"
+}
+
+# Does this remote ref name (or might it name) the default branch?
+targets_default() {
+  case "$1" in
+    refs/heads/?*) ;;
+    refs/*) return 1 ;;   # a tag, a note, a review ref: never the default branch
+    *) return 0 ;;        # not fully qualified: cannot tell, so assume it may be
+  esac
+  if resolve_default; then
+    local r=1
+    shopt -s nocasematch
+    [[ "$1" == "refs/heads/$DEFAULT" ]] && r=0
+    shopt -u nocasematch
+    return "$r"
+  fi
+  # Unknown default: only another docs-only head is known not to be it.
+  is_docs_only_head "${1#refs/heads/}" && return 1
+  return 0
+}
+
+# The control paths a pushed tip changes against its merge base(s) with the default branch. Prints each one,
+# escaped, on its own line. Exit 2: no default branch; 3: no merge base; 4: the diff failed.
+LIST=""
+cleanup() { [ -n "$LIST" ] && rm -f "$LIST"; }
+trap cleanup EXIT
+changed_control_paths() { # <tip sha>
+  local tip="$1" mbs mb path seen=() s dup
+  resolve_default || return 2
+  mbs="$(git merge-base --all "$DEFAULT_TIP" "$tip" 2>/dev/null)" || return 3
+  [ -n "$mbs" ] || return 3
+  while IFS= read -r mb; do
+    is_sha "$mb" || return 3
+    git diff --name-only -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=none "$mb" "$tip" -- >"$LIST" 2>/dev/null || return 4
+    while IFS= read -r -d '' path; do
+      is_control_path "$path" || continue
+      dup=0
+      for s in ${seen[@]+"${seen[@]}"}; do [ "$s" = "$path" ] && dup=1; done
+      [ "$dup" = 1 ] && continue
+      seen+=("$path")
+      printf '%s\n' "$(q "$path")"
+    done <"$LIST"
+  done <<<"$mbs"
+}
+
+n_lines=0
+while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
+  n_lines=$((n_lines + 1))
+  if [ -z "$lref" ] || [ -z "$rref" ] || [ -n "${extra:-}" ] || ! is_sha "$lsha" || ! is_sha "$rsha"; then
+    refuse "unreadable push line $n_lines from git; refusing rather than guessing"
+    continue
+  fi
+
+  # The local side's branch names: the ref itself, or for HEAD, a SHA or an expression, every local branch at it.
+  lnames=()
+  case "$lref" in
+    refs/heads/?*) lnames+=("${lref#refs/heads/}") ;;
+    '(delete)') ;;
+    *)
+      [ "$lref" = HEAD ] && [ -n "$HEAD_BRANCH" ] && lnames+=("$HEAD_BRANCH")
+      if ! is_zero "$lsha"; then
+        while IFS= read -r b; do
+          case "$b" in refs/heads/?*) lnames+=("${b#refs/heads/}") ;; esac
+        done < <(git for-each-ref --format='%(refname)' --points-at "$lsha" refs/heads/ 2>/dev/null)
+      fi
+      ;;
+  esac
+  rname="${rref#refs/heads/}"
+
+  # NA-IG-2: never the default branch ref from a docs-only head, or while HEAD is on one.
+  src=""
+  for n in ${lnames[@]+"${lnames[@]}"}; do is_docs_only_head "$n" && { src="branch $(q "$n")"; break; }; done
+  [ -z "$src" ] && [ -n "$HEAD_BRANCH" ] && is_docs_only_head "$HEAD_BRANCH" && src="this worktree's HEAD, $(q "$HEAD_BRANCH"),"
+  if [ -n "$src" ] && targets_default "$rref"; then
+    if resolve_default; then
+      refuse "NA-IG-2: a push from $src may not update the default branch ref $(q "$rref"). Land a spec through a pull request, or /promote."
+    else
+      refuse "NA-IG-2: a push from $src may go only to a spike/, proto/ or spec/ branch here, not $(q "$rref"): $(no_default_msg)"
+    fi
+  fi
+
+  # NA-IG-8: a contained push may not change a control path.
+  contained=""
+  for n in ${lnames[@]+"${lnames[@]}"}; do is_contained "$n" && { contained="$n"; break; }; done
+  [ -z "$contained" ] && [[ "$rref" == refs/heads/* ]] && is_contained "$rname" && contained="$rname"
+  if [ -n "$contained" ] && ! is_zero "$lsha"; then
+    resolve_default   # here, not in the subshell below, so DEFAULT is set for the messages
+    if [ -z "$LIST" ]; then LIST="$(mktemp "${TMPDIR:-/tmp}/pre-push.XXXXXX")" || LIST=""; fi
+    if [ -z "$LIST" ]; then
+      refuse "NA-IG-8: cannot create a temporary file to check the control paths of $(q "$contained")"
+      continue
+    fi
+    hits="$(changed_control_paths "$lsha")"; crc=$?
+    if [ "$crc" = 2 ]; then
+      refuse "NA-IG-8: cannot check the control paths of $(q "$contained"): $(no_default_msg)"
+    elif [ "$crc" = 4 ]; then
+      refuse "NA-IG-8: cannot diff $(q "$contained") against its merge base with the default branch $(q "$DEFAULT")"
+    elif [ "$crc" != 0 ]; then
+      refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"); refusing rather than checking an empty diff"
+    elif [ -n "$hits" ]; then
+      while IFS= read -r h; do
+        refuse "NA-IG-8: $(q "$contained") changes the control path $h"
+      done <<<"$hits"
+    fi
+  fi
+done
+
+if [ "$REFUSED" = 1 ]; then
+  echo "pre-push: push refused by the containment rules above (SPEC-2026-INTENT-GRADIENT, Architecture § 5). PUSH_OVERRIDE does not skip them." >&2
+  exit 1
+fi
 
 if [ "${PUSH_OVERRIDE:-0}" = "1" ]; then
   echo ""
