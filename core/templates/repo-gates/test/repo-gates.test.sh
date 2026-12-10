@@ -557,7 +557,14 @@ t_hooks() { # <runner> <tag>
   run_hook "$H" "refs/heads/proto/x $tip refs/heads/feat-y $ZERO${NL}"
   h_passed "CT-IG-55 control [$tag]: proto/x -> another branch passes to the gate"
   run_hook "$H" "$tip $tip refs/heads/trunk $(sha_of origin/trunk)${NL}"
-  h_refused "CT-IG-55 [$tag]: a raw SHA that is proto/x's tip -> trunk is refused (local branches at that SHA count)" "NA-IG-2"
+  h_refused "CT-IG-55 [$tag]: a raw SHA that is proto/x's tip -> trunk is refused (local branches holding it count)" "NA-IG-2"
+  git -C "$HR" checkout -q proto/x; git -C "$HR" commit -q --allow-empty -m p2; git -C "$HR" checkout -q feat
+  run_hook "$H" "proto/x~1 $tip refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: an expression proto/x~1 -> trunk is refused (no branch tip names it)" "NA-IG-2"
+  run_hook "$H" "$tip $tip refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: ...and so is its raw SHA, now inside proto/x's history" "NA-IG-2"
+  run_hook "$H" "$(sha_of origin/trunk) $(sha_of origin/trunk) refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_passed "CT-IG-55 control [$tag]: a raw SHA the default branch already has is not contained, though proto/x holds it"
   h_branch Spike/Q; git -C "$HR" commit -q --allow-empty -m q; tip="$(sha_of HEAD)"
   run_hook "$H" "HEAD $tip refs/heads/trunk $(sha_of origin/trunk)${NL}" PUSH_OVERRIDE=1
   h_refused "CT-IG-55 [$tag]: HEAD on Spike/Q pushing HEAD -> trunk is refused (any case)" "NA-IG-2"
@@ -834,6 +841,11 @@ EOF
     lacks "CT-IG-56 [$CB]: never reports a copy" "+ copied" "$out"
     check "CT-IG-56 [$CB]: dependencies still install (the sentinel exists)" test -e "$Wc/installed.marker"
     check "CT-IG-56 [$CB]: the husky shim is still linked" test -L "$Wc/.husky/_"
+    # A tag with the branch's name makes `symbolic-ref --short` print heads/<branch>: still contained.
+    git -C "$M" tag "$CB" "$CB"; rm -f "$Wc/.env"
+    out="$(cd "$Wc" && "$SH" scripts/worktree-bootstrap.sh 2>&1)"
+    check "CT-IG-56 [$CB]: with a tag of the same name, still no .env" test ! -e "$Wc/.env"
+    git -C "$M" tag -d "$CB" >/dev/null
     # Remove the branch too: proto/x and Proto/Y would share one loose-ref directory on a case-insensitive disk.
     git -C "$M" worktree remove --force "$Wc"; git -C "$M" branch -q -D "$CB"
   done

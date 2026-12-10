@@ -151,17 +151,23 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
     continue
   fi
 
-  # The local side's branch names: the ref itself, or for HEAD, a SHA or an expression, every local branch at it.
+  # The local side's branch names: the branch itself; HEAD's branch for HEAD; for anything else (a raw SHA, a
+  # detached HEAD, an expression such as proto/x~1, a tag) the text itself and every local branch whose history
+  # holds the pushed commit, unless the default branch already has it.
   lnames=()
   case "$lref" in
     refs/heads/?*) lnames+=("${lref#refs/heads/}") ;;
     '(delete)') ;;
     *)
-      [ "$lref" = HEAD ] && [ -n "$HEAD_BRANCH" ] && lnames+=("$HEAD_BRANCH")
-      if ! is_zero "$lsha"; then
-        while IFS= read -r b; do
-          case "$b" in refs/heads/?*) lnames+=("${b#refs/heads/}") ;; esac
-        done < <(git for-each-ref --format='%(refname)' --points-at "$lsha" refs/heads/ 2>/dev/null)
+      if [ "$lref" = HEAD ] && [ -n "$HEAD_BRANCH" ]; then
+        lnames+=("$HEAD_BRANCH")
+      elif ! is_zero "$lsha"; then
+        lnames+=("${lref#refs/heads/}")
+        if ! { resolve_default && git merge-base --is-ancestor "$lsha" "$DEFAULT_TIP" 2>/dev/null; }; then
+          while IFS= read -r b; do
+            case "$b" in refs/heads/?*) lnames+=("${b#refs/heads/}") ;; esac
+          done < <(git for-each-ref --format='%(refname)' --contains "$lsha" refs/heads/ 2>/dev/null)
+        fi
       fi
       ;;
   esac
