@@ -29,9 +29,13 @@
 //   configs issue-contract.mjs discovers (the API copy on the default branch and the host-level copies). A config that
 //   cannot be read fails the gate (exit 1): it can only add escalations, so it is never read as empty.
 //
-// `start-gate.mjs <n>... --repo <owner/name> --phase pr` is the Phase 3 (pre-push) check: the same fetch, trust
-// decision and base resolution, then contract-check's pr phase against that base, all in this process with no file
-// in between; it prints contract-check's JSON and exits with its code (see prPhase below).
+// `start-gate.mjs <n>... --repo <owner/name> --phase pr [--pr-body-file <file>]` is the Phase 3 (pre-push) check: the
+// same fetch, trust decision and base resolution, then contract-check's pr phase against that base, all in this
+// process with no file in between; it prints contract-check's JSON and exits with its code (see prPhase below). With
+// --pr-body-file, the PR body is judged as the merge gate judges it (mm-preflight passes the PR's body to the same
+// check), so a `### Co-commit justification` section permits undeclared touches here exactly when it does there (#377).
+// The file is untrusted input: a regular file (never a symlink or a directory), UTF-8, at most GitHub's 65,536-character
+// body limit; anything else is a usage error (exit 2), read before any git or gh call.
 //
 // The gate is advisory (Architecture § 8): it only tells the session what to do next. The merge gate fetches
 // and resolves its own copy of the issue and is the authority.
@@ -47,7 +51,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import os from 'node:os';
 import { createRequire } from 'node:module';
-import { DEFAULT_BRANCH_RE, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
+import { DEFAULT_BRANCH_RE, MAX_GLOB_LENGTH, MAX_SENSITIVE_GLOBS, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
 import { ghApiClient } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
@@ -70,10 +74,11 @@ const SPEC_PATH_RE = /^docs\/specs\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*([A-Za-z0-9
 const FLEET_SEGMENT = '[A-Za-z0-9][A-Za-z0-9._-]*';
 
 const USAGE = `usage:
-  start-gate.mjs <n> <n2>... --repo <owner/name> --phase pr
+  start-gate.mjs <n> <n2>... --repo <owner/name> --phase pr [--pr-body-file <file>]
       The Phase 3 (pre-push) contract check for the batch: git fetch, each issue fetched and its trust decided,
       the default branch's commit resolved, then contract-check's pr phase (--spec-source git at that commit),
       all in one process with no file in between. Prints contract-check's JSON result and exits with its code.
+      --pr-body-file passes the PR body, so its ### Co-commit justification is judged as the merge gate judges it.
   start-gate.mjs <n> --repo <owner/name>
       The /implement-issue start gate for issue <n>: git fetch, issue-contract.mjs fetch, then
       contract-check.mjs --phase start. --repo is required and comes from the caller's task context, never
@@ -85,6 +90,8 @@ const USAGE = `usage:
 `;
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+/** GitHub's limit on a PR body, in characters: the merge gate never reads a longer one (#377). */
+export const MAX_PR_BODY_CHARS = 65536;
 const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
 
 /** The `G` messages (Product § 9). The text is the catalog's; CT-IG-11 keeps the two from drifting. */
@@ -189,6 +196,9 @@ export async function trackerAt(root, base, env) {
  * The repo's security_sensitive_globs: every merge config issue-contract.mjs discovers (the repo's own copy read through
  * the API on the default branch, $ENGSYS_MM_CONFIG and the fleet-config-dir copy), united, since the strictest wins.
  * → { globs } | { error }. A config that cannot be read, or a key that is not a list of non-empty strings, is an error.
+ * So is a list past contract-check's limits (at most MAX_SENSITIVE_GLOBS entries in all, each at most MAX_GLOB_LENGTH
+ * characters), named `security_sensitive_globs_too_large`, at both phases: the pr phase passes the list in process, so
+ * contract-check's CLI check never sees it there (review round 1, I5).
  */
 export async function sensitiveGlobsOf({ repo, env }) {
   try {
@@ -201,8 +211,13 @@ export async function sensitiveGlobsOf({ repo, env }) {
       const g = cfg && typeof cfg === 'object' && Object.prototype.hasOwnProperty.call(cfg, 'security_sensitive_globs') ? cfg.security_sensitive_globs : [];
       if (g === null || g === undefined) continue;
       if (!Array.isArray(g) || g.some((x) => typeof x !== 'string' || !x.trim() || /[\r\n]/.test(x))) return { error: `${c.source}: security_sensitive_globs must be a list of non-empty strings` };
-      for (const x of g) globs.add(x.trim());
+      for (const x of g) {
+        const t = x.trim();
+        if (t.length > MAX_GLOB_LENGTH) return { error: `security_sensitive_globs_too_large: ${c.source} has an entry of ${t.length} characters (at most ${MAX_GLOB_LENGTH})` };
+        globs.add(t);
+      }
     }
+    if (globs.size > MAX_SENSITIVE_GLOBS) return { error: `security_sensitive_globs_too_large: ${globs.size} entries in all (at most ${MAX_SENSITIVE_GLOBS})` };
     return { globs: [...globs] };
   } catch (e) {
     return { error: oneLine(e?.message || e) };
@@ -261,7 +276,7 @@ async function findSpecPr({ repo, slug, cwd, env }) {
  * the worktree's tmp/ can be read between them. Output follows contract-check's: the result as JSON on stdout,
  * warnings and errors on stderr, and contract-check's exit code. A failed fetch or base is 1.
  */
-async function prPhase({ issues, repo, root, env, out, err }) {
+async function prPhase({ issues, repo, root, env, out, err, prBody = '' }) {
   const contracts = [];
   for (const n of issues) {
     let fetched;
@@ -302,7 +317,7 @@ async function prPhase({ issues, repo, root, env, out, err }) {
     res = verifyContract({
       repoRoot: root, issueContracts: contracts, baseRef: base, phase: 'pr',
       specSource: { kind: 'git', root, ref: base }, headSource: { kind: 'git', root, ref: 'HEAD' },
-      tracker: tr.tracker, sensitiveGlobs,
+      tracker: tr.tracker, sensitiveGlobs, prBody,
     });
   } finally {
     if (saved === undefined) delete process.env.GIT_NO_REPLACE_OBJECTS; else process.env.GIT_NO_REPLACE_OBJECTS = saved;
@@ -314,16 +329,73 @@ async function prPhase({ issues, repo, root, env, out, err }) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// --pr-body-file (#377): the PR body, read as untrusted input
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Read at most `maxBytes` + 1 bytes from an open file → the bytes. The extra byte tells a file that grew past the cap
+ * (after fstat said it was within it) from one exactly at it, without reading the rest.
+ */
+export function readCapped(fd, maxBytes) {
+  const buf = Buffer.alloc(maxBytes + 1);
+  let n = 0;
+  for (;;) {
+    const got = fs.readSync(fd, buf, n, buf.length - n, null);
+    if (got === 0) break;
+    n += got;
+    if (n === buf.length) break;
+  }
+  return buf.subarray(0, n);
+}
+
+/**
+ * Read the PR body for --phase pr. The cap is GitHub's 65,536-character PR body limit: mm-preflight.sh judges the body
+ * the API returns, which GitHub never lets exceed it (contract-check's own --pr-body-file reads without a cap). The file
+ * must be a regular file (a symlink is refused, and O_NOFOLLOW keeps a swap between the check and the open from
+ * following one), at most 4 bytes per character of the limit (one check, on the bounded read itself, so a file that
+ * grows after a stat is caught by the same rule), valid UTF-8, and at most MAX_PR_BODY_CHARS characters. A leading BOM
+ * is kept, as contract-check's readFileSync(..., 'utf8') keeps it, so a body gets the merge gate's verdict.
+ * → { body } | { error }.
+ */
+export function readPrBodyFile(file, cwd) {
+  const p = path.resolve(cwd, String(file));
+  const shown = JSON.stringify(oneLine(file, 120));
+  let st;
+  try { st = fs.lstatSync(p); } catch (e) { return { error: `--pr-body-file ${shown} cannot be read: ${e?.code || oneLine(e?.message || e)}` }; }
+  if (st.isSymbolicLink()) return { error: `--pr-body-file ${shown} is a symbolic link; pass the file itself` };
+  if (!st.isFile()) return { error: `--pr-body-file ${shown} is not a regular file` };
+  let bytes;
+  let fd = null;
+  try {
+    fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) return { error: `--pr-body-file ${shown} changed while it was read` };
+    bytes = readCapped(fd, MAX_PR_BODY_CHARS * 4);
+    if (bytes.length > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} is more than ${MAX_PR_BODY_CHARS * 4} bytes, more than a ${MAX_PR_BODY_CHARS}-character PR body can be` };
+  } catch (e) {
+    return { error: `--pr-body-file ${shown} cannot be read: ${e?.code || oneLine(e?.message || e)}` };
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+  let body;
+  try { body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return { error: `--pr-body-file ${shown} is not valid UTF-8` }; }
+  if (body.length > MAX_PR_BODY_CHARS) return { error: `--pr-body-file ${shown} is ${body.length} characters, more than GitHub's ${MAX_PR_BODY_CHARS}-character PR body limit` };
+  return { body };
+}
+
+// ---------------------------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------------------------
 
 export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options: { repo: { type: 'string' }, phase: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options: { repo: { type: 'string' }, phase: { type: 'string' }, 'pr-body-file': { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
     // A repeated --phase would let the last one win silently: `--phase pr --phase start` would pass as the start gate
-    // (review round 4 N15).
-    if (parsed.tokens.filter((t) => t.kind === 'option' && t.name === 'phase').length > 1) throw new Error('--phase given more than once');
+    // (review round 4 N15). The same for two PR bodies.
+    for (const name of ['phase', 'pr-body-file']) {
+      if (parsed.tokens.filter((t) => t.kind === 'option' && t.name === name).length > 1) throw new Error(`--${name} given more than once`);
+    }
   } catch (e) {
     err.write(`start-gate: ${oneLine(e.message)}\n${USAGE}`);
     return 2;
@@ -341,6 +413,14 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (values.repo === undefined || values.repo === '') { err.write(`start-gate: --repo owner/name is required; the repository is never inferred from the clone\n${USAGE}`); return 2; }
   if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`start-gate: --repo must be owner/name, got ${JSON.stringify(oneLine(values.repo, 120))}\n`); return 2; }
   const repo = values.repo;
+  // The PR body (#377): --phase pr only, read and checked here, before any git or gh call.
+  let prBody = '';
+  if (values['pr-body-file'] !== undefined) {
+    if (phase !== 'pr') { err.write(`start-gate: --pr-body-file goes with --phase pr only\n${USAGE}`); return 2; }
+    const read = readPrBodyFile(values['pr-body-file'], cwd);
+    if (read.error) { err.write(`start-gate: ${read.error}\n`); return 2; }
+    prBody = read.body;
+  }
 
   const top = await git(cwd, ['rev-parse', '--show-toplevel'], env);
   if (top.code !== 0 || !top.stdout.trim()) { err.write(`start-gate: ${cwd} is not inside a git checkout\n`); return 1; }
@@ -350,7 +430,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   const fetched = await git(root, ['fetch', '--no-tags', '--quiet', 'origin'], env);
   if (fetched.code !== 0) { err.write(`start-gate: git fetch failed: ${oneLine(fetched.stderr)}\n`); return 1; }
 
-  if (phase === 'pr') return prPhase({ issues: [...new Set(positionals)], repo, root, env, out, err });
+  if (phase === 'pr') return prPhase({ issues: [...new Set(positionals)], repo, root, env, out, err, prBody });
 
   // 3. the issue contract
   const fetchedIssue = await run(process.execPath, [ISSUE_CONTRACT, 'fetch', n, '--repo', repo], { cwd: root, env });

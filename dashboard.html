@@ -212,7 +212,7 @@
   <section class="sec"><div class="wrap">
     <div class="sec-head">
       <h2>Contribution heatmap</h2>
-      <span class="hint">commits per day · trailing year</span>
+      <span class="hint" id="heatHint">commits per day · trailing year</span>
     </div>
     <div class="panel">
       <div class="heatmap-wrap" id="heatmap"></div>
@@ -441,18 +441,34 @@ function heatColor(n, rgb) {
   if (n <= 9)  return `rgba(${rgb},.70)`;
   return `rgba(${rgb},1)`;
 }
-function renderHeatmap(elId, daily, rgb, who) {
+// Cell geometry, shared by both heatmaps so their week columns line up.
+const HM_C = 11, HM_G = 3, HM_P = HM_C + HM_G, HM_PADL = 30, HM_PADT = 16;
+const HM_MIN_WEEKS = 53;   // never less than a year (narrow screens scroll)
+const WEEK_MS = 7 * 864e5;
+function sundayOf(iso) {
+  const d = new Date(iso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+  return d;
+}
+// Weeks to draw: as many as fit the card, but no further back than the stats go
+// (window.from), and never under a year. The newest week is always the last
+// column, so each new week pushes the oldest one off the left edge.
+function heatmapWeeks(width) {
+  const fit = Math.floor((width - HM_PADL) / HM_P);
+  const history = Math.round((sundayOf(DATA.window.to) - sundayOf(DATA.window.from)) / WEEK_MS) + 1;
+  return Math.max(HM_MIN_WEEKS, Math.min(fit, history));
+}
+function renderHeatmap(elId, daily, rgb, who, weeks) {
   daily = daily || {};
-  const C = 11, G = 3, P = C + G, padL = 30, padT = 16;
+  const C = HM_C, P = HM_P, padL = HM_PADL, padT = HM_PADT;
 
   const end = new Date(DATA.window.to + 'T00:00:00Z');
-  const start = new Date(end);
-  start.setUTCDate(start.getUTCDate() - 364);
-  start.setUTCDate(start.getUTCDate() - start.getUTCDay()); // back to Sunday
+  const start = sundayOf(DATA.window.to);
+  start.setUTCDate(start.getUTCDate() - 7 * (weeks - 1));
 
   // Build day cells grouped into week columns
   const cells = [];
-  const monthCands = [];   // { x, mo } candidates — one per month boundary
+  const monthCands = [];   // { x, mo, yr } candidates, one per month boundary
   let week = 0, lastMonth = -1;
   for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
     const dow = d.getUTCDay();
@@ -460,25 +476,42 @@ function renderHeatmap(elId, daily, rgb, who) {
     const key = d.toISOString().slice(0, 10);
     const n   = daily[key] || 0;
     const x   = padL + week * P, y = padT + dow * P;
-    const label = `${n} ${who}commit${n === 1 ? '' : 's'} · ${DOW[dow]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+    const label = `${n} ${who}commit${n === 1 ? '' : 's'} · ${DOW[dow]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
     cells.push(`<rect class="hm-cell" x="${x}" y="${y}" width="${C}" height="${C}" rx="2" fill="${heatColor(n, rgb)}"><title>${label}</title></rect>`);
     const mo = d.getUTCMonth();
-    if (mo !== lastMonth) { monthCands.push({ x, mo }); lastMonth = mo; }
+    if (mo !== lastMonth) { monthCands.push({ x, mo, yr: d.getUTCFullYear() }); lastMonth = mo; }
   }
-  // Drop a month label if the next one is too close — keeps the leading partial
-  // month (e.g. "Jun" before "Jul") from colliding with its neighbour.
+  // Drop a month label if the next one is too close, so the leading partial
+  // month (e.g. "Jun" before "Jul") doesn't collide with its neighbour. Past a
+  // year the month names repeat, so January carries its year.
   const MIN_GAP = 22;
   const monthLabels = monthCands
     .filter((c, i) => i === monthCands.length - 1 || monthCands[i + 1].x - c.x >= MIN_GAP)
-    .map(c => `<text x="${c.x}" y="${padT - 5}" fill="#5c6a7a" font-size="10" font-family="ui-monospace,monospace">${MONTHS[c.mo]}</text>`);
+    .map(c => `<text x="${c.x}" y="${padT - 5}" fill="#5c6a7a" font-size="10" font-family="ui-monospace,monospace">${MONTHS[c.mo]}${c.mo === 0 && weeks > HM_MIN_WEEKS ? ` '${String(c.yr).slice(2)}` : ''}</text>`);
 
-  const weeks = week + 1;
-  const W = padL + weeks * P, H = padT + 7 * P;
+  const W = padL + (week + 1) * P, H = padT + 7 * P;
   const dayTicks = [1, 3, 5].map(i =>
     `<text x="0" y="${padT + i * P + C - 1}" fill="#5c6a7a" font-size="10" font-family="ui-monospace,monospace">${DOW[i]}</text>`).join('');
 
-  document.getElementById(elId).innerHTML =
+  const el = document.getElementById(elId);
+  el.innerHTML =
     `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${monthLabels.join('')}${dayTicks}${cells.join('')}</svg>`;
+  el.scrollLeft = el.scrollWidth;   // on a narrow screen, open on the newest weeks
+}
+// Draw both heatmaps at the width of the card, and again when that width changes
+// the number of weeks that fit. The app starts hidden (width 0), so the first
+// draw happens when the observer sees it laid out.
+let hmWeeks = 0;
+function renderHeatmaps() {
+  const width = document.getElementById('heatmap').clientWidth;
+  if (!width) return;
+  const weeks = heatmapWeeks(width);
+  if (weeks === hmWeeks) return;
+  hmWeeks = weeks;
+  renderHeatmap('heatmap', DATA.daily, HEAT_GREEN, '', weeks);
+  document.getElementById('heatHint').textContent =
+    `commits per day · ${weeks > HM_MIN_WEEKS ? `last ${weeks} weeks` : 'trailing year'}`;
+  if (hasAgents()) renderHeatmap('agentHeatmap', DATA.agentDaily, HEAT_VIOLET, 'agent ', weeks);
 }
 function renderAgentSection() {
   if (!hasAgents()) return;
@@ -488,7 +521,6 @@ function renderAgentSection() {
   document.getElementById('agentHint').textContent =
     `commits per day by ${DATA.agentCount} agent${DATA.agentCount === 1 ? '' : 's'} · ` +
     `${fmtNum(a.commits)} commits · ${fmtNum(a.issuesOpened)} issues opened${since}`;
-  renderHeatmap('agentHeatmap', DATA.agentDaily, HEAT_VIOLET, 'agent ');
   document.getElementById('agentSection').hidden = false;
 }
 
@@ -723,8 +755,8 @@ function renderAll() {
   if (DATA.sample) document.getElementById('sampleBadge').hidden = false;
 
   renderCards();
-  renderHeatmap('heatmap', DATA.daily, HEAT_GREEN, '');
   renderAgentSection();
+  new ResizeObserver(renderHeatmaps).observe(document.getElementById('heatmap'));
   createActivityChart(labels);
   createDisciplineChart(labels);
   createLocChart(labels);

@@ -1369,3 +1369,127 @@ describe('SPEC-2026-INTENT-GRADIENT preflight containment (#345)', () => {
     assert.equal(OWNERS.M1, PREFLIGHT, 'the catalog owner map names mm-preflight.sh for M1');
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// #380: implement-issue.md and the implementation workflow name every exit the start gate can return, each with its
+// catalog message and the next step that message names. Self-contained: the exit codes come from the source
+// (contract-check's STATUS_EXIT, the exits start-gate.mjs passes through, and the `rc === N` handlers that print a
+// catalog message), the messages each code prints from those handlers, and the next steps from the catalog text.
+
+describe('#380 the start gate\'s exits in the docs that run it (drift test)', () => {
+  const read380 = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const between = (text, from, to) => {
+    const a = text.indexOf(from);
+    const b = text.indexOf(to, a + from.length);
+    assert.ok(a !== -1 && b > a, `section ${from} .. ${to}`);
+    return text.slice(a, b);
+  };
+  /** code -> the catalog ids start-gate.mjs prints for it, read from its `if (rc === N)` handlers. */
+  const handlers = () => {
+    const src = read380('core/scripts/start-gate.mjs');
+    const out = new Map();
+    const marks = [...src.matchAll(/if \(rc === (\d+)\)/g)];
+    marks.forEach((m, i) => {
+      const body = src.slice(m.index, marks[i + 1]?.index ?? src.indexOf('\n}\n', m.index));
+      const ids = [...new Set([...body.matchAll(/MESSAGES\.(G\d+b?)\(/g)].map((x) => x[1]))];
+      if (ids.length) out.set(Number(m[1]), ids);
+    });
+    return out;
+  };
+  /**
+   * Every exit code start-gate.mjs can produce (review rounds 1 and 2, W2), read from the source:
+   * - in start-gate.mjs: each `return X;`, `exitCode = X` and `process.exit(X)`, where X is a number or a name bound by
+   *   `const NAME = <number>` in the same file;
+   * - where it passes contract-check's code through (`return rc`, `return res.exitCode`), every code contract-check can
+   *   give: its STATUS_EXIT values, the same forms in usageFail and main (with its own constants), every
+   *   `process.exit(X)` anywhere in the file (one before main() would reach start-gate as the child's code), and the
+   *   numbers in its `exitCode:` fields.
+   * Known limits, not covered (low realism): a parenthesized or computed value (`return (10)`, `return a ? 10 : 1`),
+   * `||=` and other compound assignments, a statement with no semicolon after `return N`, and a constant bound by
+   * anything but `const NAME = <number>`.
+   */
+  const allExitCodes = (STATUS_EXIT) => {
+    const X = '(\\d+|[A-Za-z_$][\\w$]*)';
+    const resolve = (src, x) => {
+      if (/^\d+$/.test(x)) return Number(x);
+      const m = new RegExp(`\\bconst ${x.replace(/\$/g, '\\$')}\\s*=\\s*(\\d+)\\s*;`).exec(src);
+      return m ? Number(m[1]) : null; // a variable such as rc is passed through, not a code of its own
+    };
+    const forms = (src, scope, { exits = true } = {}) => {
+      const out = [];
+      for (const m of scope.matchAll(new RegExp(`\\breturn ${X};|\\bexitCode\\s*=\\s*${X}\\b`, 'g'))) out.push(resolve(src, m[1] ?? m[2]));
+      if (exits) for (const m of src.matchAll(new RegExp(`\\bprocess\\.exit\\(\\s*${X}\\s*\\)`, 'g'))) out.push(resolve(src, m[1]));
+      return out.filter((c) => c !== null);
+    };
+    const gate = read380('core/scripts/start-gate.mjs');
+    const codes = new Set(forms(gate, gate));
+    if (/\breturn (?:rc|res\.exitCode);/.test(gate)) {
+      const cc = read380('core/lib/contract-check.mjs');
+      for (const c of forms(cc, cc.slice(cc.indexOf('function usageFail(')))) codes.add(c);
+      for (const m of cc.matchAll(/\bexitCode: ([^,\n}]+)/g)) for (const d of m[1].matchAll(/\b(\d+)\b/g)) codes.add(Number(d[1]));
+      for (const c of Object.values(STATUS_EXIT)) codes.add(c);
+    }
+    return [...codes].sort((a, b) => a - b);
+  };
+  /** The slash commands a catalog message names (its next step), as `/<cmd> #<n>` or `/<cmd> <n>`. */
+  const nextSteps = (catalog, id) => [...new Set(catalog.get(id).flatMap((t) => [...t.matchAll(/\/[a-z-]+ #?<n>/g)].map((x) => x[0])))];
+  /** What a doc section is missing: for each code, its `- \`N\`` bullet, each catalog id, and each next step. */
+  const missingIn = (section, codes, byCode, catalog) => {
+    const missing = [];
+    for (const code of codes) {
+      if (code === 0) { if (!/\bExit 0\b/.test(section)) missing.push('exit 0'); continue; }
+      if (!byCode.has(code)) {
+        if (!section.split('\n').some((l) => /^\s*- /.test(l) && l.includes(`\`${code}\``))) missing.push(`exit ${code}`);
+        continue;
+      }
+      const line = section.split('\n').find((l) => new RegExp(`^\\s*- \`${code}\`:`).test(l));
+      if (!line) { missing.push(`exit ${code}`); continue; }
+      for (const id of byCode.get(code) ?? []) {
+        if (!line.includes(`\`${id}\``)) missing.push(`exit ${code}: ${id}`);
+        for (const step of nextSteps(catalog, id)) if (!line.includes(`\`${step}\``)) missing.push(`exit ${code}: ${step}`);
+      }
+      if (!/Next: /.test(line) && (byCode.get(code) ?? []).length) missing.push(`exit ${code}: a Next: step`);
+    }
+    return missing;
+  };
+  const DOCS = [
+    ['core/commands/implement-issue.md', '**Start gate', 'At the pre-push gate'],
+    ['core/workflows/agent-implementation-workflow.md', '## Phase 0', '## Phase 1'],
+  ];
+
+  it('every exit contract-check gives the start gate has a handler there that prints a catalog message (the parser reads 6 and 8)', async () => {
+    const { STATUS_EXIT } = await import('../core/lib/contract-check.mjs');
+    const byCode = handlers();
+    for (const code of Object.values(STATUS_EXIT)) assert.ok(byCode.get(code)?.length, `start-gate.mjs prints a catalog message for exit ${code}`);
+    // The parser itself: the two exits #380 added to the docs, with the messages the catalog gives them.
+    assert.deepEqual(byCode.get(STATUS_EXIT.bug_spec_missing), ['G3', 'G2']);
+    assert.deepEqual(byCode.get(STATUS_EXIT.bug_spec_escalate), ['G5']);
+  });
+
+  it('implement-issue.md and agent-implementation-workflow.md Phase 0 name every exit, its message and its next step', async () => {
+    const { STATUS_EXIT } = await import('../core/lib/contract-check.mjs');
+    const byCode = handlers();
+    const codes = allExitCodes(STATUS_EXIT);
+    const catalog = parseCatalog();
+    for (const [rel, from, to] of DOCS) {
+      assert.deepEqual(missingIn(between(read380(rel), from, to), codes, byCode, catalog), [], rel);
+    }
+    // Phase 3's pr-phase check returns the same codes.
+    const p3 = between(read380('core/workflows/agent-implementation-workflow.md'), '## Phase 3:', '## Phase 4:');
+    const exits = p3.split('\n').find((l) => /exits with contract-check's code/.test(l)) ?? '';
+    for (const code of codes) assert.match(exits, new RegExp(`\\b${code}\\b`), `Phase 3 names exit ${code}`);
+    assert.deepEqual(codes.filter((c) => c > 2), [...byCode.keys()].sort((a, b) => a - b), 'every code above 2 has a handler that prints a catalog message');
+  });
+
+  it('control: a doc that drops exit 8, or names 6 without G2\'s next step, is caught', async () => {
+    const { STATUS_EXIT } = await import('../core/lib/contract-check.mjs');
+    const byCode = handlers();
+    const codes = allExitCodes(STATUS_EXIT);
+    const catalog = parseCatalog();
+    for (const [rel, from, to] of DOCS) {
+      const section = between(read380(rel), from, to);
+      assert.deepEqual(missingIn(section.replace(/^\s*- `8`:.*$/m, ''), codes, byCode, catalog), ['exit 8'], `${rel} without exit 8`);
+      assert.deepEqual(missingIn(section.replace('then re-run `/implement-issue <n>`', 'then try again'), codes, byCode, catalog), ['exit 6: /implement-issue <n>'], `${rel} without G2's re-run`);
+    }
+  });
+});

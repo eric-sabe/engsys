@@ -559,7 +559,7 @@ const TIER_COLORS = {melvin:'#34e0d2',aaron:'#46d39a',isabelle:'#9d8cff',bert:'#
 function avatar(m, cls){
   const c = TIER_COLORS[m.id]||'#34e0d2';
   const ph = `<div class="${cls} av-ph" style="background:linear-gradient(140deg,${c},#0e141d)">${m.name[0]}</div>`;
-  return `<img class="${cls} av" src="team-images/${m.id}.png" alt="${m.name}" loading="lazy" onerror="this.outerHTML=${JSON.stringify(ph).replace(/"/g,'&quot;')}">`;
+  return `<img class="${cls} av" src="team-images/web/${m.id}.webp" alt="${m.name}" loading="lazy" decoding="async" onerror="this.outerHTML=${JSON.stringify(ph).replace(/"/g,'&quot;')}">`;
 }
 
 // hero faces
@@ -567,7 +567,7 @@ const faces = document.getElementById('faces');
 TEAM.slice(0,10).forEach(m=>{
   const c=TIER_COLORS[m.id];
   faces.insertAdjacentHTML('beforeend',
-    `<img src="team-images/${m.id}.png" alt="${m.name}" title="${m.name}" onerror="this.outerHTML='<span class=\\'ph\\' style=\\'background:linear-gradient(140deg,${c},#0e141d)\\'></span>'">`);
+    `<img src="team-images/web/${m.id}.webp" alt="${m.name}" decoding="async" title="${m.name}" onerror="this.outerHTML='<span class=\\'ph\\' style=\\'background:linear-gradient(140deg,${c},#0e141d)\\'></span>'">`);
 });
 faces.insertAdjacentHTML('beforeend','<span class="more">+5</span>');
 

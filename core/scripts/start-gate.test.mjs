@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
-import { MESSAGES, isSpecHead, specSlug } from './start-gate.mjs';
+import { MAX_PR_BODY_CHARS, MESSAGES, isSpecHead, readCapped, readPrBodyFile, specSlug } from './start-gate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GATE = path.join(HERE, 'start-gate.mjs');
@@ -617,6 +617,12 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
           const sb = prSandbox();
           try {
             sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': spec });
+            // A documented --pr-body-file (#377) names the body Phase 4 writes; give it one, untracked as tmp/ is.
+            const at = argv.indexOf('--pr-body-file');
+            if (at !== -1) {
+              fs.mkdirSync(path.dirname(path.join(sb.repo, argv[at + 1])), { recursive: true });
+              fs.writeFileSync(path.join(sb.repo, argv[at + 1]), '## Summary\n\nThe work.\n');
+            }
             const r = sb.gate(argv);
             assert.equal(r.code, want, `${rel} (${label}): ${line.trim().slice(0, 140)} -> ${r.stderr}`);
             if (want) assert.equal(json(r).status, 'spec_not_shipped', `${rel} (${label})`);
@@ -625,6 +631,146 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
           }
         }
       }
+    }
+  });
+});
+
+// --- #377: --phase pr takes the PR body ---------------------------------------------------------------
+describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justification is judged as at the merge gate', () => {
+  const TIER_S_SHIPPED = ['---', 'spec_id: SPEC-2026-DEMO', 'status: shipped', 'tier: S', 'owners: [eric]', 'generated: 2026-12-01', 'issues: [12]', '---', '',
+    '# Demo', '', '## Architecture', '', '| Case ID | Scenario | Expected |', '| :--- | :--- | :--- |', '| `CT-DEMO-01` | a | b |', '', '## Outcome', '', 'Shipped in #12.', ''].join('\n');
+  /** origin/trunk holds the active Tier S spec; the `work` branch ships it, adds declared code and an undeclared evil/x.sh. */
+  function bodySandbox() {
+    const sb = sandbox({ spec: false });
+    fs.mkdirSync(path.join(sb.repo, 'docs', 'specs'), { recursive: true });
+    fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'demo.md'), TIER_S_SHIPPED.replace('status: shipped', 'status: active').replace('Shipped in #12.', 'Not yet shipped.'));
+    fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+    fs.writeFileSync(path.join(sb.repo, 'core', 'demo.test.mjs'), '// CT-DEMO-01\n');
+    gitC(sb.repo, ['add', '-A']);
+    gitC(sb.repo, ['commit', '-q', '-m', 'tier s spec']);
+    gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+    gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+    fs.mkdirSync(path.join(sb.repo, 'evil'), { recursive: true });
+    fs.writeFileSync(path.join(sb.repo, 'core', 'feature.mjs'), '// code\n');
+    fs.writeFileSync(path.join(sb.repo, 'evil', 'x.sh'), 'echo\n');
+    fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'demo.md'), TIER_S_SHIPPED);
+    gitC(sb.repo, ['add', '-A']);
+    gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+    sb.fixture();
+    sb.body = (text, name = 'pr-body.md') => {
+      const f = path.join(sb.dir, name);
+      fs.writeFileSync(f, text);
+      return f;
+    };
+    return sb;
+  }
+  const PR = (...extra) => ['12', '--repo', 'acme/widget', '--phase', 'pr', ...extra];
+  const verdict = (res) => ({ ok: res.ok, status: res.status, exitCode: res.exitCode, undeclaredTouches: res.undeclaredTouches, warnings: res.warnings, errors: res.errors });
+  const JUSTIFIED = '## Summary\n\nThe fix.\n\n### Co-commit justification\n\nevil/x.sh: the hook the fix needs.\n\nCloses #12\n';
+
+  test('with no body the undeclared touch still fails, and the message names --pr-body-file', () => {
+    const sb = bodySandbox();
+    try {
+      const r = sb.gate(PR());
+      assert.equal(r.code, 1, r.stderr);
+      assert.deepEqual([JSON.parse(r.stdout).status, JSON.parse(r.stdout).undeclaredTouches], ['undeclared_touches', ['evil/x.sh']]);
+      assert.match(r.stderr, /start-gate: Undeclared file touches .*evil\/x\.sh.* --pr-body-file <file> \(start-gate\.mjs <n>\.\.\. --phase pr --pr-body-file <file>/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('each body gets the verdict contract-check gives it through --pr-body-file, the path mm-preflight takes', () => {
+    const sb = bodySandbox();
+    try {
+      // The merge gate's call, minus the API plumbing: contract-check's pr phase with the PR body as --pr-body-file, on the
+      // issue JSON the start gate writes and against the same base.
+      assert.equal(sb.gate(['12', '--repo', 'acme/widget']).code, 0, 'the start phase writes tmp/issue-12.json');
+      const base = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      const bodies = {
+        justified: JUSTIFIED,
+        'no section': '## Summary\n\nevil/x.sh changed too.\n',
+        'an empty section': '## Summary\n\nThe fix.\n\n### Co-commit justification\n\n## Test plan\n\nevil/x.sh\n',
+        'the heading in a list item': '- ### Co-commit justification evil/x.sh\n',
+        // Review round 1 (W1): contract-check keeps a leading BOM, so the heading does not match there; nor here.
+        'a leading BOM': '\ufeff### Co-commit justification\n\nevil/x.sh: the hook the fix needs.\n',
+        empty: '',
+      };
+      const want = { justified: 0, 'no section': 1, 'an empty section': 1, 'the heading in a list item': 1, 'a leading BOM': 1, empty: 1 };
+      for (const [label, text] of Object.entries(bodies)) {
+        const f = sb.body(text);
+        const gate = sb.gate(PR('--pr-body-file', f));
+        const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'pr', '--spec-source', 'git', '--base', base, '--issue-json', 'tmp/issue-12.json', '--pr-body-file', f],
+          { cwd: sb.repo, env: { ...sb.env, GIT_NO_REPLACE_OBJECTS: '1' }, encoding: 'utf8' });
+        assert.equal(gate.code, want[label], `${label}: ${gate.stderr}`);
+        assert.equal(gate.code, cc.status, `${label}: the same exit as contract-check --pr-body-file`);
+        assert.deepEqual(verdict(JSON.parse(gate.stdout)), verdict(JSON.parse(cc.stdout)), label);
+      }
+      const ok = JSON.parse(sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED))).stdout);
+      assert.deepEqual(ok.undeclaredTouches, ['evil/x.sh'], 'still listed');
+      assert.ok(ok.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: evil/x.sh'), 'and named as a warning the merge gate sees again');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('a body that names the undeclared files outside a co-commit justification section does not clear them', () => {
+    const sb = bodySandbox();
+    try {
+      for (const text of ['## Summary\n\nevil/x.sh: the hook the fix needs.\n', '## Co-commit\n\nevil/x.sh\n', '#### Co-commit justification\n']) {
+        const r = sb.gate(PR('--pr-body-file', sb.body(text)));
+        assert.equal(r.code, 1, text);
+        assert.equal(JSON.parse(r.stdout).status, 'undeclared_touches', text);
+      }
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('the body file is untrusted input: a missing file, a directory, a symlink, non-UTF-8 bytes and an oversize body are exit 2, before any gh call', () => {
+    const sb = bodySandbox();
+    try {
+      const real = sb.body(JUSTIFIED);
+      const link = path.join(sb.dir, 'link.md');
+      fs.symlinkSync(real, link);
+      const cases = {
+        missing: [path.join(sb.dir, 'nope.md'), /cannot be read: ENOENT/],
+        directory: [sb.dir, /is not a regular file/],
+        symlink: [link, /is a symbolic link/],
+        'non-UTF-8': [sb.body(Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a]), 'bad.md'), /is not valid UTF-8/],
+        'over 65,536 characters': [sb.body('x'.repeat(MAX_PR_BODY_CHARS + 1), 'big.md'), /more than GitHub's 65536-character PR body limit/],
+        // The byte rule, on the bounded read: the message is its own, so the character check below does not stand in for it.
+        'over 4 bytes a character': [sb.body(Buffer.alloc(MAX_PR_BODY_CHARS * 4 + 1, 0x78), 'huge.md'), /is more than 262144 bytes, more than a 65536-character PR body can be/],
+        empty: ['', /is not a regular file/],
+      };
+      fs.writeFileSync(sb.env.IC_LOG, '');
+      for (const [label, [file, re]] of Object.entries(cases)) {
+        const r = sb.gate(PR('--pr-body-file', file));
+        assert.equal(r.code, 2, `${label}: ${r.stderr}`);
+        assert.match(r.stderr, re, label);
+        assert.equal(r.stdout, '', `${label}: no verdict`);
+      }
+      assert.deepEqual(sb.log(), [], 'refused before any gh call');
+      // The flag belongs to --phase pr, and is given once.
+      let r = sb.gate(['12', '--repo', 'acme/widget', '--pr-body-file', real]);
+      assert.equal(r.code, 2);
+      assert.match(r.stderr, /--pr-body-file goes with --phase pr only/);
+      r = sb.gate(PR('--pr-body-file', real, '--pr-body-file', sb.body('', 'other.md')));
+      assert.equal(r.code, 2);
+      assert.match(r.stderr, /--pr-body-file given more than once/);
+      // The read itself is capped: never more than the cap plus one byte, whatever the file holds when it is read.
+      const fd = fs.openSync(sb.body('y'.repeat(5000), 'grow.md'), 'r');
+      try { assert.equal(readCapped(fd, 100).length, 101, 'stops one byte past the cap'); } finally { fs.closeSync(fd); }
+      const fd2 = fs.openSync(sb.body('y'.repeat(100), 'exact.md'), 'r');
+      try { assert.equal(readCapped(fd2, 100).length, 100, 'a file at the cap is read whole'); } finally { fs.closeSync(fd2); }
+      // A BOM is kept (as contract-check keeps it), not stripped.
+      assert.equal(readPrBodyFile(sb.body('\ufeffx', 'bom.md'), sb.dir).body, '\ufeffx');
+      // At the limit is accepted, and a relative path is read from the caller's directory.
+      assert.equal(readPrBodyFile(sb.body('é'.repeat(MAX_PR_BODY_CHARS), 'limit.md'), sb.dir).body?.length, MAX_PR_BODY_CHARS);
+      assert.equal(readPrBodyFile('pr-body.md', sb.dir).body, fs.readFileSync(path.join(sb.dir, 'pr-body.md'), 'utf8'));
+      assert.equal(sb.gate(PR('--pr-body-file', path.relative(sb.repo, real))).code, 0, 'relative to the cwd');
+    } finally {
+      sb.done();
     }
   });
 });
@@ -744,6 +890,47 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       const r = sb.gate(ARGS());
       assert.equal(r.code, 8, r.stderr);
       assert.equal(r.stderr, '#12 touches #ops/deploy.ts: a bug spec cannot cover it. Run /spec #12.\n');
+    });
+  });
+
+  test('security_sensitive_globs past contract-check\'s limits fail a bug closed, named, at both phases (review round 1, I5)', () => {
+    withSandbox((sb) => {
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'fix.test.mjs'), '// CT-FOO-01\n');
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'fix']);
+      const long = `svc/${'a'.repeat(497)}`; // 501 characters
+      const many = Array.from({ length: 1001 }, (_, i) => `  - svc/${i}/**`).join('\n');
+      for (const [label, cfg, re] of [
+        ['an entry of 501 characters', `security_sensitive_globs:\n  - ${long}\n`, /security_sensitive_globs_too_large: .* has an entry of 501 characters \(at most 500\)/],
+        ['1,001 entries', `security_sensitive_globs:\n${many}\n`, /security_sensitive_globs_too_large: 1001 entries in all \(at most 1000\)/],
+      ]) {
+        sb.fixture({ body: bugBody('core/**'), rest: mergeConfig(cfg) });
+        for (const args of [ARGS(), ['12', '--repo', 'acme/widget', '--phase', 'pr']]) {
+          const r = sb.gate(args);
+          assert.equal(r.code, 1, `${label} ${args.join(' ')}: ${r.stderr}`);
+          assert.match(r.stderr, /cannot read security_sensitive_globs, so bug escalation cannot be decided: /, label);
+          assert.match(r.stderr, re, label);
+          assert.equal(r.stdout, '', `${label}: no verdict`);
+        }
+      }
+      // The host-level config ($ENGSYS_MM_CONFIG) has no 64 KB cap of its own: an entry of 200,000 characters, which threw
+      // a RangeError at the pr phase before, is the same named error.
+      const host = path.join(sb.dir, 'host-mm.yml');
+      fs.writeFileSync(host, `security_sensitive_globs:\n  - svc/${'a'.repeat(200000)}\n`);
+      sb.fixture({ body: bugBody('core/**'), rest: mergeConfig('') });
+      for (const [label, cfg, re] of [['an entry of 200,000 characters (host config)', null, /security_sensitive_globs_too_large: .* has an entry of 200004 characters \(at most 500\)/]]) {
+        for (const args of [ARGS(), ['12', '--repo', 'acme/widget', '--phase', 'pr']]) {
+          const r = sb.gate(args, { extraEnv: { ENGSYS_MM_CONFIG: host } });
+          assert.equal(r.code, 1, `${label} ${args.join(' ')}: ${r.stderr}`);
+          assert.match(r.stderr, /cannot read security_sensitive_globs, so bug escalation cannot be decided: /, label);
+          assert.match(r.stderr, re, label);
+          assert.equal(r.stdout, '', `${label}: no verdict`);
+        }
+      }
+      // At the limits is accepted.
+      sb.fixture({ body: bugBody('core/**'), rest: mergeConfig(`security_sensitive_globs:\n  - svc/${'a'.repeat(496)}\n`) });
+      assert.equal(sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']).code, 0);
     });
   });
 

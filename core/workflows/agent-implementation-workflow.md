@@ -35,7 +35,16 @@ Before creating the worktree. The start gate is the first step; nothing else run
   node <engsys-root>/scripts/start-gate.mjs <number> --repo <owner/name>
   ```
 
-  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** (5 spec not on the default branch, 7 no spec, 9 no trusted meta, 1 any other failure, 2 bad arguments): relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. It also records the default branch it read from the GitHub API in that file as `base.default_branch`: below, `<default>` is that name, and `refs/remotes/origin/<default>` is what the worktree starts from and the reviewers compare against (never a typed `origin/main`; the default branch is not always `main`). Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
+  `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit**: relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Each exit, its message (Product § 9 of the intent-gradient spec) and the next step that message names:
+
+  - `5`: a cited spec is not on the default branch (`G1`, naming the open spec PR, or `G1b`). Next: merge the spec PR to approve the spec, or re-run `/spec #<n>` (or close the issue).
+  - `6`: a bug with no trusted bug spec (`G3` for each bug-spec block that was ignored, then `G2`). Next: run `/file-issue #<n>` to analyse it, then re-run `/implement-issue <n>`.
+  - `7`: no spec (`G4`). Next: run `/spec #<n>`.
+  - `8`: a bug whose `touches` (or, at the pr phase, whose diff) reach a tripwire path or a `security_sensitive_globs` entry, which a bug spec cannot cover (`G5`, naming the path). Next: run `/spec #<n>`.
+  - `9`: no trusted engsys meta (`G6`). Next: run `/spec #<n>`; if it is a bug, run `/file-issue #<n>`.
+  - `1`: any other failure, a failed fetch included; `2`: bad arguments.
+
+  The script also records the default branch it read from the GitHub API in that file as `base.default_branch`: below, `<default>` is that name, and `refs/remotes/origin/<default>` is what the worktree starts from and the reviewers compare against (never a typed `origin/main`; the default branch is not always `main`). Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.
 - Fetch the current issue/project state from the tracker via the skill's `get-issue` / `query-board` operations, not stale local notes.
 - Identify the implementation batch:
@@ -119,7 +128,7 @@ unchanged.
 - Complete one issue at a time and commit it before moving to the next issue.
 - Each implementation commit must reference the issue it satisfies: `feat(<scope>): add invite endpoint (#131)`.
 - **Tier S flip:** when an issue cites a `tier: S` spec, that issue's single implementation commit also sets the cited spec to `status: shipped` and fills its `## Outcome` section. The cited spec file is an implicit touch; any other spec is not. Phase 3's contract check fails `spec_not_shipped` if the commit leaves the spec `active` or the Outcome empty.
-- **File-overlap & co-commit justification:** when two issues legitimately touch the same source files, co-commit those issues and cite all issue numbers in the subject. If implementation legitimately requires touching a file outside the issue's declared `touches` globs, include a non-empty `### Co-commit justification` section in the PR body (`NA-SDD-4`).
+- **File-overlap & co-commit justification:** when two issues legitimately touch the same source files, co-commit those issues and cite all issue numbers in the subject. If implementation legitimately requires touching a file outside the issue's declared `touches` globs, include a non-empty `### Co-commit justification` section in the PR body (`NA-SDD-4`), and pass that body to the Phase 3 check with `--pr-body-file`.
 - Keep review-fix commits (from the local review or later human review) as follow-ups after the issue commits.
 - Use the `tmp/` folder for commit messages and PR bodies — **never HEREDOC**.
 
@@ -148,7 +157,8 @@ Run, in the worktree, **one command for the whole batch**: `node <engsys-root>/s
 
 - It fetches `origin`, fetches every issue and decides its trust, reads the default branch from the GitHub API and resolves that branch's commit, and runs contract-check's pr phase against that commit (`--spec-source git`), **all in one process**. The contract and the base pass from step to step in memory, never through a file, so nothing a worker left behind in the worktree's `tmp/` can stand in for either.
 - No branch name is typed, so the default branch need not be `main`. Each cited spec's tier and `CT-*` ids are read at that commit, so the branch's own edit of a cited spec (an implicit touch) cannot change what it is checked against.
-- It prints contract-check's JSON result on stdout and exits with contract-check's code (0 pass; 1 a failed check or a failed fetch; 5, 7, 9 as at the start gate; 2 bad arguments). **Stop on any non-zero exit** and fix, then re-run it.
+- It prints contract-check's JSON result on stdout and exits with contract-check's code (0 pass; 1 a failed check or a failed fetch; 5, 6, 7, 8 and 9 as at the start gate, Phase 0; 2 bad arguments). **Stop on any non-zero exit** and fix, then re-run it.
+- **A file outside the batch's `touches`.** If the work has to change one, explain it in a `### Co-commit justification` section of the PR body, write that body first (the `tmp/pr-body-<phase-or-project-slug>.md` of Phase 4), and pass it: `node <engsys-root>/scripts/start-gate.mjs <n> [<n2> ...] --repo <owner/name> --phase pr --pr-body-file tmp/pr-body-<phase-or-project-slug>.md`. The check then judges the section as the merge gate does (Merge Monster's preflight passes the PR's own body to the same check): a non-empty section permits the undeclared files, which stay listed as a warning for the reviewers, and the merge gate judges the body again. Without `--pr-body-file` nothing changes: the undeclared files fail. Push the body you checked; a later edit of the PR body is what the merge gate reads.
 - Do not run `contract-check.mjs` by hand at this step, and never hand-write or edit a `tmp/issue-<n>.json`.
 
 If any gate fails, fix locally and re-run. The project's pre-push gate (and the local pre-push hook, if it has one) is the contract; see `/pre-push`.
