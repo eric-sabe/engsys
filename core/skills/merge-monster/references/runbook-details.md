@@ -617,10 +617,15 @@ the only layer that sees the history. On **every** PR it fails
 `contained_commit_ancestry`, with the same `bounce` (M1), when a commit of
 `base..head` is reachable from any `spike/` or `proto/` branch tip of the base
 repository (the prefix folded in ASCII only), the PR's own head branch
-included, or from the `final_sha` that any concluded (or archived) `spike/`
+included, from any keep ref `refs/engsys/contained/<sha>` on the base
+repository, or from the `final_sha` that any concluded (or archived) `spike/`
 or `proto/` spec on the base branch records. A branch that was pruned or
 deleted after it concluded keeps counting that way (operator decision
-2026-12-10). Commits already on the base branch's current tip are not counted.
+2026-12-10): the prune script pushes the keep ref, create-only, before it
+deletes the branch, and the ref keeps the commits reachable so GitHub never
+garbage-collects them. The keep refs are listed in the same run-owned
+`ls-remote` as the branches. A keep ref's name must be exactly the 40-hex SHA
+it holds, and the SHA must be a commit, or the run fails closed. Commits already on the base branch's current tip are not counted.
 On a contained head that passed the docs-only rule, a shared commit that has
 one parent and changes only `docs/specs/<name>.md` regular files (a `spike/`
 branch's own spec-first commit) is let through; any other shared commit,
@@ -682,21 +687,36 @@ as files), the verified store is repacked and its pack replaces the mirror's
 objects, swapped in by rename; a failure there only warns. To reclaim the
 space by hand, delete the mirror directory: the next preflight rebuilds it.
 The snapshot carries `containment`: `{head, docsOnlyChecked, ancestry:
-{containedTips, recordedFinals, finalsSkipped, commits, shared: 0,
+{containedTips, keepRefs, recordedFinals, finalsSkipped, commits, shared: 0,
 sharedSpecOnly}}`.
 
 It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
 the next run can succeed, so handle it like any transient preflight failure)
 when the branch list or a fetch fails, the fetched
 `refs/pull/<n>/head` is not the API's `head.sha` (the head moved), an object
-does not come out of the mirror whole, a recorded `final_sha` cannot be
-fetched or the base branch's specs cannot be read, `base.sha` is not in the base branch's
+does not come out of the mirror whole, a keep ref is misnamed or not a
+commit, a keep ref or a recorded `final_sha` cannot be fetched, or the base
+branch's specs cannot be read, `base.sha` is not in the base branch's
 history, the base branch name or the clone URL is unusable, or the mirror
 cannot be created or is unsound. **Accepted risks (Security § 7):** the rule
 is enforced only here, so a human who merges such a PR by hand bypasses it.
 In the same class, a `spike/` or `proto/` branch deleted by hand without a
 concluded spec on the base branch is no longer seen: its commits count only
-through a live tip or a recorded `final_sha`.
+through a live tip, a keep ref or a recorded `final_sha`.
+
+**Recovery: a recorded `final_sha` that cannot be fetched.** Every preflight
+on the repository then fails closed with "fetching the final_sha of N
+concluded spike/ or proto/ spec(s) ... failed". This happens when a contained
+branch was deleted by hand, with no keep ref, and GitHub has since
+garbage-collected its commits. Do not merge around it by hand. Instead:
+
+1. From any clone that still has the commit (`git cat-file -e <sha>` succeeds
+   there), push the keep ref:
+   `git push origin <sha>:refs/engsys/contained/<sha>`. The next preflight
+   fetches it and passes the rule again.
+2. If no clone has it, the commits are gone. The operator fixes the spec on
+   the base branch (for example, archives it without the `final_sha`) and
+   merges that fix by hand, since every preflight fails until it lands.
 
 ### Security review requests (engsys#231, #240, #241)
 

@@ -129,16 +129,17 @@
 #
 # Contained history (Architecture § 5, NA-IG-3, Security § 7): on EVERY PR, contained_commit_ancestry (with the same M1 bounce)
 # when a commit of base..head is reachable from any spike/ or proto/ branch tip of the base repository (the prefix folded in ASCII
-# only), or from the final_sha a concluded (or archived) spike/ or proto/ spec on the base branch records (so a pruned branch still
-# counts; operator decision 2026-12-10): code reaches the default branch from a prototype only through /promote, never by merging
+# only), from any keep ref refs/engsys/contained/<sha> (the prune script pushes one, create-only, before each delete, so a pruned
+# branch's commits stay reachable on origin), or from the final_sha a concluded (or archived) spike/ or proto/ spec on the base
+# branch records (so a pruned branch still counts; operator decisions 2026-12-10): code reaches the default branch from a prototype only through /promote, never by merging
 # its history. The objects are cached in a bare mirror ($XDG_CACHE_HOME or ~/.cache, engsys/mm-preflight/<owner>/<name>.git), never a
 # session's clone or worktree. The mirror is only a cache: any process of this OS user can write it at any moment (same-user is not a
 # boundary in this project), so no git process ever runs in it (its config is never read), a symlink below the cache directory, an
 # object alternate or a shallow file in it fails closed, and no decision reads its objects. Every git call has every GIT_* variable
 # removed, no system or global config, and names each transport it allows (https, or the file protocol for a local-path clone URL)
-# and refuses the rest. `git ls-remote --heads` runs in a store of this run against the clone URL the API gives for the base
+# and refuses the rest. `git ls-remote` of the branches and keep refs runs in a store of this run against the clone URL the API gives for the base
 # repository (it must end in <owner>/<name>); one `git fetch --no-tags` brings the PR head (refs/pull/N/head), the base branch and
-# each contained tip, by its SHA, into a network store of this run that borrows the mirror's objects for negotiation only (its new
+# each contained tip and keep ref, by its SHA, into a network store of this run that borrows the mirror's objects for negotiation only (its new
 # packs are then copied into the mirror as files); a second fetch copies head.sha, base.sha, the base tip and the tips, by those
 # SHAs, into a fresh verified store of this run, where index-pack hashes every object. Both stores live in the run's 0700 temp
 # directory and are removed on exit, on error and on HUP, INT or TERM. The rules below read only the verified store; base.sha must
@@ -152,7 +153,7 @@
 # contained_ancestry_unreadable: fail closed, without a bounce, since the next run can succeed. The mirror keeps its objects and
 # a mm-keep-base file between runs, so a fetch from GitHub after the first is incremental; past 2000 loose objects or 20 packs its
 # objects are replaced by the verified store's repacked pack. Accepted (Security § 7): a human who merges such a PR by hand bypasses this check, and a contained
-# branch deleted by hand without a concluded spec on the base branch is no longer seen.
+# branch deleted by hand without a concluded spec on the base branch or a keep ref is no longer seen.
 #
 # Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs, security-review-request,
 #                                           ruleset-review-gates, contained-branch, bug-regression-test and
@@ -596,7 +597,7 @@ if [ "$CONTAINED_CHECKED" -eq 0 ] && [ -n "$PULL_HEAD_REF" ] && contained_head "
 anc_fail() { contract_fail contained_ancestry_unreadable "$1"; }
 CONTAINMENT_JSON="null"
 ancestry_check() {
-  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref base_tip fetched n_tips n_pr shared n_spec=0 n_finals=0
+  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref base_tip fetched n_tips n_pr shared n_spec=0 n_finals=0 n_keeps=0 rc=0
   owner="${BASE_REPO%%/*}" name="${BASE_REPO#*/}"
   { [[ $owner =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && [[ $name =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$name" != . ] && [ "$name" != .. ]; } \
     || anc_fail "the base repository name cannot name a mirror"
@@ -639,16 +640,30 @@ ancestry_check() {
   { "${GIT_SCRUB[@]}" git init -q --bare --template= "$ANC_NET" && "${GIT_SCRUB[@]}" git init -q --bare --template= "$ANC_VERIFIED" \
       && mkdir -p "$ANC_NET/objects/info" && printf '%s\n' "$ANC_MIRROR/objects" >"$ANC_NET/objects/info/alternates"; } >/dev/null 2>"$CC_WORK/err" \
     || anc_fail "creating the run's stores failed: $(head -c 300 "$CC_WORK/err")"
-  # Every branch of the base repository, listed from this run's own store: a tip is contained when its name, folded in ASCII, starts
-  # spike/ or proto/. Names are only compared, never passed on; a line that is not <sha><TAB>refs/heads/<name> fails closed. Every
-  # contained tip counts, the PR's own head branch included (review W3).
-  ngit ls-remote --heads "$url" >"$CC_WORK/heads.txt" 2>"$CC_WORK/err" || anc_fail "listing the branches of $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
-  LC_ALL=C awk -F '\t' '
-    { if (NF != 2 || (length($1) != 40 && length($1) != 64) || $1 ~ /[^0-9a-f]/ || index($2, "refs/heads/") != 1 || length($2) < 12) { bad = 1; exit } }
+  # Every branch and every keep ref of the base repository, listed in one call from this run's own store. A branch tip is contained
+  # when its name, folded in ASCII, starts spike/ or proto/; every contained tip counts, the PR's own head branch included (review
+  # W3). A keep ref, refs/engsys/contained/<sha>, is the final_sha the prune script kept on origin before deleting a concluded
+  # branch (operator decision 2026-12-10): each counts as a contained tip, and its name must be exactly the 40-hex SHA it points
+  # to, or the run fails closed. Names are only compared, never passed on. Every line must be <sha><TAB><name>; ls-remote matches
+  # its patterns at the tail, so names outside the two namespaces (refs/tags/refs/heads/x) are skipped by exact prefix.
+  ngit ls-remote --refs "$url" 'refs/heads/*' 'refs/engsys/contained/*' >"$CC_WORK/heads.txt" 2>"$CC_WORK/err" \
+    || anc_fail "listing the branches of $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
+  KEEPS="$CC_WORK/keeps.raw" LC_ALL=C awk -F '\t' '
+    { if (NF != 2 || (length($1) != 40 && length($1) != 64) || $1 ~ /[^0-9a-f]/) { bad = 1; exit } }
+    index($2, "refs/engsys/contained/") == 1 {
+      if (length($1) != 40 || $2 != "refs/engsys/contained/" $1) { bad = 2; exit }
+      print $1 > ENVIRON["KEEPS"]; next
+    }
+    index($2, "refs/heads/") != 1 { next }
+    length($2) < 12 { bad = 1; exit }
     { l = tolower($2) }
     index(l, "refs/heads/spike/") == 1 || index(l, "refs/heads/proto/") == 1 { print $1 }
-    END { exit bad }' "$CC_WORK/heads.txt" >"$CC_WORK/tips.raw" || anc_fail "the branch list of $BASE_REPO is unreadable"
-  sort -u "$CC_WORK/tips.raw" >"$CC_WORK/tips.txt"
+    END { exit bad }' "$CC_WORK/heads.txt" >"$CC_WORK/tips.raw" || rc=$?
+  case $rc in 0) ;; 2) anc_fail "a keep ref under refs/engsys/contained/ of $BASE_REPO is not named for the 40-hex SHA it holds" ;;
+    *) anc_fail "the branch list of $BASE_REPO is unreadable" ;; esac
+  touch "$CC_WORK/keeps.raw"
+  n_keeps="$(sort -u "$CC_WORK/keeps.raw" | wc -l | tr -d ' ')"
+  sort -u "$CC_WORK/tips.raw" "$CC_WORK/keeps.raw" >"$CC_WORK/tips.txt"
   n_tips="$(wc -l <"$CC_WORK/tips.txt" | tr -d ' ')"
   # the base branch's tip, as the remote lists it (the line was validated above)
   base_tip="$(BR="refs/heads/$base_ref" LC_ALL=C awk -F '\t' '$2 == ENVIRON["BR"] { print $1 }' "$CC_WORK/heads.txt")"
@@ -702,6 +717,13 @@ ancestry_check() {
   mirror_maintenance
   fetched="$(vgit rev-parse --verify --quiet "refs/v/head^{commit}" 2>/dev/null)" || fetched=""
   [ "$fetched" = "$PR_HEAD_SHA" ] || anc_fail "the run's store does not hold head.sha"
+  # every contained tip (a branch, a keep ref, a recorded final_sha) must be a commit: anything else fails closed
+  if [ -s "$CC_WORK/tips.txt" ]; then
+    vgit cat-file --batch-check='%(objecttype)' <"$CC_WORK/tips.txt" >"$CC_WORK/tiptypes.txt" 2>/dev/null || : >"$CC_WORK/tiptypes.txt"
+    if [ "$(LC_ALL=C grep -cx commit "$CC_WORK/tiptypes.txt")" != "$(wc -l <"$CC_WORK/tips.txt" | tr -d ' ')" ]; then
+      anc_fail "a contained tip, keep ref or recorded final_sha of $BASE_REPO is not a commit"
+    fi
+  fi
   # base.sha must be the base branch's tip or in its history (review round 1, I2)
   vgit merge-base --is-ancestor "$BASE_SHA" refs/v/basetip 2>/dev/null || anc_fail "the base commit $BASE_SHA is not in the base branch's history"
   # base..head, without what the base branch already holds; then the same less what any contained tip reaches.
@@ -723,8 +745,8 @@ ancestry_check() {
     bounce_fail contained_commit_ancestry "$(printf '%s\n' "$shared" | wc -l | tr -d ' ') of the $n_pr commit(s) in base..head are reachable from a spike/ or proto/ branch tip (NA-IG-3: contained history reaches the default branch only through /promote): $(printf '%s\n' "$shared" | head -n 5 | tr '\n' ' ')"
   fi
   CONTAINMENT_JSON="$(jq -n -c --arg h "$PULL_HEAD_REF" --argjson c "$CONTAINED_CHECKED" --argjson t "$n_tips" --argjson n "$n_pr" \
-    --argjson s "$n_spec" --argjson f "$n_finals" --argjson k "$(jq '.skipped' <<<"$FINALS_JSON")" \
-    '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, recordedFinals: $f, finalsSkipped: $k, commits: $n, shared: 0, sharedSpecOnly: $s}}')"
+    --argjson s "$n_spec" --argjson f "$n_finals" --argjson k "$(jq '.skipped' <<<"$FINALS_JSON")" --argjson r "$n_keeps" \
+    '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, keepRefs: $r, recordedFinals: $f, finalsSkipped: $k, commits: $n, shared: 0, sharedSpecOnly: $s}}')"
 }
 # spec_only_commit <sha>: one parent, and every path it changes is docs/specs/<name>.md, a regular file on both sides.
 spec_only_commit() {

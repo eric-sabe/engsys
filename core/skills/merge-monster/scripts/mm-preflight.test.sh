@@ -1381,6 +1381,63 @@ rc_is "W2: a final_sha that is not 40 hex is skipped (prune never deletes such a
 jq_is "  …and counted as skipped" '.containment.ancestry.finalsSkipped' 1
 tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" "$P2:refs/heads/proto/x"
 
+echo "  keep refs (operator decision 2026-12-10): a pruned branch's final_sha stays on origin under refs/engsys/contained/<sha>"
+# The real prune script deletes proto/x from a clone of the bare origin: proto/x gets the spec-only conclusion commit on P2, and
+# trunk gets its concluded spec (tier P, concluded 20 days ago, final_sha P2). A gh shim answers "no open PR".
+KR="refs/engsys/contained"
+CC_ON="$(node -e 'console.log(new Date(Date.now() - 20 * 864e5).toISOString().slice(0, 10))')"
+KSPEC="$(x_spec "$P2" | sed "s/^concluded_on: .*/concluded_on: $CC_ON/")"
+tgit -C "$W" checkout -q --detach "$P2"; mkdir -p "$W/docs/specs"; printf '%s' "$KSPEC" >"$W/docs/specs/x.md"
+tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(x): concluded"; tgit -C "$W" push -q -f "$ORIGIN" HEAD:refs/heads/proto/x
+trunk_spec "$KSPEC"
+mkdir -p "$T/prune-bin"; printf '#!/usr/bin/env bash\necho "[]"\n' >"$T/prune-bin/gh"; chmod +x "$T/prune-bin/gh"
+rm -rf "$T/pclone"; tgit clone -q "$ORIGIN" "$T/pclone"
+POUT="$(cd "$T/pclone" && PATH="$T/prune-bin:$PATH" bash "$HERE/../../../scripts/git-prune-contained-branches.sh" --apply --repo acme/app 2>&1)" || true
+case "$POUT" in *"deleted proto/x @"*) ok "keep refs: the prune script deletes proto/x" ;; *) bad "keep refs: the prune script deletes proto/x" "$POUT" ;; esac
+if [ "$(tgit --git-dir="$ORIGIN" rev-parse -q --verify "$KR/$P2")" = "$P2" ] && ! tgit --git-dir="$ORIGIN" rev-parse -q --verify refs/heads/proto/x >/dev/null; then
+  ok "  …and leaves $KR/<P2> on origin in its place"; else bad "  …keep ref left on origin" "$(tgit --git-dir="$ORIGIN" for-each-ref)"; fi
+ancestry_pr "$A7" agent/7-x
+bounced "keep refs: after prune, agent/7-x still fails" contained_commit_ancestry
+has "  …naming a proto/x commit" "$P2"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "  …positive control: agent/8-y passes" 0
+jq_is "  …the keep ref and the recorded final_sha were both counted" '.containment.ancestry | "\(.keepRefs) \(.recordedFinals)"' "1 1"
+# the spec gone from trunk (the base again): the keep ref alone still counts
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk"
+ancestry_pr "$A7" agent/7-x
+bounced "keep refs: no spec on trunk, only the keep ref: agent/7-x still fails" contained_commit_ancestry
+# a keep ref not named for the SHA it holds, or not 40 hex, fails closed; one under another namespace is ignored
+tgit -C "$W" push -q "$ORIGIN" "$P2:$KR/$P1"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "keep refs: a keep ref named for another SHA fails closed"
+has "  …named" 'not named for the 40-hex SHA'
+tgit -C "$W" push -q "$ORIGIN" ":$KR/$P1" "$P2:$KR/proto-x"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "keep refs: a keep ref whose name is not a SHA fails closed"
+tgit -C "$W" push -q "$ORIGIN" ":$KR/proto-x" "$P1:refs/tags/$KR/abc"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "keep refs: refs/tags/$KR/abc (ls-remote's tail match lists it) is not a keep ref: agent/8-y passes" 0
+jq_is "  …and is not counted" '.containment.ancestry.keepRefs' 1
+tgit -C "$W" push -q "$ORIGIN" ":refs/tags/$KR/abc"
+# a keep ref on a blob fails closed
+KBLOB="$(printf 'not a commit\n' | tgit --git-dir="$ORIGIN" hash-object -w --stdin)"
+tgit --git-dir="$ORIGIN" update-ref "$KR/$KBLOB" "$KBLOB"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "keep refs: a keep ref on a blob fails closed"
+has "  …as not a commit" 'is not a commit'
+tgit --git-dir="$ORIGIN" update-ref -d "$KR/$KBLOB"
+# a keep ref the remote lists but cannot serve (a git wrapper adds the line to ls-remote's output) fails closed
+KGONE="$(printf 'd%.0s' $(seq 1 40))"
+mkdir -p "$T/gitkeep"
+# shellcheck disable=SC2016 # the wrapper's own script text, written literally
+printf '#!/usr/bin/env bash\ncase " $* " in *" ls-remote "*) %q "$@" || exit; printf "%%s\\t%%s\\n" %q %q; exit ;; esac\nexec %q "$@"\n' \
+  "$REAL_GIT" "$KGONE" "$KR/$KGONE" "$REAL_GIT" >"$T/gitkeep/git"
+chmod +x "$T/gitkeep/git"
+ancestry_pr "$A8" agent/8-y
+PATH="$T/gitkeep:$PATH" closed_no_bounce "keep refs: a keep ref whose SHA cannot be fetched fails closed"
+has "  …at the fetch" 'contained tip(s) of acme/app failed'
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" "$P2:refs/heads/proto/x" ":$KR/$P2"
+
 echo "  review round 2, C1: a config swapped into the mirror at any moment changes nothing (no git process runs there)"
 # The racing loop of the review, made deterministic: a git wrapper writes the hostile config into the mirror right before every git
 # call of the run. The config sends the base repository to a decoy with no proto/x (its trunk is the base), allows the file protocol,
