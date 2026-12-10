@@ -51,7 +51,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import os from 'node:os';
 import { createRequire } from 'node:module';
-import { DEFAULT_BRANCH_RE, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
+import { DEFAULT_BRANCH_RE, MAX_GLOB_LENGTH, MAX_SENSITIVE_GLOBS, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
 import { ghApiClient } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
@@ -196,6 +196,9 @@ export async function trackerAt(root, base, env) {
  * The repo's security_sensitive_globs: every merge config issue-contract.mjs discovers (the repo's own copy read through
  * the API on the default branch, $ENGSYS_MM_CONFIG and the fleet-config-dir copy), united, since the strictest wins.
  * → { globs } | { error }. A config that cannot be read, or a key that is not a list of non-empty strings, is an error.
+ * So is a list past contract-check's limits (at most MAX_SENSITIVE_GLOBS entries in all, each at most MAX_GLOB_LENGTH
+ * characters), named `security_sensitive_globs_too_large`, at both phases: the pr phase passes the list in process, so
+ * contract-check's CLI check never sees it there (review round 1, I5).
  */
 export async function sensitiveGlobsOf({ repo, env }) {
   try {
@@ -208,8 +211,13 @@ export async function sensitiveGlobsOf({ repo, env }) {
       const g = cfg && typeof cfg === 'object' && Object.prototype.hasOwnProperty.call(cfg, 'security_sensitive_globs') ? cfg.security_sensitive_globs : [];
       if (g === null || g === undefined) continue;
       if (!Array.isArray(g) || g.some((x) => typeof x !== 'string' || !x.trim() || /[\r\n]/.test(x))) return { error: `${c.source}: security_sensitive_globs must be a list of non-empty strings` };
-      for (const x of g) globs.add(x.trim());
+      for (const x of g) {
+        const t = x.trim();
+        if (t.length > MAX_GLOB_LENGTH) return { error: `security_sensitive_globs_too_large: ${c.source} has an entry of ${t.length} characters (at most ${MAX_GLOB_LENGTH})` };
+        globs.add(t);
+      }
     }
+    if (globs.size > MAX_SENSITIVE_GLOBS) return { error: `security_sensitive_globs_too_large: ${globs.size} entries in all (at most ${MAX_SENSITIVE_GLOBS})` };
     return { globs: [...globs] };
   } catch (e) {
     return { error: oneLine(e?.message || e) };
@@ -342,9 +350,12 @@ export function readCapped(fd, maxBytes) {
 
 /**
  * Read the PR body for --phase pr. The cap is GitHub's 65,536-character PR body limit: mm-preflight.sh judges the body
- * the API returns, which GitHub never lets exceed it (contract-check's own --pr-body-file reads without a cap). The file must be a regular file (a symlink is refused, and O_NOFOLLOW keeps a swap
- * between the check and the open from following one), at most 4 bytes per character of the limit before decoding,
- * valid UTF-8, and at most MAX_PR_BODY_CHARS characters. → { body } | { error }.
+ * the API returns, which GitHub never lets exceed it (contract-check's own --pr-body-file reads without a cap). The file
+ * must be a regular file (a symlink is refused, and O_NOFOLLOW keeps a swap between the check and the open from
+ * following one), at most 4 bytes per character of the limit (one check, on the bounded read itself, so a file that
+ * grows after a stat is caught by the same rule), valid UTF-8, and at most MAX_PR_BODY_CHARS characters. A leading BOM
+ * is kept, as contract-check's readFileSync(..., 'utf8') keeps it, so a body gets the merge gate's verdict.
+ * → { body } | { error }.
  */
 export function readPrBodyFile(file, cwd) {
   const p = path.resolve(cwd, String(file));
@@ -353,22 +364,21 @@ export function readPrBodyFile(file, cwd) {
   try { st = fs.lstatSync(p); } catch (e) { return { error: `--pr-body-file ${shown} cannot be read: ${e?.code || oneLine(e?.message || e)}` }; }
   if (st.isSymbolicLink()) return { error: `--pr-body-file ${shown} is a symbolic link; pass the file itself` };
   if (!st.isFile()) return { error: `--pr-body-file ${shown} is not a regular file` };
-  if (st.size > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} is ${st.size} bytes, more than a ${MAX_PR_BODY_CHARS}-character PR body can be` };
   let bytes;
   let fd = null;
   try {
     fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     const fst = fs.fstatSync(fd);
-    if (!fst.isFile() || fst.size > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} changed while it was read` };
+    if (!fst.isFile()) return { error: `--pr-body-file ${shown} changed while it was read` };
     bytes = readCapped(fd, MAX_PR_BODY_CHARS * 4);
-    if (bytes.length > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} grew past ${MAX_PR_BODY_CHARS * 4} bytes while it was read` };
+    if (bytes.length > MAX_PR_BODY_CHARS * 4) return { error: `--pr-body-file ${shown} is more than ${MAX_PR_BODY_CHARS * 4} bytes, more than a ${MAX_PR_BODY_CHARS}-character PR body can be` };
   } catch (e) {
     return { error: `--pr-body-file ${shown} cannot be read: ${e?.code || oneLine(e?.message || e)}` };
   } finally {
     if (fd !== null) fs.closeSync(fd);
   }
   let body;
-  try { body = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return { error: `--pr-body-file ${shown} is not valid UTF-8` }; }
+  try { body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return { error: `--pr-body-file ${shown} is not valid UTF-8` }; }
   if (body.length > MAX_PR_BODY_CHARS) return { error: `--pr-body-file ${shown} is ${body.length} characters, more than GitHub's ${MAX_PR_BODY_CHARS}-character PR body limit` };
   return { body };
 }

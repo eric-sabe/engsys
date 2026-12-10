@@ -375,8 +375,8 @@ const CASE_ID_RE = /\bCT-[A-Z0-9-]+\b/g;
 /** A bug spec's regression id, as issue-contract.mjs writes it. */
 const REGRESSION_ID_RE = /^CT-[A-Z0-9-]{1,96}$/;
 /** The most `security_sensitive_globs` entries, and the longest one, read from --sensitive-globs-file. */
-const MAX_SENSITIVE_GLOBS = 1000;
-const MAX_GLOB_LENGTH = 500;
+export const MAX_SENSITIVE_GLOBS = 1000;
+export const MAX_GLOB_LENGTH = 500;
 
 /**
  * A `security_sensitive_globs` entry as an anchored RegExp, in the fleet's glob dialect (security-sensitive.mjs
