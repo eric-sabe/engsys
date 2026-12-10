@@ -1336,17 +1336,27 @@ describe('SPEC-2026-INTENT-GRADIENT preflight containment (#345)', () => {
   const GUARD = 'core/templates/repo-gates/github/workflows/contained-branch-guard.yml';
   const LITERAL = '^docs/specs/[^/]+\\.md$';
 
+  // The drift check itself, as a function of the three texts, so the control below runs this very check on mutated copies.
+  const driftProblems = (pf, guard, spec) => {
+    const problems = [];
+    if (!spec.includes(`\`${LITERAL}\``)) problems.push('the spec does not state the literal');
+    if (!guard.includes(`DOCS_ONLY_RE='${LITERAL}'`)) problems.push('the guard does not hold the literal');
+    if (!pf.includes(`DOCS_ONLY_RE='${LITERAL}'`)) problems.push('mm-preflight.sh does not hold the literal verbatim');
+    if (!pf.includes('[[ $p =~ $DOCS_ONLY_RE ]]')) problems.push('mm-preflight.sh does not apply it with [[ =~ ]]');
+    return problems;
+  };
+
   it('CT-IG-50 (P9): mm-preflight.sh holds the docs-only literal the guard and the spec hold, and applies it with [[ =~ ]]', () => {
-    const pf = read(PREFLIGHT);
-    assert.ok(read(SPEC).includes(`\`${LITERAL}\``), 'the spec states the literal');
-    assert.ok(read(GUARD).includes(`DOCS_ONLY_RE='${LITERAL}'`), 'the guard holds it');
-    assert.ok(pf.includes(`DOCS_ONLY_RE='${LITERAL}'`), 'mm-preflight.sh holds it verbatim');
-    assert.ok(pf.includes('[[ $p =~ $DOCS_ONLY_RE ]]'), 'mm-preflight.sh applies it with [[ =~ ]]');
+    assert.deepEqual(driftProblems(read(PREFLIGHT), read(GUARD), read(SPEC)), []);
   });
 
-  it('CT-IG-50 (P9) control: a drifted literal in mm-preflight.sh is caught', () => {
-    const drifted = read(PREFLIGHT).replace(`DOCS_ONLY_RE='${LITERAL}'`, "DOCS_ONLY_RE='^docs/specs/.+\\.md$'");
-    assert.ok(!drifted.includes(`DOCS_ONLY_RE='${LITERAL}'`));
+  it('CT-IG-50 (P9) control: the same check fails on a drifted copy of each text', () => {
+    const [pf, guard, spec] = [read(PREFLIGHT), read(GUARD), read(SPEC)];
+    const drift = (text) => text.split(LITERAL).join('^docs/specs/.+\\.md$');
+    assert.deepEqual(driftProblems(drift(pf), guard, spec), ['mm-preflight.sh does not hold the literal verbatim']);
+    assert.deepEqual(driftProblems(pf.replace('[[ $p =~ $DOCS_ONLY_RE ]]', '[[ $p == docs/specs/* ]]'), guard, spec), ['mm-preflight.sh does not apply it with [[ =~ ]]']);
+    assert.deepEqual(driftProblems(pf, drift(guard), spec), ['the guard does not hold the literal']);
+    assert.deepEqual(driftProblems(pf, guard, drift(spec)), ['the spec does not state the literal']);
   });
 
   it('CT-IG-57: the bounce value is the catalog\'s M1, whole, in one assignment', () => {
