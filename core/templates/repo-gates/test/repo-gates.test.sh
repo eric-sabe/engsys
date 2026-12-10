@@ -973,6 +973,9 @@ t_prune_contained() {
   pc_trunk noid-b.md "$(printf -- '---\nstatus: active\ntier: P\nbranch: proto/noid\n---\n# x\n')"
   b="$(pc_branch proto/miscase concl)";           pc_trunk miscase.md "$(pc_spec miscase proto/miscase concluded Promoted "$(days_ago 15)" "$b")"
   b="$(pc_branch proto/list concl)";              pc_trunk list.md "$(pc_spec list '[proto/list]' concluded killed "$(days_ago 15)" "$b")"
+  # review round 2, W1: final_sha as a list, or 64 hex, is what preflight would not count: kept
+  b="$(pc_branch proto/listfinal concl)";         pc_trunk listfinal.md "$(pc_spec listfinal proto/listfinal concluded killed "$(days_ago 15)" "[$b]")"
+  b="$(pc_branch proto/longfinal concl)";         pc_trunk longfinal.md "$(pc_spec longfinal proto/longfinal concluded killed "$(days_ago 15)" "${b}000000000000000000000000")"
   # review round 1, I6: a branch already gone from origin, still in this clone's remote-tracking refs
   pc_branch proto/gone concl >/dev/null
   b="$(pc_branch proto/wt concl)";                pc_trunk wt.md "$(pc_spec wt proto/wt concluded killed "$(days_ago 15)" "$b")"
@@ -1017,7 +1020,7 @@ SH
   for want in "proto/recent: too_recent" "proto/nocc: tip_not_conclusion" "proto/badparent: tip_not_conclusion" "proto/codetip: tip_not_conclusion" "proto/nl: tip_not_conclusion" "proto/promo: promoted_not_shipped" \
     "spike/nospec: no_spec" "spike/two: two_specs" "spike/branchonly: not_concluded" "proto/wt: in_worktree" "proto/openpr: open_pr" \
     "proto/ghfail: pr_list_unreadable" "proto/shadow: two_specs" "proto/nested: two_specs" "proto/noid: two_specs" \
-    "proto/miscase: unknown_outcome" "proto/list: ambiguous_spec"; do
+    "proto/miscase: unknown_outcome" "proto/list: ambiguous_spec" "proto/listfinal: no_final_sha" "proto/longfinal: no_final_sha"; do
     has "CT-IG-59: keep $want" "keep    $want" "$OUT"
   done
   eq "CT-IG-59: proto/a;b, proto/\$(touch\${IFS}pwned) and proto/\$(id) are kept as invalid_name" 3 "$(grep -c ': invalid_name$' <<<"$OUT")"

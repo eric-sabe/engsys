@@ -117,7 +117,9 @@ for (const e of git(["ls-tree", "-r", "-z", "--full-tree", sha, "--", "docs/spec
   const names = Array.isArray(fm.branch) ? fm.branch.map(String) : fm.branch === undefined || fm.branch === null ? [] : [String(fm.branch)];
   const regular = m[1] === "100644" && /^docs\/specs\/[^/]+\.md$/.test(m[4]) && typeof fm.branch === "string" && !!fm.spec_id;
   specs.push({ file: m[4], regular, names, spec_id: str(fm.spec_id), tier: str(fm.tier), status: str(fm.status), outcome: str(fm.outcome),
-    concluded_on: str(fm.concluded_on), final_sha: str(fm.final_sha), promoted_from: str(fm.promoted_from),
+    concluded_on: str(fm.concluded_on),
+    // exactly what mm-preflight counts (review round 2, W1): a string of 40 lowercase hex; anything else is kept, never String()-ed
+    final_sha: typeof fm.final_sha === "string" && /^[0-9a-f]{40}$/.test(fm.final_sha) ? fm.final_sha : null, promoted_from: str(fm.promoted_from),
     deletable_after: inspectSpecLifecycle(fm, Date.now()).branchDeletableAfter });
 }
 process.stdout.write(`${JSON.stringify({ today: new Date().toISOString().slice(0, 10), specs })}\n`);
@@ -149,7 +151,7 @@ keep_reason() {
   [[ $deletable =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "no_concluded_on ($(jq -r .file <<<"$spec") has no valid concluded_on)"; return; }
   [[ "$(jq -r .today <<<"$SPECS")" > "$deletable" ]] || { echo "too_recent (concluded $(jq -r .concluded_on <<<"$spec"); deletable after $deletable)"; return; }
   final="$(jq -r '.final_sha // ""' <<<"$spec")"
-  [[ $final =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "no_final_sha ($(jq -r .file <<<"$spec") has no valid final_sha)"; return; }
+  [[ $final =~ ^[0-9a-f]{40}$ ]] || { echo "no_final_sha ($(jq -r .file <<<"$spec") has no final_sha of 40 hex, which preflight could count)"; return; }
   outcome="$(jq -r '.outcome // ""' <<<"$spec")"
   case "$outcome" in go|no-go|inconclusive|killed|promoted) ;; *) echo "unknown_outcome ($(jq -r .file <<<"$spec") has outcome '$outcome')"; return ;; esac
   if [ "$outcome" = promoted ]; then
