@@ -687,8 +687,9 @@ rc_is "a head that moved since the view fails closed" 1
 has "  …as pr_head_moved" 'pr_head_moved'
 pr_setup; jq -c '.base.sha = .head.sha' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
 run --check-contract
-rc_is "a base equal to the head is refused (an empty diff)" 1
-has "  …as base_not_before_head" 'base_not_before_head'
+rc_is "a base equal to the head is refused" 1
+case "$OUT" in *base_not_before_head*|*"is not in the base branch's history"*) ok "  …as base_not_before_head, or (P9, the head being off the base branch) a base outside the base branch's history" ;;
+  *) bad "  …as base_not_before_head" "$OUT" ;; esac
 for st in behind identical; do
   pr_setup; printf '%s\n' "$st" >"$T/compare"
   run --check-contract
@@ -1223,7 +1224,10 @@ for b in '-x' 'a..b' 'a b' ''; do
   has "  …refused before the fetch" 'names no usable base branch'
 done
 ancestry_pr "$A8" agent/8-y; jq '.base.sha = "'"$(printf 'd%.0s' $(seq 1 40))"'"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
-closed_no_bounce "  a base commit the base branch does not hold"
+closed_no_bounce "  a base commit that does not exist"
+has "  …named" 'did not come out of the mirror whole'
+ancestry_pr "$A8" agent/8-y; jq --arg p "$P2" '.base.sha = $p' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+closed_no_bounce "review round 1, I2: a base commit that exists but is not in the base branch's history (proto/x's tip)"
 has "  …named" "is not in the base branch's history"
 
 echo "  names from the remote are data"
@@ -1294,6 +1298,78 @@ printf '%s\n' "$BASE_SHA" >"$MIRROR/shallow"; ancestry_pr "$A8" agent/8-y
 closed_no_bounce "a shallow mirror fails closed"
 has "  …named" 'is shallow'
 rm -f "$MIRROR/shallow"
+
+echo "  review round 1, W1: the mirror is an untrusted cache (same-user is not a boundary; each row was a pass before)"
+tgit --git-dir="$T/origin/evil/app.git" update-ref refs/pull/7/head "$A7"   # the decoy serves the PR head, and has no proto/x
+printf '[url "%s"]\n\tinsteadOf = %s\n' "$T/origin/evil/app.git" "$T/origin/acme/app.git" >>"$MIRROR/config"
+ancestry_pr "$A7" agent/7-x
+bounced "W1: an insteadOf in the mirror's config that sends the fetch to a clone with no proto/x changes nothing (the config is rewritten)" contained_commit_ancestry
+if tgit --git-dir="$MIRROR" config --get-regexp '^url\.' >/dev/null 2>&1; then bad "  …and the planted key is gone" "$(cat "$MIRROR/config")"; else ok "  …and the planted key is gone"; fi
+mkdir -p "$MIRROR/objects/info"; printf '%s\n' "$ORIGIN/objects" >"$MIRROR/objects/info/alternates"
+printf '[core]\n\talternateRefsCommand = touch %s\n' "$T/pwned-altrefs" >>"$MIRROR/config"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "W1: an objects/info/alternates in the mirror (with an alternateRefsCommand in its config) fails closed"
+has "  …named" 'names another object store'
+check_none() { if [ ! -e "$1" ]; then ok "$2"; else bad "$2"; fi; }
+check_none "$T/pwned-altrefs" "  …and the command never ran"
+rm -f "$MIRROR/objects/info/alternates"
+# a forged loose object: merge M7's name, content whose only parent is the base (so proto/x's commits vanish), and a planted ref
+# so the next fetch from GitHub does not bring the real one
+ancestry_pr "$A7" agent/7-x; runj
+mkdir -p "$T/packs"; for f in "$MIRROR"/objects/pack/*.pack; do [ -f "$f" ] || continue; mv "$f" "${f%.pack}.idx" "$T/packs/"; done
+for f in "$T"/packs/*.pack; do [ -f "$f" ] || continue; tgit --git-dir="$MIRROR" unpack-objects -q <"$f"; done
+# shellcheck disable=SC2016 # script text for another interpreter, written literally
+node -e '
+  const fs = require("fs"), zlib = require("zlib"), cp = require("child_process");
+  const [mirror, m7, base] = process.argv.slice(1);
+  const real = cp.execFileSync("git", ["--git-dir=" + mirror, "cat-file", "commit", m7], { encoding: "utf8" });
+  const forged = real.replace(/^parent .*\n/gm, "").replace(/^(tree .*\n)/, `$1parent ${base}\n`);
+  const body = Buffer.from(forged);
+  const f = `${mirror}/objects/${m7.slice(0, 2)}/${m7.slice(2)}`;
+  fs.chmodSync(f, 0o644); fs.writeFileSync(f, zlib.deflateSync(Buffer.concat([Buffer.from(`commit ${body.length}\0`), body])));
+' "$MIRROR" "$M7" "$BASE_SHA"
+tgit --git-dir="$MIRROR" update-ref refs/planted "$A7"
+if [ "$(tgit --git-dir="$MIRROR" rev-list --parents -n 1 "$M7" | wc -w | tr -d ' ')" = 2 ]; then ok "  (the forged M7 now names one parent in the mirror)"; else bad "  (the forgery took)"; fi
+ancestry_pr "$A7" agent/7-x
+closed_no_bounce "W1: a forged loose object (M7 with the base as its only parent) and a planted ref: the run's store refuses it"
+has "  …named" 'did not come out of the mirror whole'
+rm -rf "$MIRROR" "$T/packs"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "  …positive control: a fresh mirror passes agent/8-y" 0
+OWNER_DIR="$T/home/.cache/engsys/mm-preflight/acme"
+rm -rf "$OWNER_DIR"; mkdir -p "$T/elsewhere"; ln -s "$T/elsewhere" "$OWNER_DIR"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "W1: a symlinked owner directory on the mirror's path fails closed"
+has "  …named" 'is a symlink'
+if [ -z "$(ls -A "$T/elsewhere")" ]; then ok "  …and nothing was written through it"; else bad "  …nothing written through the link" "$(ls -A "$T/elsewhere")"; fi
+rm -f "$OWNER_DIR"
+# the file protocol is allowed only for a local-path clone URL: a git shim logs every argv and fails ls-remote
+mkdir -p "$T/gitargs"
+# shellcheck disable=SC2016 # script text for another interpreter, written literally
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nfor a in "$@"; do [ "$a" = ls-remote ] && exit 128; done\nexec %q "$@"\n' "$T/gitargs.log" "$REAL_GIT" >"$T/gitargs/git"
+chmod +x "$T/gitargs/git"
+printf '%s\n' 'https://github.example/acme/app.git' >"$T/clone_url"; ancestry_pr "$A8" agent/8-y; : >"$T/gitargs.log"
+PATH="$T/gitargs:$PATH" closed_no_bounce "W1: an https clone URL (ls-remote refused by the shim)"
+LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
+case "$LSR" in *protocol.https.allow=always*) ok "  …git may use https" ;; *) bad "  …git may use https" "$LSR" ;; esac
+case "$LSR" in *protocol.file.allow*) bad "  …and not the file protocol" "$LSR" ;; *) ok "  …and not the file protocol" ;; esac
+rm -f "$T/clone_url"; ancestry_pr "$A8" agent/8-y; : >"$T/gitargs.log"
+PATH="$T/gitargs:$PATH" runj
+LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
+case "$LSR" in *protocol.file.allow=always*) ok "  …a local-path clone URL may use the file protocol" ;; *) bad "  …local path: file protocol" "$LSR" ;; esac
+case "$LSR" in *protocol.https.allow*) bad "  …and nothing else" "$LSR" ;; *) ok "  …and nothing else" ;; esac
+
+echo "  review round 1, I7: the mirror is repacked past a bound"
+ancestry_pr "$A8" agent/8-y; runj
+mkdir -p "$T/junk"; for i in $(seq 1 2001); do printf 'junk %s\n' "$i" >"$T/junk/$i"; done
+(cd "$T/junk" && ls) | sed "s|^|$T/junk/|" | tgit --git-dir="$MIRROR" hash-object -w --stdin-paths >/dev/null
+find "$MIRROR/objects" -type f -path '*/objects/??/*' -exec touch -t 202001010000 {} +
+LOOSE_BEFORE="$(tgit --git-dir="$MIRROR" count-objects -v | sed -n 's/^count: //p')"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "a mirror with $LOOSE_BEFORE loose objects still passes" 0
+LOOSE_AFTER="$(tgit --git-dir="$MIRROR" count-objects -v | sed -n 's/^count: //p')"
+if [ "$LOOSE_AFTER" -lt 100 ]; then ok "  …and is repacked and pruned ($LOOSE_BEFORE -> $LOOSE_AFTER loose objects)"; else bad "  …repacked ($LOOSE_BEFORE -> $LOOSE_AFTER)"; fi
+rm -rf "$T/junk"
 
 echo "  hermetic git"
 tgit init -q --bare "$T/decoy.git"

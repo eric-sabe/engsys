@@ -90,8 +90,8 @@
 #     contract-check's fall-back to one is unreachable from here.
 # The CT-* test-id check stays OFF (--no-test-id-check): it reads the head's test files from a working tree, and preflight
 # reads none. The bug rules (Architecture § 6, engsys#376) run here in full, since the merge gate is their authority. For a
-# closing issue whose trusted meta is track: bug, contract-check gets --base <base.sha> and, as --repo-root, a throwaway bare
-# repository whose objects are the ancestry mirror's (below) and whose HEAD is head.sha, so it reads the PR's added lines
+# closing issue whose trusted meta is track: bug, contract-check gets --base <base.sha> and, as --repo-root, the ancestry check's
+# own store of this run (below: every object hashed on arrival) with HEAD at head.sha, so it reads the PR's added lines
 # itself (`git diff base...HEAD`): a bug spec's regression id that no added line holds is regression_test_missing (exit 1),
 # and added lines it cannot read fail the preflight (added_lines_unreadable), never the regression_test_unchecked warning. It
 # also gets the repository's security_sensitive_globs (--sensitive-globs-file, a JSON array, every entry as written): those of
@@ -129,20 +129,24 @@
 #
 # Contained history (Architecture § 5, NA-IG-3, Security § 7): on EVERY PR, contained_commit_ancestry (with the same M1 bounce)
 # when a commit of base..head is reachable from any spike/ or proto/ branch tip of the base repository (the prefix folded in ASCII
-# only): code reaches the default branch from a prototype only through /promote, never by merging its history. The git runs in
-# preflight's own bare mirror ($XDG_CACHE_HOME or ~/.cache, engsys/mm-preflight/<owner>/<name>.git), never in a session's clone or
-# worktree, with every GIT_* variable removed and no system or global git config: `git ls-remote --heads` lists the branches of
-# the clone URL the API gives for the base repository (it must end in <owner>/<name>), and one `git fetch --no-tags` brings the PR
-# head (refs/pull/N/head), the base branch and each contained tip, by its SHA, into a private namespace (refs/mm-preflight/<run>/),
-# deleted on exit, on error and on HUP, INT or TERM. No branch name from the remote reaches a refspec or an argument: tips are
+# only): code reaches the default branch from a prototype only through /promote, never by merging its history. The network side
+# runs in a bare mirror ($XDG_CACHE_HOME or ~/.cache, engsys/mm-preflight/<owner>/<name>.git), never a session's clone or worktree,
+# with every GIT_* variable removed and no system or global git config. The mirror is only a cache: any process of this OS user can
+# write it (same-user is not a boundary in this project), so its config is rewritten each run, a symlink below the cache directory,
+# an object alternate or a shallow mirror fails closed, and no decision reads it: `git ls-remote --heads` lists the branches of the
+# clone URL the API gives for the base repository (it must end in <owner>/<name>; the file protocol is allowed only for a local-path
+# URL), one `git fetch --no-tags` brings the PR head (refs/pull/N/head), the base branch and each contained tip, by its SHA, into a
+# private namespace of the mirror (refs/mm-preflight/<run>/, deleted on exit, on error and on HUP, INT or TERM), and a second fetch
+# copies head.sha, base.sha, the base tip and the tips, by those SHAs, into a fresh store of this run, where index-pack hashes every
+# object. The rules below read only that store; base.sha must be in the base branch's history. No branch name from the remote reaches a refspec or an argument: tips are
 # fetched by validated SHA, the base branch name must pass a strict pattern and check-ref-format. Then base..head (commits on the
 # base branch's current tip excluded: they are already on the default branch) less what any tip reaches. On a contained head that
 # passed the docs-only rule, a shared commit that has one parent and changes only docs/specs/<name>.md files is let through (a
 # spike/ branch's own spec-first commit); every other shared commit bounces. History is read with no graft file and no
 # commit-graph, and a shallow mirror fails. Any failure to list, fetch or verify (the fetched head is not head.sha, the base commit is missing) is
 # contained_ancestry_unreadable: fail closed, without a bounce, since the next run can succeed. The mirror keeps its objects and
-# one ref (refs/mm-keep/base) between runs, so a fetch after the first is incremental. A human who merges such a PR by hand
-# bypasses this check (Security § 7, accepted).
+# one ref (refs/mm-keep/base) between runs, so a fetch from GitHub after the first is incremental; past 2000 loose objects or 20
+# packs it is repacked and pruned. A human who merges such a PR by hand bypasses this check (Security § 7, accepted).
 #
 # Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs, security-review-request,
 #                                           ruleset-review-gates, contained-branch, bug-regression-test and
@@ -186,11 +190,15 @@ for v in $(compgen -e); do case "$v" in GIT_*) GIT_SCRUB+=(-u "$v") ;; esac; don
 # History is read as the objects state it: no graft file, no commit-graph (a planted one could hide a parent; review W2).
 GIT_SCRUB+=(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.commitGraph GIT_CONFIG_VALUE_0=false LC_ALL=C)
-ANC_MIRROR="" ANC_NS="" ANC_CRED=()
+ANC_MIRROR="" ANC_NS="" ANC_CRED=() ANC_PROTO=(-c protocol.allow=never -c protocol.https.allow=always) ANC_VERIFIED=""
+# mgit: git in the persistent mirror, an untrusted cache (any process of this OS user can write it). vgit: git in this run's own
+# store, which receives every object through index-pack, so every object it reads hashes to its name (review round 1, W1).
 mgit() {
   "${GIT_SCRUB[@]}" git --git-dir="$ANC_MIRROR" -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false \
-    -c fetch.recurseSubmodules=false -c protocol.allow=never -c protocol.https.allow=always -c protocol.file.allow=always \
-    -c credential.helper= ${ANC_CRED[@]+"${ANC_CRED[@]}"} "$@"
+    -c fetch.recurseSubmodules=false "${ANC_PROTO[@]}" -c credential.helper= ${ANC_CRED[@]+"${ANC_CRED[@]}"} "$@"
+}
+vgit() {
+  "${GIT_SCRUB[@]}" git --git-dir="$ANC_VERIFIED" -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
 # Everything this script creates is removed on exit; CC_WORK is the contract check's own directory (below), ANC_NS the ancestry
@@ -554,7 +562,7 @@ if [ "$CONTAINED_CHECKED" -eq 0 ] && [ -n "$PULL_HEAD_REF" ] && contained_head "
 anc_fail() { contract_fail contained_ancestry_unreadable "$1"; }
 CONTAINMENT_JSON="null"
 ancestry_check() {
-  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref fetched n_tips n_pr shared n_spec=0
+  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref base_tip fetched n_tips n_pr shared n_spec=0
   owner="${BASE_REPO%%/*}" name="${BASE_REPO#*/}"
   { [[ $owner =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && [[ $name =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$name" != . ] && [ "$name" != .. ]; } \
     || anc_fail "the base repository name cannot name a mirror"
@@ -570,21 +578,30 @@ ancestry_check() {
     || anc_fail "repos/$BASE_REPO gives an unusable clone URL"
   lc_url="$(printf '%s' "$url" | LC_ALL=C tr '[:upper:]' '[:lower:]')"; lc_repo="$(printf '%s' "$BASE_REPO" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   case "$lc_url" in */"$lc_repo"|*/"$lc_repo".git) ;; *) anc_fail "the clone URL does not name $BASE_REPO" ;; esac
-  # The mirror: preflight's own bare repository, never a clone a session or worker can write to.
+  # The mirror: preflight's own bare repository, never a session's clone or worktree. It is still only a cache: any process of this
+  # OS user can write to it, so its config is rewritten each run, a symlink anywhere below the cache directory, an object alternate
+  # or a shallow mirror fails closed, and nothing is decided from its objects: they are fetched again, by the SHAs GitHub gave, into
+  # a fresh store of this run (index-pack hashes every object), and every decision below reads that store (review round 1, W1).
   cache="${XDG_CACHE_HOME:-${HOME:-}/.cache}"
   case "$cache" in /*) ;; *) anc_fail "no cache directory for the mirror (HOME is not set)" ;; esac
   lc_owner="${lc_repo%%/*}" lc_name="${lc_repo#*/}"
   ANC_MIRROR="$cache/engsys/mm-preflight/$lc_owner/$lc_name.git"
-  [ ! -L "$ANC_MIRROR" ] || anc_fail "the mirror $ANC_MIRROR is a symlink"
+  mirror_unsound "$cache" && anc_fail "the mirror $ANC_MIRROR is unsound: $MIRROR_WHY"
   if [ ! -d "$ANC_MIRROR" ]; then
     (umask 077 && mkdir -p "$(dirname "$ANC_MIRROR")" && "${GIT_SCRUB[@]}" git init -q --bare --template= "$ANC_MIRROR") >/dev/null 2>"$CC_WORK/err" \
       || anc_fail "creating the mirror failed: $(head -c 300 "$CC_WORK/err")"
   fi
+  mirror_unsound "$cache" && anc_fail "the mirror $ANC_MIRROR is unsound: $MIRROR_WHY"
+  # its config: exactly these keys, written each run (an insteadOf, an alternateRefsCommand or an upload-pack hook planted there is gone)
+  if ! { printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n' >"$ANC_MIRROR/config.$$" \
+    && mv -f "$ANC_MIRROR/config.$$" "$ANC_MIRROR/config"; }; then anc_fail "the mirror's config could not be written"; fi
   [ "$(mgit rev-parse --is-bare-repository 2>/dev/null)" = true ] || anc_fail "the mirror $ANC_MIRROR is not a bare repository"
   # a shallow mirror cuts history at its boundary, so a contained commit behind it would not be seen (review W2)
   [ "$(mgit rev-parse --is-shallow-repository 2>/dev/null)" = false ] || anc_fail "the mirror $ANC_MIRROR is shallow"
-  # Over https, git asks the same gh identity this script uses for a token; any other path is left with no helper.
+  # Over https, git asks the same gh identity this script uses for a token; any other path is left with no helper. The file protocol is
+  # allowed only when the clone URL is itself a local path (only a test's gh gives one).
   if [[ $FLEET_GH =~ ^[A-Za-z0-9_./+-]+$ ]]; then ANC_CRED=(-c "credential.helper=!'$FLEET_GH' auth git-credential"); fi
+  case "$url" in /*) ANC_PROTO=(-c protocol.allow=never -c protocol.file.allow=always) ;; esac
   ANC_NS="refs/mm-preflight/$$.$RANDOM$RANDOM"
   # Every branch of the base repository: a tip is contained when its name, folded in ASCII, starts spike/ or proto/. Names are
   # only compared, never passed on; a line that is not <sha><TAB>refs/heads/<name> fails closed. Every contained tip counts, the
@@ -597,7 +614,10 @@ ancestry_check() {
     END { exit bad }' "$CC_WORK/heads.txt" >"$CC_WORK/tips.raw" || anc_fail "the branch list of $BASE_REPO is unreadable"
   sort -u "$CC_WORK/tips.raw" >"$CC_WORK/tips.txt"
   n_tips="$(wc -l <"$CC_WORK/tips.txt" | tr -d ' ')"
-  # One fetch into the private namespace: the PR head, the base branch, and each contained tip by its (validated) SHA.
+  # the base branch's tip, as the remote lists it (the line was validated above)
+  base_tip="$(BR="refs/heads/$base_ref" LC_ALL=C awk -F '\t' '$2 == ENVIRON["BR"] { print $1 }' "$CC_WORK/heads.txt")"
+  [ -n "$base_tip" ] || anc_fail "$BASE_REPO has no branch $base_ref"
+  # One fetch from GitHub into the mirror's private namespace: the PR head, the base branch, each contained tip by its SHA.
   {
     printf '+refs/pull/%s/head:%s/head\n' "$PR" "$ANC_NS"
     printf '+refs/heads/%s:%s/base\n' "$base_ref" "$ANC_NS"
@@ -605,14 +625,31 @@ ancestry_check() {
   } >"$CC_WORK/refspecs.txt"
   mgit fetch --no-tags --no-write-fetch-head --quiet --stdin "$url" <"$CC_WORK/refspecs.txt" >/dev/null 2>"$CC_WORK/err" \
     || anc_fail "fetching the PR head, the base branch and $n_tips contained tip(s) of $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
+  # what GitHub's refs/pull/N/head names must be the API's head (a forged mirror can only make this fail, never pass)
   fetched="$(mgit rev-parse --verify --quiet "$ANC_NS/head^{commit}" 2>/dev/null)" || fetched=""
   [ "$fetched" = "$PR_HEAD_SHA" ] || anc_fail "refs/pull/$PR/head is not the head pulls/$PR names (it moved?)"
-  mgit cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || anc_fail "the base commit $BASE_SHA is not in the base branch's history"
   mgit update-ref refs/mm-keep/base "$ANC_NS/base" 2>/dev/null || true   # only a cache: the next fetch negotiates from it
+  mirror_maintenance
+  # This run's own store, filled from the mirror by the SHAs GitHub gave (never by the mirror's refs): head.sha, base.sha, the base
+  # tip and every contained tip. index-pack hashes what arrives, so a forged or missing object fails this fetch.
+  ANC_VERIFIED="$CC_WORK/verified.git"
+  "${GIT_SCRUB[@]}" git init -q --bare --template= "$ANC_VERIFIED" >/dev/null 2>"$CC_WORK/err" || anc_fail "creating the run's store failed: $(head -c 300 "$CC_WORK/err")"
+  {
+    printf '%s:refs/v/head\n%s:refs/v/base\n%s:refs/v/basetip\n' "$PR_HEAD_SHA" "$BASE_SHA" "$base_tip"
+    awk '{ printf "%s:refs/v/tip/%d\n", $1, NR }' "$CC_WORK/tips.txt"
+  } >"$CC_WORK/vrefspecs.txt"
+  vgit -c protocol.allow=never -c protocol.file.allow=always -c uploadpack.allowAnySHA1InWant=true -c fetch.fsckObjects=false \
+    fetch --no-tags --no-write-fetch-head --quiet --stdin "$ANC_MIRROR" <"$CC_WORK/vrefspecs.txt" >/dev/null 2>"$CC_WORK/err" \
+    || anc_fail "the PR head, the base or a contained tip did not come out of the mirror whole (a missing, moved or forged object): $(head -c 300 "$CC_WORK/err")"
+  [ "$(vgit rev-parse --is-shallow-repository 2>/dev/null)" = false ] || anc_fail "the run's store is shallow"
+  fetched="$(vgit rev-parse --verify --quiet "refs/v/head^{commit}" 2>/dev/null)" || fetched=""
+  [ "$fetched" = "$PR_HEAD_SHA" ] || anc_fail "the run's store does not hold head.sha"
+  # base.sha must be the base branch's tip or in its history (review round 1, I2)
+  vgit merge-base --is-ancestor "$BASE_SHA" refs/v/basetip 2>/dev/null || anc_fail "the base commit $BASE_SHA is not in the base branch's history"
   # base..head, without what the base branch already holds; then the same less what any contained tip reaches.
-  printf '%s\n' "$PR_HEAD_SHA" "^$BASE_SHA" "^$ANC_NS/base" | mgit rev-list --stdin 2>"$CC_WORK/err" | sort >"$CC_WORK/pr-commits.txt" \
+  printf '%s\n' "$PR_HEAD_SHA" "^$BASE_SHA" "^refs/v/basetip" | vgit rev-list --stdin 2>"$CC_WORK/err" | sort >"$CC_WORK/pr-commits.txt" \
     || anc_fail "listing base..head failed: $(head -c 300 "$CC_WORK/err")"
-  { printf '%s\n' "$PR_HEAD_SHA" "^$BASE_SHA" "^$ANC_NS/base"; sed 's/^/^/' "$CC_WORK/tips.txt"; } | mgit rev-list --stdin 2>"$CC_WORK/err" | sort >"$CC_WORK/pr-own.txt" \
+  { printf '%s\n' "$PR_HEAD_SHA" "^$BASE_SHA" "^refs/v/basetip"; sed 's/^/^/' "$CC_WORK/tips.txt"; } | vgit rev-list --stdin 2>"$CC_WORK/err" | sort >"$CC_WORK/pr-own.txt" \
     || anc_fail "listing base..head less the contained tips failed: $(head -c 300 "$CC_WORK/err")"
   shared="$(comm -23 "$CC_WORK/pr-commits.txt" "$CC_WORK/pr-own.txt")"
   n_pr="$(wc -l <"$CC_WORK/pr-commits.txt" | tr -d ' ')"
@@ -633,7 +670,7 @@ ancestry_check() {
 # spec_only_commit <sha>: one parent, and every path it changes is docs/specs/<name>.md, a regular file on both sides.
 spec_only_commit() {
   local parents meta path n=0
-  parents="$(mgit rev-list --parents -n 1 "$1" 2>/dev/null)" || return 1
+  parents="$(vgit rev-list --parents -n 1 "$1" 2>/dev/null)" || return 1
   [ "$(printf '%s' "$parents" | wc -w | tr -d ' ')" = 2 ] || return 1
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
     n=$((n + 1))
@@ -642,8 +679,34 @@ spec_only_commit() {
       000000\ 100644|000000\ 100755|100644\ 000000|100755\ 000000|100644\ 100644|100644\ 100755|100755\ 100644|100755\ 100755) ;;
       *) return 1 ;;
     esac
-  done < <(mgit diff-tree --no-commit-id --no-renames -r -z --raw "$1" 2>/dev/null)
+  done < <(vgit diff-tree --no-commit-id --no-renames -r -z --raw "$1" 2>/dev/null)
   [ "$n" -gt 0 ]
+}
+# mirror_unsound <cache dir>: true (with MIRROR_WHY) when a path from <cache>/engsys down to the mirror's own files is a symlink, the
+# mirror is not this user's, or it names another object store (objects/info/alternates or http-alternates).
+MIRROR_WHY=""
+mirror_unsound() {
+  local d="$1/engsys" p
+  for p in "$d" "$d/mm-preflight" "$(dirname "$ANC_MIRROR")" "$ANC_MIRROR" "$ANC_MIRROR/config" "$ANC_MIRROR/HEAD" "$ANC_MIRROR/objects" \
+    "$ANC_MIRROR/objects/info" "$ANC_MIRROR/objects/pack" "$ANC_MIRROR/refs" "$ANC_MIRROR/packed-refs" "$ANC_MIRROR/info" "$ANC_MIRROR/hooks"; do
+    if [ -L "$p" ]; then MIRROR_WHY="$p is a symlink"; return 0; fi
+  done
+  if [ -e "$ANC_MIRROR" ] && [ ! -O "$ANC_MIRROR" ]; then MIRROR_WHY="it is not owned by this user"; return 0; fi
+  for p in alternates http-alternates; do
+    if [ -e "$ANC_MIRROR/objects/info/$p" ]; then MIRROR_WHY="it names another object store (objects/info/$p)"; return 0; fi
+  done
+  return 1
+}
+# mirror_maintenance: the mirror never runs git's automatic gc (gc.auto=0), so past 2000 loose objects or 20 packs it is repacked and
+# its unreachable loose objects older than an hour are pruned. Bounded and best-effort: a failure only warns (review round 1, I7).
+mirror_maintenance() {
+  local loose packs
+  loose="$(mgit count-objects -v 2>/dev/null | sed -n 's/^count: //p')" packs="$(mgit count-objects -v 2>/dev/null | sed -n 's/^packs: //p')"
+  case "$loose$packs" in ""|*[!0-9]*) return 0 ;; esac
+  if [ "$loose" -gt 2000 ] || [ "$packs" -gt 20 ]; then
+    { mgit repack -adq && mgit prune --expire=1.hour.ago; } >/dev/null 2>&1 \
+      || echo "mm-preflight: warning: repacking the mirror $ANC_MIRROR failed; it keeps working, but grows" >&2
+  fi
 }
 ancestry_check
 
@@ -789,15 +852,13 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
     done
   done <<<"$ALL_SPECS"
 
-  # The bug rules' inputs (engsys#376). The added lines: a throwaway bare repository on the mirror's objects (every commit of the PR
-  # is there: the ancestry check fetched head.sha and the base branch), HEAD at head.sha, so contract-check diffs base.sha...HEAD.
+  # The bug rules' inputs (engsys#376). The added lines: the ancestry check's own store of this run (every object in it was hashed on
+  # arrival; it holds head.sha and the base's history), its HEAD set to head.sha, so contract-check diffs base.sha...HEAD.
   # security_sensitive_globs: start-gate's sources and preflight's own, united. Either failing fails the preflight.
   CC_ROOT="$CC_WORK/run" BUG_ARGS=()
   if [ "$BUG" -eq 1 ]; then
-    CC_ROOT="$CC_WORK/view.git"
-    { "${GIT_SCRUB[@]}" git init -q --bare --template= "$CC_ROOT" && mkdir -p "$CC_ROOT/objects/info" \
-        && printf '%s\n' "$ANC_MIRROR/objects" >"$CC_ROOT/objects/info/alternates" \
-        && "${GIT_SCRUB[@]}" git --git-dir="$CC_ROOT" update-ref --no-deref HEAD "$PR_HEAD_SHA"; } >/dev/null 2>"$CC_WORK/err" \
+    CC_ROOT="$ANC_VERIFIED"
+    { [ -n "$CC_ROOT" ] && vgit update-ref --no-deref HEAD "$PR_HEAD_SHA"; } >/dev/null 2>"$CC_WORK/err" \
       || contract_fail added_lines_unreadable "the head commit could not be set up for the diff: $(head -c 300 "$CC_WORK/err")"
     GLOBS_JSON="$(mm_helper globs "$BASE_REPO" ${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"} 2>"$CC_WORK/err")" \
       || { if jq -e 'type == "object" and .ok == false' "$CC_WORK/err" >/dev/null 2>&1; then cat "$CC_WORK/err" >&2; exit 1; fi

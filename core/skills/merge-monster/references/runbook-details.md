@@ -472,8 +472,8 @@ the authority for both P6 bug rules, which the start gate only previews. For
 a closing issue whose trusted meta is `track: bug`:
 
 - **Regression id.** contract-check reads the PR's added lines itself
-  (`git diff <base.sha>...<head.sha>` in a throwaway repository on the
-  ancestry check's mirror, § Containment). A bug spec whose regression `CT-*`
+  (`git diff <base.sha>...<head.sha>` in the ancestry check's own store of
+  the run, whose every object was hashed on arrival, § Containment). A bug spec whose regression `CT-*`
   id no added line holds fails `regression_test_missing` (exit 1), not a
   warning. Added lines that cannot be read fail `added_lines_unreadable`:
   there is no fallback to the `regression_test_unchecked` warning.
@@ -626,29 +626,52 @@ to five of the shared commits. Bringing the same content over without the histor
 checkout <sha> -- <paths>`, then a new commit) passes; that is what `/promote`
 does.
 
-How it reads the history: preflight's own bare mirror
+How it reads the history. The network side runs in a bare mirror
 (`$XDG_CACHE_HOME`, else `~/.cache`, then
 `engsys/mm-preflight/<owner>/<name>.git`), never a session's clone or worktree.
 Every `GIT_*` variable is removed, no system or global git config, graft file
-or commit-graph is read, and a shallow mirror fails closed;
-over https git asks the same `gh` identity preflight uses for a token. `git
-ls-remote --heads` lists the base repository's branches (from the clone URL
-the API gives, which must end in `<owner>/<name>`), and one `git fetch
---no-tags` brings `refs/pull/<n>/head`, the base branch and each contained tip
-(by its SHA: no branch name from the remote ever reaches a refspec) into a
-private namespace, `refs/mm-preflight/<run>/`, deleted on exit, on error and
-on HUP, INT or TERM. The mirror keeps its objects and one ref
-(`refs/mm-keep/base`), so every fetch after the first is incremental: the cost
-is one `ls-remote` and one incremental fetch per preflight. The snapshot
-carries `containment`: `{head, docsOnlyChecked, ancestry: {containedTips,
-commits, shared: 0, sharedSpecOnly}}`.
+or commit-graph is read, and over https git asks the same `gh` identity
+preflight uses for a token. The file protocol is allowed only when the clone
+URL is itself a local path. `git ls-remote --heads` lists the base
+repository's branches (from the clone URL the API gives, which must end in
+`<owner>/<name>`), and one `git fetch --no-tags` brings `refs/pull/<n>/head`,
+the base branch and each contained tip (by its SHA: no branch name from the
+remote ever reaches a refspec) into a private namespace,
+`refs/mm-preflight/<run>/`, deleted on exit, on error and on HUP, INT or TERM.
+
+**The mirror is a cache, not a trusted store.** Any process running as the
+fleet's OS user can write to it, and same-user is not a security boundary in
+this project. So preflight rewrites the mirror's config on every run (an
+`insteadOf`, an `alternateRefsCommand` or any other planted key is gone). It
+fails closed when a path from `<cache>/engsys` down to the mirror's own files
+is a symlink, when the mirror is not the user's, when it names another object
+store (`objects/info/alternates`), or when it is shallow. It decides nothing
+from the mirror's objects: a second fetch copies `head.sha`, `base.sha`, the
+base branch's tip and every contained tip, by the SHAs GitHub gave, into a
+fresh store owned by this run. `index-pack` hashes every object as it
+arrives, so a forged or missing object fails that fetch. The rules, and the
+bug rules' diff (§ Bug rules at the merge gate), read only that store.
+`base.sha` must be the base branch's tip or in its history. This buys
+integrity against an accident or a careless process, not against a hostile
+one running as the same user, which could also replace this script.
+
+Cost: one `ls-remote` and one incremental fetch from GitHub, then one local
+copy of the history the rules need. The local copy took 0.3 s for engsys,
+because the mirror's packs are reused. The mirror never runs git's automatic
+gc. Past 2000 loose objects or 20 packs, preflight repacks it (`git repack
+-adq`) and prunes unreachable loose objects older than an hour; a failure
+there only warns. To reclaim the space by hand, delete the mirror directory:
+the next preflight rebuilds it. The snapshot carries `containment`: `{head,
+docsOnlyChecked, ancestry: {containedTips, commits, shared: 0,
+sharedSpecOnly}}`.
 
 It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
 the next run can succeed, so handle it like any transient preflight failure)
-when the branch list or the fetch fails, the fetched
-`refs/pull/<n>/head` is not the API's `head.sha` (the head moved), the base
-commit is missing, the base branch name or the clone URL is unusable, or the
-mirror cannot be created. **Accepted risk:** the rule is enforced only here. A
+when the branch list or a fetch fails, the fetched
+`refs/pull/<n>/head` is not the API's `head.sha` (the head moved), an object
+does not come out of the mirror whole, `base.sha` is not in the base branch's
+history, the base branch name or the clone URL is unusable, or the mirror
+cannot be created or is unsound. **Accepted risk:** the rule is enforced only here. A
 human who merges such a PR by hand bypasses it, and a contained branch that
 was deleted before the PR is checked is no longer seen.
 
