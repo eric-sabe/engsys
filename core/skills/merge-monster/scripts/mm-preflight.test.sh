@@ -1359,6 +1359,28 @@ LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
 case "$LSR" in *protocol.file.allow=always*) ok "  …a local-path clone URL may use the file protocol" ;; *) bad "  …local path: file protocol" "$LSR" ;; esac
 case "$LSR" in *protocol.https.allow*) bad "  …and nothing else" "$LSR" ;; *) ok "  …and nothing else" ;; esac
 
+echo "  review round 1, W2 (operator decision 2026-12-10): a deleted contained branch counts through its concluded spec's final_sha"
+# x_spec <final_sha>: proto/x's spec, concluded, recording that final_sha
+x_spec() { printf -- '---\nspec_id: SPEC-2026-X\nstatus: concluded\ntier: P\nowners: [t]\ngenerated: 2026-01-01\nbranch: proto/x\noutcome: killed\nconcluded_on: 2026-11-01\nfinal_sha: %s\n---\n# x\n\n## Outcome\n\nKilled.\n' "$1"; }
+trunk_spec() { # trunk_spec <text>: trunk = the base plus docs/specs/x.md holding that text
+  tgit -C "$W" checkout -q -B trunk "$BASE_SHA"; mkdir -p "$W/docs/specs"; printf '%s' "$1" >"$W/docs/specs/x.md"
+  tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(x): concluded"; tgit -C "$W" push -q -f "$ORIGIN" trunk
+}
+trunk_spec "$(x_spec "$P2")"; tgit -C "$W" push -q "$ORIGIN" :refs/heads/proto/x
+ancestry_pr "$A7" agent/7-x
+bounced "W2: proto/x deleted after its concluded spec landed on trunk: agent/7-x still fails" contained_commit_ancestry
+has "  …naming a proto/x commit" "$P2"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "  …positive control: agent/8-y passes" 0
+jq_is "  …the recorded final_sha was counted" '.containment.ancestry | "\(.recordedFinals) \(.finalsSkipped)"' "1 0"
+trunk_spec "$(x_spec "$(printf 'e%.0s' $(seq 1 40))")"; ancestry_pr "$A8" agent/8-y
+closed_no_bounce "W2: a recorded final_sha that GitHub cannot serve fails closed"
+has "  …named" 'final_sha of 1 concluded'
+trunk_spec "$(x_spec not-a-sha)"; ancestry_pr "$A8" agent/8-y; runj
+rc_is "W2: a final_sha that is not 40 hex is skipped (prune never deletes such a branch, so its tip still counts)" 0
+jq_is "  …and counted as skipped" '.containment.ancestry.finalsSkipped' 1
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" "$P2:refs/heads/proto/x"
+
 echo "  review round 1, I7: the mirror is repacked past a bound"
 ancestry_pr "$A8" agent/8-y; runj
 mkdir -p "$T/junk"; for i in $(seq 1 2001); do printf 'junk %s\n' "$i" >"$T/junk/$i"; done

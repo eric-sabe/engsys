@@ -617,7 +617,10 @@ the only layer that sees the history. On **every** PR it fails
 `contained_commit_ancestry`, with the same `bounce` (M1), when a commit of
 `base..head` is reachable from any `spike/` or `proto/` branch tip of the base
 repository (the prefix folded in ASCII only), the PR's own head branch
-included. Commits already on the base branch's current tip are not counted.
+included, or from the `final_sha` that any concluded (or archived) `spike/`
+or `proto/` spec on the base branch records. A branch that was pruned or
+deleted after it concluded keeps counting that way (operator decision
+2026-12-10). Commits already on the base branch's current tip are not counted.
 On a contained head that passed the docs-only rule, a shared commit that has
 one parent and changes only `docs/specs/<name>.md` regular files (a `spike/`
 branch's own spec-first commit) is let through; any other shared commit,
@@ -651,7 +654,13 @@ base branch's tip and every contained tip, by the SHAs GitHub gave, into a
 fresh store owned by this run. `index-pack` hashes every object as it
 arrives, so a forged or missing object fails that fetch. The rules, and the
 bug rules' diff (§ Bug rules at the merge gate), read only that store.
-`base.sha` must be the base branch's tip or in its history. This buys
+`base.sha` must be the base branch's tip or in its history. The recorded
+`final_sha` values are read from the base tip in that store, every file under
+`docs/specs/` at any depth, with spec-slice's frontmatter reader. A value
+that is not 40 hex is skipped and counted in the snapshot
+(`finalsSkipped`); the prune script never deletes such a branch, so its tip
+still counts. Each one is fetched from GitHub by its SHA and then into the
+run's store. This buys
 integrity against an accident or a careless process, not against a hostile
 one running as the same user, which could also replace this script.
 
@@ -662,18 +671,21 @@ gc. Past 2000 loose objects or 20 packs, preflight repacks it (`git repack
 -adq`) and prunes unreachable loose objects older than an hour; a failure
 there only warns. To reclaim the space by hand, delete the mirror directory:
 the next preflight rebuilds it. The snapshot carries `containment`: `{head,
-docsOnlyChecked, ancestry: {containedTips, commits, shared: 0,
-sharedSpecOnly}}`.
+docsOnlyChecked, ancestry: {containedTips, recordedFinals, finalsSkipped,
+commits, shared: 0, sharedSpecOnly}}`.
 
 It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
 the next run can succeed, so handle it like any transient preflight failure)
 when the branch list or a fetch fails, the fetched
 `refs/pull/<n>/head` is not the API's `head.sha` (the head moved), an object
-does not come out of the mirror whole, `base.sha` is not in the base branch's
+does not come out of the mirror whole, a recorded `final_sha` cannot be
+fetched or the base branch's specs cannot be read, `base.sha` is not in the base branch's
 history, the base branch name or the clone URL is unusable, or the mirror
-cannot be created or is unsound. **Accepted risk:** the rule is enforced only here. A
-human who merges such a PR by hand bypasses it, and a contained branch that
-was deleted before the PR is checked is no longer seen.
+cannot be created or is unsound. **Accepted risks (Security § 7):** the rule
+is enforced only here, so a human who merges such a PR by hand bypasses it.
+In the same class, a `spike/` or `proto/` branch deleted by hand without a
+concluded spec on the base branch is no longer seen: its commits count only
+through a live tip or a recorded `final_sha`.
 
 ### Security review requests (engsys#231, #240, #241)
 

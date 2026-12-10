@@ -129,7 +129,8 @@
 #
 # Contained history (Architecture § 5, NA-IG-3, Security § 7): on EVERY PR, contained_commit_ancestry (with the same M1 bounce)
 # when a commit of base..head is reachable from any spike/ or proto/ branch tip of the base repository (the prefix folded in ASCII
-# only): code reaches the default branch from a prototype only through /promote, never by merging its history. The network side
+# only), or from the final_sha a concluded (or archived) spike/ or proto/ spec on the base branch records (so a pruned branch still
+# counts; operator decision 2026-12-10): code reaches the default branch from a prototype only through /promote, never by merging its history. The network side
 # runs in a bare mirror ($XDG_CACHE_HOME or ~/.cache, engsys/mm-preflight/<owner>/<name>.git), never a session's clone or worktree,
 # with every GIT_* variable removed and no system or global git config. The mirror is only a cache: any process of this OS user can
 # write it (same-user is not a boundary in this project), so its config is rewritten each run, a symlink below the cache directory,
@@ -146,7 +147,8 @@
 # commit-graph, and a shallow mirror fails. Any failure to list, fetch or verify (the fetched head is not head.sha, the base commit is missing) is
 # contained_ancestry_unreadable: fail closed, without a bounce, since the next run can succeed. The mirror keeps its objects and
 # one ref (refs/mm-keep/base) between runs, so a fetch from GitHub after the first is incremental; past 2000 loose objects or 20
-# packs it is repacked and pruned. A human who merges such a PR by hand bypasses this check (Security § 7, accepted).
+# packs it is repacked and pruned. Accepted (Security § 7): a human who merges such a PR by hand bypasses this check, and a contained
+# branch deleted by hand without a concluded spec on the base branch is no longer seen.
 #
 # Usage: mm-preflight.sh --capabilities     (prints security-verdict, security-sensitive-globs, security-review-request,
 #                                           ruleset-review-gates, contained-branch, bug-regression-test and
@@ -459,6 +461,7 @@ command -v node >/dev/null && [ -f "$CC_SCRIPT" ] && [ -f "$IC_SCRIPT" ] \
 # The node helper for what needs the GitHub API or the spec validator (argv only; nothing from the PR reaches a shell parser).
 MM_HELPER_JS='
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 const lib = process.env.MM_LIB;
@@ -516,6 +519,28 @@ if (cmd === "validate") {
   const t = ic.authorTrust({ type: "User", login, id: Number(id) }, config, membership);
   if (!t.trusted && t.reason === "unreadable") die("operator_source_unreadable", t.detail);
   out({ operator: t.trusted === true, source: config.source, warnings });
+} else if (cmd === "finals") {
+  // The final_sha of every concluded (or archived) spike/ or proto/ spec in a commit of a git store (review round 1, W2): a contained
+  // branch that was pruned or deleted after concluding still counts through the code commit its spec records. Every blob under
+  // docs/specs/, at any depth, is read with the frontmatter reader of spec-slice.mjs; a final_sha that is not 40 hex is skipped and counted.
+  const [gitDir, ref] = args;
+  const { parseSpecFrontmatter } = await load("spec-slice.mjs");
+  const git = (a) => execFileSync("git", [`--git-dir=${gitDir}`, ...a], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const finals = new Set();
+  let skipped = 0;
+  try {
+    for (const e of git(["ls-tree", "-r", "-z", "--full-tree", ref, "--", "docs/specs/"]).split("\0").filter(Boolean)) {
+      const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t/.exec(e);
+      if (!m || m[2] !== "blob") continue;
+      let fm;
+      try { fm = parseSpecFrontmatter(git(["cat-file", "blob", m[3]])).frontmatter || {}; } catch { continue; }
+      if (!["concluded", "archived"].includes(fm.status)) continue;
+      const names = (Array.isArray(fm.branch) ? fm.branch : [fm.branch]).filter((b) => typeof b === "string");
+      if (!names.some((b) => /^(spike|proto)\//.test(b.replace(/[A-Z]/g, (c) => c.toLowerCase())))) continue;
+      if (typeof fm.final_sha === "string" && /^[0-9a-f]{40}$/.test(fm.final_sha)) finals.add(fm.final_sha); else skipped += 1;
+    }
+  } catch (e) { die("finals_unreadable", e?.message ?? e); }
+  out({ finals: [...finals].sort(), skipped });
 } else if (cmd === "globs") {
   // security_sensitive_globs for bug escalation: the reader start-gate.mjs uses (the same sources), united with the files
   // named (--config and the in-repo copy). Every entry is kept as written; a source that cannot be read is an error, never [].
@@ -562,7 +587,7 @@ if [ "$CONTAINED_CHECKED" -eq 0 ] && [ -n "$PULL_HEAD_REF" ] && contained_head "
 anc_fail() { contract_fail contained_ancestry_unreadable "$1"; }
 CONTAINMENT_JSON="null"
 ancestry_check() {
-  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref base_tip fetched n_tips n_pr shared n_spec=0
+  local owner name lc_owner lc_name url lc_url lc_repo cache base_ref base_tip fetched n_tips n_pr shared n_spec=0 n_finals=0
   owner="${BASE_REPO%%/*}" name="${BASE_REPO#*/}"
   { [[ $owner =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && [[ $name =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$name" != . ] && [ "$name" != .. ]; } \
     || anc_fail "the base repository name cannot name a mirror"
@@ -642,6 +667,24 @@ ancestry_check() {
     fetch --no-tags --no-write-fetch-head --quiet --stdin "$ANC_MIRROR" <"$CC_WORK/vrefspecs.txt" >/dev/null 2>"$CC_WORK/err" \
     || anc_fail "the PR head, the base or a contained tip did not come out of the mirror whole (a missing, moved or forged object): $(head -c 300 "$CC_WORK/err")"
   [ "$(vgit rev-parse --is-shallow-repository 2>/dev/null)" = false ] || anc_fail "the run's store is shallow"
+  # Contained branches that were pruned or deleted after concluding (review round 1, W2, operator decision 2026-12-10): the final_sha
+  # every concluded spike/ or proto/ spec on the base branch records counts as a contained tip. The specs are read from the base tip
+  # in this run's store; each final_sha is fetched from GitHub by its SHA and then into the store, and one that cannot be is
+  # contained_ancestry_unreadable (fail closed). A branch deleted by hand without a concluded spec is not seen (Security § 7).
+  FINALS_JSON="$("${GIT_SCRUB[@]}" MM_LIB="$LIB_DIR" node --input-type=module -e "$MM_HELPER_JS" -- finals "$ANC_VERIFIED" refs/v/basetip 2>"$CC_WORK/err")" \
+    || anc_fail "the concluded specs on $base_ref could not be read: $(head -c 300 "$CC_WORK/err")"
+  jq -r '.finals[]' <<<"$FINALS_JSON" >"$CC_WORK/finals.txt" || anc_fail "the concluded specs on $base_ref gave no list"
+  n_finals="$(wc -l <"$CC_WORK/finals.txt" | tr -d ' ')"
+  if [ "$n_finals" -gt 0 ]; then
+    awk -v ns="$ANC_NS" '{ printf "+%s:%s/final/%d\n", $1, ns, NR }' "$CC_WORK/finals.txt" \
+      | mgit fetch --no-tags --no-write-fetch-head --quiet --stdin "$url" >/dev/null 2>"$CC_WORK/err" \
+      || anc_fail "fetching the final_sha of $n_finals concluded spike/ or proto/ spec(s) from $BASE_REPO failed: $(head -c 300 "$CC_WORK/err")"
+    awk '{ printf "%s:refs/v/final/%d\n", $1, NR }' "$CC_WORK/finals.txt" \
+      | vgit -c protocol.allow=never -c protocol.file.allow=always -c uploadpack.allowAnySHA1InWant=true -c fetch.fsckObjects=false \
+          fetch --no-tags --no-write-fetch-head --quiet --stdin "$ANC_MIRROR" >/dev/null 2>"$CC_WORK/err" \
+      || anc_fail "a recorded final_sha did not come out of the mirror whole: $(head -c 300 "$CC_WORK/err")"
+    sort -u "$CC_WORK/tips.txt" "$CC_WORK/finals.txt" -o "$CC_WORK/tips.txt"
+  fi
   fetched="$(vgit rev-parse --verify --quiet "refs/v/head^{commit}" 2>/dev/null)" || fetched=""
   [ "$fetched" = "$PR_HEAD_SHA" ] || anc_fail "the run's store does not hold head.sha"
   # base.sha must be the base branch's tip or in its history (review round 1, I2)
@@ -665,7 +708,8 @@ ancestry_check() {
     bounce_fail contained_commit_ancestry "$(printf '%s\n' "$shared" | wc -l | tr -d ' ') of the $n_pr commit(s) in base..head are reachable from a spike/ or proto/ branch tip (NA-IG-3: contained history reaches the default branch only through /promote): $(printf '%s\n' "$shared" | head -n 5 | tr '\n' ' ')"
   fi
   CONTAINMENT_JSON="$(jq -n -c --arg h "$PULL_HEAD_REF" --argjson c "$CONTAINED_CHECKED" --argjson t "$n_tips" --argjson n "$n_pr" \
-    --argjson s "$n_spec" '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, commits: $n, shared: 0, sharedSpecOnly: $s}}')"
+    --argjson s "$n_spec" --argjson f "$n_finals" --argjson k "$(jq '.skipped' <<<"$FINALS_JSON")" \
+    '{head: $h, docsOnlyChecked: ($c == 1), ancestry: {containedTips: $t, recordedFinals: $f, finalsSkipped: $k, commits: $n, shared: 0, sharedSpecOnly: $s}}')"
 }
 # spec_only_commit <sha>: one parent, and every path it changes is docs/specs/<name>.md, a regular file on both sides.
 spec_only_commit() {
