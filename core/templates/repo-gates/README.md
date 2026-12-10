@@ -13,7 +13,7 @@ automatically: **you adopt a piece by copying it into your repo and editing its 
 | `github/workflows/contained-branch-guard.yml` | Exploration code landing by accident. A pull request from a `spike/`, `proto/` or `spec/` head may change only top-level `docs/specs/*.md` files, and no pull request may add a prototype shortcut marker outside `docs/specs/**`. One unconditional job, `contained-branch-guard`, that executes nothing from the PR. Required, and pinned by the ruleset in "Upgrading for SPEC-2026-INTENT-GRADIENT". |
 | `github/workflows/required-check-skip.yml.example` | A required check that never reports. When the main CI is path-filtered, a docs-only PR never starts it, the required check stays "Expected, waiting for status", and the PR can never merge. The companion satisfies the check only when every changed file is docs-only (it lists the PR's files itself). The file's comment block also documents the `!cancelled()` aggregator pattern (below). |
 | `husky/pre-commit` | Formatting drift and secrets in staged changes. Runs lint-staged, then gitleaks on the staged diff; if gitleaks is missing it warns loudly and lets the commit through (CI is the backstop), so a missing scanner is never silent and never blocks onboarding. |
-| `husky/pre-push` | Pushing something CI will reject. Runs the precheck gate; `PUSH_OVERRIDE=1` is the documented emergency escape. |
+| `husky/pre-push` | Pushing something CI will reject. Runs the precheck gate; `PUSH_OVERRIDE=1` is the documented emergency escape. First, on every push, it refuses a push to the default branch ref from a `spike/`, `proto/` or `spec/` branch (or while `HEAD` is on one), and a `spike/` or `proto/` push that adds, modifies or deletes a control path (`.github/**`, `.husky/**`, `.githooks/**`, `.claude/**`, `.agents/**`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.gitlab-ci.yml`, `.circleci/**`). `PUSH_OVERRIDE` skips neither rule. |
 | `lint-staged.example.json` | Starter rules for the pre-commit hook. |
 | `scripts/precheck.sh.tmpl` | Running everything on every push (slow, so people bypass it) or running nothing (so CI finds it). A table-driven, diff-aware gate selector. See "The precheck skeleton". |
 | `scripts/worktree-bootstrap.sh.tmpl` | A worktree that cannot run the app (no deps, no env files, no generated code) **and one where `git push` dies inside the hook**, because husky's generated `_` shim exists only in the main checkout. Idempotent bootstrap that fixes all of it. On a `spike/` or `proto/` branch (any case) it skips the env sync, so a contained worktree never receives the main checkout's real env files. |
@@ -113,6 +113,13 @@ why each is there:
   what changed, so it runs every gate rather than gating on an empty diff.
 - **`PUSH_OVERRIDE=1`** skips everything (no audit trail; CI is the only safety net). `--full` runs
   every gate regardless of the diff; `--dry-run` prints what would run.
+- **Profiles.** The checked-out branch picks the profile before the base is resolved: a `spike/` branch
+  (any case) runs only the gates flagged `@spike`, a `proto/` branch only those flagged `@proto`, and any
+  other branch, or a detached `HEAD`, runs every gate. Only `--full` forces the full profile; an
+  unresolvable base widens the selection inside the profile, never the profile. The first line is
+  `Profile: <p> (branch <b>)`; the last is `PRECHECK PASSED (<p> profile)`, or, when a contained profile
+  has no gate, `PRECHECK SKIPPED (<p> profile: contained branch; CI and the NA-IG-2 guard still apply)`.
+  An unknown `@` flag is a startup error (exit 2) naming the row.
 - **Under a GitHub `pull_request` event the base is the event's own SHA.** When `GITHUB_EVENT_NAME` is
   `pull_request`, the diff base is `.pull_request.base.sha` from `$GITHUB_EVENT_PATH` (read with `jq`,
   `node` or `python3`), fetched with `--no-tags` when it is not local. If it cannot be read or fetched

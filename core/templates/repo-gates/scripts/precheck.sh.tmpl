@@ -8,8 +8,8 @@
 # TABLE is the only part you edit; the machinery below it is generic.
 #
 # Usage:
-#   bash scripts/precheck.sh                  # standard, diff-driven run
-#   bash scripts/precheck.sh --full           # run every gate regardless of the diff
+#   bash scripts/precheck.sh                  # standard, diff-driven run, in the branch's profile
+#   bash scripts/precheck.sh --full           # the full profile: every gate, regardless of the diff
 #   bash scripts/precheck.sh --dry-run        # print which gates would run, run none
 #   PUSH_OVERRIDE=1 bash scripts/precheck.sh  # skip everything (CI is the only safety net)
 #
@@ -23,6 +23,12 @@
 #     on an empty diff.
 #   - Docs / agent-config-only diffs skip the build gate (they cannot change the
 #     build); an EMPTY diff still runs it.
+#   - The profile comes from the checked-out branch and is decided before the base
+#     is resolved: a spike/ branch (any case) runs only the gates flagged @spike, a
+#     proto/ branch only those flagged @proto, anything else (a detached HEAD
+#     included) every gate. Only --full forces the full profile. The first line
+#     names the profile; the last line is PRECHECK PASSED (<profile> profile), or
+#     PRECHECK SKIPPED (...) when a contained profile has no gate at all.
 
 set -Eeuo pipefail
 
@@ -50,6 +56,10 @@ DOCKER_REMEDIATION="start your container engine (Docker Desktop / OrbStack / col
 #                              before anything slow runs)
 #                 @needs-build if this gate is selected, the `:build` gate runs too,
 #                              even on a docs-only diff (e.g. e2e serves built output)
+#                 @spike       the gate also belongs to the spike profile (a spike/ branch)
+#                 @proto       the gate also belongs to the proto profile (a proto/ branch)
+#               Any other flag is a startup error (exit 2) naming the row. Every gate
+#               belongs to the full profile.
 #   path-regex  An ERE tested against every changed path (a gate is selected when
 #               any path matches), or one of two tokens:
 #                 :build   run on an empty diff or any diff with a non-docs file
@@ -63,6 +73,7 @@ DOCKER_REMEDIATION="start your container engine (Docker Desktop / OrbStack / col
 #                                      be resolved (PRECHECK_GATE_FILES is then not the
 #                                      whole story: a gate that lints files should take
 #                                      every tracked file), else 0
+#                 PRECHECK_PROFILE     spike, proto or full
 #               A gate for optional tooling should skip itself when the tool is
 #               absent (see the workflows row), so a missing optional tool never
 #               fails the push.
@@ -173,7 +184,21 @@ for row in ${GATES[@]+"${GATES[@]}"}; do
   head="${row%%"$GATE_SEP"*}"
   rest="${row#*"$GATE_SEP"}"
   NAMES+=("${head%%@*}")
-  if [[ "$head" == *@* ]]; then FLAGS+=("@${head#*@}@"); else FLAGS+=("@"); fi
+  if [[ "$head" == *@* ]]; then
+    # Every flag must be known: a typo such as @prot would otherwise drop the gate from its profile unseen.
+    flag_rest="${head#*@}@"
+    while [[ -n "$flag_rest" ]]; do
+      flag="${flag_rest%%@*}"; flag_rest="${flag_rest#*@}"
+      case "$flag" in
+        docker|needs-build|spike|proto) ;;
+        *) echo "precheck: unknown flag '@$flag' (known: @docker @needs-build @spike @proto) in GATES row: $row" >&2
+           FINISHED=1; exit 2 ;;
+      esac
+    done
+    FLAGS+=("@${head#*@}@")
+  else
+    FLAGS+=("@")
+  fi
   REGEXES+=("${rest%%"$GATE_SEP"*}")
   CMDS+=("${rest#*"$GATE_SEP"}")
 done
@@ -184,6 +209,38 @@ if [[ "$GATE_COUNT" -eq 0 ]]; then
 fi
 
 has_flag() { [[ "${FLAGS[$1]}" == *"@$2@"* ]]; }
+
+# ---------------------------------------------------------------------------
+# Profile (SPEC-2026-INTENT-GRADIENT, Architecture § 5). From the checked-out
+# branch, decided HERE, before the base is resolved: an unresolvable base widens
+# the selection inside the profile, never the profile itself. Only --full forces
+# full; a detached HEAD is full.
+# ---------------------------------------------------------------------------
+BRANCH=""
+if HEAD_SYM="$(git symbolic-ref -q HEAD 2>/dev/null)"; then
+  case "$HEAD_SYM" in refs/heads/?*) BRANCH="${HEAD_SYM#refs/heads/}" ;; esac
+fi
+PROFILE=full
+if [[ "$FULL" != 1 && -n "$BRANCH" ]]; then
+  shopt -s nocasematch
+  case "$BRANCH" in spike/*) PROFILE=spike ;; proto/*) PROFILE=proto ;; esac
+  shopt -u nocasematch
+fi
+if [[ -n "$BRANCH" ]]; then echo "Profile: $PROFILE (branch $BRANCH)"; else echo "Profile: $PROFILE (detached HEAD)"; fi
+export PRECHECK_PROFILE="$PROFILE"
+
+IN_PROFILE=(); PROFILE_COUNT=0
+for ((i = 0; i < GATE_COUNT; i++)); do
+  IN_PROFILE[i]=0
+  if [[ "$PROFILE" == full ]] || has_flag "$i" "$PROFILE"; then IN_PROFILE[i]=1; PROFILE_COUNT=$((PROFILE_COUNT + 1)); fi
+done
+if [[ "$PROFILE_COUNT" -eq 0 ]]; then
+  info "No gate is flagged @$PROFILE: nothing to run on this branch."
+  FINISHED=1
+  echo ""
+  echo "PRECHECK SKIPPED ($PROFILE profile: contained branch; CI and the NA-IG-2 guard still apply)"
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # Determine changed files (branch diff vs BASE_REF)
@@ -240,7 +297,7 @@ if [[ -n "$BASE_RES" ]]; then
 else
   BASE_OK=0
   CHANGED=""
-  info "Cannot resolve $BASE_REF; cannot tell what changed, so running EVERY gate."
+  info "Cannot resolve $BASE_REF; cannot tell what changed, so running EVERY gate in the $PROFILE profile."
 fi
 [[ "$BASE_OK" == 0 ]] && FULL=1
 
@@ -280,6 +337,10 @@ for ((i = 0; i < GATE_COUNT; i++)); do
     for b in ${BUILD_IDX[@]+"${BUILD_IDX[@]}"}; do SEL[b]=1; done
   fi
 done
+# The profile is a hard mask, applied last: a gate outside it never runs, @needs-build included.
+for ((i = 0; i < GATE_COUNT; i++)); do
+  [[ "${IN_PROFILE[$i]}" == 1 ]] || SEL[i]=0
+done
 
 # ---------------------------------------------------------------------------
 # Docker preflight: fail here, before any slow gate, with an exact remediation
@@ -304,9 +365,13 @@ fi
 # ---------------------------------------------------------------------------
 # Run the selected gates
 # ---------------------------------------------------------------------------
-RAN=0; PASSED=0; SKIPPED=""
+RAN=0; PASSED=0; SKIPPED=""; OUTSIDE=""
 for ((i = 0; i < GATE_COUNT; i++)); do
   name="${NAMES[$i]}"
+  if [[ "${IN_PROFILE[$i]}" != 1 ]]; then
+    OUTSIDE+=" $name"
+    continue
+  fi
   if [[ "${SEL[$i]}" != 1 ]]; then
     SKIPPED+=" $name"
     if [[ "${REGEXES[$i]}" == ":build" ]]; then
@@ -336,12 +401,13 @@ ELAPSED=$(( $(date +%s) - START_TIME ))
 header "Precheck complete"
 echo "  Gates run: $RAN, passed: $PASSED, failed: $((RAN - PASSED))"
 [[ -n "$SKIPPED" ]] && echo "  Skipped (not selected by this diff):${SKIPPED}"
+[[ -n "$OUTSIDE" ]] && echo "  Not in the $PROFILE profile:${OUTSIDE}"
 echo "  Time: ${ELAPSED}s"
 
 FINISHED=1
 if [[ "$FAILED" -eq 1 ]]; then
   echo ""
-  echo "${RED}${BOLD}PRECHECK FAILED: do not push.${RESET}"
+  echo "${RED}${BOLD}PRECHECK FAILED ($PROFILE profile): do not push.${RESET}"
   echo "  Fix the failures above, then re-run: bash scripts/precheck.sh"
   echo ""
   echo "  Emergency bypass (use with care):"
@@ -349,5 +415,4 @@ if [[ "$FAILED" -eq 1 ]]; then
   exit 1
 fi
 echo ""
-echo "${GREEN}${BOLD}PRECHECK PASSED: safe to push.${RESET}"
-echo ""
+echo "${GREEN}${BOLD}PRECHECK PASSED ($PROFILE profile)${RESET}"

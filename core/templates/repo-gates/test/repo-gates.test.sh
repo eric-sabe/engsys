@@ -2,8 +2,10 @@
 # repo-gates.test.sh — tests for the repo-gates templates (run by `npm test`; no network).
 #
 #   1. shellcheck (-x -S warning) over every shell template, hook and this file
-#   2. precheck.sh.tmpl gate matrix in a temp git repo (stub gate table)
-#   3. husky hooks (pre-push override + propagation, pre-commit gitleaks handling)
+#   2. precheck.sh.tmpl gate matrix in a temp git repo (stub gate table); the branch profiles with
+#      test/fixtures/proto.cfg (CT-IG-54)
+#   3. husky hooks, in a temp clone on feat whose origin's default branch is trunk: pre-push override +
+#      propagation, its containment rules (CT-IG-55), pre-commit gitleaks handling
 #   4. git-prune-merged-branches.sh in a temp repo
 #   5. worktree-bootstrap.sh.tmpl in a temp repo + worktree; no env file in a contained worktree (CT-IG-56)
 #   6. workflow YAML parses (+ actionlint when installed); JSON/JSONC configs parse; the spec-PR
@@ -63,13 +65,14 @@ for cand in "$(command -v bash)" /bin/bash; do
 done
 
 commit() { git -C "$1" add -A && git -C "$1" commit -q -m "${2:-c}"; }
+NL=$'\n'
 
 # ---------------------------------------------------------------------------
 echo "1. shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
   if out="$(shellcheck -x -S warning \
       "$PRECHECK_TMPL" "$BOOTSTRAP_TMPL" "$GATES_DIR/husky/pre-commit" "$GATES_DIR/husky/pre-push" \
-      "$PRUNE" "${BASH_SOURCE[0]}" 2>&1)"; then
+      "$PRUNE" "$HERE/fixtures/proto.cfg" "${BASH_SOURCE[0]}" 2>&1)"; then
     ok "shellcheck -S warning clean (templates, hooks, prune, this test)"
   else
     bad "shellcheck" "$out"
@@ -138,10 +141,12 @@ run_pc() {
   local pathv="$PATH"
   [ "$dk" != "-" ] && pathv="$dk:$PATH"
   # -u: this suite may itself run under a GitHub pull_request event; precheck must not see it unless a case sets it.
-  OUT="$(cd "$d" && env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH LOG="$T/gate.log" PATH="$pathv" ${envs[@]+"${envs[@]}"} "$SH" scripts/precheck.sh ${args[@]+"${args[@]}"} 2>&1)"
+  OUT="$(cd "$d" && env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH LOG="$T/gate.log" PATH="$pathv" ${envs[@]+"${envs[@]}"} "$SH" "${PC_SCRIPT:-scripts/precheck.sh}" ${args[@]+"${args[@]}"} 2>&1)"
   RC=$?
 }
 ran() { tr '\n' ' ' <"$T/gate.log" | sed 's/ $//'; }
+first_line() { printf '%s\n' "$OUT" | head -n 1; }
+last_line() { printf '%s\n' "$OUT" | tail -n 1; }
 
 t_precheck() {
   local R="$T/pc-$SHNAME"
@@ -153,6 +158,8 @@ t_precheck() {
   eq "docs-only diff: runs docs + always + after, skips build/unit (fast path)" "docs always after" "$(ran)"
   has "docs-only diff: fast path is announced" "skipped (only Markdown" "$OUT"
   has "docs-only diff: summary says PASSED" "PRECHECK PASSED" "$OUT"
+  eq "feat: the first line names the full profile and the branch" "Profile: full (branch feat)" "$(first_line)"
+  eq "feat: the last line is PRECHECK PASSED (full profile)" "PRECHECK PASSED (full profile)" "$(last_line)"
 
   new_branch "$R"; mkdir -p "$R/src"; echo x >"$R/src/a.ts"; commit "$R" code
   run_pc "$R" "$T/docker-up"
@@ -240,6 +247,94 @@ EOF
   cp "$PRECHECK_TMPL" "$R/scripts/precheck-shipped.sh"
   OUT="$(cd "$R" && PATH="$T/docker-up:$PATH" "$SH" scripts/precheck-shipped.sh --dry-run 2>&1)"; RC=$?
   eq "shipped template: --dry-run parses its own table (rc 0)" 0 "$RC"
+}
+
+# ---------------------------------------------------------------------------
+# 2 (profiles). CT-IG-54: the profile comes from the checked-out branch, before the base fallback. The table is
+#     test/fixtures/proto.cfg: one @spike gate (lint), three @proto gates (unit, lint, proto-smoke).
+# ---------------------------------------------------------------------------
+pr_branch() { # <repo> <branch>: a fresh branch off main, every other branch deleted (proto/x and Proto/X share a
+  #             loose-ref directory on a case-insensitive disk)
+  local b
+  git -C "$1" checkout -q main
+  while IFS= read -r b; do [ "$b" = main ] || git -C "$1" branch -q -D "$b"; done < <(git -C "$1" for-each-ref --format='%(refname:short)' refs/heads)
+  git -C "$1" checkout -q -b "$2"
+}
+pr_code() { mkdir -p "$1/src"; echo 'export const a = 1;' >"$1/src/a.ts"; commit "$1" code; }   # a .ts change
+t_profile() {
+  local R="$T/prof-$SHNAME" cfg row
+  git init -q --bare "$R.origin.git"; git init -q "$R"; mkdir -p "$R/scripts" "$R/src"
+  render_with_config "$PRECHECK_TMPL" "$HERE/fixtures/proto.cfg" "$R/scripts/precheck.sh"
+  sed 's/@spike//' "$HERE/fixtures/proto.cfg" >"$T/nospike-$SHNAME.cfg"   # the same table with zero @spike gates
+  render_with_config "$PRECHECK_TMPL" "$T/nospike-$SHNAME.cfg" "$R/scripts/precheck-nospike.sh"
+  echo "# proj" >"$R/README.md"; commit "$R" init
+  git -C "$R" remote add origin "$R.origin.git"; git -C "$R" push -q -u origin main
+
+  pr_branch "$R" proto/x; pr_code "$R"
+  run_pc "$R" "$T/docker-up"
+  eq "CT-IG-54 [$SH]: proto/x: rc 0" 0 "$RC"
+  eq "CT-IG-54 [$SH]: proto/x runs only the @proto gates the diff selects" "unit lint proto-smoke" "$(ran)"
+  eq "CT-IG-54 [$SH]: proto/x: first line" "Profile: proto (branch proto/x)" "$(first_line)"
+  eq "CT-IG-54 [$SH]: proto/x: last line" "PRECHECK PASSED (proto profile)" "$(last_line)"
+  has "  …and names the gates outside the profile" "Not in the proto profile: build e2e always" "$OUT"
+
+  pr_branch "$R" Proto/X; pr_code "$R"
+  run_pc "$R" "$T/docker-up"
+  eq "CT-IG-54 [$SH]: Proto/X (any case) is the proto profile" "Profile: proto (branch Proto/X)|unit lint proto-smoke" "$(first_line)|$(ran)"
+
+  pr_branch "$R" spike/x; pr_code "$R"
+  run_pc "$R" "$T/docker-up"
+  eq "CT-IG-54 [$SH]: spike/x with one @spike gate: first line" "Profile: spike (branch spike/x)" "$(first_line)"
+  eq "CT-IG-54 [$SH]: spike/x: only lint ran" "lint" "$(ran)"
+  eq "CT-IG-54 [$SH]: spike/x: last line" "PRECHECK PASSED (spike profile)" "$(last_line)"
+  eq "CT-IG-54 [$SH]: spike/x: rc 0" 0 "$RC"
+
+  PC_SCRIPT=scripts/precheck-nospike.sh run_pc "$R" "$T/docker-up"
+  eq "CT-IG-54 [$SH]: spike/x with zero @spike gates: rc 0" 0 "$RC"
+  eq "CT-IG-54 [$SH]: ...nothing ran" "" "$(ran)"
+  eq "CT-IG-54 [$SH]: ...first line" "Profile: spike (branch spike/x)" "$(first_line)"
+  eq "CT-IG-54 [$SH]: ...the exact PRECHECK SKIPPED line, last" \
+    "PRECHECK SKIPPED (spike profile: contained branch; CI and the NA-IG-2 guard still apply)" "$(last_line)"
+
+  # An unresolvable base widens the selection inside the profile, never the profile: lint's regex does not match a
+  # README-only diff, so it runs only because the base is unknown.
+  pr_branch "$R" spike/x; echo more >>"$R/README.md"; commit "$R" docs
+  run_pc "$R" "$T/docker-up"
+  eq "CT-IG-54 control [$SH]: spike/x, README only, resolvable base: nothing selected" "" "$(ran)"
+  run_pc "$R" "$T/docker-up" PRECHECK_BASE=origin/does-not-exist
+  eq "CT-IG-54 [$SH]: spike/x with an unresolvable base is still spike (first line)" "Profile: spike (branch spike/x)" "$(first_line)"
+  eq "CT-IG-54 [$SH]: ...every gate IN the spike profile runs, and only those" "lint" "$(ran)"
+  has "  …saying so" "running EVERY gate in the spike profile" "$OUT"
+  eq "  …last line" "PRECHECK PASSED (spike profile)" "$(last_line)"
+
+  pr_branch "$R" proto/x; pr_code "$R"
+  run_pc "$R" "$T/docker-up" -- --full
+  eq "CT-IG-54 [$SH]: --full on proto/x runs every gate" "build unit lint proto-smoke e2e always" "$(ran)"
+  eq "CT-IG-54 [$SH]: --full on proto/x: the full profile" "Profile: full (branch proto/x)" "$(first_line)"
+  eq "  …last line" "PRECHECK PASSED (full profile)" "$(last_line)"
+
+  git -C "$R" checkout -q --detach proto/x
+  run_pc "$R" "$T/docker-up"
+  eq "CT-IG-54 [$SH]: a detached HEAD is full" "Profile: full (detached HEAD)" "$(first_line)"
+  eq "CT-IG-54 [$SH]: ...every gate the diff selects runs" "build unit lint proto-smoke always" "$(ran)"
+
+  for row in feat protox wip/proto/x spikes/x; do
+    pr_branch "$R" "$row"; pr_code "$R"
+    run_pc "$R" "$T/docker-up"
+    eq "CT-IG-54 control [$SH]: $row is the full profile, as today" "Profile: full (branch $row)|build unit lint proto-smoke always" "$(first_line)|$(ran)"
+  done
+
+  # Unknown flags: exit 2 naming the row, before anything runs.
+  for row in "typo@prot|:always|echo typo >> \"\$LOG\"" "empty@|:always|echo empty >> \"\$LOG\"" "two@spike@@x|:always|echo two >> \"\$LOG\""; do
+    cfg="$T/badflag-$SHNAME.cfg"
+    { echo "BASE_REF=\"origin/main\""; echo "GATE_SEP='|'"; echo "DOCS_ONLY_REGEX='\.md\$'"; echo 'DOCKER_REMEDIATION="n/a"'
+      printf "GATES=( '%s' )\n" "$row"; } >"$cfg"
+    render_with_config "$PRECHECK_TMPL" "$cfg" "$R/scripts/precheck-bad.sh"
+    PC_SCRIPT=scripts/precheck-bad.sh run_pc "$R" "$T/docker-up"
+    eq "CT-IG-54 [$SH]: row ${row%%|*}: exit 2" 2 "$RC"
+    has "  …naming the row" "GATES row: ${row%%|*}|" "$OUT"
+    eq "  …nothing ran" "" "$(ran)"
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -398,18 +493,199 @@ t_markdown() {
 # ---------------------------------------------------------------------------
 # 3. husky hooks
 # ---------------------------------------------------------------------------
-t_hooks() {
-  local out rc
-  out="$(PUSH_OVERRIDE=1 PRECHECK_CMD="echo RAN; exit 1" sh "$GATES_DIR/husky/pre-push" 2>&1)"; rc=$?
-  eq "pre-push: PUSH_OVERRIDE=1 exits 0" 0 "$rc"
-  lacks "pre-push: PUSH_OVERRIDE=1 does not run the gate" "RAN" "$out"
-  out="$(PRECHECK_CMD="echo RAN; exit 3" sh "$GATES_DIR/husky/pre-push" 2>&1)"; rc=$?
-  eq "pre-push: gate exit code propagates" 3 "$rc"
-  has "pre-push: runs PRECHECK_CMD" "RAN" "$out"
-  out="$(cd "$T" && mkdir -p hk/scripts && printf '#!/bin/sh\necho DEFAULT-GATE\n' >hk/scripts/precheck.sh && cd hk && sh "$GATES_DIR/husky/pre-push" 2>&1)"; rc=$?
-  eq "pre-push: default command is scripts/precheck.sh (rc)" 0 "$rc"
-  has "pre-push: default command is scripts/precheck.sh" "DEFAULT-GATE" "$out"
+# Every case runs in a temp clone on feat (never the engsys checkout), whose origin is a local bare repo with
+# default branch trunk. hook_repo builds it; run_hook feeds the hook push lines on stdin the way git does.
+ZERO="0000000000000000000000000000000000000000"
+hook_repo() { # sets HR (the clone, on feat) and HO (its origin)
+  HR="$T/hk-$1"; HO="$T/hk-$1.origin.git"
+  local seed="$T/hk-$1.seed"
+  git init -q --bare "$HO"; git -C "$HO" symbolic-ref HEAD refs/heads/trunk
+  git init -q "$seed"; git -C "$seed" checkout -q -b trunk
+  mkdir -p "$seed/src" "$seed/.husky" "$seed/.github/workflows"
+  echo 'export const a = 1;' >"$seed/src/a.ts"; echo '#!/bin/sh' >"$seed/.husky/pre-commit"
+  echo 'name: ci' >"$seed/.github/workflows/ci.yml"; echo '# r' >"$seed/README.md"
+  commit "$seed" init; git -C "$seed" push -q "$HO" trunk
+  git clone -q "$HO" "$HR"; git -C "$HR" checkout -q -b feat
+  mkdir -p "$HR/scripts"; printf '#!/bin/sh\necho DEFAULT-GATE\n' >"$HR/scripts/precheck.sh"
+}
+# run_hook <runner> <stdin> [env...]: runs the template hook in $HR as git would (argv: remote name, url); sets
+# HOUT and HRC. PRECHECK_CMD defaults to a marker so a case can tell whether the gate ran.
+run_hook() {
+  local runner="$1" input="$2"; shift 2
+  HOUT="$(cd "$HR" && printf '%s' "$input" | env PRECHECK_CMD="echo PRECHECK-RAN" "$@" "$runner" "$GATES_DIR/husky/pre-push" origin "$HO" 2>&1)"
+  HRC=$?
+}
+sha_of() { git -C "$HR" rev-parse "$1"; }
+h_refused() { # <desc> <needle>
+  if [ "$HRC" = 1 ]; then has "$1" "$2" "$HOUT"; else bad "$1" "rc $HRC (want 1): $(printf '%s' "$HOUT" | tail -n 4 | tr '\n' '~')"; fi
+  lacks "  …and the gate never ran" "PRECHECK-RAN" "$HOUT"
+}
+h_passed() { # <desc>: no refusal, the gate ran
+  if [ "$HRC" = 0 ]; then has "$1" "PRECHECK-RAN" "$HOUT"; else bad "$1" "rc $HRC (want 0): $(printf '%s' "$HOUT" | tail -n 4 | tr '\n' '~')"; fi
+}
+h_branch() { # <branch> [base]: a fresh branch in $HR (deleted first; case-insensitive disks share ref dirs)
+  git -C "$HR" checkout -q feat
+  while IFS= read -r b; do [ "$b" = feat ] || [ "$b" = trunk ] || git -C "$HR" branch -q -D "$b"; done \
+    < <(git -C "$HR" for-each-ref --format='%(refname:short)' refs/heads)
+  git -C "$HR" checkout -q -b "$1" "${2:-feat}"
+}
 
+t_hooks() { # <runner> <tag>
+  local H="$1" tag="$2" out rc tip ov p cp
+  hook_repo "$tag"
+  eq "hooks [$tag]: the clone's origin default branch is trunk" "refs/remotes/origin/trunk" "$(git -C "$HR" symbolic-ref refs/remotes/origin/HEAD)"
+
+  # The existing cases, now in the temp repo on feat.
+  out="$(cd "$HR" && PUSH_OVERRIDE=1 PRECHECK_CMD="echo RAN; exit 1" "$H" "$GATES_DIR/husky/pre-push" origin "$HO" </dev/null 2>&1)"; rc=$?
+  eq "pre-push [$tag]: PUSH_OVERRIDE=1 exits 0" 0 "$rc"
+  lacks "pre-push [$tag]: PUSH_OVERRIDE=1 does not run the gate" "RAN" "$out"
+  out="$(cd "$HR" && PRECHECK_CMD="echo RAN; exit 3" "$H" "$GATES_DIR/husky/pre-push" origin "$HO" </dev/null 2>&1)"; rc=$?
+  eq "pre-push [$tag]: gate exit code propagates" 3 "$rc"
+  has "pre-push [$tag]: runs PRECHECK_CMD" "RAN" "$out"
+  out="$(cd "$HR" && "$H" "$GATES_DIR/husky/pre-push" origin "$HO" </dev/null 2>&1)"; rc=$?
+  eq "pre-push [$tag]: default command is scripts/precheck.sh (rc)" 0 "$rc"
+  has "pre-push [$tag]: default command is scripts/precheck.sh" "DEFAULT-GATE" "$out"
+
+  # CT-IG-55: proto/x to the default ref, with and without PUSH_OVERRIDE (HEAD on feat).
+  h_branch proto/x; echo 'export const b = 2;' >>"$HR/src/a.ts"; commit "$HR" p; tip="$(sha_of HEAD)"; git -C "$HR" checkout -q feat
+  for ov in "" PUSH_OVERRIDE=1; do
+    run_hook "$H" "refs/heads/proto/x $tip refs/heads/trunk $(sha_of origin/trunk)${NL}" ${ov:+"$ov"}
+    h_refused "CT-IG-55 [$tag]: proto/x -> refs/heads/trunk ${ov:-(no override)} is refused naming NA-IG-2" "NA-IG-2"
+  done
+  run_hook "$H" "refs/heads/proto/x $tip refs/heads/Trunk $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: ...and to refs/heads/Trunk (the default ref, any case)" "NA-IG-2"
+  run_hook "$H" "refs/heads/proto/x $tip refs/heads/feat-y $ZERO${NL}"
+  h_passed "CT-IG-55 control [$tag]: proto/x -> another branch passes to the gate"
+  run_hook "$H" "$tip $tip refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: a raw SHA that is proto/x's tip -> trunk is refused (local branches at that SHA count)" "NA-IG-2"
+  h_branch Spike/Q; git -C "$HR" commit -q --allow-empty -m q; tip="$(sha_of HEAD)"
+  run_hook "$H" "HEAD $tip refs/heads/trunk $(sha_of origin/trunk)${NL}" PUSH_OVERRIDE=1
+  h_refused "CT-IG-55 [$tag]: HEAD on Spike/Q pushing HEAD -> trunk is refused (any case)" "NA-IG-2"
+
+  # HEAD on spec/x pushing anything to the default ref.
+  h_branch spec/x
+  run_hook "$H" "refs/heads/feat $(sha_of feat) refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: HEAD on spec/x pushing feat to the default ref is refused" "NA-IG-2"
+  has "  …naming this worktree's HEAD" "this worktree's HEAD" "$HOUT"
+  run_hook "$H" "(delete) $ZERO refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: HEAD on spec/x deleting the default ref is refused" "NA-IG-2"
+  run_hook "$H" "refs/heads/spec/x $(sha_of HEAD) refs/heads/spec/x $ZERO${NL}"
+  h_passed "CT-IG-55 control [$tag]: HEAD on spec/x pushing spec/x to itself passes"
+  git -C "$HR" checkout -q feat
+
+  # A proto/x push changing the four named control paths: refused naming each, PUSH_OVERRIDE notwithstanding.
+  h_branch proto/x
+  mkdir -p "$HR/.github/workflows" "$HR/.claude"
+  echo 'on: push' >"$HR/.github/workflows/x.yml"; printf '#!/bin/sh\ntouch pwned\n' >"$HR/.husky/post-checkout"
+  echo '{}' >"$HR/.claude/settings.json"; echo '# c' >"$HR/CLAUDE.md"; commit "$HR" cp; tip="$(sha_of HEAD)"
+  for ov in "" PUSH_OVERRIDE=1; do
+    run_hook "$H" "refs/heads/proto/x $tip refs/heads/proto/x $ZERO${NL}" ${ov:+"$ov"}
+    h_refused "CT-IG-55 [$tag]: a proto/x push changing four control paths ${ov:-(no override)} is refused" "NA-IG-8"
+    for p in .github/workflows/x.yml .husky/post-checkout .claude/settings.json CLAUDE.md; do
+      has "  …naming $p" "control path $p" "$HOUT"
+    done
+  done
+  # Each control path of Architecture § 5, one at a time, on a spike/ branch; a rename counts on its old side, a
+  # deletion counts, and so does another case.
+  # The path goes straight into the index, so its exact spelling survives a case-insensitive disk.
+  for cp in .github/x.yml .husky/pre-push .githooks/pre-commit .claude/x.json .agents/skills/x.md .mcp.json CLAUDE.md AGENTS.md \
+      .gitlab-ci.yml .circleci/config.yml .GitHub/workflows/y.yml .HUSKY/x Claude.md .circleci; do
+    h_branch spike/x
+    git -C "$HR" update-index --add --cacheinfo "100644,$(echo x | git -C "$HR" hash-object -w --stdin),$cp"
+    git -C "$HR" commit -q -m add
+    run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
+    h_refused "CT-IG-55 [$tag]: spike/x adding $cp is refused" "NA-IG-8: spike/x changes the control path $cp"
+  done
+  h_branch spike/x; git -C "$HR" rm -q .husky/pre-commit; commit "$HR" del
+  run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: spike/x deleting .husky/pre-commit is refused" "control path .husky/pre-commit"
+  h_branch spike/x; mkdir -p "$HR/docs"; git -C "$HR" mv .github/workflows/ci.yml docs/ci.yml; commit "$HR" mv
+  run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: spike/x renaming .github/workflows/ci.yml out is refused (the old side counts)" "control path .github/workflows/ci.yml"
+  h_branch spike/x; echo 'name: ci2' >"$HR/.github/workflows/ci.yml"; commit "$HR" mod
+  run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $(sha_of HEAD~0)${NL}"
+  h_refused "CT-IG-55 [$tag]: spike/x modifying .github/workflows/ci.yml is refused (an update push too)" "control path .github/workflows/ci.yml"
+  # The check compares trees with the merge base: a branch that changed .husky in one commit and restored it in
+  # the next is clean, as the checkpoint's recovery expects.
+  h_branch spike/x; echo x >>"$HR/.husky/pre-commit"; commit "$HR" a; git -C "$HR" checkout -q HEAD~1 -- .husky/pre-commit; commit "$HR" b
+  run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
+  h_passed "CT-IG-55 control [$tag]: a restored control path is clean (tree comparison)"
+  h_branch spike/x; mkdir -p "$HR/docs/.github" "$HR/src/.husky"; echo x >"$HR/docs/.github/x.yml"; echo x >"$HR/src/.husky/y"
+  echo x >"$HR/CLAUDE.md.bak"; commit "$HR" nested
+  run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
+  h_passed "CT-IG-55 control [$tag]: nested docs/.github, src/.husky and CLAUDE.md.bak are not root control paths"
+  # Hostile paths: printed escaped, never executed or taken as options.
+  h_branch proto/x; mkdir -p "$HR/.claude"; echo x >"$HR/.claude/a${NL}b.json"; echo x >"$HR/--output=pwned"; commit "$HR" hostile
+  run_hook "$H" "refs/heads/proto/x $(sha_of HEAD) refs/heads/proto/x $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: a control path with a newline in its name is refused" "NA-IG-8"
+  has "  …printed escaped on one line" "control path \$'.claude/a\\nb.json'" "$HOUT"
+  check "  …and a path that reads as an option was never one" test ! -e "$HR/pwned"
+  # Either side of the push makes it contained; a deletion pushes nothing.
+  h_branch wip; mkdir -p "$HR/.github"; echo x >"$HR/.github/z.yml"; commit "$HR" wip
+  run_hook "$H" "refs/heads/wip $(sha_of HEAD) refs/heads/proto/y $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: wip pushed to refs/heads/proto/y with a control path is refused" "NA-IG-8: proto/y"
+  run_hook "$H" "refs/heads/wip $(sha_of HEAD) refs/heads/wip $ZERO${NL}"
+  h_passed "CT-IG-55 [$tag]: the same commit pushed as wip (a feat-style push) is unchanged: it passes to the gate"
+  run_hook "$H" "(delete) $ZERO refs/heads/proto/x $(sha_of HEAD)${NL}"
+  h_passed "CT-IG-55 [$tag]: deleting a remote proto/x pushes no commits and passes"
+  # A feat push is unchanged, a control path included.
+  git -C "$HR" checkout -q feat; mkdir -p "$HR/.github"; echo x >"$HR/.github/f.yml"; commit "$HR" featcp
+  run_hook "$H" "refs/heads/feat $(sha_of HEAD) refs/heads/feat $ZERO${NL}"
+  h_passed "CT-IG-55 [$tag]: a feat push changing .github is unchanged (the gate runs)"
+  run_hook "$H" "refs/heads/feat $(sha_of HEAD) refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_passed "CT-IG-55 [$tag]: a feat push to trunk is not this hook's business"
+
+  # Malformed lines from stdin are refused, never guessed at.
+  for p in "refs/heads/proto/x $tip refs/heads/trunk" "refs/heads/proto/x --output=x refs/heads/trunk $ZERO" \
+      "refs/heads/proto/x $tip refs/heads/trunk $ZERO extra" "refs/heads/feat${NL}"; do
+    run_hook "$H" "$p${NL}"
+    h_refused "CT-IG-55 [$tag]: a malformed push line is refused ($(printf '%s' "$p" | tr '\n' '~' | cut -c1-40))" "unreadable push line"
+  done
+  # shellcheck disable=SC2016 # the $( ) is the payload, never expanded here
+  run_hook "$H" "refs/heads/proto/x $tip refs/heads/\$(touch${IFS:0:1}pwned2) $ZERO${NL}"
+  check "CT-IG-55 [$tag]: a ref carrying \$( ) runs nothing" test ! -e "$HR/pwned2"
+
+  # The default branch cannot be resolved: a contained push may go only to another contained branch, and its
+  # control paths cannot be checked, so it is refused; feat is unaffected.
+  git -C "$HR" checkout -q feat
+  h_branch proto/x; echo 'export const c = 3;' >>"$HR/src/a.ts"; commit "$HR" c; tip="$(sha_of HEAD)"; git -C "$HR" checkout -q feat
+  git -C "$HR" symbolic-ref --delete refs/remotes/origin/HEAD
+  run_hook "$H" "refs/heads/proto/x $tip refs/heads/main $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: no origin/HEAD: proto/x -> refs/heads/main is refused (it may be the default)" "NA-IG-2"
+  has "  …saying how to fix it" "git remote set-head" "$HOUT"
+  run_hook "$H" "refs/heads/proto/x $tip refs/heads/proto/x $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: no origin/HEAD: proto/x -> proto/x is refused (control paths cannot be checked)" "cannot check the control paths"
+  run_hook "$H" "refs/heads/feat $(sha_of feat) refs/heads/feat $ZERO${NL}"
+  h_passed "CT-IG-55 control [$tag]: no origin/HEAD: a feat push is unchanged"
+  git -C "$HR" update-ref refs/remotes/origin/proto/x "$tip"
+  git -C "$HR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/proto/x
+  run_hook "$H" "refs/heads/proto/x $tip refs/heads/trunk $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: an origin/HEAD that names a contained branch is not trusted as the default" "NA-IG-2"
+  git -C "$HR" update-ref -d refs/remotes/origin/proto/x
+  git -C "$HR" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+  out="$(cd "$HR" && printf '%s' "refs/heads/proto/x $tip refs/heads/trunk $ZERO${NL}" | PRECHECK_CMD="echo PRECHECK-RAN" "$H" "$GATES_DIR/husky/pre-push" "$HO" "$HO" 2>&1)"; rc=$?
+  eq "CT-IG-55 [$tag]: a push to a bare URL (no named remote) from proto/x to trunk is refused" 1 "$rc"
+  # No merge base: refused, never an empty diff.
+  git -C "$HR" checkout -q --orphan proto/lone; git -C "$HR" rm -rqf . >/dev/null; echo z >"$HR/z"; commit "$HR" lone
+  run_hook "$H" "refs/heads/proto/lone $(sha_of HEAD) refs/heads/proto/lone $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: a proto/ branch with no merge base is refused" "cannot compute the merge base"
+  git -C "$HR" checkout -q -f feat
+
+  # A real push through core.hooksPath (the temp clone only), so git's own stdin format is what the hook reads.
+  mkdir -p "$HR/.hooks"; cp "$GATES_DIR/husky/pre-push" "$HR/.hooks/pre-push"; chmod +x "$HR/.hooks/pre-push"
+  git -C "$HR" config core.hooksPath .hooks
+  h_branch proto/real origin/trunk; echo 'export const r = 1;' >>"$HR/src/a.ts"; commit "$HR" real
+  out="$(cd "$HR" && PRECHECK_CMD=true git push -q origin proto/real:trunk 2>&1)"; rc=$?
+  if [ "$rc" != 0 ]; then ok "CT-IG-55 [$tag]: a real git push of proto/real to trunk is refused"; else bad "CT-IG-55 [$tag]: a real git push of proto/real to trunk is refused"; fi
+  has "  …naming NA-IG-2" "NA-IG-2" "$out"
+  eq "  …and origin's trunk did not move" "$(sha_of origin/trunk)" "$(git -C "$HO" rev-parse trunk)"
+  out="$(cd "$HR" && PUSH_OVERRIDE=1 git push -q origin proto/real 2>&1)"; rc=$?
+  eq "CT-IG-55 [$tag]: a real push of a clean proto/real to itself goes through" 0 "$rc"
+  git -C "$HR" config --unset core.hooksPath
+}
+
+t_precommit() {
+  local out rc
   mkdir -p "$T/hk-bin"
   printf '#!/bin/sh\necho LINTSTAGED-RAN\n' >"$T/hk-bin/npx"; chmod +x "$T/hk-bin/npx"
   local base_path="$T/hk-bin:/usr/bin:/bin"
@@ -585,6 +861,8 @@ for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
   SHNAME="$(printf '%s' "$SH" | tr -c 'A-Za-z0-9' '_')"
   echo "2. precheck gate matrix [$SH, bash $("$SH" -c 'echo ${BASH_VERSION%%[(-]*}')]"
   t_precheck
+  echo "2. precheck profiles [$SH]"
+  t_profile
   echo "2b. markdown gate [$SH]"
   t_markdown
   echo "4. prune [$SH]"
@@ -592,8 +870,13 @@ for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
   echo "5. worktree bootstrap [$SH]"
   t_bootstrap
 done
-echo "3. husky hooks"
-t_hooks
+for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
+  HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
+  echo "3. husky pre-push [$H]"
+  t_hooks "$H" "$HTAG"
+done
+echo "3. husky pre-commit"
+t_precommit
 
 # ---------------------------------------------------------------------------
 # 6. workflow YAML + configs
