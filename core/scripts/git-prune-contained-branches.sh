@@ -201,9 +201,11 @@ while IFS=' ' read -r tip ref; do
   if [ "$APPLY" -eq 0 ]; then
     printf 'would push %s, then delete %s @ %s\n' "$keepref" "$b" "$tip"; would=$((would + 1)); continue
   fi
-  # The keep ref, create-only: a new ref (*) or one already at this SHA (=) is success; anything else keeps the branch.
-  pushed="$("${G[@]}" push --porcelain --force-with-lease="$keepref:" origin "$final:$keepref" 2>/dev/null)" || pushed=""
-  if ! printf '%s\n' "$pushed" | awk -F '\t' -v want="$final:$keepref" '($1 == "*" || $1 == "=") && $2 == want { ok = 1 } END { exit !ok }'; then
+  # The keep ref, create-only: a new ref (*) or one already at this SHA (=) is success; anything else keeps the branch. The
+  # source is <sha>^{commit}, which no local ref name can match: a bare 40-hex source is matched against ref names first, so a
+  # local tag named for the SHA would be pushed instead (review round 3, I1).
+  pushed="$("${G[@]}" push --porcelain --force-with-lease="$keepref:" origin "$final^{commit}:$keepref" 2>/dev/null)" || pushed=""
+  if ! printf '%s\n' "$pushed" | awk -F '\t' -v want="$final^{commit}:$keepref" '($1 == "*" || $1 == "=") && $2 == want { ok = 1 } END { exit !ok }'; then
     keep "$b" "keep_ref_failed (origin did not take $keepref create-only, or holds it at another SHA)"; continue
   fi
   # Compare-and-swap: one ref per push, deleted only while origin still holds the tip verified above.

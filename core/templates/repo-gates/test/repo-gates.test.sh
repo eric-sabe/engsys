@@ -943,7 +943,7 @@ run_prune_c() { # [args...]: run the script in the clone with the shims first on
 
 t_prune_contained() {
   PR_O="$T/pcb-origin-$SHNAME/acme/app.git" PR_R="$T/pcb-$SHNAME" PR_L="$T/pcb-log-$SHNAME"
-  local f_ok f_moved f_ksame f_kdiff f_kfail tip_ok tip_moved tip_ksame before b old
+  local f_ok f_moved f_ksame f_kdiff f_kfail f_ktag f_kforced tip_ok tip_moved tip_ksame before b old
   mkdir -p "$PR_L/bin" "$(dirname "$PR_O")"
   git init -q --bare --initial-branch=trunk "$PR_O"
   git init -q --initial-branch=trunk "$PR_R"; git -C "$PR_R" remote add origin "$PR_O"
@@ -980,6 +980,10 @@ t_prune_contained() {
   f_ksame="$(pc_branch proto/ksame concl)";       pc_trunk ksame.md "$(pc_spec ksame proto/ksame concluded killed "$(days_ago 15)" "$f_ksame")"
   f_kdiff="$(pc_branch proto/kdiff concl)";       pc_trunk kdiff.md "$(pc_spec kdiff proto/kdiff concluded killed "$(days_ago 15)" "$f_kdiff")"
   f_kfail="$(pc_branch proto/kfail concl)";       pc_trunk kfail.md "$(pc_spec kfail proto/kfail concluded killed "$(days_ago 15)" "$f_kfail")"
+  # review round 3: a local tag named for the final_sha must not become the push source (I1); a push that reports a forced update
+  # with exit 0 must still keep the branch (I2)
+  f_ktag="$(pc_branch proto/ktag concl)";         pc_trunk ktag.md "$(pc_spec ktag proto/ktag concluded killed "$(days_ago 15)" "$f_ktag")"
+  f_kforced="$(pc_branch proto/kforced concl)";   pc_trunk kforced.md "$(pc_spec kforced proto/kforced concluded killed "$(days_ago 15)" "$f_kforced")"
   git --git-dir="$PR_O" update-ref "refs/engsys/contained/$f_ksame" "$f_ksame"
   git --git-dir="$PR_O" update-ref "refs/engsys/contained/$f_kdiff" "$PR_B"
   # review round 1, I6: a branch already gone from origin, still in this clone's remote-tracking refs
@@ -991,6 +995,7 @@ t_prune_contained() {
   # shellcheck disable=SC2016 # the payloads are the point
   for b in 'proto/a;b' 'proto/$(touch${IFS}pwned)' 'proto/$(id)'; do git -C "$PR_R" push -q origin "$PR_B:refs/heads/$b"; done
   git -C "$PR_R" checkout -q trunk; git -C "$PR_R" fetch -q origin; git --git-dir="$PR_O" update-ref -d refs/heads/proto/gone
+  git -C "$PR_R" tag "$f_ktag" "$PR_B"
   git -C "$PR_R" branch -q proto/wt origin/proto/wt; git -C "$PR_R" worktree add -q "$T/pcb-wt-$SHNAME" proto/wt
   tip_ok="$(git -C "$PR_R" rev-parse origin/proto/ok)"; tip_moved="$(git -C "$PR_R" rev-parse origin/proto/moved)"; tip_ksame="$(git -C "$PR_R" rev-parse origin/proto/ksame)"
   # a commit origin holds for the shim to move proto/moved to, between the check and the delete
@@ -1010,7 +1015,8 @@ SH
 case " \$* " in
   *" push "*) printf '%s\n' "\$*" >>$(printf '%q' "$PR_L/push.log")
     case " \$* " in *" :refs/heads/proto/moved "*) $(printf '%q' "$(command -v git)") --git-dir=$(printf '%q' "$PR_O") update-ref refs/heads/proto/moved $PR_LATE ;; esac
-    case " \$* " in *":refs/engsys/contained/$f_kfail "*) echo "remote: refusing refs/engsys" >&2; exit 1 ;; esac ;;
+    case " \$* " in *":refs/engsys/contained/$f_kfail "*) echo "remote: refusing refs/engsys" >&2; exit 1 ;; esac
+    case " \$* " in *":refs/engsys/contained/$f_kforced "*) printf 'To origin\n+\t%s^{commit}:refs/engsys/contained/%s\t(forced update)\nDone\n' $f_kforced $f_kforced; exit 0 ;; esac ;;
 esac
 exec $(printf '%q' "$(command -v git)") "\$@"
 SH
@@ -1042,19 +1048,23 @@ SH
   run_prune_c --apply --repo acme/app
   eq "CT-IG-59: --apply exits 0" 0 "$RC"
   has "CT-IG-59: --apply deletes the spec-only conclusion commit on final_sha, concluded +15 days" "deleted proto/ok @ $tip_ok" "$OUT"
-  eq "CT-IG-59: --apply deletes only proto/ok and proto/ksame on origin" "$(tr ' ' '\n' <<<"$before" | grep -vxe proto/ok -e proto/ksame | sort | tr '\n' ' ' | sed 's/ $//')" "$(pc_origin_branches)"
+  eq "CT-IG-59: --apply deletes only proto/ok, proto/ksame and proto/ktag on origin" "$(tr ' ' '\n' <<<"$before" | grep -vxe proto/ok -e proto/ksame -e proto/ktag | sort | tr '\n' ' ' | sed 's/ $//')" "$(pc_origin_branches)"
   eq "keep refs: proto/ok's final_sha is kept on origin under refs/engsys/contained/<final_sha>" "$f_ok" "$(git --git-dir="$PR_O" rev-parse -q --verify "refs/engsys/contained/$f_ok")"
-  has "  …pushed create-only (an empty lease), before the delete" "push --porcelain --force-with-lease=refs/engsys/contained/$f_ok: origin $f_ok:refs/engsys/contained/$f_ok" "$(cat "$PR_L/push.log")"
+  has "  …pushed create-only (an empty lease), before the delete" "push --porcelain --force-with-lease=refs/engsys/contained/$f_ok: origin $f_ok^{commit}:refs/engsys/contained/$f_ok" "$(cat "$PR_L/push.log")"
   eq "  …in that order" "refs/engsys/contained/$f_ok :refs/heads/proto/ok" "$(grep -oE "refs/engsys/contained/$f_ok\$| :refs/heads/proto/ok\$" "$PR_L/push.log" | sed 's/^ //' | tr '\n' ' ' | sed 's/ $//')"
   has "keep refs: one already on origin at the same SHA is fine: deleted" "deleted proto/ksame @ $tip_ksame" "$OUT"
   has "keep refs: one already on origin at another SHA keeps the branch" "keep    proto/kdiff: keep_ref_failed" "$OUT"
   eq "  …and is not overwritten (create-only)" "$PR_B" "$(git --git-dir="$PR_O" rev-parse "refs/engsys/contained/$f_kdiff")"
   has "keep refs: a keep-ref push that fails keeps the branch" "keep    proto/kfail: keep_ref_failed" "$OUT"
   check "  …which origin still holds" git --git-dir="$PR_O" rev-parse -q --verify refs/heads/proto/kfail
+  eq "review round 3, I1: a local tag named for the final_sha is not pushed: origin's keep ref holds the final_sha" "$f_ktag" "$(git --git-dir="$PR_O" rev-parse -q --verify "refs/engsys/contained/$f_ktag")"
+  has "  …and the branch is deleted" "deleted proto/ktag @" "$OUT"
+  has "review round 3, I2: a keep-ref push that reports a forced update (exit 0) keeps the branch" "keep    proto/kforced: keep_ref_failed" "$OUT"
+  check "  …which origin still holds" git --git-dir="$PR_O" rev-parse -q --verify refs/heads/proto/kforced
   has "CT-IG-59: the shim moved proto/moved between the check and the delete: kept" "keep    proto/moved: tip_moved" "$OUT"
   eq "  …and origin still holds the moved tip" "$PR_LATE" "$(git --git-dir="$PR_O" rev-parse refs/heads/proto/moved)"
-  eq "CT-IG-59: one delete push per deleted ref (proto/ok, proto/ksame, proto/moved)" 3 "$(grep -c ' :refs/heads/' "$PR_L/push.log")"
-  eq "  …and one keep-ref push before each (and for proto/kdiff and proto/kfail, which stop there)" 5 "$(grep -c ':refs/engsys/contained/' "$PR_L/push.log")"
+  eq "CT-IG-59: one delete push per deleted ref (proto/ok, proto/ksame, proto/ktag, proto/moved)" 4 "$(grep -c ' :refs/heads/' "$PR_L/push.log")"
+  eq "  …and one keep-ref push before each (and for proto/kdiff, proto/kfail and proto/kforced, which stop there)" 7 "$(grep -c ':refs/engsys/contained/' "$PR_L/push.log")"
   has "CT-IG-59: proto/ok's push is a compare-and-swap on its verified tip, one ref" \
     "push --quiet --force-with-lease=refs/heads/proto/ok:$tip_ok origin :refs/heads/proto/ok" "$(cat "$PR_L/push.log")"
   has "  …and so is proto/moved's" "--force-with-lease=refs/heads/proto/moved:$tip_moved origin :refs/heads/proto/moved" "$(cat "$PR_L/push.log")"
