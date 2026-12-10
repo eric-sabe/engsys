@@ -1848,6 +1848,7 @@ process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value }));`;
       const hits = timed(`return cc.touchesEscalations([${JSON.stringify(t)}], []);`);
       assert.equal(hits.length, 1, `${t}: fails closed, so it escalates`);
       assert.equal(hits[0].path, t);
+      assert.match(hits[0].unbounded, /^glob_unbounded: brace groups expanding to/, 'named');
     }
   });
 
@@ -1855,6 +1856,8 @@ process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value }));`;
     const res = timed(`return cc.verifyContract({ issueContracts: [${legacy([BRACE16])}], changedFiles: ['src/ab/x.ts', 'src/zz/x.ts'], phase: 'pr', checkTestIds: false });`);
     assert.equal(res.ok, false);
     assert.equal(res.exitCode, 1);
+    assert.equal(res.status, 'glob_unbounded', 'named, and not cleared as an undeclared touch could be');
+    assert.deepEqual(res.unboundedTouches.map((x) => x.path), ['src/ab/x.ts', 'src/zz/x.ts']);
   });
 
   it('sensitiveGlobRegExp backtracking: 1,000 entries of 500 characters made of ?* runs give the exact answer', () => {
@@ -1868,9 +1871,10 @@ process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value }));`;
 
   it('sensitiveGlobRegExp backtracking: 1,000 entries of *a runs against a 4 KB segment escalate (exactly, or by failing closed)', () => {
     const g = `x/${'*a'.repeat(248)}z`;
-    const v = timed(`return cc.pathEscalations(['x/' + 'a'.repeat(4000)], Array(1000).fill(${JSON.stringify(g)})).length;`);
-    assert.ok(v <= 1, 'at most the one path');
-    // Before #378 this never finished; its exact answer is "no match", so an escalation here is fail-closed and allowed.
+    const v = timed(`return cc.pathEscalations(['x/' + 'a'.repeat(4000)], Array(1000).fill(${JSON.stringify(g)}));`);
+    assert.ok(v.length <= 1, 'at most the one path');
+    // Before #378 this never finished; its exact answer is "no match", so an escalation here must be fail-closed, and named.
+    for (const h of v) assert.match(h.unbounded, /^glob_budget_exceeded/);
   });
 
   it('**/a/**/b/**/*.pem against a 6 KB path: the exact answer, on the diff check', () => {
@@ -1890,15 +1894,18 @@ process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value }));`;
     // A miss is the slow case for path.matchesGlob (each ** tries every split); before #378 this never finished.
     const res = timed(`return cc.verifyContract({ issueContracts: [${legacy(['**/a/**/b/**/*.pem'])}], changedFiles: [${JSON.stringify(DEEP + 'k.pm')}], phase: 'pr', checkTestIds: false });`);
     assert.equal(res.ok, false, 'an unchecked file is never covered');
+    assert.equal(res.status, 'glob_unbounded');
   });
 
   it('the overlap check: a 60 KB touches list against 20, then 1,000, entries of 500 characters escalates', () => {
     for (const entries of [20, 1000]) {
       const v = timed(`const touches = Array.from({ length: 120 }, (_, i) => 'svc/' + '*a'.repeat(247) + i);
         const sens = Array.from({ length: ${entries} }, (_, i) => 'svc/' + '*b'.repeat(247) + i);
-        return cc.touchesEscalations(touches, sens).length;`);
-      // Before #378 the 20-entry case took about 4 s and found no overlap; the exact answer is none, so escalating is fail-closed.
-      assert.ok(v >= 0 && v <= 120, `${entries} entries`);
+        return cc.touchesEscalations(touches, sens);`);
+      // Before #378 the 20-entry case took about 4 s and found no overlap; the exact answer is none, so every escalation
+      // here is fail-closed, and named.
+      assert.ok(v.length <= 120, `${entries} entries`);
+      for (const h of v) assert.match(h.unbounded ?? '', /^glob_(unbounded|budget_exceeded)/, JSON.stringify(h).slice(0, 200));
     }
   });
 });
