@@ -1424,7 +1424,7 @@ ancestry_pr "$A8" agent/8-y
 printf '%s\n' 2 >"$T/term-at-pull"; rm -f "$T/pull.count"; rm -rf "$T/runtmp"; mkdir -p "$T/runtmp"
 TMPDIR="$T/runtmp" runj
 rc_is "TERM after the fetch (at the final head read): the run ends 143" 143
-LEFT="$(ls -A "$T/runtmp" | grep -v '^engsys-mm-rulesets' || true)"   # the ruleset cache stays by design
+LEFT="$(find "$T/runtmp" -mindepth 1 -maxdepth 1 ! -name 'engsys-mm-rulesets*' 2>/dev/null)"   # the ruleset cache stays by design
 if [ -z "$LEFT" ]; then ok "  …and the run's stores and namespace (its temp directory) are removed on the signal"; else bad "  …temp dir removed on TERM" "$LEFT"; fi
 rm -f "$T/term-at-pull" "$T/pull.count"
 
