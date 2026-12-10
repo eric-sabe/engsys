@@ -15,7 +15,14 @@ Issue: #$ARGUMENTS
 node <engsys-root>/scripts/start-gate.mjs $ARGUMENTS --repo <owner/name>
 ```
 
-It fetches `origin`, writes `tmp/issue-$ARGUMENTS.json` (the issue with its resolved trust, via `issue-contract.mjs fetch`) and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit** — 5 (spec not on the default branch, `G1`/`G1b`), 7 (no spec, `G4`), 9 (no trusted meta, `G6`), 1 (the fetch or any other failure), 2 (bad arguments): relay the script's stderr to the operator verbatim, create no worktree, claim nothing, and do not dispatch Isabelle. Exit 0 and silence means go (warnings, such as `operator_source_default`, are printed on stderr; relay them too). Do not rewrite the script's message and do not retry around it. Only after exit 0 continue below.
+It fetches `origin`, writes `tmp/issue-$ARGUMENTS.json` (the issue with its resolved trust, via `issue-contract.mjs fetch`) and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit**: relay the script's stderr to the operator verbatim, create no worktree, claim nothing, and do not dispatch Isabelle. Exit 0 and silence means go (warnings, such as `operator_source_default`, are printed on stderr; relay them too). Do not rewrite the script's message and do not retry around it. Only after exit 0 continue below. Each exit, the message it prints (Product § 9 of the intent-gradient spec) and the next step that message names:
+
+- `5`: a cited spec is not on the default branch (`G1`, naming the open spec PR, or `G1b`). Next: merge the spec PR to approve the spec, or re-run `/spec #<n>` (or close the issue).
+- `6`: a bug with no trusted bug spec (`G3` for each bug-spec block that was ignored, then `G2`). Next: run `/file-issue #<n>` to analyse it, then re-run `/implement-issue <n>`.
+- `7`: no spec (`G4`). Next: run `/spec #<n>`.
+- `8`: a bug whose `touches` (or, at the pr phase, whose diff) reach a tripwire path or a `security_sensitive_globs` entry, which a bug spec cannot cover (`G5`, naming the path). Next: run `/spec #<n>`.
+- `9`: no trusted engsys meta (`G6`). Next: run `/spec #<n>`; if it is a bug, run `/file-issue #<n>`.
+- `1`: the fetch or any other failure (contract-check's own words); `2`: bad arguments.
 
 At the pre-push gate (step 4) the start gate runs again inside the worktree with `--phase pr`, which decides trust again and checks the diff in the same process; no file is carried over. (`worker-run` reads the contract frozen into its package.)
 
