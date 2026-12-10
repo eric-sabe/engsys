@@ -87,7 +87,9 @@ fi
 #     as the contained-branch guard matches heads) the env sync is skipped, so
 #     installing dependencies there does not bring real credentials in. A
 #     prototype that needs config gets it from a committed .env.example.
-branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
+# The full ref, stripped: `--short` would print heads/spike/x when a tag spike/x exists.
+branch="$(git symbolic-ref -q HEAD 2>/dev/null || true)"
+case "$branch" in refs/heads/?*) branch="${branch#refs/heads/}" ;; *) branch="" ;; esac
 branch_lc="$(printf '%s' "$branch" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
 contained=0
 case "$branch_lc" in spike/*|proto/*) contained=1 ;; esac
