@@ -1352,12 +1352,36 @@ describe('#380 the start gate\'s exits in the docs that run it (drift test)', ()
     });
     return out;
   };
+  /**
+   * Every exit code start-gate.mjs can produce (review round 1, W2): each literal `return N` and `exitCode = N` in its
+   * source, and, where it passes contract-check's code through (`return rc`, `return res.exitCode`), every code
+   * contract-check can give: its STATUS_EXIT values, the literals its main and usageFail return, and the literals of
+   * its `exitCode:` fields.
+   */
+  const allExitCodes = (STATUS_EXIT) => {
+    const literals = (src) => [...src.matchAll(/\breturn (\d+);|\bexitCode\s*=\s*(\d+)\b/g)].map((m) => Number(m[1] ?? m[2]));
+    const gate = read380('core/scripts/start-gate.mjs');
+    const codes = new Set(literals(gate));
+    if (/\breturn (?:rc|res\.exitCode);/.test(gate)) {
+      const cc = read380('core/lib/contract-check.mjs');
+      const main = cc.slice(cc.indexOf('function usageFail('));
+      for (const c of literals(main)) codes.add(c);
+      for (const m of cc.matchAll(/\bexitCode: ([^,\n}]+)/g)) for (const d of m[1].matchAll(/\b(\d+)\b/g)) codes.add(Number(d[1]));
+      for (const c of Object.values(STATUS_EXIT)) codes.add(c);
+    }
+    return [...codes].sort((a, b) => a - b);
+  };
   /** The slash commands a catalog message names (its next step), as `/<cmd> #<n>` or `/<cmd> <n>`. */
   const nextSteps = (catalog, id) => [...new Set(catalog.get(id).flatMap((t) => [...t.matchAll(/\/[a-z-]+ #?<n>/g)].map((x) => x[0])))];
   /** What a doc section is missing: for each code, its `- \`N\`` bullet, each catalog id, and each next step. */
   const missingIn = (section, codes, byCode, catalog) => {
     const missing = [];
     for (const code of codes) {
+      if (code === 0) { if (!/\bExit 0\b/.test(section)) missing.push('exit 0'); continue; }
+      if (!byCode.has(code)) {
+        if (!section.split('\n').some((l) => /^\s*- /.test(l) && l.includes(`\`${code}\``))) missing.push(`exit ${code}`);
+        continue;
+      }
       const line = section.split('\n').find((l) => new RegExp(`^\\s*- \`${code}\`:`).test(l));
       if (!line) { missing.push(`exit ${code}`); continue; }
       for (const id of byCode.get(code) ?? []) {
@@ -1385,7 +1409,7 @@ describe('#380 the start gate\'s exits in the docs that run it (drift test)', ()
   it('implement-issue.md and agent-implementation-workflow.md Phase 0 name every exit, its message and its next step', async () => {
     const { STATUS_EXIT } = await import('../core/lib/contract-check.mjs');
     const byCode = handlers();
-    const codes = [...new Set([...Object.values(STATUS_EXIT), ...byCode.keys()])];
+    const codes = allExitCodes(STATUS_EXIT);
     const catalog = parseCatalog();
     for (const [rel, from, to] of DOCS) {
       assert.deepEqual(missingIn(between(read380(rel), from, to), codes, byCode, catalog), [], rel);
@@ -1394,12 +1418,13 @@ describe('#380 the start gate\'s exits in the docs that run it (drift test)', ()
     const p3 = between(read380('core/workflows/agent-implementation-workflow.md'), '## Phase 3:', '## Phase 4:');
     const exits = p3.split('\n').find((l) => /exits with contract-check's code/.test(l)) ?? '';
     for (const code of codes) assert.match(exits, new RegExp(`\\b${code}\\b`), `Phase 3 names exit ${code}`);
+    assert.deepEqual(codes.filter((c) => c > 2), [...byCode.keys()].sort((a, b) => a - b), 'every code above 2 has a handler that prints a catalog message');
   });
 
   it('control: a doc that drops exit 8, or names 6 without G2\'s next step, is caught', async () => {
     const { STATUS_EXIT } = await import('../core/lib/contract-check.mjs');
     const byCode = handlers();
-    const codes = [...new Set([...Object.values(STATUS_EXIT), ...byCode.keys()])];
+    const codes = allExitCodes(STATUS_EXIT);
     const catalog = parseCatalog();
     for (const [rel, from, to] of DOCS) {
       const section = between(read380(rel), from, to);
