@@ -357,6 +357,14 @@ rc_is "a CRLF body is adopted" 0
 has "…wrapping the older pair too" "$OUT" "the older <!-- old --> pair around it"
 run bash "$S/broker-heartbeat.sh" --repo acme/app --issue 205
 rc_is "…and the heartbeat then succeeds" 0
+# the read-back must see its line in a large body: with grep -q at the end of a pipe under pipefail, the
+# writer's SIGPIPE after the early match would read as "lost to a concurrent edit" (SC2337)
+mkdir -p "$FAKE/gh/issues/206"; printf 'x' >"$FAKE/gh/issues/206/title"; printf OPEN >"$FAKE/gh/issues/206/state"
+{ printf 'Head\n<!-- broker-heartbeat -->\nlast: 2026-03-03T03:03:03Z — status: old\n<!-- /broker-heartbeat -->\n'
+  printf '%0300000d\n' 0 | tr 0 x; } >"$FAKE/gh/issues/206/body"
+run env BROKER_HEARTBEAT_RETRY_SECS=0 bash "$S/broker-heartbeat.sh" --repo acme/app --issue 206 --status big
+rc_is "a heartbeat in a large body sticks first time" 0
+hasnt "…with no retry" "$OUT" "retrying"
 
 # refusals: closed, missing, malformed
 : >"$FAKE/gh.log"
@@ -625,6 +633,11 @@ rc_is "a restart command that reads as destructive is refused" 2
 has "…for the hard rule" "$OUT" "refusing a restart command that reads as destructive"
 run $H --restart-cmd "docker system prune -af"
 rc_is "…a prune too" 2
+# grep -q stops reading at the first match; fed through a pipe under pipefail, the writer's SIGPIPE
+# would fail the test and let a destructive command through (SC2337). A long multi-line command makes that race certain.
+run $H --dry-run --restart-cmd "runtime delete
+$(yes x | head -n 150000)"
+rc_is "…even one long enough to outrun grep's read" 2
 sed 's#^  restart_cmd: .*#  restart_cmd: ""#' "$CFG/resource-broker.yml" >"$T/no-host.yml"
 run bash "$S/broker-host-window.sh" --config "$T/no-host.yml"
 rc_is "with no restart command there is no host window" 2

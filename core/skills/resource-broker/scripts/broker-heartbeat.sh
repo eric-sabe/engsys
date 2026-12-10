@@ -95,7 +95,10 @@ while :; do
 
   "$FLEET_GH" issue edit "$ISSUE" -R "$REPO" --body-file "$TMP" >/dev/null
   # Read back: another writer's read-modify-write of the same body can land after ours and drop the line.
-  if "$FLEET_GH" issue view "$ISSUE" -R "$REPO" --json body --jq .body | tr -d '\r' | grep -Fxq -- "$LINE"; then break; fi
+  # Capture, then match: grep -q at the end of a pipe exits at the first match, and under pipefail the
+  # writer's SIGPIPE would turn a found line into a failed read (SC2337).
+  if READ_BACK="$("$FLEET_GH" issue view "$ISSUE" -R "$REPO" --json body --jq .body)" &&
+    grep -Fxq -- "$LINE" <<<"${READ_BACK//$'\r'/}"; then break; fi
   [ "$attempt" -lt 3 ] || { echo "ERROR: heartbeat did not stick on $REPO#$ISSUE after $attempt attempts (a concurrent edit kept overwriting it)" >&2; exit 1; }
   echo "heartbeat: lost to a concurrent edit of $REPO#$ISSUE, retrying" >&2
   sleep "${BROKER_HEARTBEAT_RETRY_SECS:-2}"
