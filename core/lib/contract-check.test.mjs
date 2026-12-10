@@ -2052,6 +2052,18 @@ describe('#378 the bounded matchers agree with the old ones on ordinary input, a
     assert.deepEqual([r.status, r.undeclaredTouches], ['undeclared_touches', ['src/ab/x.ts']], 'control: an ordinary miss is undeclared, as before');
   });
 
+  it('the literal-entry check is the only escalation when a literal entry is too costly to match (review round 2, I2b)', () => {
+    // `**/**/**/b` against a 100-segment literal entry: no probe matches, the entry read as a glob does not match the
+    // touches text, and globsOverlap gives the exact answer (no overlap: the entry has no `b` segment). Only the
+    // literal-entry check is left, and its match is over the cost cap, so it fails closed: the one escalation.
+    const entry = `${'a/'.repeat(100)}a`;
+    assert.equal(globsOverlap('**/**/**/b', entry), false, 'the exact answer: no overlap');
+    const hits = touchesEscalations(['**/**/**/b'], [entry]);
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].glob, entry);
+    assert.match(hits[0].unbounded, /^glob_unbounded: matching a path of 201 characters would take up to \d+ steps \(at most 5000000\)/);
+  });
+
   it('the overlap meter: past its budget every remaining touches entry escalates, named glob_budget_exceeded', () => {
     const touches = Array.from({ length: 50 }, (_, i) => `svc/${Array(100).fill('*a').join('/')}/${i}`);
     const sens = Array.from({ length: 50 }, (_, i) => `svc/${Array(150).fill('*b').join('/')}/${i}`);
