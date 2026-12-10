@@ -126,17 +126,160 @@ export function hasCoCommitJustification(prBody) {
 }
 
 /**
- * Match a repo-relative file path against a list of `touches` globs.
+ * Bounds on glob work (#378). Inputs come from trusted issue meta and operator config, but a slow gate looks like a hang
+ * to the session running it, so every glob path is bounded and fails closed past its bound: an unchecked file is never
+ * covered by `touches`, and an unchecked escalation escalates.
+ *
+ * - A `touches` glob reaches `path.matchesGlob` (minimatch, which expands braces, tries every split for each `**` and
+ *   backtracks within a segment) only when it is at most `touchesGlobLength` characters, has no extglob group, expands
+ *   to at most `braceAlternatives` patterns nested at most `braceDepth` deep, and the estimated cost of matching it
+ *   against the path (matchCostEstimate) is at most `matchCost`. A meter, when given, is also charged that estimate.
+ * - `security_sensitive_globs` entries are matched by sensitiveGlobMatcher, linear in the path for one entry.
+ * - The overlap check charges each (touches glob, entry) pair |glob| x |entry| before running.
+ * A meter is `{ left }` in work units; spending past zero throws `glob_budget_exceeded`.
  */
-export function matchesTouchesGlobs(filePath, globs = []) {
+export const GLOB_LIMITS = Object.freeze({
+  touchesGlobLength: 1024,
+  braceAlternatives: 64,
+  braceDepth: 4,
+  matchCost: 5e6,
+  budget: 5e7,
+});
+
+/** A fresh work meter for one check run. */
+export function globBudget(units = GLOB_LIMITS.budget) {
+  return { left: units };
+}
+
+function spend(meter, units) {
+  if (!meter) return;
+  meter.left -= units;
+  if (meter.left < 0) throw coded('glob_budget_exceeded', `glob_budget_exceeded: glob matching needed more than its budget of ${GLOB_LIMITS.budget} work units`);
+}
+
+/** |b - a| + 1 for two ends of a brace sequence, or Infinity when either is not a finite number. */
+function sequenceSpan(a, b) {
+  const n = Math.abs(b - a) + 1;
+  return Number.isFinite(n) ? n : Infinity;
+}
+
+/** The number of patterns a brace sequence body (`1..9`, `a..z`, with an optional step) expands to, or 0 if it is not one. */
+function sequenceSize(body) {
+  let m = /^(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?$/.exec(body);
+  if (m) return sequenceSpan(Number(m[1]), Number(m[2]));
+  m = /^([a-zA-Z])\.\.([a-zA-Z])(?:\.\.-?\d+)?$/.exec(body);
+  return m ? sequenceSpan(m[1].charCodeAt(0), m[2].charCodeAt(0)) : 0;
+}
+
+/**
+ * An upper bound on the patterns minimatch's brace expansion makes from a glob, and the deepest brace nesting. Each
+ * well-formed group multiplies the bound by its alternatives (top-level commas + 1, or a sequence's length); a sum over
+ * nested groups is at most this product. A group that is neither (`{a}`), or an unbalanced brace, can be re-read by the
+ * expander as part of another group (`{a},b}` is one group of two), so then every group is bounded by the widest choice
+ * anywhere in the glob: all commas + 1, or the longest sequence.
+ */
+export function braceBound(glob) {
+  const g = String(glob);
+  const stack = [];
+  let groups = 0, commas = 0, depth = 0, tight = 1, irregular = false;
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '{') {
+      stack.push({ at: i, commas: 0 });
+      groups += 1;
+      if (stack.length > depth) depth = stack.length;
+    } else if (c === ',') {
+      commas += 1;
+      if (stack.length) stack[stack.length - 1].commas += 1;
+    } else if (c === '}') {
+      const f = stack.pop();
+      if (!f) { irregular = true; continue; }
+      const n = f.commas ? f.commas + 1 : sequenceSize(g.slice(f.at + 1, i));
+      if (n === 0) irregular = true;
+      else tight *= n;
+    }
+  }
+  if (stack.length) irregular = true;
+  if (!groups) return { alternatives: 1, depth: 0 };
+  if (!irregular) return { alternatives: tight, depth };
+  let widest = commas + 1;
+  for (const m of g.matchAll(/(-?\d+)\.\.(-?\d+)/g)) widest = Math.max(widest, sequenceSpan(Number(m[1]), Number(m[2])));
+  for (const m of g.matchAll(/([a-zA-Z])\.\.([a-zA-Z])/g)) widest = Math.max(widest, sequenceSpan(m[1].charCodeAt(0), m[2].charCodeAt(0)));
+  return { alternatives: widest ** groups, depth };
+}
+
+/** An extglob group (`*(`, `+(`, `?(`, `@(`, `!(`): minimatch compiles it to a nested quantifier, so it is never run. */
+const EXTGLOB_RE = /[?*+@!]\(/;
+
+/** Why a `touches` glob is never handed to path.matchesGlob, whatever the path, or null. */
+export function touchesGlobProblem(glob) {
+  const g = String(glob);
+  const L = GLOB_LIMITS;
+  if (g.length > L.touchesGlobLength) return `glob_unbounded: longer than ${L.touchesGlobLength} characters`;
+  if (EXTGLOB_RE.test(g)) return 'glob_unbounded: an extglob group';
+  const { alternatives, depth } = braceBound(g);
+  if (depth > L.braceDepth) return `glob_unbounded: brace groups nested ${depth} deep (at most ${L.braceDepth})`;
+  if (alternatives > L.braceAlternatives) return `glob_unbounded: brace groups expanding to ${alternatives > 1e6 ? 'over a million' : alternatives} patterns (at most ${L.braceAlternatives})`;
+  return null;
+}
+
+/** C(L + w, w): the most ways w stars can split a segment of L characters (each star is a lazy [^/]* in the regex). */
+function starCost(L, w) {
+  let c = 1;
+  for (let i = 1; i <= w; i++) {
+    c = (c * (L + i)) / i;
+    if (c > 1e15) return Infinity;
+  }
+  return Math.max(c, L + 1);
+}
+
+/**
+ * An upper bound, in steps, on path.matchesGlob(file, glob) for a glob within touchesGlobProblem's limits: minimatch
+ * tries each brace alternative; for each, every way its k `**` segments can split the path's n segments ((n + 1)^k calls
+ * of matchOne, each copying the path and re-normalizing it), and in each call one regex test per segment, which with w
+ * stars backtracks at most C(L + w, w) times on a segment of L characters. Building the patterns costs their length,
+ * and comparing alternatives pairwise their count squared. With a brace group the segment boundaries of an alternative
+ * are not known, so every star and `**` of the glob is counted in one segment.
+ */
+export function matchCostEstimate(file, glob, alternatives = braceBound(glob).alternatives) {
+  const fsegs = String(file).split('/');
+  const n = fsegs.length;
+  let L = 0, odd = 0;
+  for (const x of fsegs) {
+    if (x.length > L) L = x.length;
+    if (x === '' || x === '.' || x === '..') odd += 1;
+  }
+  const g = String(glob);
+  const gsegs = g.split('/');
+  let k = 0, segCost = 0;
+  if (!/[{}]/.test(g)) {
+    for (const x of gsegs) {
+      if (x === '**') k += 1;
+      else segCost += starCost(L, (x.match(/\*/g) ?? []).length);
+    }
+  } else {
+    k = (g.match(/\*\*/g) ?? []).length;
+    segCost = gsegs.length * starCost(L, (g.match(/\*/g) ?? []).length);
+  }
+  const perCall = n * (1 + odd) + segCost;
+  return alternatives * ((n + 1) ** k * perCall + g.length) + alternatives ** 2;
+}
+
+/** Estimates at or under this are not charged to a meter: every ordinary glob and path pair costs less. */
+const TRIVIAL_MATCH_COST = 1e4;
+
+/**
+ * Match a repo-relative file path against a list of `touches` globs → true, false, or null when no glob matched and at
+ * least one could not be checked within GLOB_LIMITS (its reason is pushed to `unbounded`, if given, as
+ * `{ glob, reason }`). A caller decides what null means, always failing closed.
+ */
+export function touchesGlobsMatch(filePath, globs = [], { meter = null, unbounded = null } = {}) {
   const normFile = String(filePath ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  let open = false;
   for (const rawGlob of globs) {
     const g = String(rawGlob ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
     if (!g) continue;
     if (g === normFile) return true;
-    if (typeof path.matchesGlob === 'function' && path.matchesGlob(normFile, g)) {
-      return true;
-    }
     if (g.endsWith('/**')) {
       const prefix = g.slice(0, -3);
       if (normFile === prefix || normFile.startsWith(prefix + '/')) return true;
@@ -147,8 +290,32 @@ export function matchesTouchesGlobs(filePath, globs = []) {
         return true;
       }
     }
+    if (typeof path.matchesGlob !== 'function') continue;
+    let reason = touchesGlobProblem(g);
+    if (!reason) {
+      const est = matchCostEstimate(normFile, g);
+      if (!(est <= GLOB_LIMITS.matchCost)) reason = `glob_unbounded: matching ${normFile.length > 80 ? `a path of ${normFile.length} characters` : normFile} would take up to ${est > 1e15 ? 'over 10^15' : Math.round(est)} steps (at most ${GLOB_LIMITS.matchCost})`;
+      else if (est > TRIVIAL_MATCH_COST) {
+        try { spend(meter, est); } catch (e) { reason = e.message; }
+      }
+    }
+    if (reason) {
+      open = true;
+      unbounded?.push({ glob: g, reason });
+      continue;
+    }
+    if (path.matchesGlob(normFile, g)) return true;
   }
-  return false;
+  return open ? null : false;
+}
+
+/**
+ * Match a repo-relative file path against a list of `touches` globs. A glob that cannot be checked within GLOB_LIMITS
+ * counts as `ifUnbounded` (false: the file is not covered) unless another glob matches.
+ */
+export function matchesTouchesGlobs(filePath, globs = [], { ifUnbounded = false, meter = null, unbounded = null } = {}) {
+  const r = touchesGlobsMatch(filePath, globs, { meter, unbounded });
+  return r === null ? ifUnbounded : r;
 }
 
 /**
@@ -229,6 +396,135 @@ export function sensitiveGlobRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
+// sensitiveGlobMatcher's tokens: a literal code unit, `?`, `*`, `**`, and `**/` (an optional run ending in a slash).
+const T_LIT = 0, T_ONE = 1, T_STAR = 2, T_ANY = 3, T_DIRS = 4;
+const SLASH = 47;
+
+/**
+ * A `security_sensitive_globs` entry, in sensitiveGlobRegExp's dialect, as a matcher that runs in time linear in the
+ * path (#378): `test(path, meter?)` simulates the glob as a set of positions, one pass over the path's UTF-16 code
+ * units, so no input backtracks. A run of `*` and `?` is reordered to its `?`s and then one `*` (the same strings), and
+ * a run of `*`, `**` and `**` followed by a slash that holds a bare `**` is one `**`. A literal prefix and suffix are compared first. One difference
+ * from the RegExp, on purpose: `**` matches any code unit, where the RegExp's `.` stops at a line terminator, so a path
+ * holding a newline can only match more entries than before. A meter is charged one unit per live position per code unit.
+ */
+export function sensitiveGlobMatcher(glob) {
+  const g = String(glob);
+  const raw = [];
+  for (let i = 0; i < g.length;) {
+    if (g.startsWith('**/', i)) { raw.push([T_DIRS, 0]); i += 3; continue; }
+    if (g.startsWith('**', i)) { raw.push([T_ANY, 0]); i += 2; continue; }
+    const c = g.charCodeAt(i++);
+    raw.push(c === 42 ? [T_STAR, 0] : c === 63 ? [T_ONE, 0] : [T_LIT, c]);
+  }
+  const toks = [];
+  for (let i = 0; i < raw.length;) {
+    const t = raw[i][0];
+    if (t === T_LIT) { toks.push(raw[i++]); continue; }
+    let j = i, ones = 0, stars = 0, any = false;
+    while (j < raw.length && raw[j][0] !== T_LIT) {
+      const u = raw[j][0];
+      if (u === T_ONE) ones += 1;
+      else if (u === T_STAR) stars += 1;
+      else if (u === T_ANY) any = true;
+      j += 1;
+    }
+    if (any) {
+      // `**` absorbs the `*`s and `**/`s around it, but a `?` is one non-slash code unit at its own place: keep the run
+      // as written, merging only adjacent wildcards that are not `?`.
+      let k = i;
+      while (k < j) {
+        if (raw[k][0] === T_ONE) { toks.push(raw[k++]); continue; }
+        let m = k, hasAny = false;
+        while (m < j && raw[m][0] !== T_ONE) { if (raw[m][0] === T_ANY) hasAny = true; m += 1; }
+        if (hasAny) toks.push([T_ANY, 0]);
+        else for (let q = k; q < m; q++) toks.push(raw[q]);
+        k = m;
+      }
+    } else {
+      // Only `?`, `*` and `**/`: a `**/` ends in a literal slash, so it splits the run; between two of them, reorder.
+      let k = i;
+      while (k < j) {
+        if (raw[k][0] === T_DIRS) {
+          toks.push(raw[k++]);
+          while (k < j && raw[k][0] === T_DIRS) k += 1; // (.*/)?(.*/)? is (.*/)?
+          continue;
+        }
+        let m = k, o = 0, s = 0;
+        while (m < j && raw[m][0] !== T_DIRS) { if (raw[m][0] === T_ONE) o += 1; else s += 1; m += 1; }
+        for (let q = 0; q < o; q++) toks.push([T_ONE, 0]);
+        if (s) toks.push([T_STAR, 0]);
+        k = m;
+      }
+    }
+    i = j;
+  }
+  const m = toks.length;
+  const type = new Uint8Array(m);
+  const code = new Uint16Array(m);
+  for (let i = 0; i < m; i++) { type[i] = toks[i][0]; code[i] = toks[i][1]; }
+  let pre = 0;
+  while (pre < m && type[pre] === T_LIT) pre += 1;
+  let suf = 0;
+  while (suf < m - pre && type[m - 1 - suf] === T_LIT) suf += 1;
+  const prefix = String.fromCharCode(...code.subarray(0, pre));
+  const suffix = String.fromCharCode(...code.subarray(m - suf));
+  // Positions 0..m (before each token; m accepts), then m+1+i: inside the run of the `**/` at i (no empty exit).
+  const size = 2 * m + 2;
+  let cur = new Int32Array(size), nxt = new Int32Array(size);
+  const mark = new Int32Array(size);
+  let stamp = 0;
+  return {
+    glob: g,
+    test(p, meter = null) {
+      const s = String(p);
+      if (pre === m) return s === prefix;
+      if (stamp > 0x3fffffff) { mark.fill(0); stamp = 0; }
+      if (s.length < pre + suf || !s.startsWith(prefix) || !s.endsWith(suffix)) return false;
+      let n = 0;
+      const add = (x) => {
+        for (;;) {
+          if (mark[x] === stamp) return;
+          mark[x] = stamp;
+          nxt[n++] = x;
+          if (x < m && type[x] >= T_STAR) x += 1;
+          else return;
+        }
+      };
+      stamp += 1;
+      add(0);
+      let live = n;
+      [cur, nxt] = [nxt, cur];
+      for (let i = 0; i < s.length; i++) {
+        if (meter) spend(meter, live);
+        const c = s.charCodeAt(i);
+        stamp += 1;
+        n = 0;
+        for (let q = 0; q < live; q++) {
+          const st = cur[q];
+          if (st < m) {
+            switch (type[st]) {
+              case T_LIT: if (c === code[st]) add(st + 1); break;
+              case T_ONE: if (c !== SLASH) add(st + 1); break;
+              case T_STAR: if (c !== SLASH) add(st); break;
+              case T_ANY: add(st); break;
+              default: add(m + 1 + st); if (c === SLASH) add(st + 1);
+            }
+          } else if (st > m) {
+            add(st);
+            if (c === SLASH) add(st - m);
+          }
+        }
+        if (n === 0) return false;
+        live = n;
+        [cur, nxt] = [nxt, cur];
+      }
+      for (let q = 0; q < live; q++) if (cur[q] === m) return true;
+      return false;
+    },
+  };
+}
+
 /**
  * The overlap test models only this glob syntax (a whitelist, so it is fail-closed by construction): printable ASCII
  * literal characters (U+0020 to U+007E) other than `{ } [ ] ( ) ! \\`, `*` and `?` inside a segment, and `**` as a
@@ -259,7 +555,7 @@ function segmentsIntersect(a, b) {
       else if (p < la && a[p] === '*') row[q] = next[q] || (q < lb && row[q + 1]);
       else if (q < lb && b[q] === '*') row[q] = row[q + 1] || (p < la && next[q]);
       else if (p === la || q === lb) row[q] = false;
-      else row[q] = (a[p] === '?' || b[q] === '?' || a[p].toLowerCase() === b[q].toLowerCase()) && next[q + 1];
+      else row[q] = next[q + 1] && (a[p] === '?' || b[q] === '?' || a[p].toLowerCase() === b[q].toLowerCase());
     }
     next = row;
   }
@@ -269,11 +565,13 @@ function segmentsIntersect(a, b) {
 /**
  * Can a `touches` glob and a security_sensitive_globs entry match one path? Decided only when both are within the
  * modelled syntax (modelledSegments); if either is not, the answer is yes (escalate). `**` spans zero or more segments.
+ * A meter, when given, is charged (|touchesGlob| + 1) x (|sensitiveGlob| + 1) first, the most the two tables can cost.
  */
-export function globsOverlap(touchesGlob, sensitiveGlob) {
+export function globsOverlap(touchesGlob, sensitiveGlob, meter = null) {
   const A = modelledSegments(touchesGlob);
   const B = modelledSegments(sensitiveGlob);
   if (!A || !B) return true;
+  spend(meter, (String(touchesGlob).length + 1) * (String(sensitiveGlob).length + 1));
   let next = new Array(B.length + 1).fill(false);
   for (let i = A.length; i >= 0; i--) {
     const row = new Array(B.length + 1).fill(false);
@@ -282,7 +580,7 @@ export function globsOverlap(touchesGlob, sensitiveGlob) {
       else if (i < A.length && A[i] === '**') row[j] = next[j] || (j < B.length && row[j + 1]);
       else if (j < B.length && B[j] === '**') row[j] = row[j + 1] || (i < A.length && next[j]);
       else if (i === A.length || j === B.length) row[j] = false;
-      else row[j] = segmentsIntersect(A[i], B[j]) && next[j + 1];
+      else row[j] = next[j + 1] && segmentsIntersect(A[i], B[j]);
     }
     next = row;
   }
@@ -298,35 +596,66 @@ export function globsOverlap(touchesGlob, sensitiveGlob) {
  * the two can match one path. globsOverlap decides only globs within its whitelisted syntax and says yes to anything
  * else, so `src/lib/*.ts` never meets an entry for .bicep files at any depth, while any brace group escalates.
  * The pr-phase diff check is exact.
- * → [{ path: <the touches glob>, tw? , glob?, probe? }]
+ * Glob work is bounded (#378): a check that cannot finish within GLOB_LIMITS (a glob path.matchesGlob may not run, or
+ * the meter running out) is a hit, recorded with its reason as `unbounded`.
+ * → [{ path: <the touches glob>, tw? , glob?, probe?, unbounded? }]
  */
-export function touchesEscalations(touches, sensitiveGlobs = []) {
+export function touchesEscalations(touches, sensitiveGlobs = [], { meter = globBudget() } = {}) {
   const out = [];
-  const compiled = sensitiveGlobs.map((x) => String(x).trim()).filter(Boolean).map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
+  const compiled = sensitiveGlobs.map((x) => String(x).trim()).filter(Boolean).map((g) => ({ g, m: sensitiveGlobMatcher(g) }));
   for (const raw of Array.isArray(touches) ? touches : []) {
     // Trimmed once, as matchesTouchesGlobs trims it, so a quoted entry with spaces is judged as the path it covers.
     const t = String(raw).trim();
     const literal = matchTripwires([t]);
     if (literal.length) { out.push({ path: t, tw: literal[0].tw }); continue; }
-    const probe = TRIPWIRE_PROBES.find((p) => matchesTouchesGlobs(p, [t]));
-    if (probe) { out.push({ path: t, tw: matchTripwires([probe])[0].tw, probe }); continue; }
+    let probeHit = null;
+    for (const p of TRIPWIRE_PROBES) {
+      const why = [];
+      const r = touchesGlobsMatch(p, [t], { meter, unbounded: why });
+      if (r === false) continue;
+      probeHit = { path: t, tw: matchTripwires([p])[0].tw, probe: p, ...(r === null ? { unbounded: why[0].reason } : {}) };
+      break;
+    }
+    if (probeHit) { out.push(probeHit); continue; }
     const norm = t.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
-    const hit = compiled.find(({ g, re }) => re.test(norm) || (!/[*?]/.test(g) && matchesTouchesGlobs(g, [t])) || globsOverlap(t, g));
-    if (hit) out.push({ path: t, glob: hit.g });
+    for (const { g, m } of compiled) {
+      let why = [];
+      let hit;
+      try {
+        hit = m.test(norm, meter) || (!/[*?]/.test(g) && touchesGlobsMatch(g, [t], { meter, unbounded: why }) !== false) || globsOverlap(t, g, meter);
+      } catch (e) {
+        if (e?.code !== 'glob_budget_exceeded') throw e;
+        hit = true;
+        why = [{ reason: e.message }];
+      }
+      if (hit) { out.push({ path: t, glob: g, ...(why.length ? { unbounded: why[0].reason } : {}) }); break; }
+    }
   }
   return out;
 }
 
-/** Where a diff's paths hit a tripwire path or a `security_sensitive_globs` entry. → [{ path, tw? , glob? }] */
-export function pathEscalations(paths, sensitiveGlobs = []) {
-  const compiled = sensitiveGlobs.map((x) => String(x).trim()).filter(Boolean).map((g) => ({ g, re: sensitiveGlobRegExp(g) }));
+/**
+ * Where a diff's paths hit a tripwire path or a `security_sensitive_globs` entry (exact: sensitiveGlobMatcher). A path
+ * the meter runs out on is a hit, recorded with its reason as `unbounded` (#378). → [{ path, tw? , glob?, unbounded? }]
+ */
+export function pathEscalations(paths, sensitiveGlobs = [], { meter = globBudget() } = {}) {
+  const compiled = sensitiveGlobs.map((x) => String(x).trim()).filter(Boolean).map((g) => ({ g, m: sensitiveGlobMatcher(g) }));
   const out = [];
   for (const p of paths) {
     const tw = matchTripwires([p]);
     if (tw.length) { out.push({ path: String(p), tw: tw[0].tw }); continue; }
     const norm = String(p).replace(/\\/g, '/').replace(/^\.\//, '');
-    const hit = compiled.find(({ re }) => re.test(norm));
-    if (hit) out.push({ path: String(p), glob: hit.g });
+    for (const { g, m } of compiled) {
+      let hit;
+      try {
+        hit = m.test(norm, meter);
+      } catch (e) {
+        if (e?.code !== 'glob_budget_exceeded') throw e;
+        out.push({ path: String(p), glob: g, unbounded: e.message });
+        break;
+      }
+      if (hit) { out.push({ path: String(p), glob: g }); break; }
+    }
   }
   return out;
 }
@@ -686,6 +1015,7 @@ export function verifyContract({
       missingCaseIds: [],
       resolvedSpecSlices: [],
       escalations: [],
+      unboundedTouches: [],
       errors,
       warnings,
       ...extra,
@@ -730,6 +1060,8 @@ export function verifyContract({
   const allRefs = new Set();
   const bugIssues = []; // the issues that proceed on a bug spec (requiredSpec 'bug_spec')
   const escalations = [];
+  // Glob work is bounded per check (#378): one meter for the touches overlap, one for the diff, one for touches matching.
+  const meters = { touches: globBudget(), diff: globBudget(), match: globBudget() };
   for (const m of metas) {
     const { label, meta } = m;
     const req = requiredSpec(meta, { tracker });
@@ -744,7 +1076,7 @@ export function verifyContract({
         const why = m.ignored.filter((x) => x?.block === 'bug_spec').map((x) => `${x.where}: ${x.reason}`);
         fail('bug_spec_missing', `${label}: a bug with no spec_refs needs a trusted bug spec on the issue (run /file-issue #<n>)${why.length ? `; ignored: ${why.join(', ')}` : ''}.`);
       }
-      for (const h of touchesEscalations(meta.touches, sensitiveGlobs)) escalations.push({ issue: label, source: 'touches', ...h });
+      for (const h of touchesEscalations(meta.touches, sensitiveGlobs, { meter: meters.touches })) escalations.push({ issue: label, source: 'touches', ...h });
     } else if (req === 'spec_refs') {
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
       for (const r of refs) {
@@ -765,6 +1097,7 @@ export function verifyContract({
 
   let files = [];
   let undeclaredTouches = [];
+  const unboundedTouches = []; // changed files no touches glob covers and at least one could not be checked (#378)
   let coCommitAllowed = false;
   if (!start) {
     files = changedFiles;
@@ -787,7 +1120,16 @@ export function verifyContract({
     if (allTouches.length > 0) {
       for (const f of files) {
         const norm = String(f).replace(/\\/g, '/').replace(/^\.\//, '');
-        if (!matchesTouchesGlobs(f, allTouches) && !implicitTouches.includes(norm)) undeclaredTouches.push(f);
+        if (implicitTouches.includes(norm)) continue;
+        const why = [];
+        const r = touchesGlobsMatch(f, allTouches, { meter: meters.match, unbounded: why });
+        // A file a glob could not be checked against is never covered, and a co-commit justification does not clear it.
+        if (r === null) unboundedTouches.push({ path: String(f), glob: why[0].glob, reason: why[0].reason });
+        else if (!r) undeclaredTouches.push(f);
+      }
+      if (unboundedTouches.length) {
+        const named = unboundedTouches.slice(0, 5).map((x) => `${x.path.length > 200 ? `${x.path.slice(0, 200)}...` : x.path} against ${x.glob.length > 200 ? `${x.glob.slice(0, 200)}...` : x.glob} (${x.reason})`);
+        errors.push(`glob_unbounded: ${unboundedTouches.length} changed file(s) could not be checked against the issue's touches globs within the matching limits, so none of them is covered: ${named.join('; ')}${unboundedTouches.length > 5 ? `, and ${unboundedTouches.length - 5} more` : ''}. Simplify the touches glob; a co-commit justification does not clear this.`);
       }
     }
     // A bug's diff (Architecture § 6, exit 8): every changed path the bug's touches cover, or no issue's touches cover,
@@ -805,8 +1147,9 @@ export function verifyContract({
       const others = metas.filter((m) => !bugIssues.includes(m)).flatMap(({ meta }) => (Array.isArray(meta.touches) ? meta.touches : []));
       for (const { label, meta } of bugIssues) {
         const own = Array.isArray(meta.touches) ? meta.touches : [];
-        const mine = paths.filter((f) => matchesTouchesGlobs(f, own) || !matchesTouchesGlobs(f, others));
-        for (const h of pathEscalations(mine, sensitiveGlobs)) escalations.push({ issue: label, source: 'diff', ...h });
+        // A glob that cannot be checked (#378) counts the path as this bug's: it is checked, never skipped.
+        const mine = paths.filter((f) => matchesTouchesGlobs(f, own, { ifUnbounded: true, meter: meters.match }) || !matchesTouchesGlobs(f, others, { ifUnbounded: false, meter: meters.match }));
+        for (const h of pathEscalations(mine, sensitiveGlobs, { meter: meters.diff })) escalations.push({ issue: label, source: 'diff', ...h });
       }
     }
     coCommitAllowed = hasCoCommitJustification(prBody);
@@ -917,7 +1260,7 @@ export function verifyContract({
   }
 
   if (escalations.length) {
-    const named = escalations.slice(0, 5).map((x) => `${x.path} (${x.tw ?? `security_sensitive_globs: ${x.glob}`}, ${x.source})`);
+    const named = escalations.slice(0, 5).map((x) => `${x.path} (${x.unbounded ? `${x.unbounded}; ` : ''}${x.tw ?? `security_sensitive_globs: ${x.glob}`}, ${x.source})`);
     fail('bug_spec_escalate', `${[...new Set(escalations.map((x) => x.issue))].join(', ')}: a bug spec cannot cover a sensitive path: ${named.join(', ')}${escalations.length > 5 ? `, and ${escalations.length - 5} more` : ''}. Run /spec #<n>.`);
   }
 
@@ -965,7 +1308,9 @@ export function verifyContract({
   const status =
     undeclaredTouches.length > 0 && !coCommitAllowed
       ? 'undeclared_touches'
-      : invalidPath
+      : unboundedTouches.length > 0
+        ? 'glob_unbounded'
+        : invalidPath
         ? 'invalid_spec_path'
         : specNotShipped
           ? 'spec_not_shipped'
@@ -977,6 +1322,7 @@ export function verifyContract({
 
   return result(status, {
     undeclaredTouches,
+    unboundedTouches,
     implicitTouches: start ? [] : implicitTouches,
     specEdits,
     missingCaseIds,
