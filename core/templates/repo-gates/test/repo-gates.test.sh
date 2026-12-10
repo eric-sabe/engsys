@@ -66,6 +66,10 @@ done
 
 commit() { git -C "$1" add -A && git -C "$1" commit -q -m "${2:-c}"; }
 NL=$'\n'
+# A UTF-8 locale, for the rows that show heads fold in ASCII only (in UTF-8, bash's nocasematch folds the Kelvin
+# sign U+212A to k and a dotted capital I U+0130 to i). Empty when the system has none.
+UTF8_LOCALE="$(grep -m 1 -iE '^(C|en_US)\.utf-?8$' <<<"$(locale -a 2>/dev/null)")"
+KELVIN="$(printf '\342\204\252')"; DOTTED_I="$(printf '\304\260')"
 
 # ---------------------------------------------------------------------------
 echo "1. shellcheck"
@@ -324,6 +328,20 @@ t_profile() {
     eq "CT-IG-54 control [$SH]: $row is the full profile, as today" "Profile: full (branch $row)|build unit lint proto-smoke always" "$(first_line)|$(ran)"
   done
 
+  # ASCII-only folding (I4): spi<KELVIN SIGN>e/x is not a spike/ branch, in a UTF-8 locale too. The ref lives in
+  # packed-refs only, so a case-insensitive disk cannot fold its loose-ref path into another branch's.
+  if [ -n "$UTF8_LOCALE" ]; then
+    pr_branch "$R" kelvin-base; pr_code "$R"
+    git -C "$R" update-ref "refs/heads/spi${KELVIN}e/x" HEAD; git -C "$R" pack-refs --all --prune
+    git -C "$R" symbolic-ref HEAD "refs/heads/spi${KELVIN}e/x"
+    run_pc "$R" "$T/docker-up" LC_ALL="$UTF8_LOCALE"
+    eq "CT-IG-54 [$SH]: spi<U+212A>e/x under $UTF8_LOCALE is the full profile (ASCII-only folding, as the guard)" \
+      "Profile: full (branch spi${KELVIN}e/x)" "$(first_line)"
+    git -C "$R" checkout -q main; git -C "$R" update-ref -d "refs/heads/spi${KELVIN}e/x"
+  else
+    echo "  skip CT-IG-54 ASCII-folding row: no UTF-8 locale"
+  fi
+
   # Unknown flags: exit 2 naming the row, before anything runs.
   for row in "typo@prot|:always|echo typo >> \"\$LOG\"" "empty@|:always|echo empty >> \"\$LOG\"" "two@spike@@x|:always|echo two >> \"\$LOG\""; do
     cfg="$T/badflag-$SHNAME.cfg"
@@ -565,6 +583,43 @@ t_hooks() { # <runner> <tag>
   h_refused "CT-IG-55 [$tag]: ...and so is its raw SHA, now inside proto/x's history" "NA-IG-2"
   run_hook "$H" "$(sha_of origin/trunk) $(sha_of origin/trunk) refs/heads/trunk $(sha_of origin/trunk)${NL}"
   h_passed "CT-IG-55 control [$tag]: a raw SHA the default branch already has is not contained, though proto/x holds it"
+
+  # Sources that are not local branches (review W1). proto/rt exists only on origin: pushed, then deleted here,
+  # as in a fresh clone that never checked it out.
+  local rt rt1 w2
+  h_branch proto/rt; echo 'export const rt = 1;' >>"$HR/src/a.ts"; commit "$HR" rt; echo 'export const rt2 = 2;' >>"$HR/src/a.ts"; commit "$HR" rt2
+  git -C "$HR" push -q origin proto/rt; git -C "$HR" checkout -q feat; git -C "$HR" branch -q -D proto/rt
+  rt="$(sha_of origin/proto/rt)"; rt1="$(sha_of origin/proto/rt~1)"
+  run_hook "$H" "refs/remotes/origin/proto/rt $rt refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: refs/remotes/origin/proto/rt -> trunk is refused (no local branch)" "NA-IG-2"
+  run_hook "$H" "$rt1 $rt1 refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: the raw SHA of origin/proto/rt~1 -> trunk is refused (remote-tracking tips count)" "NA-IG-2"
+  git -C "$HR" fetch -q origin proto/rt
+  run_hook "$H" "FETCH_HEAD $(sha_of FETCH_HEAD) refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: FETCH_HEAD (origin's proto/rt) -> trunk is refused" "NA-IG-2"
+  # Only the source text names these (no contained ref holds the commit): a tag and a short expression.
+  h_branch wip3; git -C "$HR" commit -q --allow-empty -m w3; w2="$(sha_of HEAD)"; git -C "$HR" checkout -q feat
+  git -C "$HR" tag proto/t "$w2"
+  run_hook "$H" "refs/tags/proto/t $w2 refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: a tag refs/tags/proto/t -> trunk is refused (the text alone names it)" "NA-IG-2"
+  git -C "$HR" tag -d proto/t >/dev/null
+  run_hook "$H" "origin/proto/gone~1 $w2 refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: an expression origin/proto/gone~1 -> trunk is refused (the text alone names it)" "NA-IG-2"
+  run_hook "$H" "wip3~0 $w2 refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_passed "CT-IG-55 control [$tag]: the same commit as wip3~0 -> trunk passes (no contained name, no contained tip)"
+  # False positives: a branch that merely CONTAINS an old contained commit is not contained. --contains keys on
+  # tips that descend from the pushed commit, and origin/proto/rt does not descend from wip4's tip.
+  h_branch wip4; git -C "$HR" merge -q --no-ff -m "merge rt" origin/proto/rt; git -C "$HR" commit -q --allow-empty -m w4
+  run_hook "$H" "$(sha_of HEAD) $(sha_of HEAD) refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_passed "CT-IG-55 control [$tag]: a raw SHA of wip4, whose history holds origin/proto/rt, passes"
+  # ...but a commit that a contained branch was built on IS refused when pushed by SHA (the accepted false
+  # positive: push the named branch instead).
+  h_branch proto/top "$w2"; git -C "$HR" commit -q --allow-empty -m top; git -C "$HR" checkout -q feat
+  run_hook "$H" "$w2 $w2 refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_refused "CT-IG-55 [$tag]: a raw SHA that proto/top was built on is refused (documented false positive)" "NA-IG-2"
+  run_hook "$H" "refs/heads/wip3 $w2 refs/heads/trunk $(sha_of origin/trunk)${NL}"
+  h_passed "  …while the named branch wip3 at that SHA passes"
+  git -C "$HR" update-ref -d refs/remotes/origin/proto/rt
   h_branch Spike/Q; git -C "$HR" commit -q --allow-empty -m q; tip="$(sha_of HEAD)"
   run_hook "$H" "HEAD $tip refs/heads/trunk $(sha_of origin/trunk)${NL}" PUSH_OVERRIDE=1
   h_refused "CT-IG-55 [$tag]: HEAD on Spike/Q pushing HEAD -> trunk is refused (any case)" "NA-IG-2"
@@ -603,6 +658,29 @@ t_hooks() { # <runner> <tag>
     run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
     h_refused "CT-IG-55 [$tag]: spike/x adding $cp is refused" "NA-IG-8: spike/x changes the control path $cp"
   done
+  # Mixed-case contained names on either side (review I1a).
+  for p in Spike/x PROTO/x; do
+    h_branch "$p"; mkdir -p "$HR/.github"; echo x >"$HR/.github/m.yml"; commit "$HR" m
+    run_hook "$H" "refs/heads/$p $(sha_of HEAD) refs/heads/$p $ZERO${NL}"
+    h_refused "CT-IG-55 [$tag]: $p adding .github/m.yml is refused (any case)" "NA-IG-8: $p changes the control path"
+    run_hook "$H" "refs/heads/$p $(sha_of HEAD) refs/heads/wip-m $ZERO${NL}"
+    h_refused "  …and pushed as wip-m (the local side alone is $p)" "NA-IG-8: $p"
+  done
+  h_branch wip-m; mkdir -p "$HR/.github"; echo x >"$HR/.github/m.yml"; commit "$HR" m
+  run_hook "$H" "refs/heads/wip-m $(sha_of HEAD) refs/heads/Proto/M $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: wip-m pushed to refs/heads/Proto/M is refused (the remote side, any case)" "NA-IG-8: Proto/M"
+  # ASCII-only folding (review I4): in a UTF-8 locale a Kelvin sign or a dotted capital I is not a spike/ prefix,
+  # exactly as the guard and the bootstrap read it.
+  if [ -n "$UTF8_LOCALE" ]; then
+    for p in "spi${KELVIN}e/x" "SP${DOTTED_I}KE/x"; do
+      run_hook "$H" "refs/heads/$p $(sha_of HEAD) refs/heads/trunk $(sha_of origin/trunk)${NL}" LC_ALL="$UTF8_LOCALE"
+      h_passed "CT-IG-55 [$tag]: $(printf '%q' "$p") -> trunk under $UTF8_LOCALE is not contained (ASCII-only folding)"
+      run_hook "$H" "refs/heads/$p $(sha_of HEAD) refs/heads/$p $ZERO${NL}" LC_ALL="$UTF8_LOCALE"
+      h_passed "  …nor for the control-path rule"
+    done
+  else
+    echo "  skip CT-IG-55 ASCII-folding rows: no UTF-8 locale"
+  fi
   h_branch spike/x; git -C "$HR" rm -q .husky/pre-commit; commit "$HR" del
   run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
   h_refused "CT-IG-55 [$tag]: spike/x deleting .husky/pre-commit is refused" "control path .husky/pre-commit"

@@ -54,21 +54,24 @@ q() { printf '%q' "$1"; }   # one line, every control or non-ASCII byte escaped
 
 is_sha() { case "$1" in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]; }
 is_zero() { case "$1" in *[!0]* | '') return 1 ;; esac; }
-# Case-insensitive prefix tests, as the contained-branch guard matches heads.
-is_docs_only_head() { local r=1; shopt -s nocasematch; case "$1" in spike/* | proto/* | spec/*) r=0 ;; esac; shopt -u nocasematch; return "$r"; }
-is_contained() { local r=1; shopt -s nocasematch; case "$1" in spike/* | proto/*) r=0 ;; esac; shopt -u nocasematch; return "$r"; }
-# The control paths of Architecture § 5, root-relative, any case. The bare directory name counts too (a file or
-# symlink named .github replaces the directory).
+# Case-insensitive in ASCII only, as the contained-branch guard (`tr` under LC_ALL=C) and the bootstrap match
+# heads: each letter is a bracket of its two cases, so no locale folds the Kelvin sign or a dotted capital I
+# into a prefix (nocasematch would, in a UTF-8 locale).
+is_docs_only_head() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/* | [Ss][Pp][Ee][Cc]/*) return 0 ;; esac; return 1; }
+is_contained() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/*) return 0 ;; esac; return 1; }
+# The control paths of Architecture § 5, root-relative, any ASCII case. The bare directory name counts too (a file
+# or symlink named .github replaces the directory).
 is_control_path() {
-  local r=1
-  shopt -s nocasematch
   case "$1" in
-    .github | .github/* | .husky | .husky/* | .githooks | .githooks/* | .claude | .claude/* | .agents | .agents/* | \
-      .circleci | .circleci/* | .mcp.json | CLAUDE.md | AGENTS.md | .gitlab-ci.yml) r=0 ;;
+    .[Gg][Ii][Tt][Hh][Uu][Bb] | .[Gg][Ii][Tt][Hh][Uu][Bb]/* | .[Hh][Uu][Ss][Kk][Yy] | .[Hh][Uu][Ss][Kk][Yy]/* | \
+      .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss] | .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss]/* | \
+      .[Cc][Ll][Aa][Uu][Dd][Ee] | .[Cc][Ll][Aa][Uu][Dd][Ee]/* | .[Aa][Gg][Ee][Nn][Tt][Ss] | .[Aa][Gg][Ee][Nn][Tt][Ss]/* | \
+      .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii] | .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii]/* | .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | \
+      [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll]) return 0 ;;
   esac
-  shopt -u nocasematch
-  return "$r"
+  return 1
 }
+ascii_lower() { printf '%s' "$1" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'; }
 
 # This worktree's branch. `symbolic-ref -q` exits 1 on a detached HEAD; anything else is an unreadable repo.
 HEAD_REF="$(git symbolic-ref -q HEAD 2>/dev/null)"; hrc=$?
@@ -108,11 +111,8 @@ targets_default() {
     *) return 0 ;;        # not fully qualified: cannot tell, so assume it may be
   esac
   if resolve_default; then
-    local r=1
-    shopt -s nocasematch
-    [[ "$1" == "refs/heads/$DEFAULT" ]] && r=0
-    shopt -u nocasematch
-    return "$r"
+    [ "$(ascii_lower "$1")" = "$(ascii_lower "refs/heads/$DEFAULT")" ]
+    return
   fi
   # Unknown default: only another docs-only head is known not to be it.
   is_docs_only_head "${1#refs/heads/}" && return 1
@@ -120,12 +120,13 @@ targets_default() {
 }
 
 # The control paths a pushed tip changes against its merge base(s) with the default branch. Prints each one,
-# escaped, on its own line. Exit 2: no default branch; 3: no merge base; 4: the diff failed.
+# escaped, on its own line (with repeats: the caller sorts them unique). Exit 2: no default branch; 3: no merge
+# base; 4: the diff failed.
 LIST=""
 cleanup() { [ -n "$LIST" ] && rm -f "$LIST"; }
 trap cleanup EXIT
 changed_control_paths() { # <tip sha>
-  local tip="$1" mbs mb path seen=() s dup
+  local tip="$1" mbs mb path
   resolve_default || return 2
   mbs="$(git merge-base --all "$DEFAULT_TIP" "$tip" 2>/dev/null)" || return 3
   [ -n "$mbs" ] || return 3
@@ -133,14 +134,30 @@ changed_control_paths() { # <tip sha>
     is_sha "$mb" || return 3
     git diff --name-only -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=none "$mb" "$tip" -- >"$LIST" 2>/dev/null || return 4
     while IFS= read -r -d '' path; do
-      is_control_path "$path" || continue
-      dup=0
-      for s in ${seen[@]+"${seen[@]}"}; do [ "$s" = "$path" ] && dup=1; done
-      [ "$dup" = 1 ] && continue
-      seen+=("$path")
-      printf '%s\n' "$(q "$path")"
+      if is_control_path "$path"; then printf '%q\n' "$path"; fi
     done <"$LIST"
   done <<<"$mbs"
+  return 0
+}
+
+# The configured remotes, to strip <remote>/ from a remote-tracking source.
+REMOTES=()
+while IFS= read -r r; do [ -n "$r" ] && REMOTES+=("$r"); done < <(git remote 2>/dev/null)
+# add_names <ref or text>: append its branch-like names to lnames. refs/heads/, refs/tags/ and
+# refs/remotes/<remote>/ come off; a short name keeps its text and also loses a leading <remote>/ (git sends
+# `origin/proto/x~1` as written). Extra names can only make a rule stricter.
+add_names() {
+  local s="$1" r
+  case "$s" in
+    refs/heads/?*) lnames+=("${s#refs/heads/}"); return ;;
+    refs/tags/?*) lnames+=("${s#refs/tags/}"); return ;;
+    refs/remotes/*/?*) s="${s#refs/remotes/}"; lnames+=("${s#*/}") ;;   # the first segment, for a removed remote
+    refs/*) lnames+=("$s"); return ;;
+  esac
+  lnames+=("$s")
+  for r in ${REMOTES[@]+"${REMOTES[@]}"}; do
+    case "$s" in "$r"/?*) lnames+=("${s#"$r"/}") ;; esac
+  done
 }
 
 n_lines=0
@@ -151,9 +168,11 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
     continue
   fi
 
-  # The local side's branch names: the branch itself; HEAD's branch for HEAD; for anything else (a raw SHA, a
-  # detached HEAD, an expression such as proto/x~1, a tag) the text itself and every local branch whose history
-  # holds the pushed commit, unless the default branch already has it.
+  # The local side's branch names: the branch itself; HEAD's branch for HEAD. For anything else (a remote-tracking
+  # ref, a tag, FETCH_HEAD, a raw SHA, a detached HEAD, an expression such as origin/proto/x~1): its own text, and
+  # the name of every local or remote-tracking branch whose tip is the pushed commit or a descendant of it, unless
+  # the default branch already has that commit. A branch that only CONTAINS an old contained commit is not one of
+  # them: --contains asks which tips descend from the pushed commit, not which histories hold contained commits.
   lnames=()
   case "$lref" in
     refs/heads/?*) lnames+=("${lref#refs/heads/}") ;;
@@ -162,11 +181,11 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       if [ "$lref" = HEAD ] && [ -n "$HEAD_BRANCH" ]; then
         lnames+=("$HEAD_BRANCH")
       elif ! is_zero "$lsha"; then
-        lnames+=("${lref#refs/heads/}")
+        add_names "$lref"
         if ! { resolve_default && git merge-base --is-ancestor "$lsha" "$DEFAULT_TIP" 2>/dev/null; }; then
           while IFS= read -r b; do
-            case "$b" in refs/heads/?*) lnames+=("${b#refs/heads/}") ;; esac
-          done < <(git for-each-ref --format='%(refname)' --contains "$lsha" refs/heads/ 2>/dev/null)
+            add_names "$b"
+          done < <(git for-each-ref --format='%(refname)' --contains "$lsha" refs/heads/ refs/remotes/ 2>/dev/null)
         fi
       fi
       ;;
@@ -197,6 +216,8 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       continue
     fi
     hits="$(changed_control_paths "$lsha")"; crc=$?
+    [ -n "$hits" ] && hits="$(printf '%s\n' "$hits" | LC_ALL=C sort -u)"
+    qc="$(q "$contained")"
     if [ "$crc" = 2 ]; then
       refuse "NA-IG-8: cannot check the control paths of $(q "$contained"): $(no_default_msg)"
     elif [ "$crc" = 4 ]; then
@@ -205,7 +226,7 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"); refusing rather than checking an empty diff"
     elif [ -n "$hits" ]; then
       while IFS= read -r h; do
-        refuse "NA-IG-8: $(q "$contained") changes the control path $h"
+        refuse "NA-IG-8: $qc changes the control path $h"
       done <<<"$hits"
     fi
   fi

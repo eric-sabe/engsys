@@ -222,9 +222,9 @@ if HEAD_SYM="$(git symbolic-ref -q HEAD 2>/dev/null)"; then
 fi
 PROFILE=full
 if [[ "$FULL" != 1 && -n "$BRANCH" ]]; then
-  shopt -s nocasematch
-  case "$BRANCH" in spike/*) PROFILE=spike ;; proto/*) PROFILE=proto ;; esac
-  shopt -u nocasematch
+  # Any ASCII case, as the contained-branch guard matches heads; a bracket per letter, so no locale folds a
+  # look-alike such as the Kelvin sign into the prefix.
+  case "$BRANCH" in [Ss][Pp][Ii][Kk][Ee]/*) PROFILE=spike ;; [Pp][Rr][Oo][Tt][Oo]/*) PROFILE=proto ;; esac
 fi
 if [[ -n "$BRANCH" ]]; then echo "Profile: $PROFILE (branch $BRANCH)"; else echo "Profile: $PROFILE (detached HEAD)"; fi
 export PRECHECK_PROFILE="$PROFILE"
