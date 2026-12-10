@@ -929,10 +929,11 @@ pc_branch() {
   git -C "$PR_R" push -q origin "HEAD:refs/heads/$b"
   printf '%s' "$f"
 }
-# pc_trunk <file> <text>: commit one spec on trunk and push it
+# pc_trunk <file> <text> [mode]: commit one spec on trunk (a path under docs/specs/, any depth; chmod mode if given) and push it
 pc_trunk() {
   git -C "$PR_R" checkout -q trunk
-  mkdir -p "$PR_R/docs/specs"; printf '%s' "$2" >"$PR_R/docs/specs/$1"; pc_commit "spec: $1"
+  mkdir -p "$(dirname "$PR_R/docs/specs/$1")"; printf '%s' "$2" >"$PR_R/docs/specs/$1"; [ -z "${3:-}" ] || chmod "$3" "$PR_R/docs/specs/$1"
+  pc_commit "spec: $1"
   git -C "$PR_R" push -q origin trunk
 }
 pc_origin_branches() { git --git-dir="$PR_O" for-each-ref --format='%(refname:short)' refs/heads/ | sort | tr '\n' ' ' | sed 's/ $//'; }
@@ -963,13 +964,24 @@ t_prune_contained() {
   b="$(pc_branch spike/two concl)";               pc_trunk two.md "$(pc_spec two spike/two concluded killed "$(days_ago 15)" "$b")"
   pc_trunk two-b.md "$(pc_spec two-b spike/two concluded killed "$(days_ago 15)" "$b")"
   pc_branch spike/branchonly concl >/dev/null;    pc_trunk branchonly.md "$(pc_spec branchonly spike/branchonly active)"
+  # review round 1, I5: a second file naming the branch counts whatever its mode, depth or spec_id; an unknown outcome keeps it
+  b="$(pc_branch proto/shadow concl)";            pc_trunk shadow.md "$(pc_spec shadow proto/shadow concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk shadow-b.md "$(pc_spec shadowb proto/shadow active)" 755
+  b="$(pc_branch proto/nested concl)";            pc_trunk nested.md "$(pc_spec nested proto/nested concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk sub/nested-b.md "$(pc_spec nestedb proto/nested active)"
+  b="$(pc_branch proto/noid concl)";              pc_trunk noid.md "$(pc_spec noid proto/noid concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk noid-b.md "$(printf -- '---\nstatus: active\ntier: P\nbranch: proto/noid\n---\n# x\n')"
+  b="$(pc_branch proto/miscase concl)";           pc_trunk miscase.md "$(pc_spec miscase proto/miscase concluded Promoted "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/list concl)";              pc_trunk list.md "$(pc_spec list '[proto/list]' concluded killed "$(days_ago 15)" "$b")"
+  # review round 1, I6: a branch already gone from origin, still in this clone's remote-tracking refs
+  pc_branch proto/gone concl >/dev/null
   b="$(pc_branch proto/wt concl)";                pc_trunk wt.md "$(pc_spec wt proto/wt concluded killed "$(days_ago 15)" "$b")"
   b="$(pc_branch proto/openpr concl)";            pc_trunk openpr.md "$(pc_spec openpr proto/openpr concluded killed "$(days_ago 15)" "$b")"
   b="$(pc_branch proto/ghfail concl)";            pc_trunk ghfail.md "$(pc_spec ghfail proto/ghfail concluded killed "$(days_ago 15)" "$b")"
   # names a shell would run: each is a valid git ref name, and none may reach a command
   # shellcheck disable=SC2016 # the payloads are the point
   for b in 'proto/a;b' 'proto/$(touch${IFS}pwned)' 'proto/$(id)'; do git -C "$PR_R" push -q origin "$PR_B:refs/heads/$b"; done
-  git -C "$PR_R" checkout -q trunk; git -C "$PR_R" fetch -q origin
+  git -C "$PR_R" checkout -q trunk; git -C "$PR_R" fetch -q origin; git --git-dir="$PR_O" update-ref -d refs/heads/proto/gone
   git -C "$PR_R" branch -q proto/wt origin/proto/wt; git -C "$PR_R" worktree add -q "$T/pcb-wt-$SHNAME" proto/wt
   tip_ok="$(git -C "$PR_R" rev-parse origin/proto/ok)"; tip_moved="$(git -C "$PR_R" rev-parse origin/proto/moved)"
   # a commit origin holds for the shim to move proto/moved to, between the check and the delete
@@ -1004,13 +1016,15 @@ SH
   has "  …and reads the default branch from origin (trunk)" "Default branch: trunk" "$OUT"
   for want in "proto/recent: too_recent" "proto/nocc: tip_not_conclusion" "proto/badparent: tip_not_conclusion" "proto/codetip: tip_not_conclusion" "proto/nl: tip_not_conclusion" "proto/promo: promoted_not_shipped" \
     "spike/nospec: no_spec" "spike/two: two_specs" "spike/branchonly: not_concluded" "proto/wt: in_worktree" "proto/openpr: open_pr" \
-    "proto/ghfail: pr_list_unreadable"; do
+    "proto/ghfail: pr_list_unreadable" "proto/shadow: two_specs" "proto/nested: two_specs" "proto/noid: two_specs" \
+    "proto/miscase: unknown_outcome" "proto/list: ambiguous_spec"; do
     has "CT-IG-59: keep $want" "keep    $want" "$OUT"
   done
   eq "CT-IG-59: proto/a;b, proto/\$(touch\${IFS}pwned) and proto/\$(id) are kept as invalid_name" 3 "$(grep -c ': invalid_name$' <<<"$OUT")"
   lacks "  …no invalid name reached gh" ';' "$(cat "$PR_L/gh.log")"
   lacks "  …nor any \$( )" "\$(" "$(cat "$PR_L/gh.log")"
   check "  …and nothing in a name ran" test ! -e "$PR_R/pwned" -a ! -e "$T/pwned"
+  check "review round 1, I6: the dry run leaves a gone branch's remote-tracking ref as it is" git -C "$PR_R" rev-parse -q --verify refs/remotes/origin/proto/gone
 
   : >"$PR_L/gh.log"
   run_prune_c --apply --repo acme/app
@@ -1024,6 +1038,7 @@ SH
     "push --quiet --force-with-lease=refs/heads/proto/ok:$tip_ok origin :refs/heads/proto/ok" "$(cat "$PR_L/push.log")"
   has "  …and so is proto/moved's" "--force-with-lease=refs/heads/proto/moved:$tip_moved origin :refs/heads/proto/moved" "$(cat "$PR_L/push.log")"
   has "CT-IG-59: --apply prints the rotate-secret line" "deleting a branch does not remove pushed objects: rotate any secret that was pushed." "$OUT"
+  check "  …and --apply prunes the gone branch's remote-tracking ref" test -z "$(git -C "$PR_R" for-each-ref refs/remotes/origin/proto/gone)"
 
   # the positive control for promoted: once the product spec that names it ships, the branch goes
   pc_trunk product.md "$(printf -- '---\nspec_id: SPEC-2026-PRODUCT\nstatus: shipped\ntier: M\nowners: [t]\ngenerated: 2026-01-01\npromoted_from: SPEC-2026-PROMO\n---\n# p\n')"
@@ -1037,9 +1052,15 @@ SH
   has "  …the clone's branches are read, not the decoy's" "keep    proto/recent: too_recent" "$OUT"
   run_prune_c
   eq "no --repo and a non-GitHub origin: rc 2, nothing done" 2 "$RC"
+  has "  …and the rotate-secret line is printed (review round 1, I4)" "rotate any secret that was pushed." "$OUT"
+  run_prune_c --aply --repo acme/app
+  eq "an unknown option: rc 2" 2 "$RC"
+  has "  …and the rotate-secret line is printed" "rotate any secret that was pushed." "$OUT"
   run_prune_c --help
   eq "--help: rc 0" 0 "$RC"
   has "  …and says it is a dry run by default" "DRY RUN BY DEFAULT" "$OUT"
+  has "  …that both modes update the remote-tracking refs (I6)" "updates this" "$OUT"
+  has "  …and that only this clone's worktrees are seen (I6)" "worktrees of other clones are not" "$OUT"
   git -C "$PR_R" worktree remove --force "$T/pcb-wt-$SHNAME"
 }
 

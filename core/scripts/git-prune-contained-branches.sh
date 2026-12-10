@@ -4,20 +4,24 @@
 #
 # Concluded spike and prototype branches hold the code that Outcome evidence cites (<path>@<sha>).
 # This deletes such a branch only when ALL of these hold, read fresh from origin:
-#   - exactly one spec on the DEFAULT branch has `branch:` naming it (never the working tree, never
-#     the branch's own copy), and that spec is `status: concluded`;
+#   - exactly one file under docs/specs/ on the DEFAULT branch (never the working tree, never the
+#     branch's own copy) names it in `branch:`, whatever that file's mode or depth, and that file is
+#     a regular docs/specs/<name>.md spec with `status: concluded`;
 #   - its `concluded_on` is more than 14 days ago;
-#   - for `outcome: promoted`, a spec on the default branch names it in `promoted_from`, and every
+#   - its `outcome` is one of go, no-go, inconclusive, killed or promoted (any other value keeps it);
+#     for `outcome: promoted`, a spec on the default branch names it in `promoted_from`, and every
 #     such spec is `shipped`;
 #   - the branch tip is a spec-only commit (it changes only docs/specs/<name>.md files) whose single
 #     parent is the spec's `final_sha` (the conclusion commit);
-#   - the branch is checked out in no worktree of this clone;
+#   - the branch is checked out in no worktree of THIS clone (worktrees of other clones are not
+#     seen: run it from the clone that has them);
 #   - no open pull request has it as its head (a failed lookup keeps it).
 # Each delete is its own `git push --force-with-lease=refs/heads/<branch>:<verified tip>`, so a
 # branch that moved after it was checked is kept.
 #
 # DRY RUN BY DEFAULT: it prints what it would delete and deletes nothing until you pass --apply.
-# Never run it from a scheduled workflow.
+# Never run it from a scheduled workflow. Both modes run `git fetch origin`, which updates this
+# clone's remote-tracking refs; only --apply also prunes the ones whose branch is gone (--prune).
 #
 # A branch whose name is not a valid spike/ or proto/ name (spike|proto, then lowercase slug
 # segments) is listed as invalid_name and kept; its name is never passed to a command.
@@ -31,8 +35,11 @@
 #                      GitHub URL; required when origin is not a GitHub URL.
 #   -h, --help         this text.
 #
-# Every run ends with a reminder: deleting a branch does not remove the objects already pushed.
+# Every run ends with a reminder, whatever its exit: deleting a branch does not remove the objects
+# already pushed.
 set -euo pipefail
+ROTATE='deleting a branch does not remove pushed objects: rotate any secret that was pushed.'
+trap 'echo "$ROTATE"' EXIT
 
 usage() {
   sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -49,9 +56,6 @@ while [ $# -gt 0 ]; do
     *) echo "Unknown option: $1" >&2; usage 2 >&2 ;;
   esac
 done
-
-ROTATE='deleting a branch does not remove pushed objects: rotate any secret that was pushed.'
-trap 'echo "$ROTATE"' EXIT
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LIB="$HERE/../lib"
@@ -85,7 +89,8 @@ DEFAULT="$("${G[@]}" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref
 if ! [[ $DEFAULT =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ ]] || ! "${G[@]}" check-ref-format "refs/heads/$DEFAULT"; then
   echo "Could not read origin's default branch: nothing is deleted." >&2; exit 1
 fi
-"${G[@]}" fetch --quiet --no-tags --prune origin || { echo "git fetch origin failed: nothing is deleted." >&2; exit 1; }
+PRUNE_REFS=(); [ "$APPLY" -eq 0 ] || PRUNE_REFS=(--prune)   # the dry run leaves stale remote-tracking refs as they are
+"${G[@]}" fetch --quiet --no-tags ${PRUNE_REFS[@]+"${PRUNE_REFS[@]}"} origin || { echo "git fetch origin failed: nothing is deleted." >&2; exit 1; }
 DEFAULT_SHA="$("${G[@]}" rev-parse --verify --quiet "refs/remotes/origin/$DEFAULT^{commit}")" \
   || { echo "refs/remotes/origin/$DEFAULT is missing after the fetch: nothing is deleted." >&2; exit 1; }
 
@@ -102,12 +107,16 @@ env.GIT_NO_REPLACE_OBJECTS = "1";
 const git = (args) => execFileSync("git", args, { env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 const str = (v) => (typeof v === "string" ? v : v === undefined || v === null ? null : String(v));
 const specs = [];
-for (const e of git(["ls-tree", "-z", "--full-tree", sha, "--", "docs/specs/"]).split("\0").filter(Boolean)) {
+// Every blob under docs/specs/, at any depth and any mode: a file that names a branch in `branch:` counts as a candidate even when
+// it is not a regular top-level spec (a second, executable or nested spec must keep the branch, never be skipped).
+for (const e of git(["ls-tree", "-r", "-z", "--full-tree", sha, "--", "docs/specs/"]).split("\0").filter(Boolean)) {
   const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t([\s\S]*)$/.exec(e);
-  if (!m || m[1] !== "100644" || m[2] !== "blob" || !/^docs\/specs\/[^/]+\.md$/.test(m[4])) continue;
-  const { frontmatter: fm } = parseSpecFrontmatter(git(["cat-file", "blob", m[3]]));
-  if (!fm || !fm.spec_id) continue;
-  specs.push({ file: m[4], spec_id: str(fm.spec_id), tier: str(fm.tier), status: str(fm.status), branch: str(fm.branch), outcome: str(fm.outcome),
+  if (!m || m[2] !== "blob") continue;
+  let fm = {};
+  try { fm = parseSpecFrontmatter(git(["cat-file", "blob", m[3]])).frontmatter || {}; } catch { fm = {}; }
+  const names = Array.isArray(fm.branch) ? fm.branch.map(String) : fm.branch === undefined || fm.branch === null ? [] : [String(fm.branch)];
+  const regular = m[1] === "100644" && /^docs\/specs\/[^/]+\.md$/.test(m[4]) && typeof fm.branch === "string" && !!fm.spec_id;
+  specs.push({ file: m[4], regular, names, spec_id: str(fm.spec_id), tier: str(fm.tier), status: str(fm.status), outcome: str(fm.outcome),
     concluded_on: str(fm.concluded_on), final_sha: str(fm.final_sha), promoted_from: str(fm.promoted_from),
     deletable_after: inspectSpecLifecycle(fm, Date.now()).branchDeletableAfter });
 }
@@ -127,10 +136,12 @@ keep() { printf 'keep    %s: %s\n' "$(show "$1")" "$2"; }
 # keep_reason <branch> <tip>: the first rule that keeps the branch, empty when none does. Only a valid name gets here.
 keep_reason() {
   local b="$1" tip="$2" n spec status deletable final outcome sid parents meta path entries bad
-  n="$(jq --arg b "$b" '[.specs[] | select(.branch == $b)] | length' <<<"$SPECS")"
+  n="$(jq --arg b "$b" '[.specs[] | select(.names | index($b))] | length' <<<"$SPECS")"
   [ "$n" -gt 0 ] || { echo "no_spec (no spec on $DEFAULT names it in branch:)"; return; }
-  [ "$n" -eq 1 ] || { echo "two_specs ($n specs on $DEFAULT name it in branch:)"; return; }
-  spec="$(jq -c --arg b "$b" '.specs[] | select(.branch == $b)' <<<"$SPECS")"
+  [ "$n" -eq 1 ] || { echo "two_specs ($n files under docs/specs/ on $DEFAULT name it in branch:)"; return; }
+  spec="$(jq -c --arg b "$b" '.specs[] | select(.names | index($b))' <<<"$SPECS")"
+  [ "$(jq -r '.regular' <<<"$spec")" = true ] \
+    || { echo "ambiguous_spec ($(jq -r .file <<<"$spec") is not a regular docs/specs/<name>.md spec naming only this branch)"; return; }
   status="$(jq -r '.status // ""' <<<"$spec")"
   case "$(jq -r '.tier // ""' <<<"$spec")" in X|P) ;; *) echo "not_exploration ($(jq -r .file <<<"$spec") is not tier X or P)"; return ;; esac
   [ "$status" = concluded ] || { echo "not_concluded ($(jq -r .file <<<"$spec") is ${status:-without a status} on $DEFAULT)"; return; }
@@ -140,6 +151,7 @@ keep_reason() {
   final="$(jq -r '.final_sha // ""' <<<"$spec")"
   [[ $final =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "no_final_sha ($(jq -r .file <<<"$spec") has no valid final_sha)"; return; }
   outcome="$(jq -r '.outcome // ""' <<<"$spec")"
+  case "$outcome" in go|no-go|inconclusive|killed|promoted) ;; *) echo "unknown_outcome ($(jq -r .file <<<"$spec") has outcome '$outcome')"; return ;; esac
   if [ "$outcome" = promoted ]; then
     sid="$(jq -r .spec_id <<<"$spec")"
     jq -e --arg s "$sid" '[.specs[] | select(.promoted_from == $s)] | length > 0 and all(.status == "shipped")' <<<"$SPECS" >/dev/null \
