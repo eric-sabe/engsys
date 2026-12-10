@@ -619,6 +619,32 @@ t_hooks() { # <runner> <tag>
   h_refused "CT-IG-55 [$tag]: a raw SHA that proto/top was built on is refused (documented false positive)" "NA-IG-2"
   run_hook "$H" "refs/heads/wip3 $w2 refs/heads/trunk $(sha_of origin/trunk)${NL}"
   h_passed "  …while the named branch wip3 at that SHA passes"
+  # A failed branch listing refuses (review round 2, W-1): a shim git whose for-each-ref --contains exits 128,
+  # as a corrupt repo or a missing object would.
+  mkdir -p "$T/contains-fail"
+  printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = --contains ] && { echo "fatal: simulated" >&2; exit 128; }; done\nexec "$REAL_GIT" "$@"\n' \
+    >"$T/contains-fail/git"
+  chmod +x "$T/contains-fail/git"
+  run_hook "$H" "$rt1 $rt1 refs/heads/trunk $(sha_of origin/trunk)${NL}" REAL_GIT="$(command -v git)" PATH="$T/contains-fail:$PATH"
+  h_refused "CT-IG-55 [$tag]: --contains failing: a raw SHA -> trunk is refused, never read as no contained branch" "cannot list the branches that hold commit $rt1"
+  run_hook "$H" "FETCH_HEAD $rt refs/heads/wip-z $ZERO${NL}" REAL_GIT="$(command -v git)" PATH="$T/contains-fail:$PATH"
+  h_refused "  …and FETCH_HEAD -> wip-z too (the control-path rule cannot classify it either)" "cannot list the branches"
+  # "Already has it" reads the remote SHA on the push line for a push to the default ref, never a stale tracking
+  # ref (review round 2, I-1). origin/trunk here holds proto/rt, as after a bad push this clone fetched; the server
+  # has since reset trunk to t0.
+  local t0; t0="$(sha_of origin/trunk)"
+  git -C "$HR" update-ref refs/remotes/origin/trunk "$rt"
+  run_hook "$H" "$rt $rt refs/heads/trunk $t0${NL}"
+  h_refused "CT-IG-55 [$tag]: a stale origin/trunk holding proto/rt's tip does not let its SHA -> trunk pass" "NA-IG-2"
+  run_hook "$H" "$rt $rt refs/heads/trunk $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: a new remote default ref (all-zero remote SHA) has nothing: the SHA is classified, refused" "NA-IG-2"
+  run_hook "$H" "$rt $rt refs/heads/trunk $(printf '%040d' 7)${NL}"
+  h_refused "CT-IG-55 [$tag]: a remote SHA this clone lacks has nothing either: refused" "NA-IG-2"
+  git -C "$HR" update-ref refs/remotes/origin/trunk "$t0"
+  run_hook "$H" "$t0 $t0 refs/heads/trunk $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: re-creating the default ref by the SHA of its own tip is refused (fail closed: contained tips hold it)" "NA-IG-2"
+  run_hook "$H" "$t0 $t0 refs/heads/trunk $t0${NL}"
+  h_passed "CT-IG-55 control [$tag]: the same SHA with the remote's own trunk SHA passes (the destination has it)"
   git -C "$HR" update-ref -d refs/remotes/origin/proto/rt
   h_branch Spike/Q; git -C "$HR" commit -q --allow-empty -m q; tip="$(sha_of HEAD)"
   run_hook "$H" "HEAD $tip refs/heads/trunk $(sha_of origin/trunk)${NL}" PUSH_OVERRIDE=1
@@ -767,6 +793,23 @@ t_hooks() { # <runner> <tag>
   out="$(cd "$HR" && PUSH_OVERRIDE=1 git push -q origin proto/real 2>&1)"; rc=$?
   eq "CT-IG-55 [$tag]: a real push of a clean proto/real to itself goes through" 0 "$rc"
   git -C "$HR" config --unset core.hooksPath
+
+  # The dedupe (review round 2, I-6): a criss-cross history gives proto/cc two merge bases with trunk, and
+  # .github/cc.yml differs from both, so it is found twice and must be reported once.
+  local r0 m1 s1
+  git -C "$HR" checkout -q -B cc-trunk origin/trunk; r0="$(sha_of HEAD)"
+  git -C "$HR" checkout -q -b proto/cc "$r0"; echo s1 >"$HR/s1.txt"; commit "$HR" S1; s1="$(sha_of HEAD)"
+  git -C "$HR" checkout -q cc-trunk; echo m1 >"$HR/m1.txt"; commit "$HR" M1; m1="$(sha_of HEAD)"
+  git -C "$HR" merge -q --no-ff -m M2 "$s1"
+  git -C "$HR" push -q origin cc-trunk:trunk; git -C "$HR" fetch -q origin
+  git -C "$HR" checkout -q proto/cc; git -C "$HR" merge -q --no-ff --no-commit "$m1" >/dev/null 2>&1
+  mkdir -p "$HR/.github"; echo cc >"$HR/.github/cc.yml"; commit "$HR" S2
+  eq "CT-IG-55 [$tag]: the criss-cross fixture has two merge bases with trunk" 2 \
+    "$(git -C "$HR" merge-base --all origin/trunk HEAD | wc -l | tr -d ' ')"
+  run_hook "$H" "refs/heads/proto/cc $(sha_of HEAD) refs/heads/proto/cc $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: proto/cc adding .github/cc.yml across two merge bases is refused" "control path .github/cc.yml"
+  eq "  …naming it once (deduplicated)" 1 "$(grep -c 'control path .github/cc.yml$' <<<"$HOUT")"
+  git -C "$HR" checkout -q -f feat
 }
 
 t_precommit() {

@@ -171,8 +171,12 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
   # The local side's branch names: the branch itself; HEAD's branch for HEAD. For anything else (a remote-tracking
   # ref, a tag, FETCH_HEAD, a raw SHA, a detached HEAD, an expression such as origin/proto/x~1): its own text, and
   # the name of every local or remote-tracking branch whose tip is the pushed commit or a descendant of it, unless
-  # the default branch already has that commit. A branch that only CONTAINS an old contained commit is not one of
+  # the destination already has that commit. A branch that only CONTAINS an old contained commit is not one of
   # them: --contains asks which tips descend from the pushed commit, not which histories hold contained commits.
+  #
+  # "Already has it": for a push to (what may be) the default branch, the remote SHA git passes on this line, never
+  # the local tracking ref, which can be stale; a new remote ref (all zeros) or a remote SHA this clone lacks has
+  # nothing, so the branches are always listed. For any other destination, the default branch's tracking tip.
   lnames=()
   case "$lref" in
     refs/heads/?*) lnames+=("${lref#refs/heads/}") ;;
@@ -182,10 +186,22 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
         lnames+=("$HEAD_BRANCH")
       elif ! is_zero "$lsha"; then
         add_names "$lref"
-        if ! { resolve_default && git merge-base --is-ancestor "$lsha" "$DEFAULT_TIP" 2>/dev/null; }; then
-          while IFS= read -r b; do
-            add_names "$b"
-          done < <(git for-each-ref --format='%(refname)' --contains "$lsha" refs/heads/ refs/remotes/ 2>/dev/null)
+        has_base=""
+        if targets_default "$rref"; then
+          is_zero "$rsha" || has_base="$rsha"
+        elif resolve_default; then
+          has_base="$DEFAULT_TIP"
+        fi
+        if [ -z "$has_base" ] || ! git merge-base --is-ancestor "$lsha" "$has_base" 2>/dev/null; then
+          # Captured first: a failed listing must refuse, never read as "no branch holds it".
+          if tips="$(git for-each-ref --format='%(refname)' --contains "$lsha" refs/heads/ refs/remotes/ 2>/dev/null)"; then
+            while IFS= read -r b; do
+              [ -n "$b" ] && add_names "$b"
+            done <<<"$tips"
+          else
+            refuse "cannot list the branches that hold commit $(q "$lsha") (git for-each-ref --contains failed); refusing rather than guessing that none is contained"
+            continue
+          fi
         fi
       fi
       ;;
