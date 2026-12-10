@@ -11,7 +11,7 @@ amends: [SPEC-2026-SDD-UPGRADE]
 non_negotiable_anchors:
   - "NA-IG-1: Every path through a design command (/spike, /prototype, /spec at Tier S, M or L) MUST write a spec file under docs/specs/ before any implementation edit; a bug fix MUST have a trusted bug spec on its issue before any implementation edit"
   - "NA-IG-2: A PR whose head branch starts with spike/, proto/ or spec/ MUST change only regular files matching docs/specs/*.md"
-  - "NA-IG-3: Code from a spike or prototype reaches the default branch only through /promote followed by /spec at Tier S, M or L, with tripwires evaluated against the real diff; no commit object from a spike/ or proto/ branch reaches the default branch, harden-in-place included"
+  - "NA-IG-3: Code from a spike or prototype reaches the default branch only through /promote followed by /spec at Tier S, M or L, with tripwires evaluated against the real diff; no code commit from a spike/ or proto/ branch reaches the default branch, harden-in-place included; only a commit that has a single parent and changes only docs/specs/<name>.md files may"
   - "NA-IG-4: Lower rungs MUST NOT relax the floor: no committed secrets, no real user data, no production credentials or infrastructure, operator gates verified in GitHub"
   - "NA-IG-5: A spec MUST reach a terminal status (shipped, concluded or archived) with a filled Outcome section; a spec never ends its life as draft or active"
   - "NA-IG-6: Bookkeeping that a model cannot do reliably (the spec-first commit, elapsed time, the shortcut ledger, the git steps of a spec PR, start gates) MUST be a script with an exit code, not prose"
@@ -568,7 +568,7 @@ Cited by every enforcement layer, so each rule exists once.
 | Layer | File | Behavior |
 | :--- | :--- | :--- |
 | Required CI check | new `core/templates/repo-gates/github/workflows/contained-branch-guard.yml` | One workflow, **one job** named `contained-branch-guard`, the single required context. Runs on every `pull_request` (`opened, synchronize, reopened, ready_for_review, edited`) with no `branches` or `paths` filter, no job `if:` and no draft gate, because a skipped job satisfies a required check. Applies the docs-only rule and the marker scan. On `merge_group` only the marker scan runs (the queue does not carry the head name) |
-| Merge Monster | `core/skills/merge-monster/scripts/mm-preflight.sh` | Reads `headRefName`. For a docs-only head it lists files over REST and fails `contained_branch_non_spec_paths`, `contained_branch_unreadable` (empty head ref) or `contained_file_list_unreadable` (count mismatch, moved head, more than 3000 files). On **every** PR it also fails `contained_commit_ancestry` when a commit in `base..head` is reachable from any `origin/spike/*` or `origin/proto/*` tip (NA-IG-3: no merge of contained history). Mechanism: `git fetch --no-tags origin` of the PR head and the `spike/*` and `proto/*` refs into a private namespace, then `git rev-list base..head` intersected with `git rev-list <tips>`; a fetch error fails closed. A new `bounce` field in the snapshot carries `M1` for these failures. Not opt-in. `--capabilities` adds `contained-branch` |
+| Merge Monster | `core/skills/merge-monster/scripts/mm-preflight.sh` | Reads `headRefName`. For a docs-only head it lists files over REST and fails `contained_branch_non_spec_paths`, `contained_branch_unreadable` (empty head ref) or `contained_file_list_unreadable` (count mismatch, moved head, more than 3000 files). On **every** PR it also fails `contained_commit_ancestry` when a commit in `base..head` is reachable from any `origin/spike/*` or `origin/proto/*` tip, or from the `final_sha` any concluded `spike/` or `proto/` spec on the base branch records (NA-IG-3: no merge of contained code history; on a contained head, a shared commit with one parent that changes only `docs/specs/<name>.md` files is let through). Mechanism: `git fetch --no-tags origin` of the PR head, the `spike/*` and `proto/*` tips and the recorded `final_sha` values into a private namespace, then `git rev-list base..head` intersected with `git rev-list <tips>`; a fetch error fails closed. These failures exit 1 with the usual failure object on stderr, which carries a new `bounce` field holding `M1` ("Who prints what": preflight carries `M1`); no snapshot is printed on failure. Not opt-in. `--capabilities` adds `contained-branch` |
 | Local hook | `core/templates/repo-gates/husky/pre-push` | Refuses a push to the default branch ref from a `spike/` or `proto/` ref, or when the worktree's `HEAD` is a docs-only head. Refuses a contained push that changes control paths. `PUSH_OVERRIDE` skips neither |
 | Local gate | `core/templates/repo-gates/scripts/precheck.sh.tmpl` | Name flags `@proto` and `@spike`; an unknown flag is exit 2 naming the row. The profile (`spike`, `proto`, `full`) comes from the checked-out branch, decided **before** the unresolvable-base fallback; only `--full` forces `full`; a detached HEAD is `full`. First line `Profile: <p> (branch <b>)`. Last line `PRECHECK PASSED (<p> profile)` or, with 0 gates, `PRECHECK SKIPPED (<p> profile: contained branch; CI and the NA-IG-2 guard still apply)` |
 
@@ -922,7 +922,11 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
   can merge anything. **There the `NA-SDD-3` scoping rests on Merge Monster's preflight or on whoever
   merges.** `explore-start` prints the level on every run.
 - The ancestry rule (no merge of contained history) is enforced only by Merge Monster's preflight. A
-  human who merges an `agent/` PR that merged `proto/` history, markers removed, passes the guard.
+  human who merges an `agent/` PR that merged `proto/` history, markers removed, passes the guard. In
+  the same class: preflight sees contained history through the live `spike/` and `proto/` tips and the
+  `final_sha` each concluded spec on the base branch records, so a contained branch deleted by hand
+  without a concluded spec is no longer seen (retention deletes only a branch whose spec records
+  `final_sha`).
 - A fork PR runs its own copy of the guard. Containment protects our sessions' code; outside PRs get
   normal review.
 - A compromised fleet session can post a trusted bug spec; bug escalation bounds it to non-sensitive
@@ -1078,7 +1082,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-54` | P8 | Precheck profile | `proto.cfg`: `proto/x`; `spike/x` with one `@spike` gate; `spike/x` with zero; `spike/x` with an unresolvable base; `--full` on `proto/x`; detached HEAD; a row flagged `@prot`; `feat` | Only `@proto` gates run; `Profile: spike (branch spike/x)` ... `PRECHECK PASSED (spike profile)`; `PRECHECK SKIPPED (spike profile: contained branch; CI and the NA-IG-2 guard still apply)`; still spike; all gates; `full`; exit 2 naming the row; existing matrix unchanged | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 2 |
 | `CT-IG-55` | P8 | Pre-push hook (NA-IG-2, NA-IG-8) | Temp repo. Stdin `refs/heads/proto/x <sha> refs/heads/trunk <sha>`, with and without `PUSH_OVERRIDE=1`; HEAD on `spec/x` pushing to the default ref; a `proto/x` push changing `.github/workflows/x.yml`, `.husky/post-checkout`, `.claude/settings.json`, `CLAUDE.md`; a `feat` push | Refused ×2 naming NA-IG-2; refused; refused naming each control path, `PUSH_OVERRIDE` notwithstanding; `feat` unchanged (existing `t_hooks` pass) | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 3 |
 | `CT-IG-56` | P8 | Bootstrap brings no real env into a contained worktree (NA-IG-4) | `worktree-bootstrap.sh` on `proto/x`, `spike/x` and `feat`, main checkout holding `.env` | No env file copied on `proto/x` or `spike/x`; copied on `feat` as today | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 5 |
-| `CT-IG-57` | P9 | Preflight refuses docs-only heads | `headRefName` `proto/x` + `src/a.ts`; `spike/x` with a spec only; `Spec/X` + `src/a.ts`; rename into `docs/specs/`; REST count < `changed_files`; head moved; 3001 files; empty `headRefName`; `--capabilities` | `contained_branch_non_spec_paths`; pass; fail; fail; `contained_file_list_unreadable` ×3; `contained_branch_unreadable`; `contained-branch` listed; each failing snapshot's new `bounce` field carries `M1` | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
+| `CT-IG-57` | P9 | Preflight refuses docs-only heads | `headRefName` `proto/x` + `src/a.ts`; `spike/x` with a spec only; `Spec/X` + `src/a.ts`; rename into `docs/specs/`; REST count < `changed_files`; head moved; 3001 files; empty `headRefName`; `--capabilities` | `contained_branch_non_spec_paths`; pass; fail; fail; `contained_file_list_unreadable` ×3; `contained_branch_unreadable`; `contained-branch` listed; each failure object on stderr carries the new `bounce` field holding `M1` | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
 | `CT-IG-58` | P9 | Preflight refuses contained history on any head (NA-IG-3) | Bare origin: `agent/7-x` merging two `proto/x` commits with the markers removed; `agent/8-y` built with `git checkout <sha> -- <paths>`; the contained-ref fetch fails | `contained_commit_ancestry` with `bounce` `M1`; pass; fail closed | Auto · `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
 | `CT-IG-59` | P9 | Retention deletes only by compare-and-swap (NA-IG-11) | Bare origin, specs on the default branch: tip is the spec-only conclusion commit on `final_sha`, concluded +15 days; +13 days; tip equal to `final_sha` (no conclusion commit); tip spec-only but parent ≠ `final_sha`; git shim advances the ref between check and delete; `promoted` whose product spec is `active`; no spec; two specs; concluded only on the branch (AC 16); branch in a worktree; open PR head; `gh pr list` fails; names `proto/a;b`, `proto/$(id)`; dry run | `--apply` deletes only the first, with one `--force-with-lease=<ref>:<verified tip>` push per ref; every other case is kept and listed with a reason (`invalid_name`, nothing executed); dry run deletes nothing; the rotate-secret line is printed | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 4b |
 | `CT-IG-60` | P10 | `explore-start` makes the spec-first commit (NA-IG-1, NA-IG-6) | Hermetic repo; main checkout dirty (a modified tracked file, an untracked file); `docs/specs/a.md`, tier X, no `started_at`; again with tier P | Worktree `../worktrees/spike-a` on `spike/a` from origin's default branch; spec moved out of the main checkout; exactly one commit, `spec(a): open spike spec`, touching only that path, with `started_at` and `containment` stamped; pushed; main checkout HEAD, branch, index and dirty files unchanged; tier P gives `proto-a` and `proto/a`; decoy `GIT_DIR` config unchanged | Auto · `core/scripts/explore-start.test.mjs` |
@@ -1107,7 +1111,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | :--- | :--- |
 | NA-IG-1 (spec before any implementation edit) | CT-IG-23, CT-IG-28, CT-IG-38, CT-IG-40, CT-IG-60, CT-IG-66, CT-IG-74 |
 | NA-IG-2 (docs-only heads) | CT-IG-47, CT-IG-48, CT-IG-49, CT-IG-50, CT-IG-52, CT-IG-55, CT-IG-57 |
-| NA-IG-3 (only through `/promote`; no contained commit object) | CT-IG-48, CT-IG-55, CT-IG-58, CT-IG-77, CT-IG-78 |
+| NA-IG-3 (only through `/promote`; no contained code commit) | CT-IG-48, CT-IG-55, CT-IG-58, CT-IG-77, CT-IG-78 |
 | NA-IG-4 (the floor) | CT-IG-51, CT-IG-53, CT-IG-56, CT-IG-62, CT-IG-65, CT-IG-73 |
 | NA-IG-5 (terminal status with Outcome) | CT-IG-02, CT-IG-08, CT-IG-26, CT-IG-59, CT-IG-66, CT-IG-67 |
 | NA-IG-6 (bookkeeping is a script with an exit code) | CT-IG-06, CT-IG-28, CT-IG-33, CT-IG-34, CT-IG-60, CT-IG-65, CT-IG-68 |
@@ -1259,3 +1263,18 @@ set on every item. One phase is one PR; each issue is one commit, in issue order
 ## Outcome
 
 Not yet shipped.
+
+### Operator decisions, 2026-12-10 (P9 review, PR #391)
+
+- **NA-IG-3 wording.** "No commit object" became "no code commit": a commit from a `spike/` or `proto/`
+  branch that has a single parent and changes only `docs/specs/<name>.md` files may reach the default
+  branch (a contained branch's own spec-first commit, on a contained head that passed the docs-only
+  rule); every other contained commit may not.
+- **Deleted contained branches (review W2).** `contained_commit_ancestry` also treats as contained the
+  `final_sha` that every concluded `spike/` or `proto/` spec on the base branch records, read from the
+  base branch with spec-slice's frontmatter reader. A `final_sha` must be 40 hex, and one that cannot be
+  fetched fails closed (`contained_ancestry_unreadable`, no bounce). Retention deletes only a branch whose
+  spec records `final_sha`, so every pruned branch stays covered. A branch deleted by hand without a
+  concluded spec is an accepted risk (Security § 7), the same class as a human merge.
+- **Where `bounce` is printed.** Architecture § 5 and `CT-IG-57` now say the `bounce` field is in the
+  failure object on stderr, per "Who prints what"; preflight prints no snapshot on failure.
