@@ -1869,6 +1869,17 @@ process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value }));`;
     assert.equal(v[1][0].unbounded, undefined, 'the exact answer, not the meter running out');
   });
 
+  it('sensitiveGlobRegExp backtracking on the touches side: a touches glob read as a path against 1,000 ?* entries (review round 1, I1)', () => {
+    // touchesEscalations matches each entry against the touches glob's own text, as a path, before the overlap test.
+    const g = `x/${'?*'.repeat(248)}z`;
+    const v = timed(`return cc.touchesEscalations(['x/' + 'a'.repeat(300)], Array(1000).fill(${JSON.stringify(g)}));`);
+    // The exact answer is no overlap (no z): an escalation here must be the meter failing closed, and named.
+    assert.ok(v.length <= 1);
+    for (const h of v) assert.match(h.unbounded ?? '', /^glob_budget_exceeded/);
+    const exact = timed(`return cc.touchesEscalations(['x/' + 'a'.repeat(300)], Array(20).fill(${JSON.stringify(g)}));`);
+    assert.deepEqual(exact, [], 'within the budget, the exact answer');
+  });
+
   it('sensitiveGlobRegExp backtracking: 1,000 entries of *a runs against a 4 KB segment escalate (exactly, or by failing closed)', () => {
     const g = `x/${'*a'.repeat(248)}z`;
     const v = timed(`return cc.pathEscalations(['x/' + 'a'.repeat(4000)], Array(1000).fill(${JSON.stringify(g)}));`);

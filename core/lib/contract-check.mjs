@@ -544,34 +544,42 @@ function modelledSegments(glob) {
 
 /** Can one path segment match both segment patterns (`*` any run, `?` one character, the rest literal, case folded)? */
 function segmentsIntersect(a, b) {
-  const la = a.length;
-  const lb = b.length;
-  // dp[p][q]: some string matches both a[p..] and b[q..]. Filled from the ends; linear in la * lb.
-  let next = new Array(lb + 1).fill(false);
+  // ASCII only (modelledSegments), so toLowerCase per string is the per-character fold the table used to apply.
+  const A = a.toLowerCase();
+  const B = b.toLowerCase();
+  const la = A.length;
+  const lb = B.length;
+  // next[q] / row[q]: some string matches both A[p+1..] / A[p..] and B[q..]. Filled from the ends; linear in la * lb.
+  let next = new Uint8Array(lb + 1);
+  let row = new Uint8Array(lb + 1);
   for (let p = la; p >= 0; p--) {
-    const row = new Array(lb + 1).fill(false);
+    const ap = p < la ? A.charCodeAt(p) : -1;
     for (let q = lb; q >= 0; q--) {
-      if (p === la && q === lb) row[q] = true;
-      else if (p < la && a[p] === '*') row[q] = next[q] || (q < lb && row[q + 1]);
-      else if (q < lb && b[q] === '*') row[q] = row[q + 1] || (p < la && next[q]);
-      else if (p === la || q === lb) row[q] = false;
-      else row[q] = next[q + 1] && (a[p] === '?' || b[q] === '?' || a[p].toLowerCase() === b[q].toLowerCase());
+      const bq = q < lb ? B.charCodeAt(q) : -1;
+      let v;
+      if (p === la && q === lb) v = 1;
+      else if (ap === 42) v = next[q] || (q < lb && row[q + 1]) ? 1 : 0;
+      else if (bq === 42) v = row[q + 1] || (p < la && next[q]) ? 1 : 0;
+      else if (p === la || q === lb) v = 0;
+      else v = next[q + 1] && (ap === 63 || bq === 63 || ap === bq) ? 1 : 0;
+      row[q] = v;
     }
-    next = row;
+    [next, row] = [row, next];
   }
-  return next[0];
+  return next[0] === 1;
 }
 
 /**
  * Can a `touches` glob and a security_sensitive_globs entry match one path? Decided only when both are within the
  * modelled syntax (modelledSegments); if either is not, the answer is yes (escalate). `**` spans zero or more segments.
- * A meter, when given, is charged (|touchesGlob| + 1) x (|sensitiveGlob| + 1) first, the most the two tables can cost.
+ * A meter, when given, is charged 2 x (|touchesGlob| + 1) x (|sensitiveGlob| + 1) first: the most cells the two tables
+ * can fill, each weighted twice a matcher step (a cell costs about that much more).
  */
 export function globsOverlap(touchesGlob, sensitiveGlob, meter = null) {
   const A = modelledSegments(touchesGlob);
   const B = modelledSegments(sensitiveGlob);
   if (!A || !B) return true;
-  spend(meter, (String(touchesGlob).length + 1) * (String(sensitiveGlob).length + 1));
+  spend(meter, 2 * (String(touchesGlob).length + 1) * (String(sensitiveGlob).length + 1));
   let next = new Array(B.length + 1).fill(false);
   for (let i = A.length; i >= 0; i--) {
     const row = new Array(B.length + 1).fill(false);
