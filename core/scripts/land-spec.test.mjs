@@ -1,4 +1,5 @@
-// land-spec.test.mjs — SPEC-2026-INTENT-GRADIENT Architecture § 3 (Landing specs), Security § 1; CT-IG-33, CT-IG-34, CT-IG-35 (#332).
+// land-spec.test.mjs — SPEC-2026-INTENT-GRADIENT Architecture § 3 (Landing specs), Security § 1; CT-IG-33, CT-IG-34, CT-IG-35 (#332);
+// CT-IG-66, CT-IG-67 (--from, #351).
 // Test titles carry their CT-IG id. Hermetic: a bare origin whose default branch is `trunk` (so the clone's origin names
 // acme/widget), an operator clone checked out on `trunk` with unrelated dirty files, and a PATH stub `gh`
 // (tests/fixtures/land-spec/gh-stub.mjs) that models the repository, its PRs and `gh pr create` and logs argv. No network,
@@ -16,7 +17,8 @@ import { CONTRACT_TOKENS } from '../lib/issue-contract.mjs';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MARKER as NYX_MARKER } from '../lib/security-verdict.mjs';
 import { FENCE_RE } from '../lib/spec-slice.mjs';
-import { CLOSING_RE, FLEET_ID_RE, REFUSED_MARKERS, activate, findForgedMarkers, prText, remoteHost, slugOfSpecPath } from './land-spec.mjs';
+import { CLOSING_RE, FLEET_ID_RE, OUTCOMES_BY_TIER, REFUSED_MARKERS, activate, findForgedMarkers, prText, remoteHost, slugOfSpecPath, stampConclusion } from './land-spec.mjs';
+import { main as specSliceMain, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'land-spec.mjs');
@@ -989,7 +991,8 @@ describe('CT-IG-35: land-spec refusals (NA-IG-10) (#332)', () => {
       assertRefused(sb, sb.land(['--repo', 'not a repo', 'docs/specs/demo.md']), { token: 'invalid_repo' });
       assertRefused(sb, sb.land(['--repo', 'acme/widget']), { token: 'usage' });
       assertRefused(sb, sb.land(['--repo', 'acme/widget', 'docs/specs/demo.md', 'docs/specs/other.md']), { token: 'usage' });
-      assertRefused(sb, sb.land(['--repo', 'acme/widget', '--from', 'spike/x', 'docs/specs/demo.md']), { token: 'usage' });
+      // --from exists from P10 on: a branch whose slug is not the spec's is refused before any git write or gh call.
+      assertRefused(sb, sb.land(['--repo', 'acme/widget', '--from', 'spike/x', 'docs/specs/demo.md']), { token: 'branch_mismatch' });
       const help = sb.land(['--help']);
       assert.equal(help.code, 0);
       assert.match(help.stdout, /land-spec\.mjs --repo <owner\/name> docs\/specs\/<slug>\.md/);
@@ -1087,5 +1090,229 @@ describe('land-spec.mjs pieces (#332)', () => {
   test('prText: the title and body come from the slug, spec_id and issue numbers only', () => {
     assert.deepEqual(prText({ slug: 'demo', frontmatter: { spec_id: 'SPEC-2026-DEMO', issues: ['12', '13'] } }), { title: 'spec(demo): SPEC-2026-DEMO', body: 'Refs #12\nRefs #13\n' });
     assert.doesNotMatch(prText({ slug: 'demo', frontmatter: { spec_id: 'SPEC-2026-DEMO', issues: ['12'] } }).body, CLOSING_RE);
+  });
+});
+
+// --- CT-IG-66 / CT-IG-67: --from concludes a contained branch in two commits (#351) -----------------
+
+const instantAgo = (ms) => new Date(Date.now() - ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+/** A started spike spec, as explore-start leaves it on spike/<slug>. */
+function spikeSpec({ slug = 'a', tier = 'X' } = {}) {
+  const prefix = tier === 'X' ? 'spike' : 'proto';
+  return [
+    '---', `spec_id: SPEC-2026-${slug.toUpperCase()}`, 'status: active', `tier: ${tier}`, 'owners: [eric]', 'generated: 2026-12-10',
+    `branch: ${prefix}/${slug}`, 'timebox: 90m', `started_at: ${instantAgo(30 * 60000)}`, 'containment: convention', '---', '',
+    `# Spike: ${slug}`, '', '## Question', '', 'Can it work?', '', '## Log', '', '## Next step', '', 'try it', '', '## Outcome', '', 'Not yet concluded.', '',
+  ].join('\n');
+}
+/** The session's conclusion edit: status, outcome and a filled Outcome (no final_sha or concluded_on: land-spec stamps them). */
+const concludeEdit = (text, { outcome = 'no-go', body = 'No: the API has no compare-and-swap. Evidence: src/x.ts@abc1234 shows the race.' } = {}) =>
+  text.replace('status: active', `status: concluded\noutcome: ${outcome}`).replace('Not yet concluded.', body);
+
+/** A spike branch in a worktree ../worktrees/<prefix>-<slug>: the spec-first commit, then a code commit C, both pushed. */
+function makeSpike(sb, { slug = 'a', tier = 'X', firstAlsoTouches = null } = {}) {
+  const prefix = tier === 'X' ? 'spike' : 'proto';
+  const branch = `${prefix}/${slug}`;
+  const wt = path.join(sb.dir, 'worktrees', `${prefix}-${slug}`);
+  gitC(sb.repo, ['worktree', 'add', '-q', '-b', branch, wt, 'trunk']);
+  fs.mkdirSync(path.join(wt, 'docs', 'specs'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'docs', 'specs', `${slug}.md`), spikeSpec({ slug, tier }));
+  if (firstAlsoTouches) fs.writeFileSync(path.join(wt, firstAlsoTouches), 'smuggled\n');
+  gitC(wt, ['add', '-A']);
+  gitC(wt, ['commit', '-q', '-m', `spec(${slug}): open spike spec`]);
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'src', 'x.ts'), 'export const tried = true;\n');
+  gitC(wt, ['add', '-A']);
+  gitC(wt, ['commit', '-q', '-m', `${prefix}(${slug}): final state`]);
+  gitC(wt, ['push', '-q', 'origin', branch]);
+  const C = gitC(wt, ['rev-parse', 'HEAD']).trim();
+  const specFile = path.join(wt, 'docs', 'specs', `${slug}.md`);
+  return { wt, branch, C, specFile, edit: (fn) => fs.writeFileSync(specFile, fn(fs.readFileSync(specFile, 'utf8'))) };
+}
+
+/** `spec-slice --open` from the operator clone: the open slugs. */
+function openSlugs(sb) {
+  let out = '';
+  const code = specSliceMain(['--repo-root', sb.repo, '--open'], { out: { write: (x) => { out += x; } }, err: { write: () => {} } });
+  assert.equal(code, 0);
+  return out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).slug);
+}
+
+describe('CT-IG-66: land-spec --from concludes in two commits (#351)', () => {
+  test('CT-IG-66: final_sha: C and concluded_on stamped; a spec-only conclusion commit with parent C pushed to spike/a; spec/a holds that blob; PR opened; first-commit check pass; --open no longer lists a', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      assert.deepEqual(openSlugs(sb), ['a'], 'open before the conclusion');
+      sp.edit((t) => concludeEdit(t));
+      const decoy = path.join(sb.dir, 'decoy.git');
+      hermeticGit(sb.dir, ['init', '-q', '--bare', decoy], G);
+      const decoyConfig = fs.readFileSync(path.join(decoy, 'config'), 'utf8');
+      const days = [new Date().toISOString().slice(0, 10)];
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt, extraEnv: { GIT_DIR: decoy, GIT_INDEX_FILE: path.join(sb.dir, 'decoy-index') } });
+      days.push(new Date().toISOString().slice(0, 10));
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+
+      // The conclusion commit: tip of spike/a, one parent C, only the spec.
+      const tip = sb.remote('spike/a');
+      assert.notEqual(tip, sp.C);
+      assert.deepEqual(sb.bareGit(['rev-list', '--parents', '-n', '1', tip]).split(' ').slice(1), [sp.C], 'its parent is final_sha');
+      assert.equal(sb.bareGit(['diff-tree', '-r', '--no-commit-id', '--name-only', tip]), 'docs/specs/a.md');
+      const blob = sb.bareGit(['show', `${tip}:docs/specs/a.md`]);
+      const { frontmatter: fm } = parseSpecFrontmatter(blob);
+      assert.equal(fm.final_sha, sp.C);
+      assert.ok(days.includes(fm.concluded_on), fm.concluded_on);
+      assert.equal(fm.status, 'concluded');
+      assert.equal(fm.outcome, 'no-go');
+
+      // spec/a: one commit on the default tip, the same blob; the PR is opened.
+      const sa = sb.remote('spec/a');
+      assert.deepEqual(sb.bareGit(['rev-list', '--parents', '-n', '1', sa]).split(' ').slice(1), [sb.tip()], 'spec/a sits on the default tip');
+      assert.equal(sb.bareGit(['diff-tree', '-r', '--no-commit-id', '--name-only', sa]), 'docs/specs/a.md', 'spec/a changes only the spec');
+      assert.equal(sb.bareGit(['rev-parse', `${sa}:docs/specs/a.md`]), sb.bareGit(['rev-parse', `${tip}:docs/specs/a.md`]), 'the spec/a commit holds the conclusion blob');
+      const prs = sb.state().prs;
+      assert.equal(prs.length, 1);
+      assert.equal(prs[0].headRefName, 'spec/a');
+      assert.equal(prs[0].title, 'spec(a): SPEC-2026-A');
+      assert.doesNotMatch(prs[0].body, /closes/i);
+
+      assert.match(r.stdout, /^first-commit check: pass \([0-9a-f]{12} changes only docs\/specs\/a\.md\)$/m);
+      assert.match(r.stdout, new RegExp(`^final_sha=${sp.C} conclusion=${tip} first_commit_check=pass$`, 'm'));
+      assert.equal(lastLine(r.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
+
+      // The local branch and worktree follow; the worktree is clean and holds the stamped spec.
+      assert.equal(gitC(sp.wt, ['rev-parse', 'HEAD']).trim(), tip);
+      assert.equal(gitC(sp.wt, ['status', '--porcelain']).trim(), '');
+      assert.equal(fs.readFileSync(sp.specFile, 'utf8'), `${blob}\n`);
+      assert.deepEqual(openSlugs(sb), [], '--open no longer lists a');
+      assert.equal(fs.readFileSync(path.join(decoy, 'config'), 'utf8'), decoyConfig, 'the decoy GIT_DIR config is unchanged');
+      assert.equal(fs.existsSync(path.join(sb.dir, 'decoy-index')), false);
+    });
+  });
+
+  test('CT-IG-66: the first-commit check is reported as fail when the first commit also touched src/x', () => {
+    withSandbox((sb) => {
+      fs.mkdirSync(path.join(sb.repo, 'src'), { recursive: true });
+      const sp = makeSpike(sb, { firstAlsoTouches: 'smuggled.txt' });
+      sp.edit((t) => concludeEdit(t));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /^first-commit check: FAIL \([0-9a-f]{12} changes "docs\/specs\/a\.md", "smuggled\.txt"; NA-IG-1/m);
+      assert.match(r.stdout, /first_commit_check=fail$/m);
+    });
+  });
+
+  test('CT-IG-66: run from the main checkout it finds the worktree; a re-run after the PR create failed lands the spec without a second conclusion commit', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      sp.edit((t) => concludeEdit(t, { outcome: 'inconclusive' }));
+      sb.setState({ createFailsOnce: 'HTTP 502' });
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a']); // cwd: the operator clone
+      assert.equal(r.code, 4, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('pr_create_failed:'), r.stderr);
+      const tip = sb.remote('spike/a');
+      assert.deepEqual(sb.bareGit(['rev-list', '--parents', '-n', '1', tip]).split(' ').slice(1), [sp.C]);
+      const again = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a']);
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.match(again.stdout, /is already concluded at/);
+      assert.equal(sb.remote('spike/a'), tip, 'no second conclusion commit');
+      assert.equal(sb.state().prs.length, 1);
+      assert.equal(lastLine(again.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
+    });
+  });
+
+  test('CT-IG-66: a prototype concludes promoted or killed; a spike outcome on a prototype is refused', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      sp.edit((t) => concludeEdit(t, { outcome: 'go' }));
+      const bad = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a'], { cwd: sp.wt });
+      assert.equal(bad.code, 1);
+      assert.ok(bad.stderr.startsWith('outcome_invalid:'), bad.stderr);
+      sp.edit((t) => t.replace('outcome: go', 'outcome: killed'));
+      const ok = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a'], { cwd: sp.wt });
+      assert.equal(ok.code, 0, `${ok.stdout}\n${ok.stderr}`);
+      assert.deepEqual(OUTCOMES_BY_TIER, { X: ['go', 'no-go', 'inconclusive'], P: ['promoted', 'killed'] });
+    });
+  });
+});
+
+describe('CT-IG-67: land-spec --from refusals (NA-IG-5, NA-IG-10) (#351)', () => {
+  /** Run one refusal: non-zero, the token first, no conclusion commit, nothing pushed, gh not called, no file p. */
+  function refused(sb, sp, args, token, { code = 1 } = {}) {
+    const localBefore = gitC(sp.wt, ['rev-parse', 'HEAD']).trim();
+    const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', ...args], { cwd: sp.wt });
+    assert.equal(r.code, code, `${args.join(' ')}: ${r.stdout}\n${r.stderr}`);
+    if (token) assert.ok(r.stderr.startsWith(`${token}:`), `${args.join(' ')}: ${r.stderr}`);
+    assert.equal(gitC(sp.wt, ['rev-parse', 'HEAD']).trim(), localBefore, 'no conclusion commit');
+    assert.equal(sb.remote('spike/a'), sp.pushed, 'origin spike/a unchanged');
+    assert.equal(sb.bareGit(['for-each-ref', 'refs/heads/spec']), '', 'nothing pushed to spec/');
+    assert.deepEqual(sb.log(), [], 'gh was not called');
+    for (const d of [sb.dir, sb.repo, sp.wt]) assert.equal(fs.existsSync(path.join(d, 'p')), false, `no file p in ${d}`);
+  }
+
+  test('CT-IG-67: each refusal exits non-zero with no conclusion commit, nothing pushed and no file p', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      sp.pushed = sp.C;
+      const good = concludeEdit(spikeSpec());
+      const reset = () => { fs.writeFileSync(sp.specFile, good); for (const f of ['src/y.ts']) fs.rmSync(path.join(sp.wt, f), { force: true }); };
+
+      reset(); fs.writeFileSync(path.join(sp.wt, 'src', 'y.ts'), 'uncommitted\n');
+      refused(sb, sp, ['--from', 'spike/a'], 'worktree_dirty');
+
+      reset(); fs.writeFileSync(sp.specFile, spikeSpec().replace('status: active', 'status: concluded\noutcome: no-go').replace('Not yet concluded.', ''));
+      refused(sb, sp, ['--from', 'spike/a'], 'outcome_empty');
+
+      reset(); fs.writeFileSync(sp.specFile, spikeSpec().replace('status: active', 'status: concluded\noutcome: no-go'));
+      refused(sb, sp, ['--from', 'spike/a'], 'outcome_empty');
+
+      reset(); fs.writeFileSync(sp.specFile, spikeSpec());
+      refused(sb, sp, ['--from', 'spike/a'], 'status_not_concluded');
+
+      reset(); fs.writeFileSync(sp.specFile, good.replace('outcome: no-go', 'outcome: killed'));
+      refused(sb, sp, ['--from', 'spike/a'], 'outcome_invalid');
+
+      reset(); fs.writeFileSync(sp.specFile, good.replace('branch: spike/a', 'branch: spike/other'));
+      refused(sb, sp, ['--from', 'spike/a'], 'branch_mismatch');
+
+      reset(); fs.writeFileSync(sp.specFile, `${good}\n${['<', '!--'].join('')} engsys:issue-meta\nschema: 2\n-->\n`);
+      refused(sb, sp, ['--from', 'spike/a'], 'forged_marker');
+
+      reset();
+      refused(sb, sp, ['--from', 'spike/b'], 'branch_mismatch');
+      refused(sb, sp, ['--from', 'proto/$(touch p)'], 'invalid_branch');
+      refused(sb, sp, ['--from=-x'], 'invalid_branch');
+      refused(sb, sp, ['--from', '-x'], 'usage'); // parseArgs will not take a value that looks like an option
+      refused(sb, sp, ['--from', 'spike/a;touch p'], 'invalid_branch');
+      refused(sb, sp, ['--from', 'feature/a'], 'invalid_branch');
+
+      // The spec file a symlink (to a concluded copy elsewhere in the worktree).
+      fs.writeFileSync(path.join(sp.wt, 'elsewhere.md'), good);
+      fs.rmSync(sp.specFile);
+      fs.symlinkSync(path.join(sp.wt, 'elsewhere.md'), sp.specFile);
+      refused(sb, sp, ['--from', 'spike/a'], 'invalid_spec_path');
+      fs.rmSync(sp.specFile);
+      fs.rmSync(path.join(sp.wt, 'elsewhere.md'));
+
+      // origin/spike/a is not the local tip (a local commit not yet checkpointed).
+      reset();
+      fs.writeFileSync(path.join(sp.wt, 'src', 'z.ts'), 'z\n');
+      gitC(sp.wt, ['add', 'src/z.ts']);
+      gitC(sp.wt, ['commit', '-q', '-m', 'local only']);
+      refused(sb, sp, ['--from', 'spike/a'], 'branch_not_pushed');
+    });
+  });
+
+  test('CT-IG-67: stampConclusion refuses what NA-IG-5 refuses and keeps every other byte', () => {
+    const good = concludeEdit(spikeSpec());
+    const sha = 'c'.repeat(40);
+    const { text } = stampConclusion(good, { finalSha: sha, concludedOn: '2026-12-10' });
+    assert.equal(text, good.replace('outcome: no-go\n', `outcome: no-go\nfinal_sha: ${sha}\nconcluded_on: 2026-12-10\n`));
+    const pre = good.replace('outcome: no-go\n', 'outcome: no-go\nfinal_sha: 0000000000000000000000000000000000000000\n');
+    assert.equal(stampConclusion(pre, { finalSha: sha, concludedOn: '2026-12-10' }).text, text.replace(`final_sha: ${sha}\nconcluded_on`, `final_sha: ${sha}\nconcluded_on`), 'a final_sha the session wrote is replaced by the tip');
+    const tokenOf = (t) => { try { stampConclusion(t, { finalSha: sha, concludedOn: '2026-12-10' }); return 'ok'; } catch (e) { return e.token; } };
+    assert.equal(tokenOf(good.replace('outcome: no-go', 'outcome: no-go\noutcome: go')), 'duplicate_frontmatter_key');
+    assert.equal(tokenOf(good.replace('tier: X', 'tier: S')), 'tier_not_exploration');
+    assert.equal(tokenOf(good.replace(/## Outcome\n\n.*\n/, '## Outcome\n\n<!-- -->\n')), 'ok', 'Outcome holding only a comment counts as filled (the one definition, isOutcomeFilled)');
   });
 });
