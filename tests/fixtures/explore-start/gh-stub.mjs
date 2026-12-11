@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // gh-stub.mjs — a `gh` stand-in for explore-start tests (no network). A `gh` wrapper on PATH execs this.
 //
-// It models the little of GitHub that explore-start reads: the repository record (default branch and visibility) and a
-// branch's head (read from the bare "origin" the test made). Every call's argv is logged, one JSON line, to $ES_LOG, and
-// anything it does not model fails, so an unexpected write cannot succeed unnoticed.
+// It models the little of GitHub that explore-start reads: the repository record (default branch and visibility), a
+// branch's head (read from the bare "origin" the test made), the default branch's rules, the rulesets they come from and
+// its classic protection. Every call's argv is logged, one JSON line, to $ES_LOG, and anything it does not model fails,
+// so an unexpected write cannot succeed unnoticed.
 //
-//   ES_STATE  path of a JSON state file: { repo, default, bare, private (default true) }
+//   ES_STATE  path of a JSON state file: { repo, default, bare, private (default true),
+//               rules: [branch rule] (default []), rulesStatus: <HTTP status served instead of the rules, e.g. 403>,
+//               rulesets: { "<id>": ruleset } (others 404), protection: object (default 404), protectionStatus }
 //   ES_LOG    every invocation's argv, appended as one JSON line.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -31,6 +34,18 @@ if (argv[0] === 'api' && argv[1] === '-i') {
   if (route === repo) {
     const priv = state.private !== false;
     reply(200, { full_name: state.repo, default_branch: state.default, private: priv, visibility: priv ? 'private' : 'public' });
+  }
+  if ((m = new RegExp(`^${repo}/rules/branches/([^?]+)\\?per_page=100$`).exec(route))) {
+    if (state.rulesStatus) reply(state.rulesStatus, { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' });
+    reply(200, state.rules ?? []);
+  }
+  if ((m = new RegExp(`^${repo}/rulesets/(\\d+)\\?includes_parents=true$`).exec(route))) {
+    const rs = state.rulesets?.[m[1]];
+    reply(...(rs ? [200, rs] : [404, { message: 'Not Found' }]));
+  }
+  if ((m = new RegExp(`^${repo}/branches/([^?]+)/protection$`).exec(route))) {
+    if (state.protectionStatus) reply(state.protectionStatus, { message: 'Forbidden' });
+    reply(...(state.protection ? [200, state.protection] : [404, { message: 'Branch not protected' }]));
   }
   if ((m = new RegExp(`^${repo}/branches/([^?]+)$`).exec(route))) {
     const sha = branchHead(decodeURI(m[1]));

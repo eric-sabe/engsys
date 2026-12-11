@@ -13,13 +13,17 @@
 //      started_at or containment, which only this script writes; branch spike/<slug> for X, proto/<slug> for P);
 //   2. reads the default branch and its tip from the GitHub API (never from the clone), fetches that commit by SHA,
 //      and refuses a slug that is already a spec on the default branch or a branch on origin (spike/ or proto/);
-//   3. stamps started_at (the clock) and containment, and builds ONE commit on the default tip holding only the spec
-//      (`spec(<slug>): open <kind> spec`), by plumbing in a private index, with gitleaks on the blob;
+//   3. detects the containment level (Infrastructure § 1: rules, rulesets and classic protection read through gh; an
+//      unreadable answer lowers the level, never raises it), stamps started_at (the clock) and containment, and builds
+//      ONE commit on the default tip holding only the spec (`spec(<slug>): open <kind> spec`), by plumbing in a private
+//      index, with gitleaks on the blob;
 //   4. creates worktree ../worktrees/<spike|proto>-<slug> on the new branch at that commit, with hooks off, so no
 //      project hook (and no bootstrap env sync) runs while it is set up;
-//   5. removes the draft from the main checkout (only the very file it read, only while untracked) and pushes the
+//   5. writes the worktree's .env from the committed .env.example blob, if there is one (C3);
+//   6. removes the draft from the main checkout (only the very file it read, only while untracked) and pushes the
 //      commit, create-only. A failed push prints K5 and keeps the worktree and the local branch: --resume retries it.
-// It never copies env files and never runs the bootstrap's env sync.
+// It never copies .env, .env.local or any other env file, and never runs the bootstrap's env sync (NA-IG-4). It prints
+// C1 when the level is not enforced (naming what is missing) and C2 on a public repository, on every run.
 //
 // Resume (--resume <slug>). Fetches the branch from origin and runs the control-path check (Architecture § 5) on its
 // tip against the merge base with the default branch BEFORE `git worktree add`: a branch that adds, changes or
@@ -40,10 +44,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
-import { ghApiClient } from '../lib/gate-check.mjs';
+import { ghApiClient, nextLink } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { REPO_RE, ghRunner, resolveGh } from '../lib/issue-contract.mjs';
+import { matchRules, reviewerRules } from '../lib/ruleset-gates.mjs';
 import { BRANCH_RE, DUPLICATE_KEYS, SLUG_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { FLEET_ID_RE, checkOrigin, readSpecFile, scanSecrets, slugOfSpecPath } from './land-spec.mjs';
 
@@ -154,13 +159,14 @@ export function isCredentialFile(p) {
  * Run git with `args` in `cwd`. Resolves { code, stdout, stderr } and never rejects. The environment is
  * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs off and literal
  * pathspecs; `index` (a private index file) is set after the scrub. `core.fsmonitor=false` keeps a configured fsmonitor
- * command from running. `buffer` returns stdout as a Buffer (blob bytes).
+ * command from running. `buffer` returns stdout as a Buffer (blob bytes). `literal: false` leaves literal pathspecs off,
+ * for the commands that refuse that magic (check-ignore); such a call passes no path it did not build itself.
  */
-export function runGit(args, { cwd, env, index, input, timeout = 120000, buffer = false }) {
+export function runGit(args, { cwd, env, index, input, timeout = 120000, buffer = false, literal = true }) {
   return new Promise((resolve) => {
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: buffer ? 'buffer' : 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -282,9 +288,124 @@ async function defaultBranchTip(ctx) {
 // Containment level (Infrastructure § 1)
 // ---------------------------------------------------------------------------------------------
 
-/** The level written to `containment:` and the C-lines printed with it. Completed by #349. */
-async function detectContainment() {
-  return { level: 'convention', lines: [] };
+/** The required check's context, the GitHub Actions app it must be pinned to, and the workflow that posts it. */
+export const GUARD_CONTEXT = 'contained-branch-guard';
+export const ACTIONS_APP_ID = 15368;
+export const GUARD_WORKFLOW = '.github/workflows/contained-branch-guard.yml';
+/** Paths under `.github/` that a path-review rule must cover for (d): the guard and its allow file, and any other file there. */
+const GITHUB_PROBES = Object.freeze([GUARD_WORKFLOW, '.github/contained-branch-guard.allow', '.github/x']);
+/** What C1 names for each missing condition of Infrastructure § 1. */
+export const CONTAINMENT_ITEMS = Object.freeze({
+  a: '(a) the contained-branch-guard check, required and pinned to GitHub Actions',
+  b: '(b) a required pull request',
+  c: '(c) no bypass for the current identity',
+  d: '(d) an operator review rule for .github/**',
+});
+const MAX_PAGES = 10;
+
+/** C1, C2 and C3 (Product § 9). */
+export const C_MESSAGES = Object.freeze({
+  C1: (level, missing) => `containment: ${level} in this repo (missing: ${missing}); see core/templates/repo-gates/README.md`,
+  C2: () => 'contained branches are world-readable here: stubs, fake data and anything pushed are public',
+  C3: () => 'env: from .env.example (fake values); never paste real credentials',
+});
+
+/**
+ * The containment level from what was read (pure). Each of (a), (b) and (d) holds when some source provides it: a
+ * ruleset rule on the default branch (GET rules/branches) or classic branch protection; (d) only a ruleset path rule,
+ * since classic protection has none. (c) holds when every condition that is present has a source the current identity
+ * cannot bypass: a ruleset whose current_user_can_bypass is `never`, or classic protection with enforce_admins. Anything
+ * unreadable counts as absent, so an API error can only lower the level, never raise it to enforced.
+ *   input  { workflow: bool, rules: [branch rule], rulesError?: string, rulesets: Map(id → ruleset | null),
+ *            protection: object | null, protectionError?: string }
+ *   output { level: 'enforced' | 'advisory' | 'convention', missing: [string] }
+ */
+export function containmentLevel({ workflow, rules = [], rulesError, rulesets = new Map(), protection = null, protectionError }) {
+  if (!workflow) return { level: 'convention', missing: [`the ${GUARD_CONTEXT} workflow (${GUARD_WORKFLOW}) on the default branch`] };
+  const list = Array.isArray(rules) ? rules.filter((r) => r && typeof r === 'object') : [];
+  const prot = protection && typeof protection === 'object' ? protection : null;
+  const rs = (r) => ({ kind: 'ruleset', id: r.ruleset_id });
+  const sources = {
+    a: [
+      ...list.filter((r) => r.type === 'required_status_checks' && (r.parameters?.required_status_checks ?? []).some((c) => c?.context === GUARD_CONTEXT && c?.integration_id === ACTIONS_APP_ID)).map(rs),
+      ...((prot?.required_status_checks?.checks ?? []).some((c) => c?.context === GUARD_CONTEXT && c?.app_id === ACTIONS_APP_ID) ? [{ kind: 'classic' }] : []),
+    ],
+    b: [
+      ...list.filter((r) => r.type === 'pull_request').map(rs),
+      ...(prot?.required_pull_request_reviews && typeof prot.required_pull_request_reviews === 'object' ? [{ kind: 'classic' }] : []),
+    ],
+    d: reviewerRules(list).filter((rr) => Number(rr.minimumApprovals) >= 1 && (matchRules([rr], GITHUB_PROBES).rules[0]?.files.length ?? 0) === GITHUB_PROBES.length)
+      .map((rr) => ({ kind: 'ruleset', id: rr.rulesetId })),
+  };
+  const cannotBypass = (s) => (s.kind === 'classic' ? prot?.enforce_admins?.enabled === true : rulesets.get(s.id)?.current_user_can_bypass === 'never');
+  const missing = [];
+  for (const k of ['a', 'b']) if (!sources[k].length) missing.push(CONTAINMENT_ITEMS[k]);
+  if (['a', 'b', 'd'].some((k) => sources[k].length && !sources[k].some(cannotBypass))) missing.push(CONTAINMENT_ITEMS.c);
+  if (!sources.d.length) missing.push(CONTAINMENT_ITEMS.d);
+  if (rulesError) missing.push(`the branch rules, which could not be read (${oneLine(rulesError, 120)})`);
+  if (protectionError) missing.push(`the branch protection, which could not be read (${oneLine(protectionError, 120)})`);
+  return { level: missing.length ? 'advisory' : 'enforced', missing };
+}
+
+/** Every page of a list endpoint (Link rel="next"), or throws with the HTTP status. */
+async function listPages(ctx, route) {
+  const out = [];
+  let next = `${route}${route.includes('?') ? '&' : '?'}per_page=100`;
+  for (let page = 0; page < MAX_PAGES && next; page++) {
+    const r = await apiGet(ctx, next);
+    if (r.status !== 200 || !Array.isArray(r.json)) throw new Error(`HTTP ${r.status}${r.json?.message ? `: ${oneLine(r.json.message, 80)}` : ''}`);
+    out.push(...r.json);
+    next = nextLink(r.headers?.link);
+  }
+  if (next) throw new Error(`more than ${MAX_PAGES} pages`);
+  return out;
+}
+
+/**
+ * Read the default branch's rules, rulesets and classic protection, and the repository's visibility, through gh
+ * (Infrastructure § 1). → { level, lines }: the level written to `containment:`, and the C1 and C2 lines to print.
+ * Every read that fails makes the level lower, never higher.
+ */
+async function detectContainment(ctx, { def, tip, repoJson }) {
+  const wf = await blobAt(ctx.top, ctx.env, tip, GUARD_WORKFLOW);
+  const input = { workflow: Boolean(wf && wf.type === 'blob' && wf.mode === '100644'), rules: [], rulesets: new Map(), protection: null };
+  if (input.workflow) {
+    const branch = encodeURI(def);
+    try { input.rules = await listPages(ctx, `/repos/${ctx.repo}/rules/branches/${branch}`); } catch (e) { input.rulesError = oneLine(e?.message || e, 120); }
+    for (const id of new Set(input.rules.map((r) => r?.ruleset_id).filter((id) => Number.isSafeInteger(id) && id > 0))) {
+      const r = await apiGet(ctx, `/repos/${ctx.repo}/rulesets/${id}?includes_parents=true`).catch(() => null);
+      input.rulesets.set(id, r?.status === 200 && r.json && typeof r.json === 'object' ? r.json : null);
+    }
+    const p = await apiGet(ctx, `/repos/${ctx.repo}/branches/${branch}/protection`).catch((e) => ({ status: 0, error: e }));
+    if (p.status === 200) input.protection = p.json;
+    else if (p.status !== 404) input.protectionError = p.error ? oneLine(p.error.message, 120) : `HTTP ${p.status}`;
+  }
+  const { level, missing } = containmentLevel(input);
+  const lines = [];
+  if (level !== 'enforced') lines.push(C_MESSAGES.C1(level, missing.join('; ')));
+  if (repoJson?.private !== true) lines.push(C_MESSAGES.C2());
+  return { level, lines };
+}
+
+/**
+ * NA-IG-4: the worktree's `.env` comes only from the committed `.env.example` blob at `commit` (never a working-tree file,
+ * never `.env`, `.env.local` or any other `.env*`, never through a symlink). → the lines to print (C3 and any warning).
+ */
+async function envFromExample(ctx, worktree, commit) {
+  const ex = await blobAt(ctx.top, ctx.env, commit, '.env.example');
+  if (!ex) return [];
+  if (ex.type !== 'blob' || ex.mode !== '100644') return [`skipped .env.example: it is not a regular file at ${commit.slice(0, 12)} (mode ${ex.mode}); no .env was written`];
+  const target = path.join(worktree, '.env');
+  if (fs.existsSync(target) || isLink(target)) return ['kept the .env the commit already holds; nothing was copied'];
+  const blob = await runGit(['cat-file', 'blob', ex.sha], { cwd: ctx.top, env: ctx.env, buffer: true });
+  if (blob.code !== 0) throw failed('git_failed', `reading .env.example: ${oneLine(blob.stderr)}`);
+  fs.writeFileSync(target, blob.stdout, { flag: 'wx', mode: 0o600 });
+  const lines = [C_MESSAGES.C3()];
+  // check-ignore refuses literal pathspecs; the path is this script's own constant. Exit 0: ignored; 1: not; else unknown.
+  const { GIT_LITERAL_PATHSPECS: _drop, ...plainEnv } = ctx.env;
+  const ignored = await runGit(['check-ignore', '-q', '--', '.env'], { cwd: worktree, env: plainEnv, literal: false });
+  if (ignored.code !== 0) lines.push('warning: .env is not ignored here, and explore-checkpoint refuses to push it; add .env to .gitignore before the first checkpoint');
+  return lines;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -455,11 +576,19 @@ async function start(ctx, argvPath) {
     throw e;
   }
 
-  // --- 5. the draft leaves this checkout, then the push ---
+  // --- 5. .env from .env.example only (NA-IG-4); the draft leaves this checkout; the push ---
+  let envLines;
+  try {
+    envLines = await envFromExample(ctx, worktree, commit);
+  } catch (e) {
+    await rollback(ctx, { worktree, branch });
+    throw e;
+  }
   const moved = await removeDraft(ctx, rel, read);
   if (moved) ctx.out.write(`${moved}\n`);
   const push = await pushCreate(ctx, worktree, commit, branch);
   const fields = `kind=${kind.word} slug=${slug} branch=${branch} worktree=${worktree} commit=${commit} timebox=${fm0.timebox} containment=${containment.level}`;
+  for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
   if (!push.ok) {
     ctx.err.write(`${k5(branch, pushError(push), kind.cmd, slug)}\n`);
     ctx.out.write(`not_pushed ${fields}\n`);
@@ -547,7 +676,8 @@ async function resume(ctx, slug) {
       if (!local) await rollback(ctx, { branch: (await localBranch(ctx, branch)) === tip ? branch : null });
       throw failed('worktree_failed', `git worktree add ${worktree}: ${oneLine(add.stderr)}`);
     }
-    for (const l of containment.lines) ctx.out.write(`${l}\n`);
+    const envLines = await envFromExample(ctx, worktree, tip);
+    for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
     ctx.out.write(`re-created ${worktree} on ${branch} at the origin tip ${tip.slice(0, 12)}\n`);
     ctx.out.write(`resumed ${fields}\n`);
     return EXIT.OK;

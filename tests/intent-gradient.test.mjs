@@ -132,8 +132,11 @@ const OWNERS = {
   F2: 'core/commands/file-issue.md',
   // P9: preflight carries M1 as the `bounce` field of a containment failure.
   M1: 'core/skills/merge-monster/scripts/mm-preflight.sh',
-  // P10: explore-start prints K5 when the spec-first push fails.
+  // P10: explore-start prints K5 when the spec-first push fails, C1 and C2 for the containment level, C3 for .env.
   K5: 'core/scripts/explore-start.mjs',
+  C1: 'core/scripts/explore-start.mjs',
+  C2: 'core/scripts/explore-start.mjs',
+  C3: 'core/scripts/explore-start.mjs',
 };
 // Catalog IDs whose owner prints only the first N code spans so far (none since P6, when G6 gained its clause).
 const OWNED_SPANS = {};

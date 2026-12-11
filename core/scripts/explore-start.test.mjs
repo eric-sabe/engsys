@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { CONTROL_PATHS, expectedBranch, isControlPath, isCredentialFile, k5, stamp } from './explore-start.mjs';
+import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, GUARD_CONTEXT, GUARD_WORKFLOW, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k5, stamp } from './explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-start.mjs');
@@ -60,6 +60,14 @@ function sandbox() {
     bareGit: (args) => hermeticGit(dir, ['--git-dir', bare, ...args], G).trim(),
     remote(branch) { try { return sb.bareGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]); } catch { return null; } },
     tip: () => sb.remote('trunk'),
+    setState(patch) { fs.writeFileSync(statePath, JSON.stringify({ ...JSON.parse(fs.readFileSync(statePath, 'utf8')), ...patch })); },
+    /** Commit `files` ({ rel: text }) on trunk in the operator clone and push them. */
+    commitTrunk(files, msg = 'trunk change') {
+      for (const [rel, text] of Object.entries(files)) sb.write(rel, text);
+      gitC(repo, ['add', '--', ...Object.keys(files)]);
+      gitC(repo, ['commit', '-q', '-m', msg]);
+      gitC(repo, ['push', '-q', 'origin', 'trunk']);
+    },
     write(rel, text, root = repo) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); },
     run(args, { cwd = repo, extraEnv = {} } = {}) {
       const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: { ...sb.env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
@@ -414,5 +422,188 @@ describe('explore-start pure helpers (#348)', () => {
     const { text: out } = stamp(text, { startedAt: '2026-12-10T10:00:00Z', containment: 'advisory' });
     assert.equal(out, text.replace('timebox: 90m\n', 'timebox: 90m\nstarted_at: 2026-12-10T10:00:00Z\ncontainment: advisory\n'));
     assert.throws(() => stamp(text.replace('timebox: 90m', 'timebox: 90m\ntimebox: 2h'), { startedAt: '2026-12-10T10:00:00Z', containment: 'advisory' }), /duplicate_frontmatter_key/);
+  });
+});
+
+// --- CT-IG-62 -------------------------------------------------------------------------------------
+describe('CT-IG-62: no real env in a contained worktree (NA-IG-4) (#349)', () => {
+  const C3 = C_MESSAGES.C3();
+  const GITIGNORE = '.env\n.env.*\n!.env.example\n';
+
+  /** The `.env*` names in a directory (not recursive). */
+  const envFiles = (dir) => fs.readdirSync(dir).filter((f) => f.startsWith('.env')).sort();
+
+  test('CT-IG-62: the worktree .env is byte-equal to the committed .env.example, C3 is printed, no .env.local; the bootstrap env sync never runs', () => {
+    withSandbox((sb) => {
+      const example = 'API_KEY=fake-key-for-local-runs\nDB_URL=postgres://localhost/dev\n';
+      // A bootstrap that a project's post-checkout hook would run: it logs every call, and would sync env files.
+      const bootLog = path.join(sb.dir, 'bootstrap.log');
+      sb.commitTrunk({ '.gitignore': GITIGNORE, '.env.example': example, 'scripts/worktree-bootstrap.sh': `#!/bin/sh\necho "bootstrap $*" >> "${bootLog}"\n` });
+      fs.chmodSync(path.join(sb.repo, 'scripts/worktree-bootstrap.sh'), 0o755);
+      fs.writeFileSync(path.join(sb.repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\nexec "$(git rev-parse --show-toplevel)/scripts/worktree-bootstrap.sh" env-sync\n`, { mode: 0o755 });
+      sb.write('.env', 'API_KEY=sk_live_REAL_SECRET_do_not_copy\n');
+      sb.write('.env.local', 'LOCAL_ONLY=1\n');
+      sb.write('docs/specs/a.md', spec());
+      const r = sb.start();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const wt = sb.wt('spike-a');
+      assert.equal(fs.readFileSync(path.join(wt, '.env'), 'utf8'), example, '.env is byte-equal to .env.example');
+      assert.deepEqual(envFiles(wt), ['.env', '.env.example'], 'no .env.local, nothing else');
+      assert.equal(fs.statSync(path.join(wt, '.env')).mode & 0o777, 0o600);
+      assert.ok(r.stdout.split('\n').includes(C3), `C3 printed: ${r.stdout}`);
+      assert.doesNotMatch(r.stdout, /warning: \.env is not ignored/);
+      assert.equal(fs.existsSync(bootLog), false, 'the bootstrap (and its env sync) was never invoked');
+
+      // The same on resume from a fresh clone whose checkout also holds a real .env.
+      const fresh = sb.other('fresh');
+      fs.writeFileSync(path.join(fresh, '.env'), 'API_KEY=sk_live_OTHER_REAL_SECRET\n');
+      fs.writeFileSync(path.join(fresh, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\nexec "$(git rev-parse --show-toplevel)/scripts/worktree-bootstrap.sh" env-sync\n`, { mode: 0o755 });
+      const rr = sb.resume('a', { cwd: fresh });
+      assert.equal(rr.code, 0, `${rr.stdout}\n${rr.stderr}`);
+      const wt2 = path.join(sb.dir, 'fresh', 'worktrees', 'spike-a');
+      assert.equal(fs.readFileSync(path.join(wt2, '.env'), 'utf8'), example);
+      assert.ok(rr.stdout.split('\n').includes(C3));
+      assert.equal(fs.existsSync(bootLog), false, 'resume never invoked the bootstrap either');
+    });
+  });
+
+  test('CT-IG-62: a repo with no committed .env.example gets no .env* (an untracked .env.example in the main checkout is never used)', () => {
+    withSandbox((sb) => {
+      sb.commitTrunk({ '.gitignore': GITIGNORE });
+      sb.write('.env', 'API_KEY=sk_live_REAL\n');
+      sb.write('.env.example', 'API_KEY=sk_live_REAL_pasted_into_the_example\n'); // untracked: never a source
+      sb.write('docs/specs/a.md', spec());
+      const r = sb.start();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.deepEqual(envFiles(sb.wt('spike-a')), [], 'no .env* in the worktree');
+      assert.doesNotMatch(r.stdout, /env: from \.env\.example/, 'no C3');
+    });
+  });
+
+  test('CT-IG-62: a .env.example that is a symlink in the commit is never followed; an un-ignored .env gets a warning', () => {
+    withSandbox((sb) => {
+      sb.write('.env', 'API_KEY=sk_live_REAL\n');
+      fs.symlinkSync('.env', path.join(sb.repo, '.env.example'));
+      gitC(sb.repo, ['add', '-f', '.env.example']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'link']);
+      gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+      sb.write('docs/specs/a.md', spec());
+      const r = sb.start();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const wt = sb.wt('spike-a');
+      assert.equal(fs.existsSync(path.join(wt, '.env')), false, 'the link target was not copied');
+      assert.match(r.stdout, /skipped \.env\.example: it is not a regular file/);
+
+      // An example file in a repo that does not ignore .env: copied, with a warning (a checkpoint would refuse it).
+      const sb2 = sandbox();
+      try {
+        sb2.commitTrunk({ '.env.example': 'A=1\n' });
+        sb2.write('docs/specs/a.md', spec());
+        const r2 = sb2.start();
+        assert.equal(r2.code, 0, r2.stderr);
+        assert.ok(r2.stdout.split('\n').includes(C3));
+        assert.match(r2.stdout, /warning: \.env is not ignored here/);
+      } finally { sb2.done(); }
+    });
+  });
+});
+
+// --- CT-IG-63 -------------------------------------------------------------------------------------
+describe('CT-IG-63: containment level detected, printed and written to the frontmatter (#349)', () => {
+  const C2 = C_MESSAGES.C2();
+  const WORKFLOW = { [GUARD_WORKFLOW]: 'name: contained-branch-guard\non: pull_request\njobs: {}\n' };
+  const checks = (pinned = true) => ({ ruleset_id: 1, type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: GUARD_CONTEXT, ...(pinned ? { integration_id: ACTIONS_APP_ID } : {}) }] } });
+  const pr = (review = true) => ({ ruleset_id: 1, type: 'pull_request', parameters: { required_approving_review_count: 0, ...(review ? { required_reviewers: [{ minimum_approvals: 1, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } }] } : {}) } });
+  const NEVER = { 1: { id: 1, current_user_can_bypass: 'never' } };
+
+  /** Start a spike under this GitHub state; → { r, level (from the pushed spec), c1 (the C1 line or null) }. */
+  function startWith(sb, state) {
+    sb.setState(state);
+    sb.write('docs/specs/a.md', spec());
+    const r = sb.start();
+    assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+    const blob = sb.bareGit(['show', 'refs/heads/spike/a:docs/specs/a.md']);
+    const level = parseSpecFrontmatter(blob).frontmatter.containment;
+    assert.match(r.stdout.trim().split('\n').at(-1), new RegExp(` containment=${level}$`), 'the final line names the level written');
+    return { r, level, c1: r.stdout.split('\n').find((l) => l.startsWith('containment: ')) ?? null };
+  }
+  const cases = [
+    ['all four conditions', { rules: [checks(), pr()], rulesets: NEVER }, 'enforced', null],
+    ['(a) the check is not pinned to GitHub Actions', { rules: [checks(false), pr()], rulesets: NEVER }, 'advisory', 'a'],
+    ['(b) no pull request rule', { rules: [checks()], rulesets: NEVER }, 'advisory', 'b'],
+    ['(c) current_user_can_bypass: always', { rules: [checks(), pr()], rulesets: { 1: { id: 1, current_user_can_bypass: 'always' } } }, 'advisory', 'c'],
+    ['(d) no .github/** review', { rules: [checks(), pr(false)], rulesets: NEVER }, 'advisory', 'd'],
+    ['a rules API 403', { rulesStatus: 403, rules: [checks(), pr()], rulesets: NEVER }, 'advisory', 'rules'],
+  ];
+  for (const [label, state, level, item] of cases) {
+    test(`CT-IG-63: ${label} gives ${level}${item ? ` with C1 naming ${item === 'rules' ? 'the unreadable rules' : `(${item})`}` : ' and no C1'}`, () => {
+      withSandbox((sb) => {
+        sb.commitTrunk(WORKFLOW);
+        const got = startWith(sb, state);
+        assert.equal(got.level, level);
+        if (!item) {
+          assert.equal(got.c1, null, 'no C1');
+        } else {
+          assert.ok(got.c1, `C1 printed: ${got.r.stdout}`);
+          assert.ok(got.c1.startsWith(`containment: ${level} in this repo (missing: `) && got.c1.endsWith('); see core/templates/repo-gates/README.md'), got.c1);
+          if (item === 'rules') assert.match(got.c1, /the branch rules, which could not be read \(HTTP 403/);
+          else assert.ok(got.c1.includes(CONTAINMENT_ITEMS[item]), `${got.c1} names ${CONTAINMENT_ITEMS[item]}`);
+          if (item === 'c') for (const k of ['a', 'b', 'd']) assert.ok(!got.c1.includes(CONTAINMENT_ITEMS[k]), `only (c) is missing: ${got.c1}`);
+        }
+        assert.ok(!got.r.stdout.includes(C2), 'a private repo prints no C2');
+      });
+    });
+  }
+
+  test('CT-IG-63: no workflow gives convention, with C1 naming the workflow, and reads no rules', () => {
+    withSandbox((sb) => {
+      const got = startWith(sb, { rules: [checks(), pr()], rulesets: NEVER });
+      assert.equal(got.level, 'convention');
+      assert.ok(got.c1.startsWith('containment: convention in this repo (missing: the contained-branch-guard workflow'), got.c1);
+      const calls = fs.readFileSync(sb.logPath, 'utf8');
+      assert.doesNotMatch(calls, /rules\/branches|protection|rulesets/);
+    });
+  });
+
+  test('CT-IG-63: a public repo prints C2', () => {
+    withSandbox((sb) => {
+      sb.commitTrunk(WORKFLOW);
+      const got = startWith(sb, { private: false, rules: [checks(), pr()], rulesets: NEVER });
+      assert.equal(got.level, 'enforced');
+      assert.ok(got.r.stdout.split('\n').includes(C2), got.r.stdout);
+    });
+  });
+
+  test('CT-IG-63: classic protection can give (a) to (c), and a 403 on it is never enforced', () => {
+    withSandbox((sb) => {
+      sb.commitTrunk(WORKFLOW);
+      const classic = { required_status_checks: { strict: false, checks: [{ context: GUARD_CONTEXT, app_id: ACTIONS_APP_ID }] }, required_pull_request_reviews: { required_approving_review_count: 1 }, enforce_admins: { enabled: true } };
+      const reviewOnly = { ruleset_id: 2, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 1, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } }] } };
+      let got = startWith(sb, { rules: [reviewOnly], rulesets: { 2: { id: 2, current_user_can_bypass: 'never' } }, protection: classic });
+      assert.equal(got.level, 'enforced', got.c1 ?? '');
+      // The same with admins able to bypass the classic rule: (c) is missing.
+      for (const f of ['worktrees']) fs.rmSync(path.join(sb.dir, f), { recursive: true, force: true });
+      gitC(sb.repo, ['worktree', 'prune']);
+      gitC(sb.repo, ['branch', '-D', 'spike/a']);
+      sb.bareGit(['update-ref', '-d', 'refs/heads/spike/a']);
+      got = startWith(sb, { protection: { ...classic, enforce_admins: { enabled: false } } });
+      assert.equal(got.level, 'advisory');
+      assert.ok(got.c1.includes(CONTAINMENT_ITEMS.c));
+    });
+  });
+
+  test('CT-IG-63: containmentLevel never says enforced on unreadable or missing input', () => {
+    const all = { workflow: true, rules: [checks(), pr()], rulesets: new Map([[1, { current_user_can_bypass: 'never' }]]) };
+    assert.deepEqual(containmentLevel(all), { level: 'enforced', missing: [] });
+    assert.equal(containmentLevel({ ...all, rulesError: 'HTTP 403' }).level, 'advisory');
+    assert.equal(containmentLevel({ ...all, protectionError: 'HTTP 403' }).level, 'advisory');
+    assert.equal(containmentLevel({ ...all, rulesets: new Map([[1, null]]) }).level, 'advisory', 'an unreadable ruleset may be bypassable');
+    assert.equal(containmentLevel({ ...all, rulesets: new Map() }).level, 'advisory');
+    assert.equal(containmentLevel({ ...all, rules: [checks(), pr(), null, 'x'] }).level, 'enforced', 'junk entries are ignored');
+    assert.equal(containmentLevel({ ...all, workflow: false }).level, 'convention');
+    const narrow = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 1, file_patterns: ['.github/workflows/**'], reviewer: { id: 9, type: 'Team' } }] } };
+    assert.deepEqual(containmentLevel({ ...all, rules: [checks(), narrow] }).missing, [CONTAINMENT_ITEMS.d], 'a review rule that misses part of .github/** is not (d)');
+    const zero = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 0, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } }] } };
+    assert.deepEqual(containmentLevel({ ...all, rules: [checks(), zero] }).missing, [CONTAINMENT_ITEMS.d], 'zero approvals is no review');
   });
 });
