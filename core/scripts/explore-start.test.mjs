@@ -273,6 +273,24 @@ describe('CT-IG-61: explore-start refusals and the K5 retry (#348)', () => {
     });
   });
 
+  test('CT-IG-61 (review round 2, Info 4): with reads sent elsewhere by config, the spec-first push is create-only on the real origin', () => {
+    withSandbox((sb) => {
+      // The real origin already has spike/a at the default tip, an ancestor of the spec-first commit, so a plain push
+      // would fast-forward it. Reads go to a copy without spike/a (same owner/name, so origin still names acme/widget).
+      sb.bareGit(['update-ref', 'refs/heads/spike/a', sb.tip()]);
+      const fake = path.join(sb.dir, 'fake', 'acme', 'widget.git');
+      fs.mkdirSync(path.dirname(fake), { recursive: true });
+      hermeticGit(sb.dir, ['init', '-q', '--bare', '-b', 'trunk', fake], G);
+      gitC(sb.repo, ['push', '-q', fake, `${sb.tip()}:refs/heads/trunk`]);
+      const extraEnv = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: `url.${fake}.insteadOf`, GIT_CONFIG_VALUE_0: sb.bare, GIT_CONFIG_KEY_1: `url.${sb.bare}.pushInsteadOf`, GIT_CONFIG_VALUE_1: sb.bare };
+      sb.write('docs/specs/a.md', spec());
+      const r = sb.start('docs/specs/a.md', { extraEnv });
+      assert.equal(r.code, 5, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('Could not push spike/a: '), r.stderr);
+      assert.equal(sb.remote('spike/a'), sb.tip(), 'the existing spike/a on the real origin is not moved');
+    });
+  });
+
   test('CT-IG-61: with origin not writable: K5, the worktree and local branch are kept; --resume retries the push and succeeds once origin is writable', () => {
     withSandbox((sb) => {
       sb.write('docs/specs/a.md', spec());

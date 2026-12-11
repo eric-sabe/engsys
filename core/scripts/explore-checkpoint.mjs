@@ -234,9 +234,16 @@ async function checkpoint(ctx, slug, message) {
     }
   }
 
-  // --- 3. the push: fast-forward only, the project's pre-push hook included ---
+  // --- 3. the push: leased on the origin tip the history check read, the project's pre-push hook included ---
+  // The lease makes the push fail unless the branch on the push target is really at `pushed`: config can send ls-remote
+  // and push to different places (url.<x>.insteadOf with url.<y>.pushInsteadOf), and origin can move between the check
+  // and the push. Either way, commits the check never saw would otherwise go out.
   const tipToPush = pushTip;
-  const push = await runGit(['push', '--porcelain', 'origin', `${tipToPush}:refs/heads/${branch}`], { cwd: worktree, env: ctx.env, timeout: 600000 });
+  const ref = `refs/heads/${branch}`;
+  const push = await runGit(['push', '--porcelain', `--force-with-lease=${ref}:${pushed}`, 'origin', `${tipToPush}:${ref}`], { cwd: worktree, env: ctx.env, timeout: 600000 });
+  if (push.code !== 0 && (/\[rejected\]/.test(push.stdout) || /stale info/.test(push.stderr))) {
+    throw failed('lease_failed', `${branch} on the push target is not at ${pushed.slice(0, 12)}, the origin tip the check read; nothing was pushed. Re-run the checkpoint.`);
+  }
   if (push.code !== 0) throw failed('push_failed', `git push to ${branch} failed: ${oneLine(pushError(push), 600)}. The commit stays local; re-run the checkpoint once the push can succeed.`);
   ctx.out.write(`pushed ${branch} (${tipToPush.slice(0, 12)})\n`);
 

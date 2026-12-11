@@ -1230,6 +1230,27 @@ describe('CT-IG-66: land-spec --from concludes in two commits (#351)', () => {
     });
   });
 
+  test('CT-IG-67 (review round 2, Info 4): with reads sent elsewhere by config, the conclusion push is leased on the real origin', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      // A local commit D the real origin never received; reads go to a copy whose spike/a is already D.
+      fs.writeFileSync(path.join(sp.wt, 'src', 'd.ts'), 'd\n');
+      gitC(sp.wt, ['add', '-A']);
+      gitC(sp.wt, ['commit', '-q', '-m', 'D']);
+      const fake = path.join(sb.dir, 'fake', 'acme', 'widget.git');
+      fs.mkdirSync(path.dirname(fake), { recursive: true });
+      hermeticGit(sb.dir, ['init', '-q', '--bare', '-b', 'trunk', fake], G);
+      gitC(sp.wt, ['push', '-q', fake, 'HEAD:refs/heads/spike/a', `${sb.tip()}:refs/heads/trunk`]);
+      const extraEnv = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: `url.${fake}.insteadOf`, GIT_CONFIG_VALUE_0: sb.bare, GIT_CONFIG_KEY_1: `url.${sb.bare}.pushInsteadOf`, GIT_CONFIG_VALUE_1: sb.bare };
+      sp.edit((t) => concludeEdit(t));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt, extraEnv });
+      assert.notEqual(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('lease_failed:'), r.stderr);
+      assert.equal(sb.remote('spike/a'), sp.C, 'the real spike/a is not moved');
+      assert.equal(sb.remote('spec/a'), null, 'nothing landed');
+    });
+  });
+
   test('CT-IG-66 (review round 2, Info 1): a spec-first root commit (orphan branch, trunk merged in after) reports pass and exits 0', () => {
     withSandbox((sb) => {
       const sp = makeSpike(sb, { orphan: true });

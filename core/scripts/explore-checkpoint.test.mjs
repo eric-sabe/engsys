@@ -296,6 +296,32 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (review round 2, Info 4): config that sends ls-remote and push to different places cannot push history the check never saw', () => {
+    withSandbox((sb) => {
+      // The reviewer's input: a credential file committed and removed, then fetch-side reads redirected to a copy
+      // whose spike/a already equals the local tip (so no unpushed commit is seen), while pushes go to the real origin.
+      sb.write('k.pem', 'SECRET=never-on-origin-r2\n');
+      gitC(sb.wt, ['add', '-f', 'k.pem']);
+      gitC(sb.wt, ['commit', '-q', '-m', 'A']);
+      gitC(sb.wt, ['rm', '-q', 'k.pem']);
+      sb.write('src/z.ts', 'z\n');
+      gitC(sb.wt, ['add', '-A']);
+      gitC(sb.wt, ['commit', '-q', '-m', 'B']);
+      const tip = sb.local();
+      const before = sb.remote();
+      const fake = path.join(sb.dir, 'fake.git');
+      hermeticGit(sb.dir, ['init', '-q', '--bare', fake], G);
+      gitC(sb.wt, ['push', '-q', fake, `${tip}:refs/heads/spike/a`, `${sb.bareGit(['rev-parse', 'refs/heads/trunk'])}:refs/heads/trunk`]);
+      hermeticGit(sb.dir, ['--git-dir', fake, 'symbolic-ref', 'HEAD', 'refs/heads/trunk'], G);
+      const extraEnv = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: `url.${fake}.insteadOf`, GIT_CONFIG_VALUE_0: sb.bare, GIT_CONFIG_KEY_1: `url.${sb.bare}.pushInsteadOf`, GIT_CONFIG_VALUE_1: sb.bare };
+      const r = sb.run(['a'], { extraEnv });
+      assert.equal(r.code, 4, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('lease_failed:'), r.stderr);
+      assert.equal(sb.remote(), before, 'origin unchanged');
+      assert.equal(sb.bareGit(['log', '--all', '--format=', '--name-only']).split('\n').includes('k.pem'), false, 'the credential file never reached origin');
+    });
+  });
+
   test('CT-IG-65 (review round 1, I5): a .env.example committed as a symlink is a credential finding', () => {
     withSandbox((sb) => {
       const before = sb.remote();
