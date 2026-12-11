@@ -229,6 +229,19 @@ describe('CT-IG-69: ledger refusals and neutralization (#352)', () => {
     });
   });
 
+  test('CT-IG-69 (review round 1, I9): Markdown links and images in marker text render as text, never as a link or an image', () => {
+    withSandbox((sb) => {
+      sb.commit('c1', { 'src/md.ts': `// ${marker('x', 'see [link](javascript:alert(1)) and ![b](https://example.invalid/beacon.png) and \\[esc](u)')}\n` });
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const [row] = block(sb.brief()).filter((l) => l.includes('src/md.ts'));
+      assert.doesNotMatch(row, /(?<!\\)\[/, 'no unescaped [ (no link or image can open)');
+      assert.doesNotMatch(row, /(?<!\\)\]\(/, 'no unescaped ](');
+      assert.ok(row.includes('!\\[b\\](https://example.invalid/beacon.png)'), row);
+      assert.ok(row.includes('\\\\\\[esc'), 'a backslash in the text cannot cancel the escape');
+    });
+  });
+
   test('CT-IG-69: a 2 MB data.csv warns with exit 0', () => {
     withSandbox((sb) => {
       sb.commit('c1', { 'data.csv': `${'id,value\n'}${'1,abcdefghijklmnopqrstuvwxyz\n'.repeat(80000)}` });

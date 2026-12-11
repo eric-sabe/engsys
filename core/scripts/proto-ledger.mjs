@@ -122,13 +122,19 @@ function cut(s, n) {
   return `${t}…`;
 }
 
-/** One table cell from untrusted text: defanged, control characters dropped, `<` `>` as entities, `|` escaped. */
+/**
+ * One table cell from untrusted text: defanged, control characters dropped, `<` `>` as entities, and `\`, `|`, `[`
+ * and `]` escaped, so nothing renders as a link or an image (GitHub fetches images through its proxy) and no cell ends.
+ */
 export function neutralize(s) {
   return defang(String(s ?? ''))
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
+    .replace(/\\/g, '\\\\')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\|/g, '\\|')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
     .trim();
 }
 

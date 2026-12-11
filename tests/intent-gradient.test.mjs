@@ -10,6 +10,7 @@ import { parseIssueMeta } from '../core/lib/contract-check.mjs';
 import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES } from '../core/scripts/explore-start.mjs';
+import { MARKER_PATTERN as LEDGER_MARKER_PATTERN } from '../core/scripts/proto-ledger.mjs';
 import { createRequire } from 'node:module';
 
 const { parseYaml } = createRequire(import.meta.url)('../core/lib/yaml.js');
@@ -1243,6 +1244,9 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     assert.ok(MARKER_RE.flags.includes('i'));
     const guard = read(TEMPLATE);
     assert.ok(guard.includes(`MARKER_RE='${pattern}'`), 'the guard holds the spec pattern verbatim');
+    // proto-ledger's near-miss pattern is the same (P10 review round 1, M19).
+    assert.equal(`(?i)${LEDGER_MARKER_PATTERN.source}`, pattern, 'proto-ledger MARKER_PATTERN is the spec pattern');
+    assert.ok(LEDGER_MARKER_PATTERN.flags.includes('i'));
     assert.ok(guard.includes(`DOCS_ONLY_RE='${DOCS_ONLY}'`), 'the guard holds the docs-only literal verbatim');
     assert.ok(read(SPEC).includes(`\`${DOCS_ONLY}\``), 'the spec states the same literal');
   });
