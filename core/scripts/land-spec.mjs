@@ -28,6 +28,12 @@
 // issue at all (closingIssuesReferences, the sidebar included), and a
 // head commit of its own shape: one parent on the default branch, one changed path: the spec).
 //
+// --from <spike|proto>/<slug> concludes a spike or prototype in two commits (Architecture § 3, NA-IG-5): in the contained
+// worktree (clean apart from the spec, the local tip equal to origin's) it stamps final_sha (the tip) and concluded_on,
+// refuses an empty or template Outcome (spec-slice's isOutcomeFilled, the one definition), makes the conclusion commit
+// (only the spec, one parent: final_sha) by plumbing, pushes it with a lease, reports whether the first commit after the
+// merge base changed only the spec (NA-IG-1), then lands that same blob on spec/<slug> by the product path above.
+//
 // Exit codes: 0 landed; 1 refused (the reason token comes first on stderr); 3 the lease failed or the PR / branch is
 // not this script's; 4 a git or gh failure after validation. The last stdout line of a landing is
 // `landed <branch> pr=<n> url=<url>`.
@@ -36,6 +42,7 @@
 // off, literal pathspecs and `core.fsmonitor=false`; nothing reaches a shell string.
 
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +53,7 @@ import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { CONTRACT_TOKENS, REPO_RE, ghRunner, resolveGh, slugFromRemote } from '../lib/issue-contract.mjs';
 import { MARKER as NYX_REVIEW_MARKER } from '../lib/security-verdict.mjs';
-import { DUPLICATE_KEYS, FENCE_RE, SLUG_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
+import { BRANCH_RE, DUPLICATE_KEYS, FENCE_RE, SLUG_RE, isOutcomeFilled, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { DEFAULT_LABEL, createMarkerRe, normalizeUntrusted } from '../lib/untrusted.mjs';
 import { isSpecHead } from './start-gate.mjs';
 
@@ -90,6 +97,13 @@ const USAGE = `usage:
       pushes it to spec/<slug> (spec/<fleet>/<slug> when FLEET_ID is set) and opens the PR. Re-running it with the PR
       open updates the branch and opens no second PR. It never approves, merges or labels a PR.
       --repo is required and is never inferred from the clone. The path is relative to the repository's top level.
+  land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <spike|proto>/<slug>
+      Concludes a spike or prototype in two commits. In its worktree (clean apart from the spec, the local tip equal to
+      origin's) the session has set status: concluded and outcome and filled ## Outcome, uncommitted. This stamps
+      final_sha (the tip) and concluded_on, makes the conclusion commit (only the spec, parent final_sha) on the branch,
+      pushes it with a lease, reports whether the first commit after the merge base changed only the spec, then lands
+      the same blob on spec/<slug> and opens the PR as above. Re-running it after the conclusion commit is pushed only
+      lands the spec.
   land-spec.mjs --help
 
 exit codes: 0 landed; 1 refused (the reason token is first on stderr); 3 lease failed or a foreign PR or branch;
@@ -341,8 +355,8 @@ export function prText({ slug, frontmatter }) {
 
 /**
  * Run git with `args` in `cwd`. Resolves { code, stdout, stderr } and never rejects. The environment is
- * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs off and literal
- * pathspecs; `index` (a temporary index file) is set after the scrub. `core.fsmonitor=false` keeps a configured
+ * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller) without GIT_NAMESPACE, replace
+ * refs off and literal pathspecs; `index` (a temporary index file) is set after the scrub. `core.fsmonitor=false` keeps a configured
  * fsmonitor command from running.
  */
 function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
@@ -350,7 +364,7 @@ function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
     // The scrub comes first; the private index file (the one location variable this script sets) comes after it.
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -374,7 +388,7 @@ function runTool(bin, args, { cwd, env, timeout = 120000 }) {
 }
 
 /** The environment of gh: repo-location variables scrubbed too, and no replace refs for any git it starts. */
-const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' });
+const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1' });
 
 // ---------------------------------------------------------------------------------------------
 // The run
@@ -388,9 +402,8 @@ async function gitOk(ctx, args, what, opts = {}) {
 }
 
 /** The secret scan that stands in for the skipped pre-commit hook: gitleaks on the exact blob. */
-async function scanSecrets(ctx, bytes, slug) {
-  const dir = path.join(ctx.work, 'scan');
-  fs.mkdirSync(dir, { mode: 0o700 });
+export async function scanSecrets(ctx, bytes, slug) {
+  const dir = fs.mkdtempSync(path.join(ctx.work, 'scan-')); // one directory per scan: --from scans twice in one run
   fs.writeFileSync(path.join(dir, `${slug}.md`), bytes, { mode: 0o600 });
   const r = await runTool('gitleaks', ['dir', '--redact', '--no-banner', '--no-color', dir], { cwd: ctx.work, env: ctx.env });
   if (r.missing) {
@@ -442,7 +455,7 @@ async function sshHostname(ctx, host) {
 }
 
 /** origin's fetch and push URLs must all name `repo` (Requirement 4), on the host gh targets (github.com unless GH_HOST). */
-async function checkOrigin(ctx) {
+export async function checkOrigin(ctx) {
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   const ghHost = String(ctx.env.GH_HOST || 'github.com').trim().toLowerCase();
   for (const push of [false, true]) {
@@ -577,7 +590,6 @@ async function removeMergedDraft(ctx, read) {
 }
 
 async function land(ctx, argvPath) {
-  const { err } = ctx;
   // --- 1. local validation: nothing below touches the network, git state or gh until all of it passes ---
   const slug = slugOfSpecPath(argvPath);
   if (!slug) throw refuse('invalid_spec_path', `${JSON.stringify(oneLine(argvPath, 120))} must be docs/specs/<slug>.md (relative to the repository's top level; a slug is lowercase letters, digits and hyphens)`);
@@ -601,9 +613,18 @@ async function land(ctx, argvPath) {
     throw refuse(problems[0].token, `${ctx.specPath} cannot be landed:\n${problems.map((p) => `  - ${p.token}: ${p.detail}`).join('\n')}\nA line that starts with a trust marker is refused; the same text in backticks, mid-line or in a closed fence is fine.`);
   }
   const { text: landed, frontmatter } = activate(text);
-  const blobBytes = Buffer.from(landed, 'utf8');
   // origin first: a refusal's token is the first thing on stderr, before any gitleaks warning (Requirement 9)
   await checkOrigin(ctx);
+  return landBlob(ctx, { blobBytes: Buffer.from(landed, 'utf8'), frontmatter, read });
+}
+
+/**
+ * Steps 2 to 5 of a landing, shared by product specs and `--from`: the secret scan of the exact bytes, the base and the PR
+ * from the API, the one commit on the default tip holding only the spec, the push with a lease, and the PR. `read` is the
+ * working-tree draft a product landing may remove after its merge; `--from` passes null (the spec lives on its branch).
+ */
+async function landBlob(ctx, { blobBytes, frontmatter, read }) {
+  const { err, slug } = ctx;
   await scanSecrets(ctx, blobBytes, slug);
   const { title, body } = prText({ slug, frontmatter });
 
@@ -623,7 +644,7 @@ async function land(ctx, argvPath) {
       const merged = await runTool(ctx.gh, ['pr', 'list', '-R', ctx.repo, '--state', 'merged', '--head', ctx.branch, '--limit', '1', '--json', 'number,url'], { cwd: ctx.top, env: ctx.toolEnv });
       let m = null;
       try { m = merged.code === 0 ? JSON.parse(merged.stdout)?.[0] : null; } catch { m = null; }
-      await removeMergedDraft(ctx, read);
+      if (read) await removeMergedDraft(ctx, read);
       const num = Number.isSafeInteger(m?.number) ? m.number : 'none';
       ctx.out.write(`landed ${ctx.branch} pr=${num} url=${typeof m?.url === 'string' ? oneLine(m.url, 300) : 'none'}\n`);
       return EXIT.LANDED;
@@ -673,7 +694,7 @@ async function land(ctx, argvPath) {
   let pushed = false;
   let headSha = expected;
   const same = existing && existing.shape.parents[0] === tip && existing.shape.entries[0].dst === blobSha;
-  const message = `${title}\n\nLands ${ctx.specPath} as status: active.`;
+  const message = `${title}\n\nLands ${ctx.specPath} as status: ${frontmatter.status === 'concluded' ? 'concluded' : 'active'}.`;
   if (same) {
     // Nothing to push, so the existing commit is the one merged: its message must be land-spec's own (a commit of the same tree
     // and parent can still carry `Closes #7`, which a merge commit or a rebase merge acts on).
@@ -749,9 +770,250 @@ async function land(ctx, argvPath) {
     throw foreign('spec_pr_moved', `PR #${number}'s head is ${typeof viewed === 'string' ? oneLine(viewed, 64) : `unreadable (${oneLine(view.stderr, 200) || `exit ${view.code}`})`}, not ${headSha} that land-spec ${pushed ? 'pushed' : 'found'}; ${ctx.branch} moved. Look at what changed it before merging anything.`);
   }
   ctx.out.write(`${url}\n`);
-  ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; after the merge you may re-run this same command to remove the draft (/implement-issue moves it aside on its own)\n`);
+  if (read) ctx.out.write(`kept ${ctx.specPath} in the working tree: revise it and re-run until the PR merges; after the merge you may re-run this same command to remove the draft (/implement-issue moves it aside on its own)\n`);
   ctx.out.write(`landed ${ctx.branch} pr=${number} url=${url}\n`);
   return EXIT.LANDED;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// --from <branch>: conclude a spike or prototype in two commits (Architecture § 3, NA-IG-5)
+// ---------------------------------------------------------------------------------------------
+
+/** The outcomes each exploration tier concludes with. */
+export const OUTCOMES_BY_TIER = Object.freeze({ X: Object.freeze(['go', 'no-go', 'inconclusive']), P: Object.freeze(['promoted', 'killed']) });
+
+/**
+ * Set `final_sha` and `concluded_on` in the frontmatter (replacing a line the session wrote, else after `outcome:`, else
+ * before the closing `---`) and check the result: exactly the bytes of the conclusion commit. Refuses a status other than
+ * concluded, an outcome that is not its tier's, duplicate keys, an invalid frontmatter and an Outcome section that is
+ * empty or still the template text (isOutcomeFilled, the one definition contract-check uses too). → { text, frontmatter }.
+ */
+export function stampConclusion(text, { finalSha, concludedOn }) {
+  const m = FRONTMATTER_RE.exec(text);
+  if (!m) throw refuse('frontmatter_missing', 'the spec has no frontmatter (a --- block on the first line)');
+  const before = parseSpecFrontmatter(text).frontmatter;
+  if ((before[DUPLICATE_KEYS] ?? []).length) throw refuse('duplicate_frontmatter_key', `${before[DUPLICATE_KEYS].join(', ')} set more than once`);
+  if (!['X', 'P'].includes(before.tier)) throw refuse('tier_not_exploration', `tier is ${JSON.stringify(oneLine(before.tier, 20))}; --from concludes a tier X or P spec`);
+  if (before.status !== 'concluded') throw refuse('status_not_concluded', `status is ${JSON.stringify(oneLine(before.status, 40))}; set status: concluded and an outcome, fill ## Outcome, then re-run`);
+  if (!OUTCOMES_BY_TIER[before.tier].includes(before.outcome)) throw refuse('outcome_invalid', `outcome is ${JSON.stringify(oneLine(before.outcome, 40))}; a tier ${before.tier} spec concludes ${OUTCOMES_BY_TIER[before.tier].join(', ')}`);
+  if (!isOutcomeFilled(text)) throw refuse('outcome_empty', '## Outcome is empty or still the template text ("Not yet concluded."); fill it before concluding (NA-IG-5)');
+  const eol = m[0].includes('\r\n') ? '\r\n' : '\n';
+  const start = m[0].indexOf('\n') + 1;
+  const lines = m[1].split(/\r?\n/);
+  let anchor = lines.findIndex((l) => /^outcome\s*:/.test(l)); // a new key goes after outcome:, then after the key before it
+  for (const [key, value] of [['final_sha', finalSha], ['concluded_on', concludedOn]]) {
+    const at = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
+    if (at !== -1) { lines[at] = `${key}: ${value}`; anchor = at; continue; }
+    anchor = anchor === -1 ? lines.length : anchor + 1;
+    lines.splice(anchor, 0, `${key}: ${value}`);
+  }
+  const out = text.slice(0, start) + lines.join(eol) + text.slice(start + m[1].length);
+  const { frontmatter } = parseSpecFrontmatter(out);
+  if (frontmatter.final_sha !== finalSha || frontmatter.concluded_on !== concludedOn) throw refuse('frontmatter_invalid', 'the stamped keys do not read back');
+  const v = validateSpecFrontmatter(frontmatter);
+  if (!v.ok) throw refuse('frontmatter_invalid', `the frontmatter is invalid:\n${v.errors.map((e) => `  - ${e}`).join('\n')}`);
+  return { text: out, frontmatter };
+}
+
+/** The worktree checked out on refs/heads/<branch> (git worktree list --porcelain -z), or null. */
+async function worktreeOn(ctx, branch) {
+  const r = await runGit(['worktree', 'list', '--porcelain', '-z'], { cwd: ctx.top, env: ctx.env });
+  if (r.code !== 0) return null;
+  let wt = null;
+  for (const field of r.stdout.split('\0')) {
+    if (field.startsWith('worktree ')) wt = field.slice('worktree '.length);
+    else if (field === `branch refs/heads/${branch}` && wt) return wt;
+  }
+  return null;
+}
+
+/** The paths `git status` reports in `wt` (untracked included, ignored not): [{ xy, path }]. */
+async function worktreeStatus(ctx, wt) {
+  const r = await runGit(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'], { cwd: wt, env: ctx.env });
+  if (r.code !== 0) throw failed('git_failed', `git status in ${wt}: ${oneLine(r.stderr)}`);
+  return r.stdout.split('\0').filter(Boolean).map((e) => ({ xy: e.slice(0, 2), path: e.slice(3) }));
+}
+
+/**
+ * The first commit after the merge base with the default tip, on the branch's first-parent line, and the paths it
+ * changes against its own first parent (NA-IG-1: it must be the spec-first commit, changing only the spec). Diffing
+ * against the current merge base instead would count a later merge of the default branch against it. A root commit (a
+ * spec committed on an orphan branch, with the default branch merged in later) is diffed against the empty tree, so the
+ * check reports pass or FAIL and never throws. → { sha, paths }.
+ */
+async function firstCommitAfterBase(ctx, defTip, tip) {
+  const mb = await runGit(['merge-base', defTip, tip], { cwd: ctx.top, env: ctx.env });
+  const base = mb.stdout.trim();
+  if (mb.code !== 0 || !SHA_RE.test(base)) return null;
+  const list = await gitOk(ctx, ['rev-list', '--reverse', '--first-parent', `${base}..${tip}`], 'listing the branch commits');
+  const first = list.split('\n').map((x) => x.trim()).find(Boolean);
+  if (!first) return null;
+  const parents = (await gitOk(ctx, ['rev-list', '--parents', '-n', '1', first], `reading the parents of ${first.slice(0, 12)}`)).trim().split(' ').slice(1);
+  const against = parents.length ? [`${first}^1`, first] : ['--root', first];
+  const names = await gitOk(ctx, ['diff-tree', '-r', '--no-renames', '--no-commit-id', '--name-only', '-z', ...against], `listing the paths ${first.slice(0, 12)} changes`);
+  return { sha: first, paths: names.split('\0').filter(Boolean) };
+}
+
+/** Write `bytes` to `abs` through a temporary file with a random name in the same directory, then rename it over. */
+async function writeSpecAtomically(abs, bytes) {
+  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${randomBytes(8).toString('hex')}.tmp`);
+  fs.writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o644 });
+  try {
+    fs.renameSync(tmp, abs);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/**
+ * Is `remote` a conclusion commit land-spec made on `local`: one parent (`local`), only the spec changed, and the spec it
+ * holds reads concluded with final_sha = `local`? Fetched by SHA first. Anything unreadable is no.
+ */
+async function isPushedConclusion(ctx, remote, local) {
+  try {
+    await fetchCommit(ctx, remote, 'the conclusion commit on origin');
+    const shape = await commitShape(ctx, remote);
+    if (!isOwnShape(shape, ctx.specPath) || shape.parents[0] !== local) return false;
+    const blob = await blobAt(ctx, remote, ctx.specPath);
+    const fm = parseSpecFrontmatter(await gitOk(ctx, ['cat-file', 'blob', blob.sha], 'reading the concluded spec')).frontmatter;
+    return fm.status === 'concluded' && fm.final_sha === local;
+  } catch {
+    return false;
+  }
+}
+
+async function concludeFrom(ctx, argvPath, from) {
+  // --- 1. local validation: nothing below touches the network, a ref or gh until all of it passes ---
+  if (typeof from !== 'string' || from.startsWith('-') || !BRANCH_RE.test(from)) {
+    throw refuse('invalid_branch', `--from ${JSON.stringify(oneLine(from, 120))} must match ${BRANCH_RE.source}`);
+  }
+  const slug = slugOfSpecPath(argvPath);
+  if (!slug) throw refuse('invalid_spec_path', `${JSON.stringify(oneLine(argvPath, 120))} must be docs/specs/<slug>.md`);
+  if (from.split('/').at(-1) !== slug) throw refuse('branch_mismatch', `--from ${from} does not end in the slug ${slug} of ${argvPath}`);
+  ctx.slug = slug;
+  ctx.specPath = `docs/specs/${slug}.md`;
+  const fleet = (ctx.env.FLEET_ID ?? '').trim();
+  if (fleet && !FLEET_ID_RE.test(fleet)) throw refuse('invalid_fleet_id', `FLEET_ID ${JSON.stringify(oneLine(fleet, 40))} must match ${FLEET_ID_RE.source}`);
+  ctx.branch = fleet ? `spec/${fleet}/${slug}` : `spec/${slug}`;
+
+  const top = await runGit(['rev-parse', '--show-toplevel'], { cwd: ctx.cwd, env: ctx.env });
+  if (top.code !== 0 || !top.stdout.trim()) throw refuse('not_a_checkout', `${ctx.cwd} is not inside a git checkout`);
+  ctx.top = top.stdout.trim();
+  const fmt = await runGit(['check-ref-format', '--branch', from], { cwd: ctx.top, env: ctx.env });
+  if (fmt.code !== 0) throw refuse('invalid_branch', `${from} is not a valid branch name (git check-ref-format --branch)`);
+  const wt = await worktreeOn(ctx, from);
+  if (!wt) throw refuse('no_worktree', `no worktree is checked out on ${from}; run land-spec --from where its worktree is (resume it with explore-start.mjs --resume ${slug})`);
+
+  const read = readSpecFile(wt, ctx.specPath);
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes); } catch { throw refuse('invalid_spec_content', `${ctx.specPath} is not valid UTF-8`); }
+  if (text.includes('\0')) throw refuse('invalid_spec_content', `${ctx.specPath} holds a NUL byte`);
+  const fm = parseSpecFrontmatter(text).frontmatter;
+  if (fm.branch !== from) throw refuse('branch_mismatch', `${ctx.specPath} names branch: ${JSON.stringify(oneLine(fm.branch, 120))}, not ${from}`);
+  const prefix = from.split('/')[0];
+  if ((prefix === 'spike' ? 'X' : 'P') !== fm.tier) throw refuse('branch_mismatch', `a ${prefix}/ branch holds a tier ${prefix === 'spike' ? 'X' : 'P'} spec, not tier ${JSON.stringify(oneLine(fm.tier, 8))}`);
+
+  // The worktree: clean apart from the spec; the local tip on origin.
+  const dirty = (await worktreeStatus(ctx, wt)).filter((e) => !(e.path === ctx.specPath && /^[ M][ M]$/.test(e.xy)));
+  if (dirty.length) throw refuse('worktree_dirty', `${wt} has changes besides ${ctx.specPath}: ${dirty.slice(0, 10).map((e) => JSON.stringify(oneLine(`${e.xy} ${e.path}`, 120))).join(', ')}. Run a checkpoint first (explore-checkpoint.mjs ${slug}).`);
+  const localR = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${from}^{commit}`], { cwd: ctx.top, env: ctx.env });
+  let local = localR.stdout.trim();
+  if (localR.code !== 0 || !SHA_RE.test(local)) throw failed('git_failed', `reading the tip of ${from}`);
+  const ls = await runGit(['ls-remote', '--heads', 'origin', `refs/heads/${from}`], { cwd: ctx.top, env: ctx.env });
+  if (ls.code !== 0) throw failed('ls_remote_failed', `git ls-remote origin: ${oneLine(ls.stderr)}`);
+  const remote = (ls.stdout.split('\n').find((l) => l.endsWith(`\trefs/heads/${from}`)) ?? '').split('\t')[0];
+  if (remote !== local && SHA_RE.test(remote) && await isPushedConclusion(ctx, remote, local)) {
+    // A run that pushed the conclusion commit and stopped before moving the local branch: catch the branch up (CAS).
+    await gitOk(ctx, ['update-ref', `refs/heads/${from}`, remote, local], `moving ${from} to the pushed conclusion commit`);
+    ctx.out.write(`moved ${from} to the conclusion commit already on origin (${remote.slice(0, 12)})\n`);
+    local = remote;
+  }
+  if (remote !== local) throw refuse('branch_not_pushed', `origin/${from} is ${remote ? remote.slice(0, 12) : 'absent'}, the local tip is ${local.slice(0, 12)}; run a checkpoint so they match, then re-run`);
+
+  // Already concluded (a re-run after the conclusion commit was pushed): the tip is spec-only on its final_sha.
+  const atTip = await blobAt(ctx, local, ctx.specPath);
+  const tipText = atTip ? await gitOk(ctx, ['cat-file', 'blob', atTip.sha], `reading ${ctx.specPath} at ${local.slice(0, 12)}`) : '';
+  const tipFm = parseSpecFrontmatter(tipText).frontmatter;
+  let stamped;
+  let frontmatter;
+  let finalSha;
+  let conclusion;
+  if (tipFm.status === 'concluded') {
+    // The tip is a conclusion commit: never conclude again (a second one would record the first as final_sha). The working
+    // file is the tip's bytes, or the same edit before stamping (a run that stopped between the push and the file rewrite).
+    const shape = await commitShape(ctx, local);
+    if (!isOwnShape(shape, ctx.specPath) || shape.parents[0] !== tipFm.final_sha) {
+      throw refuse('not_a_conclusion', `${from} reads concluded at ${local.slice(0, 12)}, but that commit is not a spec-only commit on its final_sha`);
+    }
+    ({ text: stamped, frontmatter } = stampConclusion(tipText, { finalSha: tipFm.final_sha, concludedOn: tipFm.concluded_on }));
+    if (stamped !== tipText) throw refuse('not_a_conclusion', `${ctx.specPath} at ${local.slice(0, 12)} does not read back as stamped`);
+    let sameEdit = text === tipText;
+    if (!sameEdit) {
+      try { sameEdit = stampConclusion(text, { finalSha: tipFm.final_sha, concludedOn: tipFm.concluded_on }).text === tipText; } catch { sameEdit = false; }
+    }
+    if (!sameEdit) throw refuse('already_concluded', `${from} is already concluded at ${local.slice(0, 12)}, and the working ${ctx.specPath} differs from it; a concluded spec is not concluded twice. Restore the file (it must read as the tip's) and re-run to land it.`);
+    if (text !== tipText) {
+      await writeSpecAtomically(path.join(wt, ctx.specPath), Buffer.from(tipText, 'utf8'));
+      await gitOk({ ...ctx, top: wt }, ['reset', '-q'], 'resetting the worktree index to the conclusion commit');
+    }
+    finalSha = tipFm.final_sha;
+    conclusion = local;
+    ctx.out.write(`${from} is already concluded at ${local.slice(0, 12)} (final_sha ${finalSha.slice(0, 12)}); landing its spec\n`);
+  } else {
+    finalSha = local;
+    ({ text: stamped, frontmatter } = stampConclusion(text, { finalSha, concludedOn: new Date().toISOString().slice(0, 10) }));
+  }
+  const { problems } = findForgedMarkers(stamped);
+  if (problems.length > 0) {
+    throw refuse(problems[0].token, `${ctx.specPath} cannot be landed:\n${problems.map((p) => `  - ${p.token}: ${p.detail}`).join('\n')}\nA line that starts with a trust marker is refused; the same text in backticks, mid-line or in a closed fence is fine.`);
+  }
+  const bytes = Buffer.from(stamped, 'utf8');
+  await checkOrigin(ctx);
+
+  if (!conclusion) {
+    // --- 2. the conclusion commit, by plumbing: the tip's tree with only the spec changed, parent = final_sha ---
+    await scanSecrets(ctx, bytes, slug);
+    const index = path.join(ctx.work, 'conclusion-index');
+    await gitOk(ctx, ['read-tree', `${local}^{tree}`], 'reading the branch tree into a private index', { index });
+    const blob = (await gitOk(ctx, ['hash-object', '-w', '--stdin', '--no-filters'], 'writing the spec blob', { input: bytes })).trim();
+    await gitOk(ctx, ['update-index', '--add', '--cacheinfo', `100644,${blob},${ctx.specPath}`], 'placing the spec in the private index', { index });
+    const tree = (await gitOk(ctx, ['write-tree'], 'writing the tree', { index })).trim();
+    const ident = await runGit(['var', 'GIT_AUTHOR_IDENT'], { cwd: ctx.top, env: ctx.env });
+    const idEnv = ident.code === 0 ? {} : { GIT_AUTHOR_NAME: 'engsys land-spec', GIT_AUTHOR_EMAIL: 'land-spec@engsys.invalid', GIT_COMMITTER_NAME: 'engsys land-spec', GIT_COMMITTER_EMAIL: 'land-spec@engsys.invalid' };
+    const msg = `${prefix}(${slug}): conclude, outcome ${frontmatter.outcome}`;
+    conclusion = (await gitOk({ ...ctx, env: { ...ctx.env, ...idEnv } }, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', local, '-m', msg], 'writing the conclusion commit')).trim();
+    const shape = await commitShape(ctx, conclusion);
+    if (!isOwnShape(shape, ctx.specPath) || shape.parents[0] !== local || shape.entries[0].dst !== blob) {
+      throw failed('commit_shape', `the conclusion commit is not one spec-only commit on ${local.slice(0, 12)}`);
+    }
+    // --- 3. push it with a lease on the tip that was read, the project's pre-push hook included ---
+    const ref = `refs/heads/${from}`;
+    const push = await runGit(['push', '--porcelain', `--force-with-lease=${ref}:${local}`, 'origin', `${conclusion}:${ref}`], { cwd: wt, env: ctx.env, timeout: 600000 });
+    if (push.code !== 0) {
+      if (/\[rejected\]/.test(push.stdout) || /stale info/.test(push.stderr)) throw foreign('lease_failed', `${from} moved on origin since it was read; nothing was pushed and the worktree is unchanged`);
+      throw failed('push_failed', `git push of the conclusion commit to ${from} failed: ${oneLine(push.stderr, 600)}. Nothing changed locally; re-run once the push can succeed.`);
+    }
+    // The local branch and the worktree follow: the ref moves by compare-and-swap, the index to the new tip, the file to the stamped bytes.
+    await gitOk(ctx, ['update-ref', `refs/heads/${from}`, conclusion, local], `moving ${from} to the conclusion commit`);
+    await gitOk({ ...ctx, top: wt }, ['reset', '-q'], 'resetting the worktree index to the conclusion commit');
+    await writeSpecAtomically(path.join(wt, ctx.specPath), bytes);
+    ctx.out.write(`concluded ${from}: conclusion commit ${conclusion.slice(0, 12)} on final_sha ${finalSha.slice(0, 12)}, pushed\n`);
+  }
+
+  // --- 5 (reported before the PR, so `landed` stays the last line): the first commit after the merge base ---
+  const { tip: defTip } = await defaultBranchTip(ctx);
+  await fetchCommit(ctx, defTip, 'the tip of the default branch');
+  const first = await firstCommitAfterBase(ctx, defTip, conclusion);
+  const pass = first && first.paths.length === 1 && first.paths[0] === ctx.specPath;
+  ctx.out.write(pass
+    ? `first-commit check: pass (${first.sha.slice(0, 12)} changes only ${ctx.specPath})\n`
+    : `first-commit check: FAIL (${first ? `${first.sha.slice(0, 12)} changes ${first.paths.map((p) => JSON.stringify(oneLine(p, 120))).join(', ')}` : 'no commit after the merge base'}; NA-IG-1 wants the spec, and only the spec, first)\n`);
+  ctx.out.write(`final_sha=${finalSha} conclusion=${conclusion} first_commit_check=${pass ? 'pass' : 'fail'}\n`);
+
+  // --- 4. the spec/<slug> commit from the same blob, and the PR ---
+  return landBlob(ctx, { blobBytes: bytes, frontmatter, read: null });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -761,7 +1023,7 @@ async function land(ctx, argvPath) {
 export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, from: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   } catch (e) {
     err.write(`usage: ${oneLine(e.message)}\n${USAGE}`);
     return EXIT.REFUSED;
@@ -781,7 +1043,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   };
   try {
     fs.chmodSync(ctx.work, 0o700);
-    return await land(ctx, positionals[0]);
+    return values.from !== undefined ? await concludeFrom(ctx, positionals[0], values.from) : await land(ctx, positionals[0]);
   } catch (e) {
     if (e instanceof LandError) {
       err.write(`${e.token}: ${e.detail}\n`);

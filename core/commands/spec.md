@@ -11,7 +11,7 @@ Goal / Context: $ARGUMENTS
 
 ## Phase Sequence
 
-1. **Phase 0: Warm-Chat & Argument Intake** — Distill any decisions, constraints, tradeoffs, and rejected alternatives from the current chat conversation alongside `$ARGUMENTS` into a written baseline (`## Context`, `## Operator Inputs`, `## Assumptions`) so downstream subagents (which start with fresh context) inherit the full ideation history.
+1. **Phase 0: Warm-Chat & Argument Intake** — First print the stale list, `node <engsys-root>/lib/spec-slice.mjs --open --stale-lines` (one `S1` line per open spike or prototype past its timebox; it never blocks). Distill any decisions, constraints, tradeoffs, and rejected alternatives from the current chat conversation alongside `$ARGUMENTS` into a written baseline (`## Context`, `## Operator Inputs`, `## Assumptions`) so downstream subagents (which start with fresh context) inherit the full ideation history.
 2. **Phase 1: Explore Context & Evaluate the 6 Escalation Tripwires (`TW-1..TW-6`)**:
    - `TW-1` **Data Model / Schema / State Migration** (DB migrations, persistent state files, lockfile/config schemas)
    - `TW-2` **Public API / CLI / Wire Protocol** (new/modified endpoints, CLI flags, hook JSON envelopes, cross-service contracts)
@@ -19,7 +19,7 @@ Goal / Context: $ARGUMENTS
    - `TW-4` **Multi-PR / Cross-Subsystem Scope** (`>1` PR or `>5` files across distinct subsystems)
    - `TW-5` **AI / LLM / Agentic Pipeline** (prompts, model routing, structured outputs, evals, memory — **always invokes `Otto` + `Marcelo`**)
    - `TW-6` **Infra / CI / Deploy Topology** (Terraform/IaC, Docker/containers, CI workflows, daemon supervision — **always invokes `Aaron`**)
-3. **Adaptive Tier Routing**:
+3. **Adaptive Tier Routing** (the Phase 2 block also carries the one-line **intent check**: it recommends `/spike` or `/prototype` only when the outcome is uncertain and nothing needs real users, real data or a merge; never for an issue number, `promoted_from`, a bug, or "ship", "release" or "fix"):
    - **Tier S (Spec + Issue, `spec-small.md.tmpl`)**: `0` tripwires, `<= 3` files, single PR → write `docs/specs/<slug>.md` (`tier: S`), file one issue (meta block first), run `land-spec.mjs`, print `R1`. Merging the spec PR is the operator's approval. Steps: `spec-workflow.md` § Tier S and `/spec #<n>`.
    - **Tier M (Mini-Spec, `spec-mini.md.tmpl`)**: `1–2` tripwires, `1–2` PRs → draft `docs/specs/<slug>.md` (`tier: M`) with `non_negotiable_anchors`, run the focused 2-persona loop (`Melvin` + `Nyx`, plus `Otto` on `TW-5` or `Aaron` on `TW-6`), file ordered issues with `<!-- engsys:issue-meta -->`, then run `land-spec.mjs`; merging the spec PR is the approval.
    - **Tier L (Full Spec + Project Board, `spec-full.md.tmpl`)**: `>= 3` tripwires or `TW-4` multi-phase epic → run the full multi-persona design loop (`Leith` + `Melvin` + `Otto`/`Aaron` as triggered → `Nyx` + `Gary` → reconcile → `Marcelo` → `Jody` + fresh Sanity Check) stand up the phased tracker board, and run `land-spec.mjs`; merging the spec PR is the approval.
