@@ -33,7 +33,8 @@
 // Exit codes: 0 pushed, within the timebox; 3 pushed, timebox reached (spec-slice's code); 1 refused before anything was
 // committed; 2 usage; 4 a git failure; 5 the prototype ledger refused (proto-ledger.mjs exit 2: a near-miss marker or not
 // exactly one begin and end line), nothing committed; 6 the control-path or credential check failed (the commit stays
-// local).
+// local). Exits 1, 4 and 5 that report fold_ledger_failed come after step 1's local commit: nothing was pushed, and the
+// branch is back on that commit.
 //
 // NA-IG-10: every git spawn is execFile with an argument array and scrubbedGitEnv() (explore-start.mjs runGit).
 
@@ -294,7 +295,9 @@ async function checkpoint(ctx, slug, message) {
         // The branch was already rewound for the fold: put it back on the checked tip before reporting.
         const back = await runGit(['reset', '-q', '--soft', tip], { cwd: worktree, env: ctx.env });
         const where = back.code === 0 ? `the branch is back on the local commit ${tip.slice(0, 12)}` : `the work is staged on origin's tip ${pushed.slice(0, 12)}`;
-        throw new CheckpointError(e?.exitCode ?? EXIT.FAILED, 'fold_ledger_failed', `regenerating the ledger for the folded history failed (${oneLine(e?.detail ?? e?.message ?? e, 300)}); nothing was pushed and ${where}. Re-run the checkpoint.`);
+        // proto-ledger's own message is already on stderr; only its token is repeated (its "nothing was committed" text is
+        // not true here: step 1 committed locally).
+        throw new CheckpointError(e?.exitCode ?? EXIT.FAILED, 'fold_ledger_failed', `regenerating the ledger for the folded history failed (${oneLine(e?.token ?? 'error', 60)}); nothing was pushed and ${where}. Re-run the checkpoint.`);
       }
     }
     const left = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
