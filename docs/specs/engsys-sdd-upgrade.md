@@ -13,7 +13,7 @@ epic: docs/specs/engsys-2026-unified-epic.md
 non_negotiable_anchors:
   - "NA-SDD-1: spec-slice.mjs MUST canonicalize paths and reject any path outside docs/specs/ or containing .."
   - "NA-SDD-2: Untrusted issue/PR text ingested during spec/contract checks MUST NOT execute shell interpolation"
-  - "NA-SDD-3: Escalation tripwire TW-3 (Security/Trust Boundary) MUST always invoke Nyx regardless of file count"
+  - 'NA-SDD-3: TW-3 (Auth / Trust Boundary / Security) MUST invoke Nyx, regardless of file count, for every change whose code can reach the default branch. On a contained rung (spike, prototype), whose head NA-IG-2 blocks from merging, a fired TW-3 is recorded instead as a containment obligation in the spec. Nyx MUST then review at `/promote` (keep, or a `go` spike) before `/spec` starts, whenever TW-3 fires on the real diff, in the brief''s obligations or in the spike''s "If built for real" list. That review adds to, and never replaces, the design-time and PR-time Nyx review of the product work.'
   - "NA-SDD-4: contract-check.mjs MUST fail on undeclared touches globs unless PR body contains ### Co-commit justification"
 ---
 
@@ -239,6 +239,10 @@ Add **Step 4.5 — Reconcile Spec Lifecycle (`docs/specs/<slug>.md`)** to [`core
 ## Security and Privacy Specification (`Nyx`)
 
 ### Threat Model & Negative Assertions
+
+The anchor `NA-SDD-3` in this spec's frontmatter (TW-3 invokes Nyx) was amended by `SPEC-2026-INTENT-GRADIENT`
+(Security § 6) to scope it to code that can reach the default branch, with Nyx reviewing contained rungs
+at `/promote`. The `NA-SDD-3` bullet below is a separate assertion about the `touches` check that shares the id.
 
 - **`NA-SDD-1` (Path Traversal in `spec_refs` Extraction)**: Given an issue body whose `<!-- engsys:issue-meta -->` contains a `spec_refs` entry with `..` traversal, an absolute path (`/etc/passwd`), or a symlink escaping the repository root, `spec-slice.mjs` MUST reject the reference and read zero bytes outside `<repoRoot>/docs/specs/`.
 - **`NA-SDD-2` (Silent Security Bypass on Small Prompts in `/file-issue`)**: Given a bug report or feature request touching authn/authz, session tokens, hooks/guards, or tenant isolation (`TW-2`), `/file-issue` and `/design-change` MUST set `risk: high` in `<!-- engsys:issue-meta -->` and MUST NOT allow Tier S filing without a `Nyx` negative-assertion review (or escalation to Tier M when combined with any second tripwire).

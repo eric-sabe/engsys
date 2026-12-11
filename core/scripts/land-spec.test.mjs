@@ -17,7 +17,7 @@ import { CONTRACT_TOKENS } from '../lib/issue-contract.mjs';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MARKER as NYX_MARKER } from '../lib/security-verdict.mjs';
 import { FENCE_RE } from '../lib/spec-slice.mjs';
-import { CLOSING_RE, FLEET_ID_RE, OUTCOMES_BY_TIER, REFUSED_MARKERS, activate, findForgedMarkers, prText, remoteHost, slugOfSpecPath, stampConclusion } from './land-spec.mjs';
+import { CLOSING_RE, DISCARD_HEADING, DISCARD_OUTCOMES, FLEET_ID_RE, OUTCOMES_BY_TIER, REFUSED_MARKERS, activate, discardItem, findForgedMarkers, parseDiscardList, prText, remoteHost, slugOfSpecPath, stampConclusion, withDiscardList } from './land-spec.mjs';
 import { main as specSliceMain, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1447,5 +1447,335 @@ describe('CT-IG-67: land-spec --from refusals (NA-IG-5, NA-IG-10) (#351)', () =>
     assert.equal(tokenOf(good.replace('outcome: no-go', 'outcome: no-go\noutcome: go')), 'duplicate_frontmatter_key');
     assert.equal(tokenOf(good.replace('tier: X', 'tier: S')), 'tier_not_exploration');
     assert.equal(tokenOf(good.replace(/## Outcome\n\n.*\n/, '## Outcome\n\n<!-- -->\n')), 'ok', 'Outcome holding only a comment counts as filled (the one definition, isOutcomeFilled)');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// #357: --discard-uncommitted, used only by /promote <slug> kill (Architecture § 3 step 1, Product § 7 "One-step abandon").
+
+describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a dirty contained worktree for /promote kill (the scripted half of CT-IG-78\'s kill step)', () => {
+  /** A dirty prototype worktree: a tracked change, a staged new file, an untracked file and directory, an ignored file. */
+  function dirty(sp) {
+    fs.writeFileSync(path.join(sp.wt, '.gitignore'), 'ignored.log\n');
+    gitC(sp.wt, ['add', '.gitignore']);
+    gitC(sp.wt, ['commit', '-q', '-m', 'ignore']);
+    gitC(sp.wt, ['push', '-q', 'origin', sp.branch]);
+    fs.writeFileSync(path.join(sp.wt, 'src', 'x.ts'), 'export const tried = "DISCARD-ME-1";\n');
+    fs.writeFileSync(path.join(sp.wt, 'src', 'staged.ts'), 'DISCARD-ME-2\n');
+    gitC(sp.wt, ['add', 'src/staged.ts']);
+    fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'DISCARD-ME-3\n');
+    fs.mkdirSync(path.join(sp.wt, 'scratch', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(sp.wt, 'scratch', 'deep', 'a.txt'), 'DISCARD-ME-4\n');
+    fs.writeFileSync(path.join(sp.wt, 'ignored.log'), 'kept\n');
+    return gitC(sp.wt, ['rev-parse', 'HEAD']).trim();
+  }
+
+  test('CT-IG-66 (#357): kill with a dirty worktree lists the uncommitted paths under "Discarded uncommitted work:" in Outcome, pushes the conclusion, then resets the worktree', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      const finalSha = dirty(sp);
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed', body: 'Killed: the demo audience did not need it.' }));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const tip = sb.remote('proto/a');
+      assert.deepEqual(sb.bareGit(['rev-list', '--parents', '-n', '1', tip]).split(' ').slice(1), [finalSha], 'the conclusion sits on final_sha');
+      assert.equal(sb.bareGit(['diff-tree', '-r', '--no-commit-id', '--name-only', tip]), 'docs/specs/a.md', 'only the spec is committed');
+      const blob = sb.bareGit(['show', `${tip}:docs/specs/a.md`]);
+      const { frontmatter: fm } = parseSpecFrontmatter(blob);
+      assert.equal(fm.outcome, 'killed');
+      assert.equal(fm.final_sha, finalSha);
+      const outcome = blob.slice(blob.indexOf('## Outcome'));
+      assert.ok(outcome.includes('Killed: the demo audience did not need it.'), 'the session\'s Outcome is kept');
+      assert.ok(outcome.includes(`${DISCARD_HEADING}\n\n- "notes.txt"\n- "scratch/deep/a.txt"\n- "src/staged.ts"\n- "src/x.ts"`), outcome);
+      assert.ok(!outcome.includes('ignored.log'), 'an ignored file is not uncommitted work');
+      assert.equal(sb.bareGit(['log', '-p', `${finalSha}..${tip}`]).includes('DISCARD-ME'), false, 'no discarded content was committed');
+      // The worktree is reset: clean, on the conclusion commit, the ignored file kept.
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+      assert.equal(gitC(sp.wt, ['rev-parse', 'HEAD']).trim(), tip);
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'src', 'x.ts'), 'utf8'), 'export const tried = true;\n');
+      for (const gone of ['src/staged.ts', 'notes.txt', 'scratch/deep/a.txt']) assert.equal(fs.existsSync(path.join(sp.wt, gone)), false, `${gone} is gone`);
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'ignored.log'), 'utf8'), 'kept\n');
+      assert.match(r.stdout, /^discarded 4 uncommitted path\(s\) in /m);
+      assert.equal(lastLine(r.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
+      assert.equal(sb.bareGit(['rev-parse', `${sb.remote('spec/a')}:docs/specs/a.md`]), sb.bareGit(['rev-parse', `${tip}:docs/specs/a.md`]), 'the spec PR holds the same blob');
+      // A re-run lands again and changes nothing on the branch.
+      const again = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.equal(sb.remote('proto/a'), tip);
+    });
+  });
+
+  test('CT-IG-66 (#357): a spike concludes inconclusive with it; without the flag the same dirty worktree is refused and untouched', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'DISCARD-ME\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'inconclusive' }));
+      const before = sb.remote('spike/a');
+      const plain = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(plain.code, 1);
+      assert.ok(plain.stderr.startsWith('worktree_dirty:'), plain.stderr);
+      assert.equal(sb.remote('spike/a'), before);
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'notes.txt'), 'utf8'), 'DISCARD-ME\n', 'nothing discarded without the flag');
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.ok(sb.bareGit(['show', 'refs/heads/spike/a:docs/specs/a.md']).includes(`${DISCARD_HEADING}\n\n- "notes.txt"`));
+      assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false);
+    });
+  });
+
+  test('CT-IG-66 (#357): refusals: no --from, an outcome that is not kill\'s, an empty Outcome the list would fill, the main checkout; each leaves the work in place', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'KEEP-ME\n');
+      const run = (args) => sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', ...args], { cwd: sp.wt });
+      const intact = (what) => {
+        assert.equal(fs.readFileSync(path.join(sp.wt, 'notes.txt'), 'utf8'), 'KEEP-ME\n', `${what}: the work is intact`);
+        assert.equal(sb.remote('proto/a'), sp.C, `${what}: nothing pushed`);
+        assert.deepEqual(sb.log(), [], `${what}: gh not called`);
+      };
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      let r = run(['--discard-uncommitted']);
+      assert.equal(r.code, 1);
+      assert.ok(r.stderr.startsWith('discard_needs_from:'), r.stderr);
+      intact('no --from');
+      sp.edit((t) => t.replace('outcome: killed', 'outcome: promoted'));
+      r = run(['--from', 'proto/a', '--discard-uncommitted']);
+      assert.ok(r.stderr.startsWith('discard_not_kill:'), r.stderr);
+      intact('promoted');
+      fs.writeFileSync(sp.specFile, spikeSpec({ tier: 'P' }).replace('status: active', 'status: concluded\noutcome: killed'));
+      r = run(['--from', 'proto/a', '--discard-uncommitted']);
+      assert.ok(r.stderr.startsWith('outcome_empty:'), r.stderr);
+      intact('empty Outcome');
+      // proto/a checked out in the main checkout instead of a linked worktree: never reset there.
+      gitC(sb.repo, ['worktree', 'remove', '--force', sp.wt]);
+      gitC(sb.repo, ['checkout', '-q', 'proto/a']);
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'a.md'), concludeEdit(spikeSpec({ tier: 'P' }), { outcome: 'killed' }));
+      fs.writeFileSync(path.join(sb.repo, 'operator-notes.txt'), 'MINE\n');
+      r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sb.repo });
+      assert.equal(r.code, 1);
+      assert.ok(r.stderr.startsWith('discard_main_checkout:'), r.stderr);
+      assert.equal(fs.readFileSync(path.join(sb.repo, 'operator-notes.txt'), 'utf8'), 'MINE\n');
+      assert.equal(sb.remote('proto/a'), sp.C);
+      assert.deepEqual(DISCARD_OUTCOMES, { X: 'inconclusive', P: 'killed' });
+    });
+  });
+
+  test('CT-IG-66 (#357): when the conclusion push fails, nothing is discarded; the re-run after the fix discards and lands', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'KEEP-UNTIL-PUSHED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 4, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('push_failed:'), r.stderr);
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'notes.txt'), 'utf8'), 'KEEP-UNTIL-PUSHED\n', 'the work is still there');
+      assert.equal(sb.remote('proto/a'), sp.C);
+      fs.rmSync(path.join(hooks, 'pre-push'));
+      const again = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false);
+      assert.ok(sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']).includes(`${DISCARD_HEADING}\n\n- "notes.txt"`));
+    });
+  });
+
+  test('CT-IG-66 (#357): a change made after the list was written (here by a pre-push hook) is never discarded: only the listed path is, and a warning names the other', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >late.txt\nexit 0\n', { mode: 0o755 });
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /warning: not discarded \(not in the Outcome list\): "late\.txt"/);
+      assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false, 'the listed file is discarded');
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'late.txt'), 'utf8'), 'late\n', 'the unlisted one is kept');
+      const blob = sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']);
+      assert.ok(blob.includes(`${DISCARD_HEADING}\n\n- "notes.txt"`) && !blob.includes('late.txt'));
+      assert.equal(lastLine(r.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
+    });
+  });
+
+  test('CT-IG-66 (#357, review 2): a re-run after the conclusion is pushed reads the list from the tip; a changed dirty set neither refuses it nor gets discarded', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const sessionEdit = fs.readFileSync(sp.specFile, 'utf8');
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >late.txt\nexit 0\n', { mode: 0o755 });
+      const args = ['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'];
+      const first = sb.land(args, { cwd: sp.wt });
+      assert.equal(first.code, 0, `${first.stdout}\n${first.stderr}`);
+      const tip = sb.remote('proto/a');
+      fs.rmSync(path.join(hooks, 'pre-push'));
+      // The dirty set is now notes.txt and late.txt; the tip lists notes.txt only.
+      const again = sb.land(args, { cwd: sp.wt });
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.match(again.stderr, /not discarded \(not in the Outcome list\): "late\.txt"/);
+      assert.ok(fs.existsSync(path.join(sp.wt, 'late.txt')), 'the unlisted file is kept');
+      assert.equal(sb.remote('proto/a'), tip, 'no second conclusion');
+      // A run that stopped before rewriting the file and discarding: the session's own edit and notes.txt are back,
+      // late.txt is gone. The tip's list is applied to the edit, it reads as the tip, and the listed file is discarded.
+      fs.writeFileSync(sp.specFile, sessionEdit);
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
+      fs.rmSync(path.join(sp.wt, 'late.txt'));
+      const third = sb.land(args, { cwd: sp.wt });
+      assert.equal(third.code, 0, `${third.stdout}\n${third.stderr}`);
+      assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false);
+      assert.equal(sb.remote('proto/a'), tip);
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, second pass 1-2): only paths the Outcome names are discarded (past 100 items, or cut, they are kept), and a re-run keeps the tip\'s list byte for byte', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      for (let i = 0; i < 104; i++) fs.writeFileSync(path.join(sp.wt, `f${String(i).padStart(3, '0')}.txt`), 'x\n');
+      const longDir = path.join(sp.wt, 'd'.repeat(200));
+      fs.mkdirSync(longDir);
+      fs.writeFileSync(path.join(longDir, 'e'.repeat(200)), 'long\n');
+      const longRel = `${'d'.repeat(200)}/${'e'.repeat(200)}`;
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const args = ['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'];
+      const r = sb.land(args, { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const blob = sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']);
+      assert.match(blob, /^- and 5 more$/m, 'the list holds 100 items and an overflow line');
+      // Sorted: the long path first (cut, so not decodable), then f000 to f098; f099 to f103 are the overflow.
+      assert.deepEqual(parseDiscardList(blob).length, 99);
+      assert.ok(fs.existsSync(path.join(sp.wt, longRel)), 'the cut item is kept');
+      for (const i of [99, 100, 101, 102, 103]) assert.ok(fs.existsSync(path.join(sp.wt, `f${String(i).padStart(3, '0')}.txt`)), `f${i} (overflow) is kept`);
+      for (const i of [0, 50, 98]) assert.equal(fs.existsSync(path.join(sp.wt, `f${String(i).padStart(3, '0')}.txt`)), false, `f${i} is discarded`);
+      assert.match(r.stderr, /warning: not discarded \(not in the Outcome list\): /);
+      assert.match(r.stdout, /^discarded 99 uncommitted path\(s\)/m);
+      const tip = sb.remote('proto/a');
+      const again = sb.land(args, { cwd: sp.wt });
+      assert.equal(again.code, 0, `the re-run is not refused: ${again.stdout}\n${again.stderr}`);
+      assert.equal(sb.remote('proto/a'), tip);
+      assert.equal(sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']), blob);
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review I1): a directory standing where the tip has a listed file is not restored over ignored or unlisted files under it', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, '.gitignore'), '*.env\n');
+      gitC(sp.wt, ['add', '.gitignore']);
+      gitC(sp.wt, ['commit', '-q', '-m', 'ignore']);
+      gitC(sp.wt, ['push', '-q', 'origin', sp.branch]);
+      const dir = path.join(sp.wt, 'src', 'x.ts');
+      fs.rmSync(dir);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'LISTED\n');
+      fs.writeFileSync(path.join(dir, 'real.env'), 'TOKEN=keep-me\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >src/x.ts/late.txt\nexit 0\n', { mode: 0o755 });
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(fs.existsSync(path.join(dir, 'a.txt')), false, 'the listed file under the directory is discarded');
+      assert.equal(fs.readFileSync(path.join(dir, 'real.env'), 'utf8'), 'TOKEN=keep-me\n', 'the ignored file is kept');
+      assert.ok(fs.existsSync(path.join(dir, 'late.txt')), 'the unlisted file is kept');
+      assert.match(r.stderr, /warning: still in .* after the discard: "src\/x\.ts"/);
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review I1): an empty directory standing where the tip has a listed file is removed and the file restored', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      const dir = path.join(sp.wt, 'src', 'x.ts');
+      const was = fs.readFileSync(dir, 'utf8');
+      fs.rmSync(dir);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'LISTED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(fs.readFileSync(dir, 'utf8'), was);
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review M1): a file standing where the index has a directory is discarded on the first run, not refused by git rm --cached', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.rmSync(path.join(sp.wt, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(sp.wt, 'src'), 'a file now\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const args = ['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'];
+      const r = sb.land(args, { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.ok(fs.statSync(path.join(sp.wt, 'src')).isDirectory(), 'the tracked directory is back');
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review M2): a list the session wrote into a template Outcome does not fill it (NA-IG-5)', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'x\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed', body: `Not yet concluded.\n\n${DISCARD_HEADING}\n\n- "anything"` }));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /outcome_empty/);
+      assert.ok(fs.existsSync(path.join(sp.wt, 'notes.txt')), 'nothing is discarded');
+    });
+  });
+
+  test('CT-IG-66 (#357, review 3): the list goes after a fenced block or comment in Outcome, never inside one; an Outcome that ends in an open block is refused', () => {
+    const fenced = ['## Outcome', '', 'Killed.', '', '```text', '## step 2 of the log', '```', '', '## Appendix', 'x', ''].join('\n');
+    assert.equal(withDiscardList(fenced, ['a.ts']), ['## Outcome', '', 'Killed.', '', '```text', '## step 2 of the log', '```', '', DISCARD_HEADING, '', '- "a.ts"', '', '## Appendix', 'x', ''].join('\n'));
+    const commented = ['## Outcome', '', 'Killed.', '<!--', '## not a heading', '-->', '', '## Appendix', ''].join('\n');
+    assert.ok(withDiscardList(commented, ['a.ts']).includes(`-->\n\n${DISCARD_HEADING}\n\n- "a.ts"\n\n## Appendix`));
+    const tokenOf = (t) => { try { withDiscardList(t, ['a.ts']); return 'ok'; } catch (e) { return e.token; } };
+    assert.equal(tokenOf(['## Outcome', '', 'Killed.', '```', 'open fence', ''].join('\n')), 'outcome_open_block');
+    assert.equal(tokenOf(['## Outcome', '', 'Killed.', '<!-- open comment', ''].join('\n')), 'outcome_open_block');
+    // A heading-shaped line inside a fence that holds the list heading is not the list either.
+    assert.deepEqual(parseDiscardList(['## Outcome', '', '```', DISCARD_HEADING, '', '- "x.ts"', '```', ''].join('\n')), []);
+    assert.deepEqual(parseDiscardList(withDiscardList(fenced, ['b.ts', 'a.ts'])), ['a.ts', 'b.ts']);
+  });
+
+  test('CT-IG-66 (#357): hostile path names are listed inert (quoted, escaped, no line starting with a marker) and the spec still lands', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      for (const name of [`${M_NYX}.ts`, 'a`b|[x](http:e).ts', 'n\nl.ts', '<img src=x>.ts']) fs.writeFileSync(path.join(sp.wt, name), 'x\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const blob = sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']);
+      const list = blob.slice(blob.indexOf(DISCARD_HEADING)).split('\n').filter((l) => l.startsWith('- '));
+      assert.equal(list.length, 4, list.join('\n'));
+      for (const l of list) {
+        assert.doesNotMatch(l, /[<>]/, l);
+        assert.doesNotMatch(l, /(?<!\\)[`|[\]]/, l);
+      }
+      assert.ok(list.includes('- "n\\nl.ts"'), `a newline in a name is escaped, not a line break: ${list.join('\n')}`);
+      assert.deepEqual(findForgedMarkers(blob).problems, []);
+    });
+  });
+
+  test('CT-IG-66 (#357): withDiscardList appends to the Outcome section only, replaces its own earlier list, and keeps every other byte', () => {
+    const spec = ['---', 'tier: P', '---', '', '## Outcome', '', 'Killed.', '', '## Appendix', '', 'x', ''].join('\n');
+    const once = withDiscardList(spec, ['b.ts', 'a.ts', 'a.ts']);
+    assert.equal(once, ['---', 'tier: P', '---', '', '## Outcome', '', 'Killed.', '', DISCARD_HEADING, '', '- "a.ts"', '- "b.ts"', '', '## Appendix', '', 'x', ''].join('\n'));
+    assert.equal(withDiscardList(once, ['a.ts', 'b.ts']), once, 'a re-run writes the same bytes');
+    assert.equal(withDiscardList(once, ['c.ts']).split(DISCARD_HEADING).length, 2, 'one list, replaced');
+    const last = ['## Outcome', '', 'Killed.', ''].join('\n');
+    assert.equal(withDiscardList(last, ['a.ts']), ['## Outcome', '', 'Killed.', '', DISCARD_HEADING, '', '- "a.ts"', ''].join('\n'));
+    const crlf = last.replace(/\n/g, '\r\n');
+    assert.equal(withDiscardList(crlf, ['a.ts']), withDiscardList(last, ['a.ts']).replace(/\n/g, '\r\n'));
+    const fenced = ['```', '## Outcome', '```', '', '## Outcome', '', 'Killed.', ''].join('\n');
+    assert.ok(withDiscardList(fenced, ['a.ts']).startsWith(['```', '## Outcome', '```', '', '## Outcome', '', 'Killed.', '', DISCARD_HEADING].join('\n')), 'a heading inside a fence is not the section');
+    const many = withDiscardList(last, Array.from({ length: 105 }, (_, i) => `f${String(i).padStart(3, '0')}`));
+    assert.match(many, /^- and 5 more$/m);
+    assert.equal(discardItem('x'.repeat(400)).length <= 302, true);
+    assert.throws(() => withDiscardList('no outcome here\n', ['a']), /outcome_empty/);
   });
 });

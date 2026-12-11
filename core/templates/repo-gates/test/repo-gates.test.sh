@@ -1704,6 +1704,34 @@ t_guard() {
   run_guard merge_group proto/x; g_pass "CT-IG-49 [$SH]: merge_group skips the path rule even if a head ref is set"
   add_line src/a.ts "$m"; g_head; run_guard merge_group ""
   g_fail "CT-IG-49 [$SH]: merge_group with an added marker fails" "marker: src/a.ts"
+
+  # CT-IG-77 (NA-IG-3, harden in place): proto/x holds 3 commits and one marker. agent/9-x is cut from the default branch
+  # and takes the files with git checkout <final_sha> -- <paths> as a new commit: no proto/x commit is an ancestor of its
+  # head, the guard fails while the marker remains and passes once it is removed. A branch that merges proto/x instead is
+  # the control: its head does hold proto/x's history.
+  local final c paths
+  g_new
+  git -C "$GR" checkout -q -b proto/x
+  echo 'export const p = 1;' >"$GR/src/p.ts"; commit "$GR" p1
+  add_line src/p.ts "$m"; commit "$GR" p2
+  echo 'export const q = 3;' >"$GR/src/q.ts"; echo '# brief' >"$GR/docs/specs/x.md"; commit "$GR" p3
+  final="$(git -C "$GR" rev-parse HEAD)"
+  eq "CT-IG-77 [$SH]: proto/x has 3 commits" 3 "$(git -C "$GR" rev-list --count "$GB..$final")"
+  git -C "$GR" checkout -q -b agent/9-x "$GB"
+  paths="$(git -C "$GR" diff --name-only "$GB" "$final" -- src)"
+  # shellcheck disable=SC2086 # the paths are this test's own fixed names, split on purpose
+  git -C "$GR" checkout "$final" -- $paths
+  g_head
+  for c in $(git -C "$GR" rev-list "$GB..$final"); do
+    if git -C "$GR" merge-base --is-ancestor "$c" "$GH"; then bad "CT-IG-77 [$SH]: proto/x commit $c is an ancestor of the hardened head"; else ok "CT-IG-77 [$SH]: proto/x commit ${c:0:12} is not an ancestor of the hardened head"; fi
+  done
+  eq "CT-IG-77 [$SH]: the hardened head is one commit on the default branch" "$GB" "$(git -C "$GR" rev-parse "$GH^")"
+  run_guard pull_request agent/9-x; g_fail "CT-IG-77 [$SH]: the hardened head fails the guard while the marker remains" "marker: src/p.ts"
+  echo 'export const p = 1;' >"$GR/src/p.ts"; g_head
+  run_guard pull_request agent/9-x; g_pass "CT-IG-77 [$SH]: ...and passes once the marker is removed"
+  if git -C "$GR" merge-base --is-ancestor "$final" "$GH"; then bad "CT-IG-77 [$SH]: final_sha is an ancestor after the fix"; else ok "CT-IG-77 [$SH]: final_sha is still no ancestor after the fix"; fi
+  git -C "$GR" checkout -q -b agent/10-x "$GB"; git -C "$GR" merge -q --no-ff -m merge proto/x
+  check "CT-IG-77 control [$SH]: a branch that merges proto/x holds final_sha (the ancestry check can fail)" git -C "$GR" merge-base --is-ancestor "$final" HEAD
 }
 
 if [ "$GUARD_OK" = 1 ] && command -v perl >/dev/null 2>&1; then

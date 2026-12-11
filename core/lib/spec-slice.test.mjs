@@ -315,7 +315,11 @@ describe('spec frontmatter contract (SPEC-2026-INTENT-GRADIENT, #316)', () => {
       const lines = text.split('\n');
       const bodyStart = lines[0] === '---' ? lines.indexOf('---', 1) + 1 : 0;
       assert.ok(bodyStart > 0, `${rel} has frontmatter`);
-      const rawAnchors = lines.slice(1, bodyStart - 1).filter((l) => /^\s+-\s+"NA-/.test(l)).map((l) => l.trim().slice(3, -1));
+      // Anchors are double-quoted, or single-quoted when the text holds a double quote (`''` is one `'`).
+      const rawAnchors = lines.slice(1, bodyStart - 1).filter((l) => /^\s+-\s+["']NA-/.test(l)).map((l) => {
+        const v = l.trim().slice(3, -1);
+        return l.trim()[2] === "'" ? v.replaceAll("''", "'") : v;
+      });
       const specId = /^spec_id:\s*(\S+)/m.exec(lines.slice(1, bodyStart - 1).join('\n'))[1];
 
       const whole = sliceSpecText(text, '', { specPath: rel });
