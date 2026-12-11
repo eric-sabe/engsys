@@ -9,6 +9,7 @@ import { parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFron
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
 import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
+import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES } from '../core/scripts/explore-start.mjs';
 import { createRequire } from 'node:module';
 
 const { parseYaml } = createRequire(import.meta.url)('../core/lib/yaml.js');
@@ -392,7 +393,7 @@ const ARGV_SCAN = [
   'core/scripts/explore-start.mjs', 'core/scripts/explore-checkpoint.mjs', 'core/scripts/proto-ledger.mjs', 'core/lib/spec-slice.mjs',
 ];
 /** The scanned files whose phase has landed: a missing one fails the scan instead of being skipped (P2, P3, P5, P6, P10 so far). */
-const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs', 'core/lib/tripwire-paths.mjs', 'core/scripts/explore-start.mjs'];
+const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs', 'core/lib/tripwire-paths.mjs', 'core/scripts/explore-start.mjs', 'core/scripts/explore-checkpoint.mjs'];
 const SPAWN_RE = /\b(execFile|execFileSync|spawn|spawnSync)\(/g;
 
 /** The text of the call starting at `open` (the index of its `(`), through the matching `)`; strings and templates skipped. */
@@ -1496,5 +1497,35 @@ describe('#380 the start gate\'s exits in the docs that run it (drift test)', ()
       assert.deepEqual(missingIn(section.replace(/^\s*- `8`:.*$/m, ''), codes, byCode, catalog), ['exit 8'], `${rel} without exit 8`);
       assert.deepEqual(missingIn(section.replace('then re-run `/implement-issue <n>`', 'then try again'), codes, byCode, catalog), ['exit 6: /implement-issue <n>'], `${rel} without G2's re-run`);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// #350: the control-path and credential-file lists exist once in code (explore-start.mjs, which explore-checkpoint.mjs
+// imports) and say what Architecture § 5 says; the pre-push hook's own list is the same ten paths.
+describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
+  const rules = sliceSpecHeading(`${SPEC}#Containment rules`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+  const bullet = (label) => (rules.split('\n- ').find((b) => b.startsWith(`**${label}`)) ?? '').split('\n\n')[0];
+  const spans = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+
+  it('CT-IG-65: CONTROL_PATHS is exactly the Architecture § 5 control-path list', () => {
+    const listed = spans(bullet('Control paths').split(/must not add, modify or delete/)[1].split(/A push runs/)[0]).map((p) => p.replace(/\/\*\*$/, '').toLowerCase()).sort();
+    assert.ok(listed.length >= 10, listed.join(', '));
+    assert.deepEqual([...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files].sort(), listed);
+  });
+
+  it('CT-IG-65: CREDENTIAL_FILES (with .env.example allowed) is exactly the Architecture § 5 credential list', () => {
+    const listed = spans(bullet('Credential files'));
+    assert.deepEqual([...CREDENTIAL_FILES].sort(), listed.filter((p) => p !== '.env.example').sort());
+    assert.deepEqual([...CREDENTIAL_ALLOWED], ['.env.example']);
+  });
+
+  it('CT-IG-65: the pre-push hook\'s is_control_path names the same ten paths', () => {
+    const hook = fs.readFileSync(path.join(ROOT, 'core/templates/repo-gates/husky/pre-push'), 'utf8');
+    const body = hook.slice(hook.indexOf('is_control_path() {'), hook.indexOf('ascii_lower()'));
+    const pats = body.slice(body.indexOf('case "$1" in') + 12, body.indexOf(') return 0'))
+      .replace(/\\\n/g, ' ').split('|').map((p) => p.trim()).filter(Boolean)
+      .map((p) => p.replace(/\/\*$/, '').replace(/\[([A-Za-z])[A-Za-z]\]/g, (_, c) => c.toLowerCase()));
+    assert.deepEqual([...new Set(pats)].sort(), [...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files].sort());
   });
 });

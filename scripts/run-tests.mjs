@@ -66,6 +66,7 @@ export const SUITES = [
   ["node --test core/scripts/start-gate.test.mjs"],
   ["node --test core/scripts/land-spec.test.mjs"],
   ["node --test core/scripts/explore-start.test.mjs"],
+  ["node --test core/scripts/explore-checkpoint.test.mjs"],
   ["node --test core/lib/harness-io.test.mjs"],
   ["node --test core/lib/mm-config.test.mjs"],
   ["bash core/lib/fleet-gh.test.sh"],

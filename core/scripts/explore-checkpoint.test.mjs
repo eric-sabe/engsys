@@ -1,0 +1,191 @@
+// explore-checkpoint.test.mjs — SPEC-2026-INTENT-GRADIENT Architecture § 4 (the explore-checkpoint row), § 5 (control
+// paths, credential files), Product § 5 step 3 and "Timebox expiry"; CT-IG-65 (#350).
+// Test titles carry their CT-IG id. Hermetic: a bare origin whose default branch is `trunk`, an operator clone, and a
+// spike worktree ../worktrees/spike-a on spike/a whose first commit holds only the spec (as explore-start makes it).
+// No network, no gh, no sleeps; started_at is set relative to now.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hermeticGit } from '../lib/git-env.mjs';
+import { containmentFindings } from './explore-checkpoint.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT = path.join(HERE, 'explore-checkpoint.mjs');
+const G = { isolateConfig: true };
+const gitC = (cwd, args, opts = {}) => hermeticGit(cwd, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { ...G, ...opts });
+const T1 = 'Timebox (90m) reached. Reply: conclude, narrow "<new question>", or extend <N>m (once).';
+
+const instant = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+/** A started spike spec (started_at `minutesAgo` before now, timebox 90m). */
+function spec({ slug = 'a', minutesAgo = 10, tier = 'X' } = {}) {
+  const prefix = tier === 'X' ? 'spike' : 'proto';
+  return [
+    '---', 'spec_id: SPEC-2026-A', 'status: active', `tier: ${tier}`, 'owners: [eric]', 'generated: 2026-12-10',
+    `branch: ${prefix}/${slug}`, 'timebox: 90m', `started_at: ${instant(minutesAgo * 60000)}`, 'containment: convention', '---', '',
+    '# Spike: a', '', '## Question', '', 'Can it work?', '', '## Log', '', '## Next step', '', 'try it', '', '## Outcome', '', 'Not yet concluded.', '',
+  ].join('\n');
+}
+
+function sandbox({ minutesAgo = 10 } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'explore-checkpoint-')));
+  const bare = path.join(dir, 'acme', 'widget.git');
+  const repo = path.join(dir, 'clone');
+  const wt = path.join(dir, 'worktrees', 'spike-a');
+  fs.mkdirSync(path.dirname(bare), { recursive: true });
+  hermeticGit(dir, ['init', '-q', '--bare', '-b', 'trunk', bare], G);
+  hermeticGit(dir, ['clone', '-q', bare, repo], G);
+  gitC(repo, ['checkout', '-q', '-b', 'trunk']);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'readme\n');
+  fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+  fs.writeFileSync(path.join(repo, '.env'), 'COMMITTED_BY_MISTAKE=1\n'); // a credential file already on trunk: deleting it is fine
+  gitC(repo, ['add', '-A']);
+  gitC(repo, ['commit', '-q', '-m', 'base']);
+  gitC(repo, ['push', '-q', 'origin', 'trunk']);
+  // What explore-start leaves: spike/a, one commit holding only the spec, pushed, checked out in ../worktrees/spike-a.
+  gitC(repo, ['worktree', 'add', '-q', '-b', 'spike/a', wt, 'trunk']);
+  fs.mkdirSync(path.join(wt, 'docs', 'specs'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'docs', 'specs', 'a.md'), spec({ minutesAgo }));
+  gitC(wt, ['add', 'docs/specs/a.md']);
+  gitC(wt, ['commit', '-q', '-m', 'spec(a): open spike spec']);
+  gitC(wt, ['push', '-q', 'origin', 'spike/a']);
+  const env = { PATH: process.env.PATH, HOME: path.join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const sb = {
+    dir, bare, repo, wt, env,
+    bareGit: (args) => hermeticGit(dir, ['--git-dir', bare, ...args], G).trim(),
+    remote: () => sb.bareGit(['rev-parse', 'refs/heads/spike/a']),
+    local: () => gitC(wt, ['rev-parse', 'HEAD']).trim(),
+    write(rel, text) { fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true }); fs.writeFileSync(path.join(wt, rel), text); },
+    rm(rel) { fs.rmSync(path.join(wt, rel), { recursive: true, force: true }); },
+    run(args = ['a'], { cwd = wt, extraEnv = {} } = {}) {
+      const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
+      return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    },
+    done() { fs.rmSync(dir, { recursive: true, force: true }); },
+  };
+  return sb;
+}
+
+function withSandbox(fn, opts) {
+  const sb = sandbox(opts);
+  try { return fn(sb); } finally { sb.done(); }
+}
+
+describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', () => {
+  test('CT-IG-65: a source file is committed and pushed, exit 0 with the timebox line; a decoy GIT_DIR has no effect', () => {
+    withSandbox((sb) => {
+      sb.write('src/a.ts', 'export const a = 1;\n');
+      const decoy = path.join(sb.dir, 'decoy.git');
+      hermeticGit(sb.dir, ['init', '-q', '--bare', decoy], G);
+      const decoyConfig = fs.readFileSync(path.join(decoy, 'config'), 'utf8');
+      const r = sb.run(['a'], { extraEnv: { GIT_DIR: decoy, GIT_WORK_TREE: path.join(sb.dir, 'decoy-wt'), GIT_INDEX_FILE: path.join(sb.dir, 'decoy-index') } });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.remote(), sb.local(), 'pushed');
+      assert.equal(gitC(sb.wt, ['log', '-1', '--format=%s']).trim(), 'spike(a): checkpoint');
+      assert.equal(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).trim(), 'src/a.ts');
+      assert.match(r.stdout, /^elapsed=1\dm remaining=\d+m$/m, 'the timebox line');
+      assert.equal(gitC(sb.wt, ['status', '--porcelain']).trim(), '', 'nothing left uncommitted');
+      assert.equal(fs.readFileSync(path.join(decoy, 'config'), 'utf8'), decoyConfig);
+      assert.equal(fs.existsSync(path.join(sb.dir, 'decoy-index')), false);
+    });
+  });
+
+  test('CT-IG-65: -m sets the message, and the checkpoint works from the main checkout too', () => {
+    withSandbox((sb) => {
+      sb.write('src/b.ts', 'b\n');
+      const r = sb.run(['a', '-m', 'spike(a): final state'], { cwd: sb.repo });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.bareGit(['log', '-1', '--format=%s', 'refs/heads/spike/a']), 'spike(a): final state');
+    });
+  });
+
+  test('CT-IG-65: each control path and credential file exits non-zero naming it, the commit stays local and origin is unchanged; removing it and re-running passes', () => {
+    withSandbox((sb) => {
+      for (const p of ['.github/workflows/x.yml', '.husky/pre-commit', '.env', 'k.pem', 'id_rsa', 'credentials.json', 'x-service-account.json']) {
+        const before = sb.remote();
+        sb.write(p, 'x\n');
+        const r = sb.run();
+        assert.equal(r.code, 6, `${p}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.includes(JSON.stringify(p)), `${p} is named: ${r.stderr}`);
+        assert.match(r.stderr, /Nothing was pushed; the commit [0-9a-f]{12} stays local/);
+        assert.notEqual(sb.local(), before, `${p}: the commit was made`);
+        assert.ok(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).split('\n').includes(p), `${p} is in the local commit`);
+        assert.equal(sb.remote(), before, `${p}: origin is unchanged`);
+        assert.doesNotMatch(r.stdout, /elapsed=/, 'no timebox line before a push');
+        // Recovery needs no hand-run git: remove (or restore) it and re-run.
+        if (p === '.env') fs.writeFileSync(path.join(sb.wt, '.env'), 'COMMITTED_BY_MISTAKE=1\n'); else sb.rm(p);
+        const again = sb.run();
+        assert.equal(again.code, 0, `${p} recovery: ${again.stdout}\n${again.stderr}`);
+        assert.equal(sb.remote(), sb.local(), `${p}: the follow-up commit was pushed`);
+      }
+    });
+  });
+
+  test('CT-IG-65: .env.example passes, and deleting a credential file the default branch holds is not refused', () => {
+    withSandbox((sb) => {
+      sb.write('.env.example', 'API_KEY=fake\n');
+      sb.rm('.env');
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.remote(), sb.local());
+    });
+  });
+
+  test('CT-IG-65: deleting a control path is refused too', () => {
+    withSandbox((sb) => {
+      sb.rm('.github/workflows/ci.yml');
+      const r = sb.run();
+      assert.equal(r.code, 6, r.stderr);
+      assert.ok(r.stderr.includes('".github/workflows/ci.yml"'));
+    });
+  });
+
+  test('CT-IG-65: a clean checkpoint while over the timebox pushes, then prints T1 and exits 3', () => {
+    withSandbox((sb) => {
+      // A local commit not yet pushed; the worktree itself is clean.
+      sb.write('src/c.ts', 'c\n');
+      gitC(sb.wt, ['add', '-A']);
+      gitC(sb.wt, ['commit', '-q', '-m', 'local']);
+      const r = sb.run();
+      assert.equal(r.code, 3, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /nothing to commit/);
+      assert.equal(sb.remote(), sb.local(), 'pushed before the timebox report');
+      const lines = r.stdout.trim().split('\n');
+      assert.match(lines.at(-2), /^elapsed=10\dm remaining=0m$/);
+      assert.equal(lines.at(-1), T1);
+      assert.ok(r.stdout.indexOf('pushed spike/a') < r.stdout.indexOf('elapsed='), 'push, then timebox');
+    }, { minutesAgo: 100 });
+  });
+
+  test('CT-IG-65: refusals before anything is committed: a bad slug, no worktree for the slug, a spec naming another branch', () => {
+    withSandbox((sb) => {
+      sb.write('src/d.ts', 'd\n');
+      const before = sb.local();
+      for (const [args, token] of [[['$(touch p)'], 'invalid_slug'], [['A_b'], 'invalid_slug'], [['zz'], 'no_worktree']]) {
+        const r = sb.run(args);
+        assert.equal(r.code, 1, `${args}: ${r.stderr}`);
+        assert.ok(r.stderr.startsWith(`${token}:`), r.stderr);
+      }
+      fs.writeFileSync(path.join(sb.wt, 'docs/specs/a.md'), spec().replace('branch: spike/a', 'branch: spike/b'));
+      const r = sb.run();
+      assert.equal(r.code, 1, r.stderr);
+      assert.ok(r.stderr.startsWith('spec_mismatch:'), r.stderr);
+      assert.equal(sb.local(), before, 'nothing was committed');
+      assert.equal(fs.existsSync(path.join(sb.wt, 'p')), false);
+      assert.equal(sb.run(['a', '-m', 'x\u0007y']).code, 1, 'a control character in -m is refused');
+    });
+  });
+
+  test('CT-IG-65: the findings rule: control paths on any change, credential files only when added or changed', () => {
+    const f = containmentFindings([
+      { status: 'A', path: 'src/a.ts' }, { status: 'D', path: '.github/x.yml' }, { status: 'D', path: 'k.pem' },
+      { status: 'M', path: 'config/.env.local' }, { status: 'A', path: '.env.example' }, { status: 'T', path: 'CLAUDE.md' },
+    ]);
+    assert.deepEqual(f, { control: ['.github/x.yml', 'CLAUDE.md'], credential: ['config/.env.local'] });
+  });
+});

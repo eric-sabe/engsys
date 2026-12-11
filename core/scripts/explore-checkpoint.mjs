@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// explore-checkpoint.mjs — the one checkpoint of a spike or prototype: commit, check, push, timebox (NA-IG-4, NA-IG-6,
+// NA-IG-8).
+//
+// Zero-dependency ESM, Node >= 20. Design: docs/specs/intent-gradient-universal-specs.md, Architecture § 4 (the
+// explore-checkpoint row), § 5 ("Control paths", "Credential files"), Product § 5 step 3 and "Timebox expiry".
+//
+//   node explore-checkpoint.mjs <slug> [-m <message>]
+//
+// Uncommitted exploration work is not recoverable and does not count as evidence, so a checkpoint commits and pushes
+// often. But a pushed workflow or hook runs with the repository's secrets, and a pushed credential file is exposed at
+// once. So, in this order:
+//   1. finds the contained worktree from the slug: the one worktree on spike/<slug> or proto/<slug> (spike/<fleet>/<slug>
+//      with FLEET_ID), whose spec docs/specs/<slug>.md names that branch;
+//   2. commits everything in the worktree (`git add -A`, the project's commit hooks included), unless nothing changed;
+//   3. checks the tree difference between the merge base with origin's default branch (read live with `git ls-remote
+//      --symref origin HEAD`, never a local ref) and the new tip: no control path added, changed or deleted, no
+//      credential file added or changed (.env.example is allowed). On a failure it exits 6 naming the paths and leaves
+//      the commit local: restore or remove them and re-run, and because the check compares trees, the next commit passes;
+//   4. pushes the tip to the branch (fast-forward only, the project's pre-push hook included);
+//   5. runs `spec-slice.mjs --timebox` on the worktree's spec and passes its output and exit code through (3 on overrun,
+//      with T1 or T2).
+// A prototype's ledger (proto-ledger.mjs) runs first from P11 on; it is not wired here yet.
+//
+// Exit codes: 0 pushed, within the timebox; 3 pushed, timebox reached (spec-slice's code); 1 refused before anything was
+// committed; 2 usage; 4 a git failure; 6 the control-path or credential check failed (the commit stays local).
+//
+// NA-IG-10: every git spawn is execFile with an argument array and scrubbedGitEnv() (explore-start.mjs runGit).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
+import { SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
+import { KINDS, isControlPath, isCredentialFile, pushError, runGit, worktreeFor } from './explore-start.mjs';
+import { FLEET_ID_RE, readSpecFile } from './land-spec.mjs';
+
+export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, TIMEBOX: 3, FAILED: 4, CHECK_FAILED: 6 });
+const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const MAX_MESSAGE = 200;
+
+const USAGE = `usage:
+  explore-checkpoint.mjs <slug> [-m <message>]
+      Run in (or beside) the contained worktree of spike/<slug> or proto/<slug>. Commits everything in it, checks the
+      branch's tree against its merge base with origin's default branch (no control path, no credential file), pushes,
+      then prints the timebox (spec-slice.mjs --timebox). The default message is "<spike|proto>(<slug>): checkpoint".
+  explore-checkpoint.mjs --help
+
+exit codes: 0 pushed; 3 pushed and the timebox is reached (T1 or T2 printed); 1 refused, nothing committed;
+2 usage; 4 a git failure; 6 a control path or credential file: the commit stays local, nothing is pushed.
+`;
+
+const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
+
+class CheckpointError extends Error {
+  constructor(code, token, detail = '') {
+    super(`${token}: ${detail}`);
+    this.exitCode = code;
+    this.token = token;
+    this.detail = detail;
+  }
+}
+const refuse = (token, detail) => new CheckpointError(EXIT.REFUSED, token, detail);
+const failed = (token, detail) => new CheckpointError(EXIT.FAILED, token, detail);
+
+/**
+ * origin's default branch and its tip, read live from the remote (`git ls-remote --symref origin HEAD`): never a local
+ * remote-tracking ref, which a session could move. → { def, tip }. Shared with proto-ledger.mjs.
+ */
+export async function originHead(cwd, env) {
+  const r = await runGit(['ls-remote', '--symref', 'origin', 'HEAD'], { cwd, env });
+  if (r.code !== 0) throw failed('ls_remote_failed', `git ls-remote --symref origin HEAD: ${oneLine(r.stderr)}`);
+  const sym = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout);
+  const sha = /^([0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/m.exec(r.stdout);
+  const def = sym?.[1];
+  if (!def || !DEFAULT_BRANCH_RE.test(def) || /^(spike|proto|spec)\//i.test(def) || !sha) {
+    throw failed('no_default_branch', `origin does not name a usable default branch (ls-remote --symref origin HEAD gave ${JSON.stringify(oneLine(r.stdout, 120))})`);
+  }
+  return { def, tip: sha[1] };
+}
+
+/** Make sure `sha` is here: fetch it by SHA from origin when it is not (never a ref, never tags). */
+export async function ensureCommit(cwd, env, sha, what) {
+  const have = await runGit(['cat-file', '-e', `${sha}^{commit}`], { cwd, env });
+  if (have.code === 0) return;
+  const r = await runGit(['fetch', '--no-tags', '--no-write-fetch-head', '--quiet', 'origin', sha], { cwd, env });
+  if (r.code !== 0) throw failed('fetch_failed', `fetching ${what} (${sha.slice(0, 12)}): ${oneLine(r.stderr)}`);
+}
+
+/**
+ * The changes between `tip` and its merge base(s) with `base`, as trees, no renames: [{ status, path }] (A, M, D, T).
+ * Throws when there is no merge base: a branch with no common history is never judged clean.
+ */
+export async function changesSinceMergeBase(cwd, env, base, tip) {
+  const mb = await runGit(['merge-base', '--all', base, tip], { cwd, env });
+  const bases = mb.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+  if (mb.code !== 0 || bases.length === 0 || !bases.every((b) => SHA_RE.test(b))) {
+    throw failed('no_merge_base', `${tip.slice(0, 12)} has no merge base with ${base.slice(0, 12)}; refusing to judge its paths`);
+  }
+  const seen = new Map();
+  for (const b of bases) {
+    const d = await runGit(['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', b, tip, '--'], { cwd, env });
+    if (d.code !== 0) throw failed('git_failed', `diffing ${tip.slice(0, 12)} against ${b.slice(0, 12)}: ${oneLine(d.stderr)}`);
+    const toks = d.stdout.split('\0');
+    for (let i = 0; i + 1 < toks.length; i += 2) {
+      if (!toks[i]) break;
+      const status = toks[i][0];
+      const p = toks[i + 1];
+      if (!seen.has(p) || status !== 'D') seen.set(p, status);
+    }
+  }
+  return [...seen].map(([p, status]) => ({ status, path: p })).sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/** The findings of the § 5 check on a list of changes: control paths (any change) and credential files (added or changed). */
+export function containmentFindings(changes) {
+  const control = changes.filter((c) => isControlPath(c.path)).map((c) => c.path);
+  const credential = changes.filter((c) => c.status !== 'D' && isCredentialFile(c.path)).map((c) => c.path);
+  return { control, credential };
+}
+
+/** The contained worktree, branch and kind for `slug`, found from the worktrees of the repository `cwd` is in. */
+async function findContained(ctx, slug) {
+  const fleet = (ctx.env.FLEET_ID ?? '').trim();
+  if (fleet && !FLEET_ID_RE.test(fleet)) throw refuse('invalid_fleet_id', `FLEET_ID ${JSON.stringify(oneLine(fleet, 40))} must match ${FLEET_ID_RE.source}`);
+  const found = [];
+  for (const kind of Object.values(KINDS)) {
+    const branch = fleet ? `${kind.prefix}/${fleet}/${slug}` : `${kind.prefix}/${slug}`;
+    const wt = await worktreeFor(ctx.cwd, ctx.env, branch);
+    if (wt) found.push({ kind, branch, worktree: wt });
+  }
+  if (found.length === 0) throw refuse('no_worktree', `no worktree is on spike/${slug} or proto/${slug}; resume it first (explore-start.mjs --resume ${slug})`);
+  if (found.length > 1) throw refuse('ambiguous_slug', `worktrees are on both ${found.map((f) => f.branch).join(' and ')}`);
+  const [hit] = found;
+  const rel = `docs/specs/${slug}.md`;
+  const read = readSpecFile(hit.worktree, rel);
+  const { frontmatter } = parseSpecFrontmatter(read.bytes.toString('utf8'));
+  if (frontmatter.branch !== hit.branch || KINDS[frontmatter.tier] !== hit.kind) {
+    throw refuse('spec_mismatch', `${rel} in ${hit.worktree} names branch ${JSON.stringify(oneLine(frontmatter.branch, 80))} and tier ${JSON.stringify(oneLine(frontmatter.tier, 8))}, not ${hit.branch}`);
+  }
+  return { ...hit, rel };
+}
+
+async function checkpoint(ctx, slug, message) {
+  if (!SLUG_RE.test(String(slug ?? ''))) throw refuse('invalid_slug', `${JSON.stringify(oneLine(slug, 80))} is not a slug (${SLUG_RE.source})`);
+  const { kind, branch, worktree, rel } = await findContained(ctx, slug);
+  const msg = message ?? `${kind.prefix}(${slug}): checkpoint`;
+  if (!msg.trim() || msg.length > MAX_MESSAGE || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(msg)) {
+    throw refuse('invalid_message', `-m must be non-empty, at most ${MAX_MESSAGE} characters, without control characters`);
+  }
+  const head = await runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: worktree, env: ctx.env });
+  if (head.stdout.trim() !== `refs/heads/${branch}`) throw refuse('worktree_moved', `${worktree} is not on ${branch}`);
+  const { def, tip: defTip } = await originHead(worktree, ctx.env);
+
+  // --- 1. commit everything (the project's commit hooks run: the floor's gitleaks pre-commit hook included) ---
+  const add = await runGit(['add', '-A'], { cwd: worktree, env: ctx.env });
+  if (add.code !== 0) throw failed('git_failed', `git add -A: ${oneLine(add.stderr)}`);
+  const staged = await runGit(['diff', '--cached', '--quiet'], { cwd: worktree, env: ctx.env });
+  if (staged.code === 1) {
+    const commit = await runGit(['commit', '-q', '-F', '-'], { cwd: worktree, env: ctx.env, input: `${msg}\n` });
+    if (commit.code !== 0) throw failed('commit_failed', `git commit in ${worktree}: ${oneLine(commit.stderr, 600)}. The changes stay staged; fix what the hook reports and re-run.`);
+    ctx.out.write(`committed ${branch}: ${oneLine(msg, 120)}\n`);
+  } else if (staged.code !== 0) {
+    throw failed('git_failed', `git diff --cached: ${oneLine(staged.stderr)}`);
+  } else {
+    ctx.out.write(`nothing to commit in ${worktree}\n`);
+  }
+  const tipR = await runGit(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: worktree, env: ctx.env });
+  const tip = tipR.stdout.trim();
+  if (tipR.code !== 0 || !SHA_RE.test(tip)) throw failed('git_failed', `reading HEAD in ${worktree}`);
+
+  // --- 2. the check, on trees: merge base with origin's default branch against the new tip ---
+  await ensureCommit(worktree, ctx.env, defTip, `the tip of ${def}`);
+  const changes = await changesSinceMergeBase(worktree, ctx.env, defTip, tip);
+  const { control, credential } = containmentFindings(changes);
+  if (control.length || credential.length) {
+    const q = (list) => list.map((p) => JSON.stringify(oneLine(p, 200))).join(', ');
+    if (control.length) ctx.err.write(`control_path: ${branch} changes control paths (NA-IG-8): ${q(control)}\n`);
+    if (credential.length) ctx.err.write(`credential_file: ${branch} adds credential files (NA-IG-4): ${q(credential)}\n`);
+    ctx.err.write(`Nothing was pushed; the commit ${tip.slice(0, 12)} stays local. Restore or remove ${control.length + credential.length === 1 ? 'that path' : 'those paths'} in ${worktree} and re-run the checkpoint.\n`);
+    return EXIT.CHECK_FAILED;
+  }
+
+  // --- 3. the push: fast-forward only, the project's pre-push hook included ---
+  const push = await runGit(['push', '--porcelain', 'origin', `${tip}:refs/heads/${branch}`], { cwd: worktree, env: ctx.env, timeout: 600000 });
+  if (push.code !== 0) throw failed('push_failed', `git push to ${branch} failed: ${oneLine(pushError(push), 600)}. The commit stays local; re-run the checkpoint once the push can succeed.`);
+  ctx.out.write(`pushed ${branch} (${tip.slice(0, 12)})\n`);
+
+  // --- 4. the timebox: spec-slice's output and exit code, passed through ---
+  return specSlice(['--repo-root', worktree, '--timebox', rel], { out: ctx.out, err: ctx.err });
+}
+
+export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { message: { type: 'string', short: 'm' }, help: { type: 'boolean', short: 'h' } } });
+  } catch (e) {
+    err.write(`usage: ${oneLine(e.message)}\n${USAGE}`);
+    return EXIT.USAGE;
+  }
+  const { values, positionals } = parsed;
+  if (values.help) { out.write(USAGE); return EXIT.OK; }
+  if (positionals.length !== 1) { err.write(`usage: exactly one slug is required\n${USAGE}`); return EXIT.USAGE; }
+  try {
+    if (!fs.existsSync(path.resolve(cwd))) throw refuse('not_a_checkout', `${cwd} does not exist`);
+    return await checkpoint({ env, cwd, out, err }, positionals[0], values.message);
+  } catch (e) {
+    if (e && typeof e.exitCode === 'number' && typeof e.token === 'string') {
+      err.write(`${e.token}: ${e.detail}\n`);
+      return e.exitCode;
+    }
+    err.write(`unexpected_error: ${oneLine(e?.message || e)}\n`);
+    return EXIT.FAILED;
+  }
+}
+
+if (isMainEntry(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
