@@ -33,6 +33,10 @@
 // refuses an empty or template Outcome (spec-slice's isOutcomeFilled, the one definition), makes the conclusion commit
 // (only the spec, one parent: final_sha) by plumbing, pushes it with a lease, reports whether the first commit after the
 // merge base changed only the spec (NA-IG-1), then lands that same blob on spec/<slug> by the product path above.
+// --discard-uncommitted (with --from, for /promote <slug> kill: outcome killed, or inconclusive for a spike, and only in a
+// linked worktree) accepts a dirty worktree: it lists the uncommitted paths under "Discarded uncommitted work:" at the end
+// of ## Outcome (after the filled-Outcome check, so the list never fills it), and resets the worktree only once the
+// conclusion commit that records them is on origin.
 //
 // Exit codes: 0 landed; 1 refused (the reason token comes first on stderr); 3 the lease failed or the PR / branch is
 // not this script's; 4 a git or gh failure after validation. The last stdout line of a landing is
@@ -104,6 +108,10 @@ const USAGE = `usage:
       pushes it with a lease, reports whether the first commit after the merge base changed only the spec, then lands
       the same blob on spec/<slug> and opens the PR as above. Re-running it after the conclusion commit is pushed only
       lands the spec.
+  land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <spike|proto>/<slug> --discard-uncommitted
+      /promote <slug> kill only (outcome: killed, or inconclusive for a spike): the worktree may be dirty. The
+      uncommitted paths are listed under "Discarded uncommitted work:" in ## Outcome, the conclusion commit is pushed,
+      and then the contained worktree is reset (git reset --hard, git clean -fd; ignored files kept).
   land-spec.mjs --help
 
 exit codes: 0 landed; 1 refused (the reason token is first on stderr); 3 lease failed or a foreign PR or branch;
@@ -816,6 +824,72 @@ export function stampConclusion(text, { finalSha, concludedOn }) {
   return { text: out, frontmatter };
 }
 
+/** The one outcome per tier that `--discard-uncommitted` concludes with: it is `/promote <slug> kill`'s (Product § 7). */
+export const DISCARD_OUTCOMES = Object.freeze({ X: 'inconclusive', P: 'killed' });
+/** The line that heads the list of discarded paths in `## Outcome` (Architecture § 3, step 1). */
+export const DISCARD_HEADING = 'Discarded uncommitted work:';
+const MAX_DISCARD_ITEMS = 100;
+const MAX_DISCARD_ITEM = 300;
+
+/** One discarded path as a list item: JSON-quoted (control characters escaped) and inert as Markdown and HTML. */
+export function discardItem(p) {
+  let q = JSON.stringify(String(p)).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const cps = Array.from(q);
+  if (cps.length > MAX_DISCARD_ITEM) q = `${cps.slice(0, MAX_DISCARD_ITEM - 1).join('')}…`;
+  return `- ${q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/([`[\]|*_~])/g, '\\$1')}`;
+}
+
+/**
+ * `text` with `paths` listed at the end of its `## Outcome` section under DISCARD_HEADING (the section isOutcomeFilled
+ * reads: the first `## Outcome` outside a fence or a multi-line comment, up to the next level-2 heading). A list an
+ * earlier run wrote there is replaced, so a re-run writes the same bytes. Every other byte is kept. Throws when there is
+ * no Outcome section.
+ */
+export function withDiscardList(text, paths) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  let fence = null;
+  let comment = false;
+  let start = -1;
+  for (let i = 0; i < lines.length && start === -1; i++) {
+    const l = lines[i];
+    const f = FENCE_RE.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (comment) {
+      if (l.includes('-->')) comment = false;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+    } else if (/^##[ \t]+Outcome[ \t]*$/.test(l)) {
+      start = i;
+    } else if (/^ {0,3}<!--/.test(l)) {
+      comment = !l.slice(l.indexOf('<!--') + 4).includes('-->');
+    }
+  }
+  if (start === -1) throw refuse('outcome_empty', 'the spec has no ## Outcome section to list the discarded work in');
+  let end = lines.findIndex((l, i) => i > start && /^##(?!#)[ \t]/.test(l));
+  if (end === -1) end = lines.length;
+  let section = lines.slice(start + 1, end);
+  const at = section.findIndex((l) => l === DISCARD_HEADING);
+  if (at !== -1) {
+    // The block this function writes: a blank line, the heading, a blank line, the items.
+    const begin = at > 0 && section[at - 1] === '' ? at - 1 : at;
+    let stop = at + 1;
+    if (section[stop] === '') stop++;
+    while (stop < section.length && section[stop].startsWith('- ')) stop++;
+    section = [...section.slice(0, begin), ...section.slice(stop)];
+  }
+  let tail = section.length;
+  while (tail > 0 && section[tail - 1].trim() === '') tail--;
+  const trailing = section.slice(tail);
+  const unique = [...new Set(paths)].sort();
+  const items = unique.slice(0, MAX_DISCARD_ITEMS).map(discardItem);
+  if (unique.length > MAX_DISCARD_ITEMS) items.push(`- and ${unique.length - MAX_DISCARD_ITEMS} more`);
+  const block = unique.length ? ['', DISCARD_HEADING, '', ...items] : [];
+  const out = [...lines.slice(0, start + 1), ...section.slice(0, tail), ...block, ...(trailing.length ? trailing : (end < lines.length ? [''] : [])), ...lines.slice(end)];
+  return out.join(eol);
+}
+
 /** The worktree checked out on refs/heads/<branch> (git worktree list --porcelain -z), or null. */
 async function worktreeOn(ctx, branch) {
   const r = await runGit(['worktree', 'list', '--porcelain', '-z'], { cwd: ctx.top, env: ctx.env });
@@ -884,7 +958,23 @@ async function isPushedConclusion(ctx, remote, local) {
   }
 }
 
-async function concludeFrom(ctx, argvPath, from) {
+/**
+ * Reset the contained worktree to its tip (the conclusion commit) and remove its untracked files, ignored ones kept
+ * (`git reset --hard`, `git clean -fd`). Runs only after the conclusion commit, whose Outcome lists the paths, is on
+ * origin. Anything git leaves (a nested repository) is named in a warning.
+ */
+async function discardWorktree(ctx, wt, branch) {
+  const head = await runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: wt, env: ctx.env });
+  if (head.stdout.trim() !== `refs/heads/${branch}`) throw failed('worktree_moved', `${wt} is no longer on ${branch}; nothing was discarded`);
+  const before = await worktreeStatus(ctx, wt);
+  await gitOk({ ...ctx, top: wt }, ['reset', '-q', '--hard', 'HEAD'], `resetting ${wt}`);
+  await gitOk({ ...ctx, top: wt }, ['clean', '-f', '-d', '-q'], `removing the untracked files in ${wt}`);
+  const left = await worktreeStatus(ctx, wt);
+  ctx.out.write(`discarded ${new Set(before.map((e) => e.path)).size} uncommitted path(s) in ${wt}\n`);
+  if (left.length) ctx.err.write(`warning: still in ${wt} after the reset: ${left.slice(0, 10).map((e) => JSON.stringify(oneLine(e.path, 120))).join(', ')}\n`);
+}
+
+async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
   // --- 1. local validation: nothing below touches the network, a ref or gh until all of it passes ---
   if (typeof from !== 'string' || from.startsWith('-') || !BRANCH_RE.test(from)) {
     throw refuse('invalid_branch', `--from ${JSON.stringify(oneLine(from, 120))} must match ${BRANCH_RE.source}`);
@@ -914,10 +1004,26 @@ async function concludeFrom(ctx, argvPath, from) {
   if (fm.branch !== from) throw refuse('branch_mismatch', `${ctx.specPath} names branch: ${JSON.stringify(oneLine(fm.branch, 120))}, not ${from}`);
   const prefix = from.split('/')[0];
   if ((prefix === 'spike' ? 'X' : 'P') !== fm.tier) throw refuse('branch_mismatch', `a ${prefix}/ branch holds a tier ${prefix === 'spike' ? 'X' : 'P'} spec, not tier ${JSON.stringify(oneLine(fm.tier, 8))}`);
+  if (discard) {
+    // Only /promote <slug> kill discards, and only in a linked worktree: never in the operator's main checkout.
+    if (fm.outcome !== DISCARD_OUTCOMES[fm.tier]) {
+      throw refuse('discard_not_kill', `--discard-uncommitted is /promote <slug> kill's: a tier ${fm.tier} spec concludes outcome: ${DISCARD_OUTCOMES[fm.tier]} with it, not ${JSON.stringify(oneLine(fm.outcome, 40))}`);
+    }
+    const gitDir = await gitOk({ ...ctx, top: wt }, ['rev-parse', '--absolute-git-dir'], `reading the git directory of ${wt}`);
+    const common = await gitOk({ ...ctx, top: wt }, ['rev-parse', '--git-common-dir'], `reading the common git directory of ${wt}`);
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+    if (real(gitDir.trim()) === real(path.resolve(wt, common.trim()))) {
+      throw refuse('discard_main_checkout', `${wt} is the repository's main checkout, not a contained worktree; nothing is discarded there`);
+    }
+  }
 
   // The worktree: clean apart from the spec; the local tip on origin.
   const dirty = (await worktreeStatus(ctx, wt)).filter((e) => !(e.path === ctx.specPath && /^[ M][ M]$/.test(e.xy)));
-  if (dirty.length) throw refuse('worktree_dirty', `${wt} has changes besides ${ctx.specPath}: ${dirty.slice(0, 10).map((e) => JSON.stringify(oneLine(`${e.xy} ${e.path}`, 120))).join(', ')}. Run a checkpoint first (explore-checkpoint.mjs ${slug}).`);
+  if (discard) {
+    // The list is added after this check, so it can never be what fills an empty Outcome (NA-IG-5).
+    if (!isOutcomeFilled(text)) throw refuse('outcome_empty', '## Outcome is empty or still the template text ("Not yet concluded."); fill it before concluding (NA-IG-5)');
+    if (dirty.length) text = withDiscardList(text, dirty.map((e) => e.path));
+  } else if (dirty.length) throw refuse('worktree_dirty', `${wt} has changes besides ${ctx.specPath}: ${dirty.slice(0, 10).map((e) => JSON.stringify(oneLine(`${e.xy} ${e.path}`, 120))).join(', ')}. Run a checkpoint first (explore-checkpoint.mjs ${slug}).`);
   const localR = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${from}^{commit}`], { cwd: ctx.top, env: ctx.env });
   let local = localR.stdout.trim();
   if (localR.code !== 0 || !SHA_RE.test(local)) throw failed('git_failed', `reading the tip of ${from}`);
@@ -1002,6 +1108,9 @@ async function concludeFrom(ctx, argvPath, from) {
     ctx.out.write(`concluded ${from}: conclusion commit ${conclusion.slice(0, 12)} on final_sha ${finalSha.slice(0, 12)}, pushed\n`);
   }
 
+  // --- 1b. --discard-uncommitted: only now, with the conclusion (and its list of the paths) on origin ---
+  if (discard) await discardWorktree(ctx, wt, from);
+
   // --- 5 (reported before the PR, so `landed` stays the last line): the first commit after the merge base ---
   const { tip: defTip } = await defaultBranchTip(ctx);
   await fetchCommit(ctx, defTip, 'the tip of the default branch');
@@ -1023,7 +1132,7 @@ async function concludeFrom(ctx, argvPath, from) {
 export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, from: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { repo: { type: 'string' }, from: { type: 'string' }, 'discard-uncommitted': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
   } catch (e) {
     err.write(`usage: ${oneLine(e.message)}\n${USAGE}`);
     return EXIT.REFUSED;
@@ -1033,6 +1142,8 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (positionals.length !== 1) { err.write(`usage: exactly one spec path is required\n${USAGE}`); return EXIT.REFUSED; }
   if (values.repo === undefined || values.repo === '') { err.write(`repo_required: --repo owner/name is required; the repository is never inferred from the clone\n${USAGE}`); return EXIT.REFUSED; }
   if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`invalid_repo: --repo must be owner/name, got ${JSON.stringify(oneLine(values.repo, 120))}\n`); return EXIT.REFUSED; }
+  const discard = values['discard-uncommitted'] === true;
+  if (discard && values.from === undefined) { err.write(`discard_needs_from: --discard-uncommitted concludes a spike or prototype; it needs --from <spike|proto>/<slug>\n${USAGE}`); return EXIT.REFUSED; }
 
   const ghBin = resolveGh(env);
   const tEnv = toolEnv(env);
@@ -1043,7 +1154,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   };
   try {
     fs.chmodSync(ctx.work, 0o700);
-    return values.from !== undefined ? await concludeFrom(ctx, positionals[0], values.from) : await land(ctx, positionals[0]);
+    return values.from !== undefined ? await concludeFrom(ctx, positionals[0], values.from, { discard }) : await land(ctx, positionals[0]);
   } catch (e) {
     if (e instanceof LandError) {
       err.write(`${e.token}: ${e.detail}\n`);
