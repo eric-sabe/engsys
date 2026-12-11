@@ -132,6 +132,8 @@ const OWNERS = {
   F2: 'core/commands/file-issue.md',
   // P9: preflight carries M1 as the `bounce` field of a containment failure.
   M1: 'core/skills/merge-monster/scripts/mm-preflight.sh',
+  // P10: explore-start prints K5 when the spec-first push fails.
+  K5: 'core/scripts/explore-start.mjs',
 };
 // Catalog IDs whose owner prints only the first N code spans so far (none since P6, when G6 gained its clause).
 const OWNED_SPANS = {};
@@ -386,8 +388,8 @@ const ARGV_SCAN = [
   'core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/tripwire-paths.mjs',
   'core/scripts/explore-start.mjs', 'core/scripts/explore-checkpoint.mjs', 'core/scripts/proto-ledger.mjs', 'core/lib/spec-slice.mjs',
 ];
-/** The scanned files whose phase has landed: a missing one fails the scan instead of being skipped (P2, P3, P5, P6 so far). */
-const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs', 'core/lib/tripwire-paths.mjs'];
+/** The scanned files whose phase has landed: a missing one fails the scan instead of being skipped (P2, P3, P5, P6, P10 so far). */
+const ARGV_SCAN_MANDATORY = ['core/lib/issue-contract.mjs', 'core/scripts/start-gate.mjs', 'core/scripts/land-spec.mjs', 'core/lib/spec-slice.mjs', 'core/lib/tripwire-paths.mjs', 'core/scripts/explore-start.mjs'];
 const SPAWN_RE = /\b(execFile|execFileSync|spawn|spawnSync)\(/g;
 
 /** The text of the call starting at `open` (the index of its `(`), through the matching `)`; strings and templates skipped. */

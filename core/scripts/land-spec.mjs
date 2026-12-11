@@ -388,7 +388,7 @@ async function gitOk(ctx, args, what, opts = {}) {
 }
 
 /** The secret scan that stands in for the skipped pre-commit hook: gitleaks on the exact blob. */
-async function scanSecrets(ctx, bytes, slug) {
+export async function scanSecrets(ctx, bytes, slug) {
   const dir = path.join(ctx.work, 'scan');
   fs.mkdirSync(dir, { mode: 0o700 });
   fs.writeFileSync(path.join(dir, `${slug}.md`), bytes, { mode: 0o600 });
@@ -442,7 +442,7 @@ async function sshHostname(ctx, host) {
 }
 
 /** origin's fetch and push URLs must all name `repo` (Requirement 4), on the host gh targets (github.com unless GH_HOST). */
-async function checkOrigin(ctx) {
+export async function checkOrigin(ctx) {
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   const ghHost = String(ctx.env.GH_HOST || 'github.com').trim().toLowerCase();
   for (const push of [false, true]) {
