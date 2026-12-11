@@ -138,6 +138,11 @@ const OWNERS = {
   C1: 'core/scripts/explore-start.mjs',
   C2: 'core/scripts/explore-start.mjs',
   C3: 'core/scripts/explore-start.mjs',
+  // P10: the /spike prose prints K0 to K3 from explore-workflow.md § Spike.
+  K0: 'core/workflows/explore-workflow.md',
+  K1: 'core/workflows/explore-workflow.md',
+  K2: 'core/workflows/explore-workflow.md',
+  K3: 'core/workflows/explore-workflow.md',
 };
 // Catalog IDs whose owner prints only the first N code spans so far (none since P6, when G6 gained its clause).
 const OWNED_SPANS = {};
@@ -771,17 +776,20 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     assert.match(cmd, /merging the spec PR is the (operator's )?approval/i);
   });
 
-  it('CT-IG-30: land-spec has one call form in core/ and stacks/ (--repo, the path, no --from)', () => {
+  // Two call forms since P10 (Architecture § 3): the product form, and --from for a contained branch. Nothing else.
+  it('CT-IG-30: land-spec has two call forms in core/ and stacks/ (--repo and the path; --from only as spike/<slug>)', () => {
     const files = hermeticGit(ROOT, ['ls-files', '-z', '--', 'core', 'stacks']).split('\0').filter(Boolean)
       .filter((f) => !/^core\/scripts\/land-spec(\.|-)/.test(f) && !/\.test\.(mjs|sh)$/.test(f));
+    const PRODUCT = 'node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md';
+    const forms = [PRODUCT, `${PRODUCT} --from spike/<slug>`];
     let calls = 0;
     for (const f of files) {
       for (const m of read(f).matchAll(/\bnode\s+\S*land-spec\.mjs[^\n`]*/g)) {
-        calls++;
-        assert.equal(m[0].trimEnd(), 'node <engsys-root>/scripts/land-spec.mjs --repo <owner/name> docs/specs/<slug>.md', `${f}: ${m[0]}`);
+        if (m[0].trimEnd() === PRODUCT) calls++;
+        assert.ok(forms.includes(m[0].trimEnd()), `${f}: ${m[0]}`);
       }
     }
-    assert.ok(calls >= 2, 'Tier S and Tier M/L each run it');
+    assert.ok(calls >= 2, 'Tier S and Tier M/L each run the product form');
   });
 
   it('CT-IG-30: /spec #<n> reads the issue only through render, as data, validated, and stops when it sizes M or L', () => {
@@ -1527,5 +1535,66 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
       .replace(/\\\n/g, ' ').split('|').map((p) => p.trim()).filter(Boolean)
       .map((p) => p.replace(/\/\*$/, '').replace(/\[([A-Za-z])[A-Za-z]\]/g, (_, c) => c.toLowerCase()));
     assert.deepEqual([...new Set(pats)].sort(), [...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files].sort());
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// CT-IG-71 (#353): /spike, explore-workflow.md § Spike, the re-ground line, the stale list and the /spec intent check.
+describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const product = sliceSpecHeading(`${SPEC}#Four commands`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+  const SPIKE = 'core/commands/spike.md';
+  const EXPLORE = 'core/workflows/explore-workflow.md';
+  /** The static line both re-ground templates carry (Product § 7, "Compaction"). */
+  const REGROUND = 'On a spike/ or proto/ branch: re-read its spec (docs/specs/<slug>.md in the worktree) and explore-workflow.md; its ## Log and ## Next step are the resume point.';
+
+  it('CT-IG-71: spike.md\'s description is exactly Product § 1\'s, with no model:, naming explore-start.mjs, explore-checkpoint.mjs and explore-workflow.md § Spike', () => {
+    const expected = product.match(/^- `\/spike`: `([^`]+)`$/m)?.[1];
+    assert.ok(expected, 'Product § 1 lists the /spike description');
+    const text = read(SPIKE);
+    assert.equal(descriptionOf(text), expected);
+    const front = text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
+    assert.doesNotMatch(front, /^model\s*:/m, 'no model: frontmatter (AI section, "Model and effort")');
+    for (const need of ['explore-start.mjs', 'explore-checkpoint.mjs', 'explore-workflow.md', '## Spike', 'K1']) assert.ok(text.includes(need), `${SPIKE} names ${need}`);
+    assert.match(text, /\]\(<engsys-root>\/workflows\/explore-workflow\.md\)/, 'it links the workflow');
+    assert.match(text, /once suggest lowering the session's reasoning effort/, 'K1 suggests lowering effort, once');
+  });
+
+  it('CT-IG-71: ## Spike appears exactly once in explore-workflow.md, and it covers the steps, the checkpoint rule, the timebox, resume and the floor', () => {
+    const text = read(EXPLORE);
+    assert.deepEqual(headingsOf(text).filter((h) => h === 'Spike'), ['Spike']);
+    for (const need of [
+      'explore-start.mjs --repo <owner/name> docs/specs/<slug>.md', 'explore-checkpoint.mjs <slug>', 'land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from spike/<slug>',
+      'explore-start.mjs --repo <owner/name> --resume <slug>', 'spec-slice.mjs --repo-root <worktree> --extend', '`T1`', '`T2`', 'never `no-go`', 'append `-2`',
+      'at least every 10 tool calls', '`<UTC time> tried X -> result -> next`', 'NA-IG-4', '`## Next step`', '<path>@<sha>',
+    ]) assert.ok(text.includes(need), `${EXPLORE} covers ${need}`);
+  });
+
+  it('CT-IG-71: the re-ground line is in both templates', () => {
+    for (const t of ['core/templates/post-compact-reground.sh.tmpl', 'core/templates/post-clear-reground.sh.tmpl']) {
+      assert.equal(read(t).split('\n').filter((l) => l.endsWith(REGROUND)).length, 1, t);
+    }
+  });
+
+  it('CT-IG-71: the stale list (spec-slice --open --stale-lines, never blocking) opens /spike and /spec', () => {
+    for (const f of [SPIKE, EXPLORE, 'core/commands/spec.md', WORKFLOW]) {
+      const text = read(f);
+      assert.ok(text.includes('spec-slice.mjs --open --stale-lines'), `${f} prints the stale list`);
+      assert.match(text, /never blocks/, `${f}: the stale list never blocks`);
+    }
+  });
+
+  it('CT-IG-71: spec-workflow.md Phase 2 has the intent-check line in its block, its rule, and the six worked examples of Product § 3', () => {
+    const text = read(WORKFLOW);
+    const phase2 = text.slice(text.indexOf('\n## Phase 2'), text.indexOf('\n## Tier S'));
+    const block = phase2.slice(phase2.indexOf('```markdown'), phase2.indexOf('```', phase2.indexOf('```markdown') + 3));
+    assert.match(block, /^- \*\*Intent check\*\*: `<none \| \/spike \| \/prototype>`/m, 'one line in the block');
+    for (const need of ['never adds a turn', '**both** hold', 'an issue number', '`promoted_from`', 'a bug or regression', 'ship, release or fix', 'explore-workflow.md']) {
+      assert.ok(phase2.includes(need), `the intent rule says ${need}`);
+    }
+    const spec3 = sliceSpecHeading(`${SPEC}#\`/spec\` (renamed from \`/design-change\`)`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+    const examples = spec3.split('\n').filter((l) => /^\s*\| "/.test(l)).map((l) => l.trim());
+    assert.equal(examples.length, 6, 'Product § 3 has six worked examples');
+    for (const row of examples) assert.ok(phase2.split('\n').includes(row), `example in Phase 2: ${row}`);
   });
 });

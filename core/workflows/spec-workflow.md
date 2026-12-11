@@ -15,10 +15,8 @@ generate project: <goal>
 
 ## Operating Rules
 
-- Explore first. Do not ask generic questions until you have read relevant code, docs, existing issues/projects, and attachments.
-- Batch clarifying questions. Ask once, wait for answers, then proceed.
-- Use subagents for perspective, not delegation drift. The parent agent owns the spec and reconciles conflicts.
-- Make the spec the shared source of truth. Every subagent enriches `docs/specs/<slug>.md` directly or returns structured content for the parent to merge.
+- Explore first: do not ask generic questions until you have read relevant code, docs, existing issues/projects, and attachments. Batch clarifying questions: ask once, wait for answers, then proceed. Use subagents for perspective, not delegation drift: the parent agent owns the spec and reconciles conflicts.
+- Make the spec the shared source of truth. Every subagent enriches `docs/specs/<slug>.md` directly or returns structured content for the parent to merge. Optimize final specs, lessons, rules, and agent instructions for future LLM retrieval.
 - Tracker project + issue writes go through the project's installed **issue-tracker skill** (`issue-tracker-*` skill) and its contract operations (`create-issue`, `create-board`, `add-to-board`, `set-board-field`, `query-board`). The skill maps them onto the active backend; on GitHub it uses `gh` (the skill drives `gh project` / `gh api graphql`).
 - Write issue bodies to `tmp/` and create them via the skill's `create-issue` operation (GitHub: `gh issue create --body-file`). Never HEREDOC issue bodies — the tmp/-file discipline is universal.
 - Issue-body invariants (every one of these has been a sanity-check finding at least once):
@@ -26,7 +24,6 @@ generate project: <goal>
   - No placeholder cross-references (`#BUNDLE`, `#SERIALIZER`, ALL-CAPS tokens). Create issues in dependency order or backfill numbers after creation, then **grep all bodies for placeholders** before declaring done. Bare `#<small-number>` shorthand for non-issue concepts (e.g. "punch item 12") autolinks to the wrong issue — write "punch item 12" or use the real issue #.
   - Counts in acceptance criteria must be **call sites, not grep lines** (imports inflate grep counts) — state the exact grep that reproduces the number inside the issue.
   - One implementation PR per phase means a phase must be one-PR-sized; split infra (which may trigger a deploy workflow) from app code into separate phases.
-- Optimize final specs, lessons, rules, and agent instructions for future LLM retrieval.
 
 ---
 
@@ -38,24 +35,20 @@ The operator provides:
 - Relevant attachments: screenshots, docs, links, logs, issue lists, customer notes, designs, or code pointers.
 - Optional constraints: deadline, scope, target user, tier, services, non-goals, project naming.
 
+Start by running `node <engsys-root>/lib/spec-slice.mjs --open --stale-lines` and printing its output: one `S1` line per open spike or prototype past its timebox. It never blocks.
+
 Because subagents spawn with fresh context and cannot see the parent session's chat history, **always distill any decisions, constraints, and rejected alternatives from prior chat turns into the spec baseline (`## Context`, `## Operator Inputs`, `## Assumptions`)** before launching subagents.
 
 ---
 
 ## Phase 1: Explore Context & Evaluate Escalation Tripwires (`TW-1..TW-6`)
 
-Build informed questions and evaluate complexity tripwires from evidence.
+Build informed questions and evaluate complexity tripwires from evidence. Read:
 
-Read:
-
-- `docs/agent-lessons/` (and the engsys lessons-library if linked)
-- `docs/architecture/` relevant pages
-- project rules / `CLAUDE.md` / `AGENTS.md`
+- `docs/agent-lessons/` (and the engsys lessons-library if linked), relevant `docs/architecture/` pages, project rules / `CLAUDE.md` / `AGENTS.md`
 - `<engsys-root>/agents/{leith,melvin,nyx,gary,otto,aaron,marcelo,jody}.md`
 - Existing specs in `docs/specs/` (check `status: active | draft`)
-- Related source files, routes, services, schemas, UI components, tests, seed scripts
-- Provided attachments and linked resources
-- Existing tracker issues/projects if the goal references them
+- Related source files, routes, services, schemas, UI components, tests, seed scripts; provided attachments and linked resources; existing tracker issues/projects if the goal references them
 
 ### The 6 Escalation Tripwires (`TW-1..TW-6`)
 
@@ -99,10 +92,22 @@ Open the Phase 2 reply with this block, filled from Phase 1 evidence, before the
 - **Blast radius**: `<N> files across <modules>; <N> PR phases`
 - **Tripwires**: `[ ] TW-1 Data Model / Schema / State Migration` · `[ ] TW-2 Public API / CLI / Wire Protocol` · `[ ] TW-3 Auth / Trust Boundary / Security` · `[ ] TW-4 Multi-PR / Cross-Subsystem Scope` · `[ ] TW-5 AI / LLM / Agentic Pipeline` · `[ ] TW-6 Infra / CI / Deploy Topology`
 - **Recommended Tier**: **Tier <S|M|L>** (<1-line rationale>)
+- **Intent check**: `<none | /spike | /prototype>` (<1-line reason>)
 *(Reply `tier S`, `tier M`, or `tier L` with your answers below to override; otherwise I will proceed with Tier <X>.)*
 ```
 
 If the operator replies with a tier, route to it and carry on with their answers; do not ask again.
+
+**Intent check** (Product § 3): the default is `/spec`; the line only recommends and never adds a turn. Recommend `/spike` or `/prototype` only when **both** hold: (a) the operator signals the outcome is uncertain or the idea unproven ("not sure it's possible", "want to see if", "throwaway", "proof of concept", "demo for"); (b) nothing in the goal needs real users, real data or a merge to the default branch. **Never** recommend one when `/spec` got an issue number, the input carries `promoted_from`, the goal is a bug or regression, or the operator said ship, release or fix: the line then reads `none`. If the operator switches, carry on into `<engsys-root>/workflows/explore-workflow.md` with what you already read. Worked examples:
+
+| Goal | Recommend |
+| :--- | :--- |
+| "Can we do compare-and-swap on a git ref via the GitHub API? Not sure it's possible." | `/spike` |
+| "Throwaway demo of the receipt drawer for Friday's customer call, fake data is fine" | `/prototype` |
+| "Try caching the board query, p95 is 2s" | nothing |
+| "What would it look like to add SSO? Customers are asking" | nothing |
+| "Prototype quality is fine, but it goes to real users next week" | nothing (NA-IG-4) |
+| "Spike on whether the new model handles our structured output schema" | `/spike` |
 
 ---
 
@@ -192,17 +197,13 @@ non_negotiable_anchors:
 # <Feature / Project Name>
 ```
 
-The body headings come from the template, ending in `## Outcome`. Testing Strategy case ids are `CT-<SLUG>-NN`, unique to this spec: contract-check matches ids by substring, so a bare `CT-01` anywhere would satisfy every spec.
-
-Frame the goal and context before launching subagents so each receives the same baseline.
+The body headings come from the template, ending in `## Outcome`. Testing Strategy case ids are `CT-<SLUG>-NN`, unique to this spec: contract-check matches ids by substring, so a bare `CT-01` anywhere would satisfy every spec. Frame the goal and context before launching subagents so each receives the same baseline.
 
 ---
 
 ## Phase 4: Design Loop
 
-Launch Leith and Melvin in parallel when possible, then Nyx and Gary in parallel on the merged draft, then reconcile, then Marcelo, then Jody. Pass each subagent the goal, answered clarifications, an attachments summary, the spec path, and the exact requested output.
-
-Subagents do not automatically know parent context. Include enough detail in every prompt for autonomous work.
+Launch Leith and Melvin in parallel when possible, then Nyx and Gary in parallel on the merged draft, then reconcile, then Marcelo, then Jody. Pass each subagent the goal, answered clarifications, an attachments summary, the spec path, and the exact requested output. Subagents do not automatically know parent context: include enough detail in every prompt for autonomous work.
 
 **Spawn-prompt MUSTs** (learned more than once): every design-loop agent returns a *long* artifact (a full spec section), and long inline replies often arrive truncated — as a bare idle notification instead of the content — costing a re-request round-trip. So instruct each agent to **`Write` its section to `tmp/<agent>-<topic>.md` and reply with just the path + a short summary**, then `Read` the file to merge. Also explicitly forbid long-running commands (review CLIs, the full precheck, builds): a full-tool agent will otherwise invoke them on its own, and a review CLI stuck connecting can hang until its timeout and make the agent look dead.
 
@@ -286,9 +287,7 @@ Every project created by this workflow **must** carry a `Phase` single-select fi
 
 ### 5.2 Create the custom fields
 
-The Phase/Priority/Owner fields are part of the `create-board` operation. On GitHub the skill creates each field — prefer `gh project field-create <PROJECT_NUMBER> --owner <OWNER> --name "Phase" --data-type SINGLE_SELECT --single-select-options "P0: <name>,P1: <name>"` (repeat for Priority and Owner), and fall back to GraphQL.
-
-GraphQL fallback when `gh project field-create` is unavailable: `createProjectV2Field` mutation with `dataType: SINGLE_SELECT` and `singleSelectOptions` (each option needs a `name` and a `color` — valid: `GRAY`, `BLUE`, `GREEN`, `YELLOW`, `ORANGE`, `RED`, `PURPLE`, `PINK`).
+The Phase/Priority/Owner fields are part of the `create-board` operation. On GitHub the skill creates each field — prefer `gh project field-create <PROJECT_NUMBER> --owner <OWNER> --name "Phase" --data-type SINGLE_SELECT --single-select-options "P0: <name>,P1: <name>"` (repeat for Priority and Owner), and fall back to GraphQL. GraphQL fallback when `gh project field-create` is unavailable: `createProjectV2Field` mutation with `dataType: SINGLE_SELECT` and `singleSelectOptions` (each option needs a `name` and a `color` — valid: `GRAY`, `BLUE`, `GREEN`, `YELLOW`, `ORANGE`, `RED`, `PURPLE`, `PINK`).
 
 ### 5.3 Set field values on every issue
 
