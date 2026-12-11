@@ -8,7 +8,8 @@
 //   node proto-ledger.mjs <slug>
 //
 // A hand-kept ledger drifts, so the code markers are the only source of truth: every `PROTO(<slug>):` marker ever added
-// on proto/<slug> is one row, `present` or `removed@<sha>`. It reads refs only, never the working tree:
+// on proto/<slug> is one row, `present` or `removed@<sha>` (`unscanned` when the tip's file is binary or over 1 MB). It
+// reads refs only, never the working tree:
 //   - the branch is the local proto/<slug> (proto/<fleet>/<slug> with FLEET_ID) that a worktree has checked out; its
 //     merge base is taken with origin's default branch, read live (`git ls-remote --symref origin HEAD`);
 //   - the history is each first-parent commit after the merge base: for every file it changes (outside docs/specs/), the
@@ -26,6 +27,7 @@
 // Exit codes: 0 written (or unchanged); 1 refused (bad slug, no worktree, not a prototype, symlinked brief); 2 a near-miss
 // or a begin/end line count other than one each; 4 a git failure.
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -47,6 +49,8 @@ export const DATA_WARN_BYTES = 1024 * 1024;
 const MAX_PATH_CELL = 80;
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FORMAT_RE = /\p{Cf}/gu;
+/** Every line break a reader or an editor may honour: a marker after a lone CR or a U+2028 is still a marker. */
+const LINES_RE = /\r\n|[\r\n\u2028\u2029\u0085]/;
 
 const USAGE = `usage:
   proto-ledger.mjs <slug>
@@ -84,7 +88,7 @@ const canonicalRe = (slug) => new RegExp(`(?:^|[^A-Za-z0-9_])PROTO\\(${escapeRe(
 export function markerTexts(text, slug) {
   const re = canonicalRe(slug);
   const out = [];
-  for (const line of String(text ?? '').split(/\r?\n/)) {
+  for (const line of String(text ?? '').split(LINES_RE)) {
     const m = re.exec(line);
     if (m) out.push(m[1].trim());
   }
@@ -99,7 +103,7 @@ export function markerTexts(text, slug) {
 export function nearMisses(text, slug) {
   const out = [];
   const canonical = new RegExp(`^PROTO\\(${escapeRe(slug)}\\):[ \\t]+\\S`);
-  String(text ?? '').split(/\r?\n/).forEach((raw, i) => {
+  String(text ?? '').split(LINES_RE).forEach((raw, i) => {
     const folded = raw.replace(FORMAT_RE, '');
     const matches = [...folded.matchAll(MARKER_PATTERN)];
     if (!matches.length) return;
@@ -251,9 +255,12 @@ export async function buildLedger(cwd, env, { slug, base, tip }) {
     tipMarkers.set(e.path, new Set(markerTexts(text, slug)));
     for (const m of nearMisses(text, slug)) misses.push({ file: e.path, line: m.line });
   }
+  // A file the tip holds but that could not be scanned (binary, or over the data limit) never turns its rows into
+  // `removed`: what it holds is unknown, so its rows say `unscanned`.
+  const unscanned = new Set([...big.map((b) => b.file), ...scan.filter((e) => blobText(tipBlobs.get(e.dst)) === null).map((e) => e.path)]);
   const out = [...rows.values()].map((r) => ({
     text: r.text, file: r.file,
-    status: tipMarkers.get(r.file)?.has(r.text) ? 'present' : `removed@${r.removedAt ?? tip}`,
+    status: tipMarkers.get(r.file)?.has(r.text) ? 'present' : unscanned.has(r.file) ? 'unscanned' : `removed@${r.removedAt ?? tip}`,
   }));
   return { rows: out, misses, big };
 }
@@ -311,7 +318,7 @@ async function ledger(ctx, slug) {
   // Temp file plus rename in the same directory; the brief is checked again right before the rename.
   const abs = path.join(wt, rel);
   const st = fs.lstatSync(abs);
-  const tmp = path.join(path.dirname(abs), `.${slug}.md.ledger.${process.pid}.tmp`);
+  const tmp = path.join(path.dirname(abs), `.${slug}.md.ledger.${randomBytes(8).toString('hex')}.tmp`);
   fs.writeFileSync(tmp, next, { flag: 'wx', mode: st.mode & 0o777 });
   try {
     const now = fs.lstatSync(abs);

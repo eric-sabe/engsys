@@ -160,6 +160,19 @@ describe('CT-IG-69: ledger refusals and neutralization (#352)', () => {
     assert.deepEqual(markerTexts(text, 'x'), ['fine']);
   });
 
+  test('CT-IG-69 (local review, finding 6): a marker after a lone CR or a U+2028 is still read; a marker file that grows past 1 MB is unscanned, never removed', () => {
+    const text = ['a', '\r', `// ${marker('x', 'after a CR')}`, '\u2028', `// ${marker('x', 'after a line separator')}`, '\u2028', `${P} (x): near`].join('');
+    assert.deepEqual(markerTexts(text, 'x'), ['after a CR', 'after a line separator']);
+    assert.deepEqual(nearMisses(text, 'x').map((m) => m.line), [4]);
+    withSandbox((sb) => {
+      sb.commit('c1', { 'src/big.ts': `// ${marker('x', 'big file shortcut')}\n` });
+      sb.commit('c2', { 'src/big.ts': `// ${marker('x', 'big file shortcut')}\n${'x'.repeat(1100 * 1024)}\n` });
+      const r = sb.run();
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(sb.brief().includes('| big file shortcut | src/big.ts | unscanned |'), sb.brief());
+    });
+  });
+
   test('CT-IG-69: `def to_proto(self):` and `toProto(x)` are neither near-misses nor rows', () => {
     withSandbox((sb) => {
       sb.commit('c1', { 'src/p.py': 'def to_proto(self):\n    return toProto(x)\n', 'src/q.ts': 'const y = toProto(x);\nfoo_PROTO(x): bar\n' });

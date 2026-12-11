@@ -122,11 +122,29 @@ const failed = (token, detail) => new StartError(EXIT.FAILED, token, detail);
 
 const lower = (p) => String(p ?? '').toLowerCase();
 
-/** Is `p` (a root-relative path as git prints it) a control path? */
-export function isControlPath(p) {
+/**
+ * Is `p` (a root-relative path as git prints it) a control path? `hooksDir` is the repository's own relative
+ * `core.hooksPath` (configuredHooksDir), a control path as well: a resumed worktree runs the hooks found there, which is
+ * the reason § 5 lists `.husky/` and `.githooks/`.
+ */
+export function isControlPath(p, hooksDir = '') {
   const s = lower(p);
   const first = s.split('/')[0];
+  if (hooksDir && (s === hooksDir || s.startsWith(`${hooksDir}/`))) return true;
   return CONTROL_PATHS.dirs.includes(first) || CONTROL_PATHS.files.includes(s);
+}
+
+/**
+ * The repository's `core.hooksPath` when it is a path inside the worktree (relative, no `..`): lowercased, without
+ * `./` or a trailing `/`. '' when it is unset, absolute or outside (an absolute hooks directory is not on any branch).
+ */
+export async function configuredHooksDir(cwd, env) {
+  const r = await runGit(['config', '--get', 'core.hooksPath'], { cwd, env });
+  const v = r.code === 0 ? r.stdout.trim() : '';
+  if (!v || v.startsWith('/') || v.startsWith('~') || /^[A-Za-z]:/.test(v) || v.includes('\\')) return '';
+  const segs = v.split('/').filter((x) => x && x !== '.');
+  if (!segs.length || segs.includes('..')) return '';
+  return segs.join('/').toLowerCase();
 }
 
 /** Does a basename (lowercase) match a pattern with `*` wildcards? Prefix, suffix and in-order substring tests only. */
@@ -157,8 +175,10 @@ export function isCredentialFile(p) {
 
 /**
  * Run git with `args` in `cwd`. Resolves { code, stdout, stderr } and never rejects. The environment is
- * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs off and literal
- * pathspecs; `index` (a private index file) is set after the scrub. `core.fsmonitor=false` keeps a configured fsmonitor
+ * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs and grafts off (a
+ * grafts file in the common dir would otherwise move every merge base; GIT_GRAFT_FILE names a path that cannot exist,
+ * so git reads no grafts and prints no deprecation hint) and literal pathspecs; `index` (a private index file) is set
+ * after the scrub. `core.fsmonitor=false` keeps a configured fsmonitor
  * command from running. `buffer` returns stdout as a Buffer (blob bytes). `literal: false` leaves literal pathspecs off,
  * for the commands that refuse that magic (check-ignore); such a call passes no path it did not build itself.
  */
@@ -166,7 +186,7 @@ export function runGit(args, { cwd, env, index, input, timeout = 120000, buffer 
   return new Promise((resolve) => {
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: buffer ? 'buffer' : 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -332,12 +352,18 @@ export function containmentLevel({ workflow, rules = [], rulesError, rulesets = 
     ],
     b: [
       ...list.filter((r) => r.type === 'pull_request').map(rs),
-      ...(prot?.required_pull_request_reviews && typeof prot.required_pull_request_reviews === 'object' ? [{ kind: 'classic' }] : []),
+      ...(prot?.required_pull_request_reviews && typeof prot.required_pull_request_reviews === 'object' ? [{ kind: 'classic', pr: true }] : []),
     ],
     d: reviewerRules(list).filter((rr) => Number(rr.minimumApprovals) >= 1 && (matchRules([rr], GITHUB_PROBES).rules[0]?.files.length ?? 0) === GITHUB_PROBES.length)
       .map((rr) => ({ kind: 'ruleset', id: rr.rulesetId })),
   };
-  const cannotBypass = (s) => (s.kind === 'classic' ? prot?.enforce_admins?.enabled === true : rulesets.get(s.id)?.current_user_can_bypass === 'never');
+  // Classic protection binds admins only with enforce_admins, and its pull-request rule binds nobody listed in
+  // bypass_pull_request_allowances (users, teams or apps); a list that cannot be read counts as non-empty.
+  const allowances = prot?.required_pull_request_reviews?.bypass_pull_request_allowances;
+  const allowancesEmpty = allowances === undefined || (allowances && typeof allowances === 'object' && ['users', 'teams', 'apps'].every((k) => allowances[k] === undefined || (Array.isArray(allowances[k]) && allowances[k].length === 0)));
+  const cannotBypass = (s) => (s.kind === 'classic'
+    ? prot?.enforce_admins?.enabled === true && (!s.pr || allowancesEmpty)
+    : rulesets.get(s.id)?.current_user_can_bypass === 'never');
   const missing = [];
   for (const k of ['a', 'b']) if (!sources[k].length) missing.push(CONTAINMENT_ITEMS[k]);
   if (['a', 'b', 'd'].some((k) => sources[k].length && !sources[k].some(cannotBypass))) missing.push(CONTAINMENT_ITEMS.c);
@@ -393,10 +419,12 @@ async function detectContainment(ctx, { def, tip, repoJson }) {
  */
 async function envFromExample(ctx, worktree, commit) {
   const ex = await blobAt(ctx.top, ctx.env, commit, '.env.example');
+  if (isLink(path.join(worktree, '.env'))) throw refuse('env_symlink', 'the commit holds .env as a symlink, which could read real credentials into the worktree (NA-IG-4)');
   if (!ex) return [];
   if (ex.type !== 'blob' || ex.mode !== '100644') return [`skipped .env.example: it is not a regular file at ${commit.slice(0, 12)} (mode ${ex.mode}); no .env was written`];
   const target = path.join(worktree, '.env');
-  if (fs.existsSync(target) || isLink(target)) return ['kept the .env the commit already holds; nothing was copied'];
+  if (isLink(target)) throw refuse('env_symlink', `the commit holds .env as a symlink, which could read real credentials into the worktree (NA-IG-4); nothing was copied`);
+  if (fs.existsSync(target)) return ['warning: the commit holds a .env of its own (not from .env.example); nothing was copied over it'];
   const blob = await runGit(['cat-file', 'blob', ex.sha], { cwd: ctx.top, env: ctx.env, buffer: true });
   if (blob.code !== 0) throw failed('git_failed', `reading .env.example: ${oneLine(blob.stderr)}`);
   fs.writeFileSync(target, blob.stdout, { flag: 'wx', mode: 0o600 });
@@ -623,7 +651,8 @@ function isLink(p) {
 /** Refuse, naming them, the control paths `tip` changes against its merge base with the default tip. */
 async function checkControlPaths(ctx, tip, defTip, branch) {
   const changed = await changedSinceMergeBase(ctx.top, ctx.env, defTip, tip);
-  const bad = changed.filter(isControlPath);
+  const hooksDir = await configuredHooksDir(ctx.top, ctx.env);
+  const bad = changed.filter((p) => isControlPath(p, hooksDir));
   if (bad.length) {
     throw refuse('control_path', `${branch} (${tip.slice(0, 12)}) changes control paths (NA-IG-8), so it is not checked out: ${bad.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
   }
@@ -652,8 +681,10 @@ async function resume(ctx, slug) {
     const { kind, branch } = remote[0];
     const tip = onOrigin.get(`refs/heads/${branch}`);
     await fetchCommit(ctx, tip, `the tip of ${branch}`);
-    // NA-IG-8: the check runs on the origin tip BEFORE anything is checked out.
-    await checkControlPaths(ctx, tip, defTip, branch);
+    // NA-IG-8 and NA-IG-4: the checks run on the origin tip BEFORE anything is checked out.
+    const changed = await checkControlPaths(ctx, tip, defTip, branch);
+    const creds = changed.filter(isCredentialFile);
+    if (creds.length) throw refuse('credential_file', `${branch} (${tip.slice(0, 12)}) adds credential files, so it is not checked out: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
     const spec = await blobAt(ctx.top, ctx.env, tip, rel);
     if (!spec || spec.mode !== '100644' || spec.type !== 'blob') throw refuse('spec_missing', `${branch} has no regular file ${rel} at ${tip.slice(0, 12)}; it is not a spike or prototype branch this script made`);
     const worktree = path.join(path.dirname(ctx.top), 'worktrees', `${kind.prefix}-${slug}`);
@@ -676,7 +707,13 @@ async function resume(ctx, slug) {
       if (!local) await rollback(ctx, { branch: (await localBranch(ctx, branch)) === tip ? branch : null });
       throw failed('worktree_failed', `git worktree add ${worktree}: ${oneLine(add.stderr)}`);
     }
-    const envLines = await envFromExample(ctx, worktree, tip);
+    let envLines;
+    try {
+      envLines = await envFromExample(ctx, worktree, tip);
+    } catch (e) {
+      await rollback(ctx, { worktree, branch: local ? null : branch });
+      throw e;
+    }
     for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
     ctx.out.write(`re-created ${worktree} on ${branch} at the origin tip ${tip.slice(0, 12)}\n`);
     ctx.out.write(`resumed ${fields}\n`);
@@ -696,9 +733,14 @@ async function resume(ctx, slug) {
   if (!worktree) throw refuse('worktree_missing', `${branch} exists only locally and no worktree is on it; it cannot be a spec-first commit that failed to push`);
   const spec = await blobAt(ctx.top, ctx.env, tip, rel);
   if (!spec || spec.mode !== '100644') throw refuse('spec_missing', `${branch} has no regular file ${rel} at ${tip.slice(0, 12)}`);
-  const changed = await checkControlPaths(ctx, tip, defTip, branch);
-  const creds = changed.filter(isCredentialFile);
-  if (creds.length) throw refuse('credential_file', `${branch} adds credential files, so it is not pushed: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}`);
+  // Every commit about to be pushed is checked, not only the tip's tree: a file added and later removed is still in history.
+  const rev = await runGit(['rev-list', `${defTip}..${tip}`], { cwd: ctx.top, env: ctx.env });
+  if (rev.code !== 0) throw failed('git_failed', `listing the commits of ${branch}: ${oneLine(rev.stderr)}`);
+  for (const c of rev.stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
+    const changed = await checkControlPaths(ctx, c, defTip, branch);
+    const creds = changed.filter(isCredentialFile);
+    if (creds.length) throw refuse('credential_file', `${branch} (commit ${c.slice(0, 12)}) adds credential files, so it is not pushed: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}`);
+  }
   const push = await pushCreate(ctx, worktree, tip, branch);
   const fields = `kind=${kind.word} slug=${slug} branch=${branch} worktree=${worktree} tip=${tip} containment=${containment.level}`;
   if (!push.ok) {

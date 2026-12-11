@@ -350,11 +350,79 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
     });
   });
 
+  test('CT-IG-64 (local review, findings 2 and 3): resume refuses an origin tip that adds a credential file (a .env symlink to the operator\'s real one) or changes the repository\'s own hooks directory', () => {
+    withSandbox((sb) => {
+      sb.write('.env', 'API_KEY=REAL-PRODUCTION-KEY\n');
+      const o = sb.other();
+      gitC(o, ['checkout', '-q', '-b', 'spike/d']);
+      sb.write('docs/specs/d.md', spec({ slug: 'd' }), o);
+      gitC(o, ['add', '-A']);
+      gitC(o, ['commit', '-q', '-m', 'spec(d): open spike spec']);
+      fs.symlinkSync('../../clone/.env', path.join(o, '.env'));
+      gitC(o, ['add', '-A']);
+      gitC(o, ['commit', '-q', '-m', 'env']);
+      gitC(o, ['push', '-q', 'origin', 'spike/d']);
+      let r = sb.resume('d');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('credential_file:'), r.stderr);
+      assert.equal(fs.existsSync(sb.wt('spike-d')), false, 'no worktree');
+
+      gitC(sb.repo, ['config', 'core.hooksPath', 'scripts/hooks']);
+      gitC(o, ['checkout', '-q', '-b', 'spike/e', 'trunk']);
+      sb.write('docs/specs/e.md', spec({ slug: 'e' }), o);
+      sb.write('scripts/hooks/pre-commit', '#!/bin/sh\nexit 0\n', o);
+      gitC(o, ['add', '-A']);
+      gitC(o, ['commit', '-q', '-m', 'spec(e)']);
+      gitC(o, ['push', '-q', 'origin', 'spike/e']);
+      r = sb.resume('e');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('control_path:') && r.stderr.includes('"scripts/hooks/pre-commit"'), r.stderr);
+      assert.equal(fs.existsSync(sb.wt('spike-e')), false);
+    });
+  });
+
+  test('CT-IG-62 (local review, finding 2): a .env symlink on the default branch is refused at start, and everything is rolled back', () => {
+    withSandbox((sb) => {
+      // .env committed on trunk as a symlink (a repo that did this by mistake): a worktree's .env would read ../real.env.
+      fs.writeFileSync(path.join(sb.dir, 'real.env'), 'API_KEY=REAL\n');
+      fs.symlinkSync('../real.env', path.join(sb.repo, '.env'));
+      gitC(sb.repo, ['add', '-f', '.env']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'env link']);
+      gitC(sb.repo, ['push', '-q', 'origin', 'trunk']);
+      sb.write('docs/specs/a.md', spec());
+      const r = sb.start();
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('env_symlink:'), r.stderr);
+      assertNothingLeft(sb);
+    });
+  });
+
+  test('CT-IG-61 (local review, finding 1): the K5 retry checks every unpushed commit, not only the tip', () => {
+    withSandbox((sb) => {
+      sb.write('docs/specs/a.md', spec());
+      sb.writable(false);
+      assert.equal(sb.start().code, 5);
+      const wt = sb.wt('spike-a');
+      sb.write('.env', 'SECRET=1\n', wt);
+      gitC(wt, ['add', '-f', '.env']);
+      gitC(wt, ['commit', '-q', '-m', 'oops']);
+      gitC(wt, ['rm', '-q', '.env']);
+      gitC(wt, ['commit', '-q', '-m', 'undo']);
+      sb.writable(true);
+      const r = sb.resume('a');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('credential_file:'), r.stderr);
+      assert.equal(sb.remote('spike/a'), null, 'nothing pushed');
+    });
+  });
+
   test('CT-IG-64: each control path, in any case, is refused on resume; a credential file is not a control path', () => {
     for (const p of ['.github/workflows/x.yml', '.githooks/pre-commit', '.claude/settings.json', '.agents/x.md', '.mcp.json', 'CLAUDE.md', 'AGENTS.md', '.gitlab-ci.yml', '.circleci/config.yml', '.Husky/pre-push', '.GITHUB']) {
       assert.equal(isControlPath(p), true, p);
     }
     for (const p of ['src/.github/x', 'docs/CLAUDE.md', 'src/a.ts', 'docs/specs/a.md', '.env', 'githooks']) assert.equal(isControlPath(p), false, p);
+    assert.equal(isControlPath('scripts/hooks/pre-commit', 'scripts/hooks'), true, 'the configured hooks directory');
+    assert.equal(isControlPath('scripts/hooksx', 'scripts/hooks'), false);
     for (const p of ['.env', '.env.local', 'config/.ENV.production', 'k.pem', 'a/b.key', 'c.p12', 'd.pfx', 'id_rsa', 'id_rsa.pub', 'credentials.json', 'credentials-prod.json', 'x-service-account.json', 'gcp-service-account-key.json']) {
       assert.equal(isCredentialFile(p), true, p);
     }
@@ -603,6 +671,17 @@ describe('CT-IG-63: containment level detected, printed and written to the front
     assert.equal(containmentLevel({ ...all, workflow: false }).level, 'convention');
     const narrow = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 1, file_patterns: ['.github/workflows/**'], reviewer: { id: 9, type: 'Team' } }] } };
     assert.deepEqual(containmentLevel({ ...all, rules: [checks(), narrow] }).missing, [CONTAINMENT_ITEMS.d], 'a review rule that misses part of .github/** is not (d)');
+    // Classic protection: (b) is bypassable by anyone in bypass_pull_request_allowances (local review, finding 5).
+    const reviewOnly = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 1, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } }] } };
+    const classic = (allow) => ({ required_status_checks: { checks: [{ context: GUARD_CONTEXT, app_id: ACTIONS_APP_ID }] }, enforce_admins: { enabled: true }, required_pull_request_reviews: { required_approving_review_count: 1, ...(allow ? { bypass_pull_request_allowances: allow } : {}) } });
+    const viaClassic = { workflow: true, rules: [reviewOnly], rulesets: new Map([[1, { current_user_can_bypass: 'never' }]]) };
+    // (d) needs a ruleset pull_request rule, which is also a source of (b): classic allowances alone never decide (c).
+    assert.equal(containmentLevel({ ...viaClassic, protection: classic({ users: [{ login: 'x' }] }) }).level, 'enforced', 'the ruleset PR rule still binds everyone');
+    // With that ruleset bypassable, neither source binds: (c) is missing whatever classic says.
+    const bypassable = { ...viaClassic, rulesets: new Map([[1, { current_user_can_bypass: 'pull_requests_only' }]]) };
+    for (const allow of [null, { users: [], teams: [], apps: [] }, { apps: [{ slug: 'bot' }] }, 'unreadable']) {
+      assert.deepEqual(containmentLevel({ ...bypassable, protection: classic(allow) }).missing, [CONTAINMENT_ITEMS.c], JSON.stringify(allow));
+    }
     const zero = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 0, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } }] } };
     assert.deepEqual(containmentLevel({ ...all, rules: [checks(), zero] }).missing, [CONTAINMENT_ITEMS.d], 'zero approvals is no review');
   });

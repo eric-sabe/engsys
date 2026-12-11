@@ -15,10 +15,14 @@
 //   2. commits everything in the worktree (`git add -A`, the project's commit hooks included), unless nothing changed;
 //   3. checks the tree difference between the merge base with origin's default branch (read live with `git ls-remote
 //      --symref origin HEAD`, never a local ref) and the new tip: no control path added, changed or deleted, no
-//      credential file added or changed (.env.example is allowed). On a failure it exits 6 naming the paths and leaves
-//      the commit local: restore or remove them and re-run, and because the check compares trees, the next commit passes;
-//   4. pushes the tip to the branch (fast-forward only, the project's pre-push hook included);
-//   5. runs `spec-slice.mjs --timebox` on the worktree's spec and passes its output and exit code through (3 on overrun,
+//      credential file added or changed (.env.example is allowed; the repository's relative core.hooksPath counts as a
+//      control path too). On a failure it exits 6 naming the paths and leaves the commit local: restore or remove them
+//      and re-run, and because the check compares trees, the next commit passes;
+//   4. checks every unpushed commit the same way: history is pushed, not only the tip. When the tip is clean but an
+//      unpushed commit held a refused path, the unpushed commits are folded into one (same tree) before the push, so
+//      that path never reaches origin in any commit;
+//   5. pushes the tip to the branch (fast-forward only, the project's pre-push hook included);
+//   6. runs `spec-slice.mjs --timebox` on the worktree's spec and passes its output and exit code through (3 on overrun,
 //      with T1 or T2).
 // A prototype's ledger (proto-ledger.mjs) runs first from P11 on; it is not wired here yet.
 //
@@ -33,7 +37,7 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { KINDS, isControlPath, isCredentialFile, pushError, runGit, worktreeFor } from './explore-start.mjs';
+import { KINDS, configuredHooksDir, isControlPath, isCredentialFile, pushError, runGit, worktreeFor } from './explore-start.mjs';
 import { FLEET_ID_RE, readSpecFile } from './land-spec.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, TIMEBOX: 3, FAILED: 4, CHECK_FAILED: 6 });
@@ -113,9 +117,12 @@ export async function changesSinceMergeBase(cwd, env, base, tip) {
   return [...seen].map(([p, status]) => ({ status, path: p })).sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
-/** The findings of the § 5 check on a list of changes: control paths (any change) and credential files (added or changed). */
-export function containmentFindings(changes) {
-  const control = changes.filter((c) => isControlPath(c.path)).map((c) => c.path);
+/**
+ * The findings of the § 5 check on a list of changes: control paths (any change; `hooksDir` is the repository's own
+ * relative core.hooksPath, a control path too) and credential files (added or changed).
+ */
+export function containmentFindings(changes, hooksDir = '') {
+  const control = changes.filter((c) => isControlPath(c.path, hooksDir)).map((c) => c.path);
   const credential = changes.filter((c) => c.status !== 'D' && isCredentialFile(c.path)).map((c) => c.path);
   return { control, credential };
 }
@@ -172,8 +179,9 @@ async function checkpoint(ctx, slug, message) {
 
   // --- 2. the check, on trees: merge base with origin's default branch against the new tip ---
   await ensureCommit(worktree, ctx.env, defTip, `the tip of ${def}`);
+  const hooksDir = await configuredHooksDir(worktree, ctx.env);
   const changes = await changesSinceMergeBase(worktree, ctx.env, defTip, tip);
-  const { control, credential } = containmentFindings(changes);
+  const { control, credential } = containmentFindings(changes, hooksDir);
   if (control.length || credential.length) {
     const q = (list) => list.map((p) => JSON.stringify(oneLine(p, 200))).join(', ');
     if (control.length) ctx.err.write(`control_path: ${branch} changes control paths (NA-IG-8): ${q(control)}\n`);
@@ -182,10 +190,50 @@ async function checkpoint(ctx, slug, message) {
     return EXIT.CHECK_FAILED;
   }
 
+  // --- 2b. every commit about to be pushed, not only the tip: a refused file committed and then removed is still in
+  // history, and pushing that history exposes it. When the tip is clean but an unpushed commit is not, the unpushed
+  // commits are folded into one (soft reset to origin's tip, one commit of the same tree), so the refused path never
+  // leaves this machine and no git is run by hand.
+  const pushedR = await runGit(['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { cwd: worktree, env: ctx.env });
+  if (pushedR.code !== 0) throw failed('ls_remote_failed', `git ls-remote origin ${branch}: ${oneLine(pushedR.stderr)}`);
+  const pushed = (pushedR.stdout.split('\n').find((l) => l.endsWith(`\trefs/heads/${branch}`)) ?? '').split('\t')[0];
+  if (!SHA_RE.test(pushed)) throw refuse('branch_not_on_origin', `${branch} is not on origin; the spec-first push never happened. Run explore-start.mjs --resume ${slug} first.`);
+  await ensureCommit(worktree, ctx.env, pushed, `the tip of origin/${branch}`);
+  const ff = await runGit(['merge-base', '--is-ancestor', pushed, tip], { cwd: worktree, env: ctx.env });
+  if (ff.code !== 0) throw failed('not_fast_forward', `origin's ${branch} (${pushed.slice(0, 12)}) is not an ancestor of the local tip ${tip.slice(0, 12)}; another machine pushed. Nothing was pushed.`);
+  const unpushedR = await runGit(['rev-list', `${pushed}..${tip}`], { cwd: worktree, env: ctx.env });
+  if (unpushedR.code !== 0) throw failed('git_failed', `listing the unpushed commits: ${oneLine(unpushedR.stderr)}`);
+  const unpushed = unpushedR.stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+  const tainted = [];
+  for (const c of unpushed) {
+    const f = containmentFindings(await changesSinceMergeBase(worktree, ctx.env, defTip, c), hooksDir);
+    if (f.control.length || f.credential.length) tainted.push(c);
+  }
+  let pushTip = tip;
+  if (tainted.length) {
+    const reset = await runGit(['reset', '-q', '--soft', pushed], { cwd: worktree, env: ctx.env });
+    if (reset.code !== 0) throw failed('git_failed', `folding the unpushed commits: ${oneLine(reset.stderr)}`);
+    const left = await runGit(['diff', '--cached', '--quiet'], { cwd: worktree, env: ctx.env });
+    if (left.code === 0) {
+      ctx.out.write(`folded ${unpushed.length} unpushed commit(s): together they change nothing, so nothing is pushed\n`);
+      pushTip = pushed;
+    } else {
+      // The project's commit hooks run, as on every contained commit (the floor's gitleaks pre-commit hook included).
+      const fold = await runGit(['commit', '-q', '-F', '-'], { cwd: worktree, env: ctx.env, input: `${msg}\n\nFolds ${unpushed.length} local commit(s): one of them held a path the containment check refuses, which never leaves this machine.\n` });
+      if (fold.code !== 0) throw failed('commit_failed', `folding the unpushed commits: ${oneLine(fold.stderr, 600)}. The work is staged on origin's tip; fix what the hook reports and re-run the checkpoint.`);
+      const folded = (await runGit(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: worktree, env: ctx.env })).stdout.trim();
+      const sameTree = await runGit(['diff', '--quiet', tip, folded, '--'], { cwd: worktree, env: ctx.env });
+      if (!SHA_RE.test(folded) || sameTree.code !== 0) throw failed('git_failed', `the folded commit ${folded.slice(0, 12)} does not hold the tree of ${tip.slice(0, 12)}`);
+      ctx.out.write(`folded ${unpushed.length} unpushed commit(s) into ${folded.slice(0, 12)}: ${tainted.length} of them held a refused path that is not in the tip\n`);
+      pushTip = folded;
+    }
+  }
+
   // --- 3. the push: fast-forward only, the project's pre-push hook included ---
-  const push = await runGit(['push', '--porcelain', 'origin', `${tip}:refs/heads/${branch}`], { cwd: worktree, env: ctx.env, timeout: 600000 });
+  const tipToPush = pushTip;
+  const push = await runGit(['push', '--porcelain', 'origin', `${tipToPush}:refs/heads/${branch}`], { cwd: worktree, env: ctx.env, timeout: 600000 });
   if (push.code !== 0) throw failed('push_failed', `git push to ${branch} failed: ${oneLine(pushError(push), 600)}. The commit stays local; re-run the checkpoint once the push can succeed.`);
-  ctx.out.write(`pushed ${branch} (${tip.slice(0, 12)})\n`);
+  ctx.out.write(`pushed ${branch} (${tipToPush.slice(0, 12)})\n`);
 
   // --- 4. the timebox: spec-slice's output and exit code, passed through ---
   return specSlice(['--repo-root', worktree, '--timebox', rel], { out: ctx.out, err: ctx.err });

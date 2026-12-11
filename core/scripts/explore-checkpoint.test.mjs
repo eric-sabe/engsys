@@ -122,6 +122,8 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
         const again = sb.run();
         assert.equal(again.code, 0, `${p} recovery: ${again.stdout}\n${again.stderr}`);
         assert.equal(sb.remote(), sb.local(), `${p}: the follow-up commit was pushed`);
+        // The refused commit never reaches origin in history (local review, finding 1): no pushed commit touches the path.
+        assert.equal(sb.bareGit(['log', '--format=%H', 'refs/heads/trunk..refs/heads/spike/a', '--', p]), '', `${p} is in no pushed commit`);
       }
     });
   });
@@ -181,11 +183,72 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (local review, finding 1): a credential file committed with other work and then removed is folded away; only the work is pushed', () => {
+    withSandbox((sb) => {
+      sb.write('src/work.ts', 'export const work = 1;\n');
+      sb.write('k.pem', '-----BEGIN PRIVATE KEY-----\nnot a real key\n');
+      const r = sb.run();
+      assert.equal(r.code, 6, r.stderr);
+      const refused = sb.local();
+      sb.rm('k.pem');
+      const again = sb.run();
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.match(again.stdout, /folded 2 unpushed commit\(s\) into [0-9a-f]{12}: 1 of them held a refused path/);
+      assert.equal(sb.remote(), sb.local());
+      assert.throws(() => sb.bareGit(['cat-file', '-e', `${refused}^{commit}`]), 'the refused commit is not on origin');
+      assert.equal(sb.bareGit(['log', '--format=%H', 'refs/heads/trunk..refs/heads/spike/a', '--', 'k.pem']), '', 'no pushed commit touches k.pem');
+      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'src/work.ts', 'the work itself was pushed');
+    });
+  });
+
+  test('CT-IG-65 (local review, finding 1): a credential file added and removed with nothing else pushes nothing', () => {
+    withSandbox((sb) => {
+      const before = sb.remote();
+      sb.write('credentials.json', '{"token":"x"}\n');
+      assert.equal(sb.run().code, 6);
+      sb.rm('credentials.json');
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /together they change nothing, so nothing is pushed/);
+      assert.equal(sb.remote(), before, 'origin unchanged');
+      assert.equal(sb.local(), before, 'the local branch is back on origin\'s tip');
+    });
+  });
+
+  test('CT-IG-65 (local review, finding 4): a grafts file cannot move the merge base past a control path', () => {
+    withSandbox((sb) => {
+      const before = sb.remote();
+      sb.write('.github/workflows/x.yml', 'on: push\n');
+      assert.equal(sb.run().code, 6);
+      const tip = sb.local();
+      const trunk = gitC(sb.repo, ['rev-parse', 'trunk']).trim();
+      // A parentless commit with the tip's tree, grafted in as the parent of both tips: a "merge base" that hides the change.
+      const fake = gitC(sb.repo, ['commit-tree', `${tip}^{tree}`, '-m', 'fake base']).trim();
+      fs.mkdirSync(path.join(sb.repo, '.git', 'info'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, '.git', 'info', 'grafts'), `${tip} ${fake}\n${trunk} ${fake}\n`);
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('".github/workflows/x.yml"'));
+      assert.equal(sb.remote(), before, 'origin unchanged');
+    });
+  });
+
+  test('CT-IG-65 (local review, finding 3): the repository\'s own core.hooksPath directory is a control path too', () => {
+    withSandbox((sb) => {
+      gitC(sb.repo, ['config', 'core.hooksPath', 'scripts/hooks']);
+      sb.write('scripts/hooks/post-merge', '#!/bin/sh\nexit 0\n');
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('"scripts/hooks/post-merge"'), r.stderr);
+    });
+  });
+
   test('CT-IG-65: the findings rule: control paths on any change, credential files only when added or changed', () => {
     const f = containmentFindings([
       { status: 'A', path: 'src/a.ts' }, { status: 'D', path: '.github/x.yml' }, { status: 'D', path: 'k.pem' },
       { status: 'M', path: 'config/.env.local' }, { status: 'A', path: '.env.example' }, { status: 'T', path: 'CLAUDE.md' },
     ]);
     assert.deepEqual(f, { control: ['.github/x.yml', 'CLAUDE.md'], credential: ['config/.env.local'] });
+    assert.deepEqual(containmentFindings([{ status: 'M', path: 'tools/hooks/pre-push' }, { status: 'M', path: 'tools/hooksx' }], 'tools/hooks').control, ['tools/hooks/pre-push']);
   });
 });

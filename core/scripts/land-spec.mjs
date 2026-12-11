@@ -42,6 +42,7 @@
 // off, literal pathspecs and `core.fsmonitor=false`; nothing reaches a shell string.
 
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -363,7 +364,7 @@ function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
     // The scrub comes first; the private index file (the one location variable this script sets) comes after it.
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -849,6 +850,35 @@ async function firstCommitAfterBase(ctx, defTip, tip) {
   return { sha: first, paths: names.split('\0').filter(Boolean) };
 }
 
+/** Write `bytes` to `abs` through a temporary file with a random name in the same directory, then rename it over. */
+async function writeSpecAtomically(abs, bytes) {
+  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${randomBytes(8).toString('hex')}.tmp`);
+  fs.writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o644 });
+  try {
+    fs.renameSync(tmp, abs);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/**
+ * Is `remote` a conclusion commit land-spec made on `local`: one parent (`local`), only the spec changed, and the spec it
+ * holds reads concluded with final_sha = `local`? Fetched by SHA first. Anything unreadable is no.
+ */
+async function isPushedConclusion(ctx, remote, local) {
+  try {
+    await fetchCommit(ctx, remote, 'the conclusion commit on origin');
+    const shape = await commitShape(ctx, remote);
+    if (!isOwnShape(shape, ctx.specPath) || shape.parents[0] !== local) return false;
+    const blob = await blobAt(ctx, remote, ctx.specPath);
+    const fm = parseSpecFrontmatter(await gitOk(ctx, ['cat-file', 'blob', blob.sha], 'reading the concluded spec')).frontmatter;
+    return fm.status === 'concluded' && fm.final_sha === local;
+  } catch {
+    return false;
+  }
+}
+
 async function concludeFrom(ctx, argvPath, from) {
   // --- 1. local validation: nothing below touches the network, a ref or gh until all of it passes ---
   if (typeof from !== 'string' || from.startsWith('-') || !BRANCH_RE.test(from)) {
@@ -884,11 +914,17 @@ async function concludeFrom(ctx, argvPath, from) {
   const dirty = (await worktreeStatus(ctx, wt)).filter((e) => !(e.path === ctx.specPath && /^[ M][ M]$/.test(e.xy)));
   if (dirty.length) throw refuse('worktree_dirty', `${wt} has changes besides ${ctx.specPath}: ${dirty.slice(0, 10).map((e) => JSON.stringify(oneLine(`${e.xy} ${e.path}`, 120))).join(', ')}. Run a checkpoint first (explore-checkpoint.mjs ${slug}).`);
   const localR = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${from}^{commit}`], { cwd: ctx.top, env: ctx.env });
-  const local = localR.stdout.trim();
+  let local = localR.stdout.trim();
   if (localR.code !== 0 || !SHA_RE.test(local)) throw failed('git_failed', `reading the tip of ${from}`);
   const ls = await runGit(['ls-remote', '--heads', 'origin', `refs/heads/${from}`], { cwd: ctx.top, env: ctx.env });
   if (ls.code !== 0) throw failed('ls_remote_failed', `git ls-remote origin: ${oneLine(ls.stderr)}`);
   const remote = (ls.stdout.split('\n').find((l) => l.endsWith(`\trefs/heads/${from}`)) ?? '').split('\t')[0];
+  if (remote !== local && SHA_RE.test(remote) && await isPushedConclusion(ctx, remote, local)) {
+    // A run that pushed the conclusion commit and stopped before moving the local branch: catch the branch up (CAS).
+    await gitOk(ctx, ['update-ref', `refs/heads/${from}`, remote, local], `moving ${from} to the pushed conclusion commit`);
+    ctx.out.write(`moved ${from} to the conclusion commit already on origin (${remote.slice(0, 12)})\n`);
+    local = remote;
+  }
   if (remote !== local) throw refuse('branch_not_pushed', `origin/${from} is ${remote ? remote.slice(0, 12) : 'absent'}, the local tip is ${local.slice(0, 12)}; run a checkpoint so they match, then re-run`);
 
   // Already concluded (a re-run after the conclusion commit was pushed): the tip is spec-only on its final_sha.
@@ -899,13 +935,24 @@ async function concludeFrom(ctx, argvPath, from) {
   let frontmatter;
   let finalSha;
   let conclusion;
-  if (tipFm.status === 'concluded' && tipText === text) {
+  if (tipFm.status === 'concluded') {
+    // The tip is a conclusion commit: never conclude again (a second one would record the first as final_sha). The working
+    // file is the tip's bytes, or the same edit before stamping (a run that stopped between the push and the file rewrite).
     const shape = await commitShape(ctx, local);
     if (!isOwnShape(shape, ctx.specPath) || shape.parents[0] !== tipFm.final_sha) {
       throw refuse('not_a_conclusion', `${from} reads concluded at ${local.slice(0, 12)}, but that commit is not a spec-only commit on its final_sha`);
     }
-    ({ text: stamped, frontmatter } = stampConclusion(text, { finalSha: tipFm.final_sha, concludedOn: tipFm.concluded_on }));
-    if (stamped !== text) throw refuse('not_a_conclusion', `${ctx.specPath} at ${local.slice(0, 12)} does not read back as stamped`);
+    ({ text: stamped, frontmatter } = stampConclusion(tipText, { finalSha: tipFm.final_sha, concludedOn: tipFm.concluded_on }));
+    if (stamped !== tipText) throw refuse('not_a_conclusion', `${ctx.specPath} at ${local.slice(0, 12)} does not read back as stamped`);
+    let sameEdit = text === tipText;
+    if (!sameEdit) {
+      try { sameEdit = stampConclusion(text, { finalSha: tipFm.final_sha, concludedOn: tipFm.concluded_on }).text === tipText; } catch { sameEdit = false; }
+    }
+    if (!sameEdit) throw refuse('already_concluded', `${from} is already concluded at ${local.slice(0, 12)}, and the working ${ctx.specPath} differs from it; a concluded spec is not concluded twice. Restore the file (it must read as the tip's) and re-run to land it.`);
+    if (text !== tipText) {
+      await writeSpecAtomically(path.join(wt, ctx.specPath), Buffer.from(tipText, 'utf8'));
+      await gitOk({ ...ctx, top: wt }, ['reset', '-q'], 'resetting the worktree index to the conclusion commit');
+    }
     finalSha = tipFm.final_sha;
     conclusion = local;
     ctx.out.write(`${from} is already concluded at ${local.slice(0, 12)} (final_sha ${finalSha.slice(0, 12)}); landing its spec\n`);
@@ -946,10 +993,7 @@ async function concludeFrom(ctx, argvPath, from) {
     // The local branch and the worktree follow: the ref moves by compare-and-swap, the index to the new tip, the file to the stamped bytes.
     await gitOk(ctx, ['update-ref', `refs/heads/${from}`, conclusion, local], `moving ${from} to the conclusion commit`);
     await gitOk({ ...ctx, top: wt }, ['reset', '-q'], 'resetting the worktree index to the conclusion commit');
-    const abs = path.join(wt, ctx.specPath);
-    const tmp = path.join(path.dirname(abs), `.${slug}.md.${process.pid}.tmp`);
-    fs.writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o644 });
-    fs.renameSync(tmp, abs);
+    await writeSpecAtomically(path.join(wt, ctx.specPath), bytes);
     ctx.out.write(`concluded ${from}: conclusion commit ${conclusion.slice(0, 12)} on final_sha ${finalSha.slice(0, 12)}, pushed\n`);
   }
 

@@ -1221,6 +1221,57 @@ describe('CT-IG-66: land-spec --from concludes in two commits (#351)', () => {
     });
   });
 
+  test('CT-IG-66 (local review R1): a run that stopped after the push and the ref move, before the file was rewritten, is resumed without a second conclusion commit; a different edit is refused', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      sp.edit((t) => concludeEdit(t));
+      const edited = fs.readFileSync(sp.specFile, 'utf8');
+      assert.equal(sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt }).code, 0);
+      const tip = sb.remote('spike/a');
+      const stamped = fs.readFileSync(sp.specFile, 'utf8');
+      // Put back the state of a run killed after update-ref and before the rewrite: the session's unstamped edit, index at HEAD.
+      fs.writeFileSync(sp.specFile, edited);
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /is already concluded at/);
+      assert.equal(sb.remote('spike/a'), tip, 'no second conclusion commit');
+      assert.equal(fs.readFileSync(sp.specFile, 'utf8'), stamped, 'the worktree file is repaired to the tip');
+      assert.equal(gitC(sp.wt, ['status', '--porcelain']).trim(), '');
+      // A different edit on a concluded branch is refused, nothing pushed.
+      fs.writeFileSync(sp.specFile, stamped.replace('outcome: no-go', 'outcome: go'));
+      const again = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(again.code, 1, again.stderr);
+      assert.ok(again.stderr.startsWith('already_concluded:'), again.stderr);
+      assert.equal(sb.remote('spike/a'), tip);
+    });
+  });
+
+  test('CT-IG-66 (local review, finding 8): a run that pushed the conclusion and stopped before moving the local branch is caught up, not refused', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      sp.edit((t) => concludeEdit(t));
+      const edited = fs.readFileSync(sp.specFile, 'utf8');
+      assert.equal(sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt }).code, 0);
+      const tip = sb.remote('spike/a');
+      // Put back the local side of a run killed right after the push: branch, index and file as they were.
+      gitC(sp.wt, ['update-ref', 'refs/heads/spike/a', sp.C, tip]);
+      gitC(sp.wt, ['reset', '-q']);
+      fs.writeFileSync(sp.specFile, edited);
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /moved spike\/a to the conclusion commit already on origin/);
+      assert.equal(sb.remote('spike/a'), tip, 'no second conclusion commit');
+      assert.equal(gitC(sp.wt, ['rev-parse', 'HEAD']).trim(), tip);
+      assert.equal(gitC(sp.wt, ['status', '--porcelain']).trim(), '');
+      // Any other commit on origin is still refused.
+      gitC(sp.wt, ['update-ref', 'refs/heads/spike/a', sp.C, tip]);
+      sb.bareGit(['update-ref', 'refs/heads/spike/a', sb.bareGit(['rev-parse', 'refs/heads/trunk']), tip]);
+      const other = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(other.code, 1);
+      assert.ok(other.stderr.startsWith('branch_not_pushed:'), other.stderr);
+    });
+  });
+
   test('CT-IG-66: a prototype concludes promoted or killed; a spike outcome on a prototype is refused', () => {
     withSandbox((sb) => {
       const sp = makeSpike(sb, { tier: 'P' });

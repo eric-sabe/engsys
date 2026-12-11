@@ -61,7 +61,7 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
    - `3`: the timebox is reached; see "Timebox expiry".
    - `6`: a control path (`.github/`, `.husky/`, `.claude/`, `CLAUDE.md`, ...) or a credential file was committed.
      Nothing was pushed. Restore or remove the paths it names, then run the checkpoint again: the check compares
-     trees, so the next commit passes. Never work around it.
+     trees, so the next commit passes, and the refused commit is folded away before the push. Never work around it.
    - anything else: relay the message and stop.
 4. Conclude: run a last checkpoint: `explore-checkpoint.mjs <slug> -m "spike(<slug>): final state"`. Then, in
    the worktree's spec, fill `## Outcome`: the answer; the evidence, quoted inline (at most 20 lines per item), each
