@@ -138,13 +138,13 @@ execution-tier session dispatches Melvin for the tripwire evaluation). Inputs co
 
 **Kill.** Ask `P4` `What did we learn? One line is fine. Reply "nothing" to record "abandoned, no findings".` Put the answer in `## Outcome`,
 set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and run
-`land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <branch> --discard-uncommitted` (it lists the uncommitted paths in Outcome, then discards them). Print `P2` `Killed <slug>. Learned: <one line>. Brief PR #<p>. Next: merge #<p>.`
+`land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <branch> --discard-uncommitted` (it lists the uncommitted paths in Outcome, then discards them; relay any `warning: not discarded` line beside `P2`). Print `P2` `Killed <slug>. Learned: <one line>. Brief PR #<p>. Next: merge #<p>.`
 
 **Iterate.** One line in `## Decision log`, a checkpoint, no PR; the brief stays `active`. Print `P3` `Logged. Next: /prototype <slug>.`
 
 **Keep.**
 1. A last checkpoint: its tip is the `final_sha` every step below reads.
-2. Tripwires `TW-1..TW-6`. Pre-pass, which can only add: `git diff --name-only -z <merge-base> <tip> | node --input-type=module -e 'import {matchTripwires} from "<engsys-root>/lib/tripwire-paths.mjs"; let s=""; for await (const c of process.stdin) s+=c; for (const h of matchTripwires(s.split("\0").filter(Boolean))) console.log(h.tw, JSON.stringify(h.path))'`.
+2. Tripwires `TW-1..TW-6`. Pre-pass, which can only add: `git diff --name-only -z --no-renames <merge-base> <tip> | node --input-type=module -e 'import {matchTripwires} from "<engsys-root>/lib/tripwire-paths.mjs"; let s=""; for await (const c of process.stdin) s+=c; for (const h of matchTripwires(s.split("\0").filter(Boolean))) console.log(h.tw, JSON.stringify(h.path))'`.
    Every tripwire in `## Containment obligations` (a spike's "If built for real") fires, and a dependency manifest or
    lockfile in the diff fires `TW-3`. Judge the rest, citing a file for each one marked not firing. On doubt, rebuild.
 3. `TW-3` fired by any input: dispatch Nyx's promote review (`<engsys-root>/agents/nyx.md`, § Promote Review) with the worktree, slug, tip,

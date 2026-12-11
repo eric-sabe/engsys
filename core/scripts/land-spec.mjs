@@ -35,8 +35,9 @@
 // merge base changed only the spec (NA-IG-1), then lands that same blob on spec/<slug> by the product path above.
 // --discard-uncommitted (with --from, for /promote <slug> kill: outcome killed, or inconclusive for a spike, and only in a
 // linked worktree) accepts a dirty worktree: it lists the uncommitted paths under "Discarded uncommitted work:" at the end
-// of ## Outcome (after the filled-Outcome check, so the list never fills it), and resets the worktree only once the
-// conclusion commit that records them is on origin.
+// of ## Outcome (after the filled-Outcome check, so the list never fills it), and discards exactly the paths that list
+// names, by literal pathspecs, only once the conclusion commit that records them is on origin. A re-run keeps the tip's
+// list byte for byte.
 //
 // Exit codes: 0 landed; 1 refused (the reason token comes first on stderr); 3 the lease failed or the PR / branch is
 // not this script's; 4 a git or gh failure after validation. The last stdout line of a landing is
@@ -111,7 +112,7 @@ const USAGE = `usage:
   land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <spike|proto>/<slug> --discard-uncommitted
       /promote <slug> kill only (outcome: killed, or inconclusive for a spike): the worktree may be dirty. The
       uncommitted paths are listed under "Discarded uncommitted work:" in ## Outcome, the conclusion commit is pushed,
-      and then the contained worktree is reset (git reset --hard, git clean -fd; ignored files kept).
+      and then exactly the listed paths are discarded (restored from the tip or removed; ignored files kept).
   land-spec.mjs --help
 
 exit codes: 0 landed; 1 refused (the reason token is first on stderr); 3 lease failed or a foreign PR or branch;
@@ -900,6 +901,32 @@ function outcomeSection(lines) {
  * earlier run wrote there is replaced, so a re-run writes the same bytes. Every other byte is kept.
  */
 export function withDiscardList(text, paths) {
+  const unique = [...new Set(paths)].sort();
+  const items = unique.slice(0, MAX_DISCARD_ITEMS).map(discardItem);
+  if (unique.length > MAX_DISCARD_ITEMS) items.push(`- and ${unique.length - MAX_DISCARD_ITEMS} more`);
+  return withDiscardItems(text, items);
+}
+
+/**
+ * The item lines of the list under DISCARD_HEADING in `text`'s Outcome, byte for byte (the "and N more" line and cut
+ * items included), or [] when there is none. A re-run copies these from the tip, so it never rewrites the record.
+ */
+export function discardBlockOf(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let sec;
+  try { sec = outcomeSection(lines); } catch { return []; }
+  const section = lines.slice(sec.start + 1, sec.end);
+  const at = section.findIndex((l, k) => sec.outside[k] && l === DISCARD_HEADING);
+  if (at === -1) return [];
+  let k = at + 1;
+  if (section[k] === '') k++;
+  const items = [];
+  while (k < section.length && section[k].startsWith('- ')) items.push(section[k++]);
+  return items;
+}
+
+/** `text` with `items` (list lines) under DISCARD_HEADING at the end of its Outcome, replacing an earlier list. */
+function withDiscardItems(text, items) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(/\r?\n/);
   const { start, end, outside } = outcomeSection(lines);
@@ -916,10 +943,7 @@ export function withDiscardList(text, paths) {
   let tail = section.length;
   while (tail > 0 && section[tail - 1].trim() === '') tail--;
   const trailing = section.slice(tail);
-  const unique = [...new Set(paths)].sort();
-  const items = unique.slice(0, MAX_DISCARD_ITEMS).map(discardItem);
-  if (unique.length > MAX_DISCARD_ITEMS) items.push(`- and ${unique.length - MAX_DISCARD_ITEMS} more`);
-  const block = unique.length ? ['', DISCARD_HEADING, '', ...items] : [];
+  const block = items.length ? ['', DISCARD_HEADING, '', ...items] : [];
   const out = [...lines.slice(0, start + 1), ...section.slice(0, tail), ...block, ...(trailing.length ? trailing : (end < lines.length ? [''] : [])), ...lines.slice(end)];
   return out.join(eol);
 }
@@ -929,22 +953,13 @@ export function withDiscardList(text, paths) {
  * decode (cut at MAX_DISCARD_ITEM, or the "and N more" line) is left out, so its path counts as unlisted.
  */
 export function parseDiscardList(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
-  let sec;
-  try { sec = outcomeSection(lines); } catch { return []; }
-  const section = lines.slice(sec.start + 1, sec.end);
-  const at = section.findIndex((l, k) => sec.outside[k] && l === DISCARD_HEADING);
-  if (at === -1) return [];
   const out = [];
-  for (let k = at + 1; k < section.length; k++) {
-    const l = section[k];
-    if (l === '' && k === at + 1) continue;
-    if (!l.startsWith('- ')) break;
+  for (const l of discardBlockOf(text)) {
     const raw = l.slice(2).replace(/\\([`[\]|*_~])/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
     try {
       const p = JSON.parse(raw);
       if (typeof p === 'string' && discardItem(p) === l) out.push(p);
-    } catch { /* not an item this script wrote */ }
+    } catch { /* the "and N more" line, or an item cut at MAX_DISCARD_ITEM */ }
   }
   return out;
 }
@@ -1018,26 +1033,34 @@ async function isPushedConclusion(ctx, remote, local) {
 }
 
 /**
- * Reset the contained worktree to its tip (the conclusion commit) and remove its untracked files, ignored ones kept
- * (`git reset --hard`, `git clean -fd`). Runs only after the conclusion commit, whose Outcome lists the paths, is on
- * origin, and only when the worktree still holds exactly the paths listed (`listed`): a change made after the list was
- * written (by the session, or by a hook during the push) is never discarded unrecorded; then nothing is reset, and a
- * warning names the paths. Anything git leaves (a nested repository) is named in a warning too.
+ * Discard exactly the paths the pushed Outcome lists (`listed`), each by a literal pathspec (runGit sets
+ * GIT_LITERAL_PATHSPECS): a path the tip holds is restored from it (`git restore --source=HEAD --staged --worktree`),
+ * any other is unstaged and removed (`git rm --cached`, `git clean -f`). Ignored files are never touched. Runs only after
+ * the conclusion commit that lists the paths is on origin. A path the list does not name (written after the list, past
+ * its 100 items, or cut at MAX_DISCARD_ITEM) is kept and named in a warning.
  */
 async function discardWorktree(ctx, wt, branch, listed) {
   const head = await runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: wt, env: ctx.env });
   if (head.stdout.trim() !== `refs/heads/${branch}`) throw failed('worktree_moved', `${wt} is no longer on ${branch}; nothing was discarded`);
-  const before = await worktreeStatus(ctx, wt);
-  const unlisted = [...new Set(before.map((e) => e.path))].filter((p) => !listed.has(p));
-  if (unlisted.length) {
-    ctx.err.write(`warning: nothing was discarded in ${wt}: ${unlisted.slice(0, 10).map((p) => JSON.stringify(oneLine(p, 120))).join(', ')} changed after the list in Outcome was written. The worktree keeps all of its work; reset it by hand once nothing in it is needed.\n`);
-    return;
+  const dirty = [...new Set((await worktreeStatus(ctx, wt)).map((e) => e.path))];
+  const todo = dirty.filter((p) => listed.has(p));
+  const kept = dirty.filter((p) => !listed.has(p));
+  const g = { ...ctx, top: wt };
+  if (todo.length) {
+    const inHead = new Set((await gitOk(g, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...todo], 'listing the listed paths the tip holds')).split('\0').filter(Boolean));
+    const tracked = todo.filter((p) => inHead.has(p));
+    const other = todo.filter((p) => !inHead.has(p));
+    if (tracked.length) await gitOk(g, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...tracked], `restoring the listed paths in ${wt}`);
+    if (other.length) {
+      await gitOk(g, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...other], `unstaging the listed new paths in ${wt}`);
+      await gitOk(g, ['clean', '-f', '-q', '--', ...other], `removing the listed untracked paths in ${wt}`);
+    }
   }
-  await gitOk({ ...ctx, top: wt }, ['reset', '-q', '--hard', 'HEAD'], `resetting ${wt}`);
-  await gitOk({ ...ctx, top: wt }, ['clean', '-f', '-d', '-q'], `removing the untracked files in ${wt}`);
-  const left = await worktreeStatus(ctx, wt);
-  ctx.out.write(`discarded ${new Set(before.map((e) => e.path)).size} uncommitted path(s) in ${wt}\n`);
-  if (left.length) ctx.err.write(`warning: still in ${wt} after the reset: ${left.slice(0, 10).map((e) => JSON.stringify(oneLine(e.path, 120))).join(', ')}\n`);
+  const left = new Set((await worktreeStatus(ctx, wt)).map((e) => e.path));
+  const stuck = todo.filter((p) => left.has(p));
+  ctx.out.write(`discarded ${todo.length - stuck.length} uncommitted path(s) in ${wt}\n`);
+  if (kept.length) ctx.err.write(`warning: not discarded (not in the Outcome list): ${kept.slice(0, 10).map((p) => JSON.stringify(oneLine(p, 120))).join(', ')}${kept.length > 10 ? `, and ${kept.length - 10} more` : ''} in ${wt}. They keep their work; remove them by hand once nothing in them is needed.\n`);
+  if (stuck.length) ctx.err.write(`warning: still in ${wt} after the discard: ${stuck.slice(0, 10).map((p) => JSON.stringify(oneLine(p, 120))).join(', ')}\n`);
 }
 
 async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
@@ -1111,9 +1134,14 @@ async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
     // A pushed conclusion's list is the record: a re-run reads it from the tip and never rebuilds it from a dirty set
     // that may have changed since (that would differ from the tip and refuse already_concluded). A first run lists what
     // is dirty now. Only listed paths are ever discarded (discardWorktree).
-    const listed = tipFm.status === 'concluded' ? parseDiscardList(tipText) : dirty.map((e) => e.path);
-    if (listed.length) text = withDiscardList(text, listed);
-    ctx.discardListed = new Set(listed);
+    if (tipFm.status === 'concluded') {
+      const items = discardBlockOf(tipText);
+      if (items.length) text = withDiscardItems(text, items);
+    } else if (dirty.length) {
+      text = withDiscardList(text, dirty.map((e) => e.path));
+    }
+    // Only what the written Outcome names, decoded back from it, is ever discarded: an overflow or a cut item is kept.
+    ctx.discardListed = new Set(parseDiscardList(text));
   }
   let stamped;
   let frontmatter;

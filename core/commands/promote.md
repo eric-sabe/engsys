@@ -16,7 +16,7 @@ diff. It is a judgement task: run it at the judgement tier, or dispatch Melvin f
 2. Pick the spec and the verdict. Nothing to promote prints `P5`; a second unclear verdict prints `P6`; neither
    writes anything. A concluded prototype, or a spike that is concluded but not `go`, gets `P7`.
 3. Kill: one question (`P4`), then `land-spec.mjs ... --from <branch> --discard-uncommitted`, which works with a
-   dirty worktree. Print `P2`.
+   dirty worktree. Print `P2`, with any `warning: not discarded` line it printed.
 4. Iterate: one `## Decision log` line and a checkpoint. Print `P3`.
 5. Keep (a dirty worktree gets `P8`): tripwires from the diff, the brief's obligations and lockfiles; Nyx reviews
    when `TW-3` fires; a last checkpoint, `outcome: promoted`, `land-spec.mjs --from`, `P1`, then `/spec` with

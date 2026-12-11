@@ -1493,7 +1493,7 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
       assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
       assert.equal(gitC(sp.wt, ['rev-parse', 'HEAD']).trim(), tip);
       assert.equal(fs.readFileSync(path.join(sp.wt, 'src', 'x.ts'), 'utf8'), 'export const tried = true;\n');
-      for (const gone of ['src/staged.ts', 'notes.txt', 'scratch']) assert.equal(fs.existsSync(path.join(sp.wt, gone)), false, `${gone} is gone`);
+      for (const gone of ['src/staged.ts', 'notes.txt', 'scratch/deep/a.txt']) assert.equal(fs.existsSync(path.join(sp.wt, gone)), false, `${gone} is gone`);
       assert.equal(fs.readFileSync(path.join(sp.wt, 'ignored.log'), 'utf8'), 'kept\n');
       assert.match(r.stdout, /^discarded 4 uncommitted path\(s\) in /m);
       assert.equal(lastLine(r.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
@@ -1581,7 +1581,7 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
     });
   });
 
-  test('CT-IG-66 (#357): a change made after the list was written (here by a pre-push hook) is never discarded: nothing is reset, and a warning names it', () => {
+  test('CT-IG-66 (#357): a change made after the list was written (here by a pre-push hook) is never discarded: only the listed path is, and a warning names the other', () => {
     withSandbox((sb) => {
       const sp = makeSpike(sb, { tier: 'P' });
       fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
@@ -1591,9 +1591,9 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
       fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >late.txt\nexit 0\n', { mode: 0o755 });
       const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
-      assert.match(r.stderr, /warning: nothing was discarded in .*"late\.txt" changed after the list in Outcome was written/);
-      assert.equal(fs.readFileSync(path.join(sp.wt, 'notes.txt'), 'utf8'), 'LISTED\n', 'the listed file is kept too: nothing is reset');
-      assert.equal(fs.readFileSync(path.join(sp.wt, 'late.txt'), 'utf8'), 'late\n');
+      assert.match(r.stderr, /warning: not discarded \(not in the Outcome list\): "late\.txt"/);
+      assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false, 'the listed file is discarded');
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'late.txt'), 'utf8'), 'late\n', 'the unlisted one is kept');
       const blob = sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']);
       assert.ok(blob.includes(`${DISCARD_HEADING}\n\n- "notes.txt"`) && !blob.includes('late.txt'));
       assert.equal(lastLine(r.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
@@ -1617,18 +1617,48 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
       // The dirty set is now notes.txt and late.txt; the tip lists notes.txt only.
       const again = sb.land(args, { cwd: sp.wt });
       assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
-      assert.match(again.stderr, /nothing was discarded .*"late\.txt"/);
-      assert.ok(fs.existsSync(path.join(sp.wt, 'notes.txt')) && fs.existsSync(path.join(sp.wt, 'late.txt')), 'nothing reset');
+      assert.match(again.stderr, /not discarded \(not in the Outcome list\): "late\.txt"/);
+      assert.ok(fs.existsSync(path.join(sp.wt, 'late.txt')), 'the unlisted file is kept');
       assert.equal(sb.remote('proto/a'), tip, 'no second conclusion');
-      // A run that stopped before rewriting the file: the session's own edit is back, late.txt is gone. The tip's list
-      // is applied to the edit, it reads as the tip, and the listed file is discarded.
+      // A run that stopped before rewriting the file and discarding: the session's own edit and notes.txt are back,
+      // late.txt is gone. The tip's list is applied to the edit, it reads as the tip, and the listed file is discarded.
       fs.writeFileSync(sp.specFile, sessionEdit);
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
       fs.rmSync(path.join(sp.wt, 'late.txt'));
       const third = sb.land(args, { cwd: sp.wt });
       assert.equal(third.code, 0, `${third.stdout}\n${third.stderr}`);
       assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false);
       assert.equal(sb.remote('proto/a'), tip);
       assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, second pass 1-2): only paths the Outcome names are discarded (past 100 items, or cut, they are kept), and a re-run keeps the tip\'s list byte for byte', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      for (let i = 0; i < 104; i++) fs.writeFileSync(path.join(sp.wt, `f${String(i).padStart(3, '0')}.txt`), 'x\n');
+      const longDir = path.join(sp.wt, 'd'.repeat(200));
+      fs.mkdirSync(longDir);
+      fs.writeFileSync(path.join(longDir, 'e'.repeat(200)), 'long\n');
+      const longRel = `${'d'.repeat(200)}/${'e'.repeat(200)}`;
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const args = ['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'];
+      const r = sb.land(args, { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const blob = sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']);
+      assert.match(blob, /^- and 5 more$/m, 'the list holds 100 items and an overflow line');
+      // Sorted: the long path first (cut, so not decodable), then f000 to f098; f099 to f103 are the overflow.
+      assert.deepEqual(parseDiscardList(blob).length, 99);
+      assert.ok(fs.existsSync(path.join(sp.wt, longRel)), 'the cut item is kept');
+      for (const i of [99, 100, 101, 102, 103]) assert.ok(fs.existsSync(path.join(sp.wt, `f${String(i).padStart(3, '0')}.txt`)), `f${i} (overflow) is kept`);
+      for (const i of [0, 50, 98]) assert.equal(fs.existsSync(path.join(sp.wt, `f${String(i).padStart(3, '0')}.txt`)), false, `f${i} is discarded`);
+      assert.match(r.stderr, /warning: not discarded \(not in the Outcome list\): /);
+      assert.match(r.stdout, /^discarded 99 uncommitted path\(s\)/m);
+      const tip = sb.remote('proto/a');
+      const again = sb.land(args, { cwd: sp.wt });
+      assert.equal(again.code, 0, `the re-run is not refused: ${again.stdout}\n${again.stderr}`);
+      assert.equal(sb.remote('proto/a'), tip);
+      assert.equal(sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']), blob);
     });
   });
 

@@ -3,6 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
@@ -1769,7 +1770,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
       'judgement tier', 'dispatches Melvin', 'never from chat', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md',
       'git diff --name-status <merge-base>..<tip>', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
       'A `go` spike skips the verdict and takes keep, its spec never rewritten', "Nyx's review goes into the product spec", 'An active spike takes only `kill`', 'Unclear twice',
-      '`## Decision log`', 'a checkpoint, no PR', '`P3`',
+      '`## Decision log`', 'a checkpoint, no PR', '`P3`', 'relay any `warning: not discarded` line beside `P2`',
     ]) assert.ok(p.includes(need), `§ Promote covers ${need}`);
     // Kill: the one question, then land-spec with --discard-uncommitted, then P2, in that order.
     const kill = p.slice(at(p, '**Kill.**', 'Kill'), at(p, '**Iterate.**', 'Iterate'));
@@ -1797,9 +1798,9 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
 
   it('CT-IG-76: the tripwire pre-pass in § Promote runs as written: tripwire-paths.mjs reads the paths from stdin, never from the command line', () => {
     const p = section('Promote');
-    const cmd = /`git diff --name-only -z <merge-base> <tip> \| node --input-type=module -e '([^']+)'`/.exec(p);
-    assert.ok(cmd, 'the pre-pass one-liner');
-    const script = cmd[1].replace('<engsys-root>/lib/tripwire-paths.mjs', path.join(ROOT, 'core', 'lib', 'tripwire-paths.mjs'));
+    const cmd = /`git (diff --name-only -z --no-renames <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
+    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path)');
+    const script = cmd[2].replace('<engsys-root>/lib/tripwire-paths.mjs', path.join(ROOT, 'core', 'lib', 'tripwire-paths.mjs'));
     assert.ok(!/<[a-z-]+>/.test(script), 'no other placeholder in the program');
     const paths = ['README.md', 'package-lock.json', 'src/auth/login.ts', 'db/migrations/1.sql', 'odd $(touch pwned) name.ts'];
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { input: `${paths.join('\0')}\0`, encoding: 'utf8', cwd: ROOT });
@@ -1815,6 +1816,25 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     assert.equal(out.length, 1, forged.stdout);
     assert.match(out[0], /^TW-6 "\.github\/x\\nTW-0 /, forged.stdout);
     assert.equal(fs.existsSync(path.join(ROOT, 'pwned')), false);
+    // The git half as written, on a real rename out of src/auth/: the old path reaches the pre-pass and fires TW-3.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prepass-')));
+    try {
+      const g = (args) => hermeticGit(dir, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { isolateConfig: true });
+      g(['init', '-q', '-b', 'trunk']);
+      fs.mkdirSync(path.join(dir, 'src', 'auth'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'auth', 'session.ts'), 'export const check = (t: string) => t.length > 0;\n'.repeat(20));
+      g(['add', '-A']); g(['commit', '-q', '-m', 'base']);
+      const base = g(['rev-parse', 'HEAD']).trim();
+      g(['mv', 'src/auth/session.ts', 'src/session.ts']); g(['commit', '-q', '-m', 'move']);
+      const tip = g(['rev-parse', 'HEAD']).trim();
+      const gitArgs = cmd[1].split(' ').map((a) => (a === '<merge-base>' ? base : a === '<tip>' ? tip : a));
+      const names = g(gitArgs);
+      const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { input: names, encoding: 'utf8', cwd: ROOT });
+      assert.equal(run.status, 0, run.stderr);
+      assert.ok(run.stdout.split('\n').includes('TW-3 "src/auth/session.ts"'), `the rename's old path fires TW-3: ${run.stdout}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('CT-IG-76: nyx.md writes tmp/nyx-promote-<slug>.md with NYX-VERDICT: PASS | FINDINGS and ### Security review at promote (Nyx)', () => {
@@ -1823,7 +1843,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     for (const need of ['`tmp/nyx-promote-<slug>.md`', '`NYX-VERDICT: PASS | FINDINGS`', '`### Security review at promote (Nyx)`', '`reviewed_sha: <final_sha>`',
       'before `/spec`', 'never replaces', 'final_sha', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md', 'full shortcut ledger',
       'git diff --name-status <merge-base>..<final_sha>', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
-      '`NA-*` rows', 'one obligation per stub', '`FINDINGS` forces the rebuild path', 'signed security verdict does not apply at `/promote`']) {
+      '`NA-*` rows', 'one obligation per stub', "in the operator's checkout, never in the contained worktree", '`FINDINGS` forces the rebuild path', 'signed security verdict does not apply at `/promote`']) {
       assert.ok(promote.includes(need), `nyx.md promote review: ${need}`);
     }
   });
