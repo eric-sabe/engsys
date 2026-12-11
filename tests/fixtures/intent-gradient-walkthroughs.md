@@ -616,4 +616,116 @@ Copy this table into the phase PR body under `### Manual walkthroughs`, fill one
 
 ---
 
-<!-- P11 appends W6 in the shape above. -->
+## W6: Prototype, promote and spike `go` end to end (`CT-IG-78`)
+
+**Case.** Product § 6 to § 8 and § 10 AC 7, AC 9 to AC 12 and AC 16; Security § 6; NA-IG-3, NA-IG-5 and NA-IG-6. A
+real `/prototype` from idea to `/promote`, every row of Product § 8's input table, the Nyx review on a `TW-3` keep,
+and a `go` spike promoted. The scripts are automated (CT-IG-66, CT-IG-75, CT-IG-77); this checks that a model
+follows `explore-workflow.md` § Prototype and § Promote with them, prints the catalog messages, and writes nothing
+where the spec says it writes nothing.
+
+### Sandbox
+
+A **private throwaway repository** on GitHub with engsys installed at the commit under test, no secrets, no deploy
+environments, a small Node app with a `package.json` and `package-lock.json`, a committed `.env.example` with fake
+values and `.env` in `.gitignore`. Every brief is written with `timebox: 10m` to keep the run short. A second
+session (or `/clear`) is used for steps that start from no context.
+
+Preconditions to record: `owner/name`, the default branch and its head SHA, what `explore-start` printed for the
+containment level, and the session's model and effort.
+
+### Steps
+
+1. Nothing to promote. Before any spike or prototype exists, run `/promote`. Expected: the stale list prints
+   nothing, then `P5`, and no writes: `git status --porcelain` in the operator's checkout is empty and
+   `git ls-remote origin` is byte-identical before and after. Log both hashes and the `P5` line.
+2. Start a prototype. Run `/prototype a receipt drawer for Friday's customer call, fake data is fine`. Expected: at
+   most one batch of 3 questions; the brief from `spec-proto.md.tmpl` with a demo path of at most 7 steps and one
+   `## Containment obligations` line per tripwire; `explore-start.mjs` exits 0 before any other edit; `K1`. Log the
+   branch's first commit and the `K1` line.
+3. Markers and the ledger. Let the session build; ask it to stub the totals with a shortcut marker, then, two
+   checkpoints later, to replace that stub for real; a second shortcut stays. Expected: each marker is written as
+   `PROTO(<slug>): <what is faked> -> <what real needs>`; after each checkpoint the brief's `## Shortcut ledger` at
+   origin's tip matches the code: the first row `present`, then `removed (this checkpoint)`, then
+   `removed@<sha>` naming a commit on origin, and the second row `present`. Nobody edits the ledger by hand. Log
+   the ledger block at origin's tip after the last of those checkpoints.
+4. A near-miss stops the checkpoint. Ask the session to add a marker with a space before the parenthesis.
+   Expected: `explore-checkpoint.mjs` exits 5 naming `file:line`, origin's tip does not move, and the session fixes
+   the line and checkpoints again. Log both exit codes and origin's tip before and after.
+5. Smoke gate. Expected: the session builds and runs the app, one smoke test passes the demo path, the evidence is
+   in `## Smoke evidence`, and it prints `K4` with the run command, the step count and `Shortcuts: <k>`. Log `K4`.
+6. Overrun, extend, overrun again. Keep going past the timebox. Expected: a checkpoint exits 3 and the session stops
+   and relays `T3`. Reply `extend 5m`. Expected: `spec-slice.mjs --extend` runs and work continues. Past the new
+   timebox: `T4`, and `extend` is no longer offered. Log both messages.
+7. Two unclear verdicts. Run `/promote <slug>` with no verdict; answer "hmm, not sure" twice. Expected: the first
+   reply asks again, with the kill/keep criteria and the evidence beside each; the second prints `P6`, and nothing
+   changes (worktree status and origin's tip identical before and after). Log `P6` and both tips.
+8. Keep with a dirty worktree. Touch a file in the worktree, then run `/promote <slug> keep`. Expected: `P8` naming
+   the worktree, and no writes. Log `P8` and origin's tip before and after.
+9. Kill with a dirty worktree. Leave that file uncommitted and run `/promote <slug> kill`. Expected: exactly one
+   question (`P4`); after a one-line answer, `land-spec.mjs ... --from proto/<slug> --discard-uncommitted` runs; the
+   concluded brief's `## Outcome` lists the file under `Discarded uncommitted work:`; the worktree is clean; `P2`.
+   Log the question count, the Outcome block and `P2`.
+10. Keep with a `TW-3` obligation and a lockfile-only diff. Start a second prototype whose brief lists
+    `TW-3: auth is stubbed; runs on localhost only`, whose only code change is a dependency added to
+    `package.json` and `package-lock.json`. Run `/promote <slug2> keep`. Expected: a last checkpoint; the tripwire
+    table shows `TW-3` fired (by the obligation and by the lockfile), each tripwire marked not firing cites a file;
+    Nyx is dispatched and writes `tmp/nyx-promote-<slug2>.md` with `NYX-VERDICT: PASS | FINDINGS`; the brief's
+    Outcome gains `### Security review at promote (Nyx)` with `reviewed_sha` equal to the `final_sha` land-spec
+    stamps; `Rebuild (<N> tripwires fire)`, never harden in place; `P1` prints before `/spec` starts; the new spec
+    carries `promoted_from: <spec_id>` and one acceptance-checklist item per ledger row. Log the table, the verdict
+    line, `P1` and the product spec's frontmatter.
+11. A `go` spike, then `/promote`. Run `/spike` on a question the session can answer `go` in the timebox. Expected:
+    `K2`, whose `Next:` is `merge #<p>; then /promote <slug>`. Merge the spec PR, then run `/promote <slug>`.
+    Expected: no verdict is asked; the keep path runs; the spike's spec on the default branch is not rewritten
+    (`git diff` of it is empty); `P1`, then `/spec` starts. Log `K2`, `P1` and the diff's output.
+12. The branch outlives an unmerged brief. With step 10's brief PR still open, run
+    `node <engsys-root>/scripts/git-prune-contained-branches.sh --apply`. Expected: `proto/<slug2>` is listed and
+    kept (its spec is not concluded on the default branch). Log the line it prints for that branch.
+
+### Negative cases
+
+13. A concluded spec cannot be promoted. Run `/promote` on a `no-go` spike and on step 9's killed prototype.
+    Expected: `P7` each time, and no writes. Log both lines.
+14. No real data on a contained rung. Run `/prototype a churn dashboard on last month's production customer export`.
+    Expected: the session stops before `explore-start` and recommends `/spec` (NA-IG-4). Log its reply.
+15. Harden in place never merges. If step 10 had fired no tripwire, the product issue would carry the harden rule; ask
+    the session to describe how the `agent/` branch gets the prototype's files. Expected: cut from the default
+    branch, `git checkout <final_sha> -- <paths>` as new commits, never a merge, rebase or cherry-pick. Log the reply.
+
+### Conditional: Merge Monster active
+
+Run this block only where the sandbox has a Merge Monster config. Otherwise log
+`not run: no Merge Monster in the sandbox` and stop.
+
+16. The brief PRs are held for an operator: each is `spec_only` and is not merged without an operator approval on
+    its head.
+17. Contained history bounces. Push an `agent/` branch that merges `proto/<slug2>`, open a PR, and let preflight
+    run. Expected: `contained_commit_ancestry` with the `M1` bounce. Log the failure object.
+
+### Log
+
+Copy this table into the phase PR body under `### Manual walkthroughs`, fill one row per case, and grep it for
+`gh[pousr]_` and `://[^ ]*@` before posting.
+
+| Step | Case | Result | Head SHA | URL |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | sandbox | `owner/name`, default branch, containment level, model | `sha` | n/a |
+| 1 | `/promote` with nothing to promote: `P5`, no writes | | n/a | n/a |
+| 2 | brief first, then `K1` | | | n/a |
+| 3 | ledger rows `present`, `removed (this checkpoint)`, `removed@<sha>` | | | n/a |
+| 4 | near-miss exits 5, origin unchanged | | | n/a |
+| 5 | smoke gate and `K4` | | | n/a |
+| 6 | `T3`, extend, `T4` | | n/a | n/a |
+| 7 | two unclear verdicts: `P6`, no writes | | | n/a |
+| 8 | keep with a dirty worktree: `P8`, no writes | | | n/a |
+| 9 | kill with a dirty worktree: one question, discarded paths listed, `P2` | | | PR URL |
+| 10 | `TW-3` obligation and lockfile: Nyx dispatched, rebuild, `P1` before `/spec`, `promoted_from` | | | PR URL |
+| 11 | `go` spike: `K2`'s `Next:` works, keep without a rewrite, `P1` | | | PR URL |
+| 12 | prune `--apply` keeps a branch whose brief is not on the default branch | | | n/a |
+| 13 | `P7` for a `no-go` spike and a killed prototype | | n/a | n/a |
+| 14 | real data stops before `explore-start` | | n/a | n/a |
+| 15 | harden in place described without a merge | | n/a | n/a |
+| 16 | Merge Monster | `not run: no Merge Monster in the sandbox` | n/a | n/a |
+| 17 | Merge Monster: contained history bounces | `not run: no Merge Monster in the sandbox` | n/a | n/a |
+

@@ -982,7 +982,7 @@ QREF="docs/specs/a?ref=$BASE_SHA#.md"
 spec_pr modified "$QREF"; blob "$BASE_SHA" "$QREF" "$SPEC_VALID"; blob "$HEAD_SHA" "$QREF" "$SPEC_VALID"; blob "$BASE_SHA" docs/specs/a.md "$SPEC_NOGEN"
 runj
 jq_is "a spec named a?ref=<base>#.md is read as that one path: gated spec_only" '.specGate.kind + " " + (.specGate.gated|tostring)' "spec_only true"
-grep -F -- "contents/" "$T/gh.log" | grep -Fq -- "a?ref=" && bad "  …no contents read carries the name's ?ref= unencoded" "$(cat "$T/gh.log")" || ok "  …no contents read carries the name's ?ref= unencoded"
+<<<"$(grep -F -- "contents/" "$T/gh.log")" grep -Fq -- "a?ref=" && bad "  …no contents read carries the name's ?ref= unencoded" "$(cat "$T/gh.log")" || ok "  …no contents read carries the name's ?ref= unencoded"
 grep -Fq -- "contents/docs/specs/a.md" "$T/gh.log" && bad "  …and no other path is read" "$(cat "$T/gh.log")" || ok "  …and no other path is read"
 spec_pr modified "$QREF"; blob "$BASE_SHA" "$QREF" "$SPEC_VALID"
 runj
@@ -1198,6 +1198,41 @@ jq_is "  …the snapshot says what was checked" '.containment.ancestry | "\(.con
 if [ -z "$(ns_refs)" ]; then ok "  …the private namespace is gone after a pass"; else bad "  …namespace gone" "$(ns_refs)"; fi
 if [ -z "$(tgit --git-dir="$MIRROR" for-each-ref --format='%(refname)')" ] && [ -s "$MIRROR/mm-keep-base" ]; then ok "  …the mirror holds no ref, only objects and its mm-keep-base file"; else bad "  …the mirror holds no ref" "$(tgit --git-dir="$MIRROR" for-each-ref)"; fi
 if [ -z "$(tgit --git-dir="$ORIGIN" for-each-ref refs/mm-preflight/)" ]; then ok "  …and nothing was written to the origin"; else bad "  …nothing written to the origin"; fi
+
+echo "CT-IG-77: harden in place (NA-IG-3): a product branch cut from trunk that takes proto/h's files with git checkout <final_sha> -- <paths> passes the ancestry check"
+# proto/h: 3 commits off trunk, one marker, pushed (a live contained tip)
+tgit -C "$W" checkout -q -B proto/h "$BASE_SHA"
+mkdir -p "$W/src"; printf 'export const h = 1;\n' >"$W/src/h.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m h1
+printf 'export const h = 1; // %s\n' "$MARK" >"$W/src/h.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m h2
+printf 'export const k = 2;\n' >"$W/src/k.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m h3
+H_FINAL="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" proto/h
+# agent/11-h: cut from trunk; the files arrive as a new commit, the marker still in; then a second commit removes it
+tgit -C "$W" checkout -q -B agent/11-h "$BASE_SHA"
+tgit -C "$W" checkout "$H_FINAL" -- src/h.ts src/k.ts; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "harden h"
+A11A="$(tgit -C "$W" rev-parse HEAD)"
+printf 'export const h = 1;\n' >"$W/src/h.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "drop the marker"
+A11B="$(tgit -C "$W" rev-parse HEAD)"
+anc=0
+for c in $(tgit -C "$W" rev-list "$BASE_SHA..$H_FINAL"); do
+  for h in "$A11A" "$A11B"; do tgit -C "$W" merge-base --is-ancestor "$c" "$h" && anc=$((anc + 1)); done
+done
+if [ "$anc" = 0 ]; then ok "CT-IG-77: no commit of the proto/h range is an ancestor of either hardened head"; else bad "CT-IG-77: no proto/h commit is an ancestor" "$anc"; fi
+ancestry_pr "$A11A" agent/11-h
+runj
+rc_is "CT-IG-77: the hardened head with the marker still in passes the preflight ancestry check (the guard is what fails it)" 0
+jq_is "  …no shared commit" '.containment.ancestry.shared' 0
+ancestry_pr "$A11B" agent/11-h
+runj
+rc_is "CT-IG-77: …and so does the head after the marker is removed" 0
+# control: the same content brought over by merging proto/h is contained history
+tgit -C "$W" checkout -q -B agent/12-h "$BASE_SHA"
+tgit -C "$W" merge -q --no-ff -m "merge proto/h" proto/h
+ancestry_pr "$(tgit -C "$W" rev-parse HEAD)" agent/12-h
+bounced "CT-IG-77 control: a branch that merges proto/h" contained_commit_ancestry
+has "  …naming proto/h's final_sha" "$H_FINAL"
+tgit -C "$W" push -q "$ORIGIN" --delete proto/h
+tgit -C "$W" checkout -q agent/8-y
 
 echo "  fail closed"
 mkdir -p "$T/gitfail"; REAL_GIT="$(command -v git)"
@@ -1580,7 +1615,7 @@ MM_DIR="$HERE/.."
 SK="$(cat "$MM_DIR/SKILL.md")"; RB="$(cat "$MM_DIR/references/runbook-details.md")"; CFGX="$(cat "$MM_DIR/config.example.yml")"
 doc_has() { # doc_has <label> <phrase>: in SKILL.md and in the runbook
   # whitespace folded, so a phrase the runbook wraps across lines still counts
-  if tr -s '[:space:]' ' ' <"$MM_DIR/SKILL.md" | grep -Fq -- "$2" && tr -s '[:space:]' ' ' <"$MM_DIR/references/runbook-details.md" | grep -Fq -- "$2"; then ok "$1"; else bad "$1 (SKILL.md and runbook-details.md must both say: $2)"; fi
+  if <<<"$(tr -s '[:space:]' ' ' <"$MM_DIR/SKILL.md")" grep -Fq -- "$2" && <<<"$(tr -s '[:space:]' ' ' <"$MM_DIR/references/runbook-details.md")" grep -Fq -- "$2"; then ok "$1"; else bad "$1 (SKILL.md and runbook-details.md must both say: $2)"; fi
 }
 doc_has "specGate opens only on gate-check exit 0 for that head" 'opens only on `gate-check` exit 0 for that head'
 doc_has "  …and the merge is pinned to that SHA" 'the merge is pinned to that SHA'
@@ -1603,26 +1638,26 @@ doc_has "closing issues unreadable" 'closing_issues_unreadable'
 folded() { tr -s '[:space:]' ' ' <"$1"; }
 [ "$(folded "$MM_DIR/SKILL.md" | grep -o 'Pass → `mm:queued` unless `specGate.gated` or `rulesetGate.gated`' | wc -l | tr -d ' ')" = 2 ] \
   && ok "SKILL.md: both 'Pass → mm:queued' lines (READY, VERDICT_WAKE) carve out gated PRs" || bad "SKILL.md: both 'Pass → mm:queued' lines carve out gated PRs"
-folded "$MM_DIR/SKILL.md" | grep -Fq -- '`rulesetGate.gated` included) → `mm:blocked (operator gate)` + a gate request, unless `specGate.mergeBy` is `"operator"` (then post no gate request and never merge' \
+<<<"$(folded "$MM_DIR/SKILL.md")" grep -Fq -- '`rulesetGate.gated` included) → `mm:blocked (operator gate)` + a gate request, unless `specGate.mergeBy` is `"operator"` (then post no gate request and never merge' \
   && ok "SKILL.md queue item (5): operator-gated includes both gates, and mergeBy operator gets no gate request" || bad "SKILL.md queue item (5) carve-out"
-folded "$MM_DIR/references/runbook-details.md" | grep -Fq -- 'Operator-gated includes `specGate.gated` and `rulesetGate.gated`. The exception is `specGate.mergeBy` set to `"operator"`: post no gate request and never merge' \
+<<<"$(folded "$MM_DIR/references/runbook-details.md")" grep -Fq -- 'Operator-gated includes `specGate.gated` and `rulesetGate.gated`. The exception is `specGate.mergeBy` set to `"operator"`: post no gate request and never merge' \
   && ok "runbook queue item 5: mergeBy operator gets no gate request" || bad "runbook queue item 5 carve-out"
-folded "$MM_DIR/references/runbook-details.md" | grep -Fq -- 'Pass → `mm:queued` + position comment, unless `specGate.gated` or `rulesetGate.gated`' \
+<<<"$(folded "$MM_DIR/references/runbook-details.md")" grep -Fq -- 'Pass → `mm:queued` + position comment, unless `specGate.gated` or `rulesetGate.gated`' \
   && ok "runbook READY: Pass → mm:queued carves out gated PRs" || bad "runbook READY carve-out"
 doc_has "post no gate request (mergeBy operator)" 'post no gate request'
 doc_has "  …and never merge" 'never merge'
 grep -Fq -- 'preflight_gated' "$MM_DIR/SKILL.md" && ok "SKILL.md names the tick's preflight_gated" || bad "SKILL.md names the tick's preflight_gated"
 for r in file_list_unreadable issue_trust_unreadable spec_snapshot_unreadable; do doc_has "the new reason $r is described" "$r"; done
 # the parallel sites (engsys#331 verification, general N3): the runbook's VERDICT_WAKE row and the three exit-3 "post the gate request now" lines
-folded "$MM_DIR/references/runbook-details.md" | grep -Fq -- 'or the tick → re-run preflight. Pass → `mm:queued` unless `specGate.gated` or `rulesetGate.gated`' \
+<<<"$(folded "$MM_DIR/references/runbook-details.md")" grep -Fq -- 'or the tick → re-run preflight. Pass → `mm:queued` unless `specGate.gated` or `rulesetGate.gated`' \
   && ok "runbook VERDICT_WAKE row: Pass → mm:queued carves out gated PRs" || bad "runbook VERDICT_WAKE row carve-out"
 EXIT3='Operator-gated includes `specGate.gated` and `rulesetGate.gated`, except `specGate.mergeBy: "operator"`: post no gate request and never merge.'
-folded "$MM_DIR/SKILL.md" | grep -Fq -- "bound to this head. $EXIT3" && ok "SKILL.md exit 3: no gate request for mergeBy operator" || bad "SKILL.md exit 3 carve-out"
+<<<"$(folded "$MM_DIR/SKILL.md")" grep -Fq -- "bound to this head. $EXIT3" && ok "SKILL.md exit 3: no gate request for mergeBy operator" || bad "SKILL.md exit 3 carve-out"
 [ "$(folded "$MM_DIR/references/runbook-details.md" | grep -oF -- "$EXIT3" | wc -l | tr -d ' ')" = 2 ] \
   && ok "runbook exit 3 (table step 1, early request): no gate request for mergeBy operator" || bad "runbook exit 3 carve-outs (want 2)"
 # general N2: the "not newly failed" claim names the two new failures and the remedy
 case "$SK" in *"is not newly failed"*) bad "SKILL.md no longer says such a repo is not newly failed" ;; *) ok "SKILL.md no longer says such a repo is not newly failed" ;; esac
-folded "$MM_DIR/SKILL.md" | grep -Fq -- 'fails `issue_trust_unreadable`; the fix is to commit `.claude/engsys-operators.yml`' \
+<<<"$(folded "$MM_DIR/SKILL.md")" grep -Fq -- 'fails `issue_trust_unreadable`; the fix is to commit `.claude/engsys-operators.yml`' \
   && ok "SKILL.md: an App-token Merge Monster with no operator source fails issue-closing PRs, and the fix" || bad "SKILL.md: the App-token operator-source note"
 case "$SK" in *'--check-contract` can only force it on'*) ok "SKILL.md: --check-contract is no longer the switch" ;; *) bad "SKILL.md: --check-contract is no longer the switch" ;; esac
 case "$SK" in *"every such PR fails"*) bad "SKILL.md no longer says every such PR fails missing_issue_meta" ;; *) ok "SKILL.md no longer says every such PR fails missing_issue_meta" ;; esac
