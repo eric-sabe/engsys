@@ -13,8 +13,9 @@
 //   TW-6  CI (.github, .gitlab-ci.yml, .circleci, ...), IaC and Docker
 //
 // Matching is on the path's segments, case-insensitively (a case-insensitive file system makes `.GitHub/` the same
-// directory), after a lexical normalization: backslashes read as `/`, leading `./` and `/` dropped, `.` and `..`
-// segments resolved, trailing `/` dropped. A path that climbs above the repository root cannot be judged and is a
+// directory), with foldPath(): NFC, then upper case, then lower case, so the long s `ſ` reads as `s` and the Kelvin sign
+// as `k`, as APFS folds them (toLowerCase alone leaves `ſ`). Then a lexical normalization: backslashes read as `/`,
+// leading `./` and `/` dropped, `.` and `..` segments resolved, trailing `/` dropped. A path that climbs above the repository root cannot be judged and is a
 // hit (fail closed). A directory rule matches any segment, the last one included, so `.github/` and `.github/**`
 // both hit; it is a name or a pattern with at most one `*` (`.lefthook*`). A file rule is a basename pattern with at
 // most one `*`, or, when it holds a `/` (`.vscode/tasks.json`), the path's last segments. No regexp is built from
@@ -28,7 +29,8 @@
 //   TRIPWIRE_RULES                  the list: [{ tw, what, dirs: [segment], files: [basename pattern] }]
 //   TRIPWIRE_PROBES                 root-level sample paths for globs (contract-check: a `touches` glob that can match
 //                                   one of them can reach a sensitive path)
-//   normalizeRepoPath(p)            → { path } (lowercase, normalized) | { outside: true } | { empty: true }
+//   foldPath(s)                     → `s` case-folded the way a case-insensitive disk compares names (see above)
+//   normalizeRepoPath(p)            → { path } (folded, normalized) | { outside: true } | { empty: true }
 //   tripwiresOf(p)                  → the distinct TW ids one path fires, in TW order ([] for none)
 //   matchTripwires(paths)           → [{ path, tw }]: one entry per path and TW id it fires, in input order
 //   CONTROL_PATHS                   { dirs, files, anyDepth }: the § 5 control paths, lowercase
@@ -136,7 +138,17 @@ export function normalizeRepoPath(p) {
     } else stack.push(seg);
   }
   if (!stack.length) return { empty: true };
-  return { path: stack.join('/').toLowerCase() };
+  return { path: foldPath(stack.join('/')) };
+}
+
+/**
+ * `s` folded for a case-insensitive comparison: NFC first (APFS ignores the normalization form, so an NFD name is the
+ * same file), then upper case, then lower case. The round trip folds what APFS folds and toLowerCase() alone does not:
+ * the long s `ſ` (U+017F) becomes `s`, the Kelvin sign `K` (U+212A) becomes `k`. A few extra characters fold too
+ * (a dotless `ı` reads as `i`), which can only make a match stricter.
+ */
+export function foldPath(s) {
+  return String(s ?? '').normalize('NFC').toUpperCase().toLowerCase();
 }
 
 /** Does `name` (lowercase) match a basename pattern with at most one `*`? Prefix and suffix tests only. */
@@ -201,7 +213,8 @@ export function matchTripwires(paths) {
  *             (`.vscode` for `.vscode/tasks.json`, `.config` for `.config/lefthook.yml`) counts too, since a symlink by
  *             that name would supply the file;
  *   anyDepth  a basename at any depth (CLAUDE.md in any directory).
- * Compared case-insensitively, because a case-insensitive disk makes `.Husky/` the same directory as `.husky/`. The
+ * Compared after foldPath(), because a case-insensitive disk makes `.Husky/` and `.huſky/` the same directory as
+ * `.husky/`. `hooksDir` must be folded the same way (explore-start.mjs normalizeHooksDir does). The
  * pre-push hook (core/templates/repo-gates/husky/pre-push) keeps a shell copy, which tests/intent-gradient.test.mjs
  * pins to this one.
  */
@@ -241,7 +254,7 @@ const CONTROL_FILE_PARENTS = Object.freeze([...new Set(CONTROL_PATHS.files.flatM
  * directory above it counts too (a symlink by that name would supply the hooks).
  */
 export function isControlPath(p, hooksDir = '') {
-  const s = String(p ?? '').toLowerCase();
+  const s = foldPath(p);
   if (hooksDir === '.') {
     if (!s.includes('/')) return true;
   } else if (hooksDir && (s === hooksDir || s.startsWith(`${hooksDir}/`) || hooksDir.startsWith(`${s}/`))) {
@@ -285,7 +298,7 @@ function globName(name, pattern) {
 
 /** Is `p` (a path as git prints it) a credential file? `.env.example` is not, outside a `.env/` directory. */
 export function isCredentialFile(p) {
-  const segs = String(p ?? '').toLowerCase().split('/');
+  const segs = foldPath(p).split('/');
   const base = segs[segs.length - 1];
   for (const pat of CREDENTIAL_FILES) {
     if (pat.endsWith('/**') && segs.slice(0, -1).includes(pat.slice(0, -3))) return true;

@@ -72,7 +72,7 @@ NL=$'\n'
 # A UTF-8 locale, for the rows that show heads fold in ASCII only (in UTF-8, bash's nocasematch folds the Kelvin
 # sign U+212A to k and a dotted capital I U+0130 to i). Empty when the system has none.
 UTF8_LOCALE="$(grep -m 1 -iE '^(C|en_US)\.utf-?8$' <<<"$(locale -a 2>/dev/null)")"
-KELVIN="$(printf '\342\204\252')"; DOTTED_I="$(printf '\304\260')"
+KELVIN="$(printf '\342\204\252')"; DOTTED_I="$(printf '\304\260')"; LONG_S="$(printf '\305\277')"; E_ACUTE="$(printf '\303\251')"
 
 # ---------------------------------------------------------------------------
 echo "1. shellcheck"
@@ -759,6 +759,21 @@ t_hooks() { # <runner> <tag>
   run_hook "$H" "refs/heads/spike/g $tip refs/heads/spike/g $ZERO${NL}"
   h_refused "CT-IG-55 [$tag]: ...and with replace refs that move it" "NA-IG-8: spike/g changes the control path .github/workflows/evil.yml"
   git -C "$HR" replace -d "$tip" "$trunk_sha" >/dev/null
+  # #398 review I1: the hook folds ASCII case only, while APFS also reads .huſky (long s) as .husky, so a contained push
+  # that changes any path holding a non-ASCII byte is refused; a feat push is not this rule's business.
+  for p in ".hu${LONG_S}ky/pre-commit" "docs/AGENT${LONG_S}.md" ".hus${KELVIN}y/x" "docs/caf${E_ACUTE}.md"; do
+    h_branch spike/x
+    git -C "$HR" update-index --add --cacheinfo "100644,$(echo x | git -C "$HR" hash-object -w --stdin),$p"
+    git -C "$HR" commit -q -m add
+    run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
+    h_refused "CT-IG-55 [$tag]: spike/x adding the non-ASCII path $(printf '%q' "$p") is refused" "NA-IG-8: spike/x changes the non-ASCII path"
+    run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/wip-u $ZERO${NL}"
+    h_refused "  …and pushed as wip-u (the local side alone is contained)" "contained branches take ASCII paths only at push"
+  done
+  h_branch wip-u; git -C "$HR" update-index --add --cacheinfo "100644,$(echo x | git -C "$HR" hash-object -w --stdin),docs/caf${E_ACUTE}.md"
+  git -C "$HR" commit -q -m add
+  run_hook "$H" "refs/heads/wip-u $(sha_of HEAD) refs/heads/wip-u $ZERO${NL}"
+  h_passed "CT-IG-55 control [$tag]: a feat-style push of a non-ASCII path is unchanged"
   # Either side of the push makes it contained; a deletion pushes nothing.
   h_branch wip; mkdir -p "$HR/.github"; echo x >"$HR/.github/z.yml"; commit "$HR" wip
   run_hook "$H" "refs/heads/wip $(sha_of HEAD) refs/heads/proto/y $ZERO${NL}"
@@ -1756,6 +1771,17 @@ t_guard() {
   if git -C "$GR" merge-base --is-ancestor "$final" "$GH"; then bad "CT-IG-77 [$SH]: final_sha is an ancestor after the fix"; else ok "CT-IG-77 [$SH]: final_sha is still no ancestor after the fix"; fi
   git -C "$GR" checkout -q -b agent/10-x "$GB"; git -C "$GR" merge -q --no-ff -m merge proto/x
   check "CT-IG-77 control [$SH]: a branch that merges proto/x holds final_sha (the ancestry check can fail)" git -C "$GR" merge-base --is-ancestor "$final" HEAD
+  # #398 review M2: harden in place removes the files the prototype deleted with git --literal-pathspecs rm, so a name
+  # such as src/[id].ts never matches src/i.ts and src/d.ts as a glob. The control: a plain git rm does remove them.
+  local hr
+  hr="$(mktemp -d "$T/harden-rm.XXXXXX")"
+  git init -q "$hr"; mkdir -p "$hr/src"
+  echo a >"$hr/src/[id].ts"; echo b >"$hr/src/i.ts"; echo c >"$hr/src/d.ts"; commit "$hr" base
+  git -C "$hr" --literal-pathspecs rm -q -- 'src/[id].ts'
+  eq "CT-IG-77 [$SH]: git --literal-pathspecs rm removes only src/[id].ts" "src/d.ts src/i.ts" "$(git -C "$hr" ls-files | tr '\n' ' ' | sed 's/ $//')"
+  git -C "$hr" reset -q --hard
+  git -C "$hr" rm -q -- 'src/[id].ts'
+  eq "CT-IG-77 control [$SH]: a plain git rm of the same name removes the glob's matches too" "" "$(git -C "$hr" ls-files)"
 }
 
 if [ "$GUARD_OK" = 1 ] && command -v perl >/dev/null 2>&1; then

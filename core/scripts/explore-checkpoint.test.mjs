@@ -222,6 +222,52 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (#398 review I1): control paths and credential files spelled with a long s or a Kelvin sign exit 6; so does an NFC file under an NFD hooks directory', () => {
+    withSandbox((sb) => {
+      for (const p of ['.hu\u017Fky/pre-commit', 'docs/AGENT\u017F.md', '.vscode/ta\u017Fk\u017F.json', '.hus\u212Ay/pre-push', 'credential\u017F.json', 'keys/id_r\u017Fa']) {
+        const before = sb.remote();
+        sb.write(p, 'x\n');
+        const r = sb.run();
+        assert.equal(r.code, 6, `${JSON.stringify(p)}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.includes(JSON.stringify(p)), `${JSON.stringify(p)} is named: ${r.stderr}`);
+        assert.equal(sb.remote(), before, 'origin unchanged');
+        sb.rm(p.split('/')[0] === 'docs' || p.split('/')[0] === 'keys' ? p : p.split('/')[0]);
+        assert.equal(sb.run().code, 0, `${JSON.stringify(p)}: removing it and re-running passes`);
+      }
+      // precomposeUnicode off for this one command, so the NFD bytes reach the config (git would precompose its argv).
+      gitC(sb.repo, ['-c', 'core.precomposeunicode=false', 'config', 'core.hooksPath', 'outils/croche\u0301s']);
+      assert.notEqual(gitC(sb.repo, ['-c', 'core.precomposeunicode=false', 'config', '--get', 'core.hooksPath']).trim(), 'outils/croch\u00e9s', 'the setup: the config holds NFD');
+      sb.write('outils/croch\u00e9s/pre-commit', '#!/bin/sh\nexit 0\n');
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /^control_path: /m);
+    });
+  });
+
+  test('CT-IG-65 (#398 review I2): symlinks that leave through a folded or non-ASCII name (u1, u2, u3) exit 6', () => {
+    withSandbox((sb) => {
+      for (const [label, links, named] of [
+        ['u1', [['a/s', '.'], ['a/e', '\u017F/../..']], 'a/e'],
+        ['u2', [['a/\u00e9', '.'], ['a/e', 'e\u0301/../..']], 'a/e'],
+        ['u3', [['a/s', '.'], ['fixtures/settings.txt', '../a/\u017F/\u017F/../../../clone/.env']], 'fixtures/settings.txt'],
+        ['u4', [['a/\u017F', '.'], ['a/e', 's/../..']], 'a/e'],
+      ]) {
+        const before = sb.remote();
+        for (const [p, t] of links) {
+          fs.mkdirSync(path.dirname(path.join(sb.wt, p)), { recursive: true });
+          fs.symlinkSync(t, path.join(sb.wt, p));
+        }
+        const r = sb.run();
+        assert.equal(r.code, 6, `${label}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, /^outward_symlink: /m, label);
+        assert.ok(r.stderr.includes(JSON.stringify(named)), `${label}: ${r.stderr}`);
+        assert.equal(sb.remote(), before, `${label}: origin unchanged`);
+        for (const d of ['a', 'fixtures']) sb.rm(d);
+        assert.equal(sb.run().code, 0, `${label}: removing them and re-running passes`);
+      }
+    });
+  });
+
   test('CT-IG-65: .env.example passes, and deleting a credential file the default branch holds is not refused', () => {
     withSandbox((sb) => {
       sb.write('.env.example', 'API_KEY=fake\n');

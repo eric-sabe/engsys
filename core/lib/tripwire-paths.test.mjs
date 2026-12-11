@@ -125,6 +125,11 @@ describe('tripwire-paths: matching cannot be fooled by the shape of a path', () 
     ['', [], 'empty'],
     ['.', [], 'the root'],
     ['src/..', [], 'a path that resolves to the root'],
+    // #398 review I1: folded as APFS folds, so a long s and a Kelvin sign read as s and k, and NFD as NFC.
+    ['.hu\u017Fky/pre-commit', ['TW-3'], 'a long s'],
+    ['.hus\u212Ay/pre-push', ['TW-3'], 'a Kelvin sign'],
+    ['docs/AGENT\u017F.md', ['TW-5'], 'a long s in an agent file'],
+    ['src/\u0430uth/x.ts', [], 'a Cyrillic a is another letter, not a fold'],
   ];
   for (const [p, want, label] of cases) {
     test(`${label}: ${JSON.stringify(p)} -> ${want.join(', ') || 'none'}`, () => {
@@ -140,6 +145,7 @@ describe('tripwire-paths: matching cannot be fooled by the shape of a path', () 
     assert.deepEqual(normalizeRepoPath('../x'), { outside: true });
     assert.deepEqual(normalizeRepoPath('  '), { empty: true });
     assert.deepEqual(normalizeRepoPath('./A//B/'), { path: 'a/b' });
+    assert.deepEqual(normalizeRepoPath('Croche\u0301s/\u212A\u017F'), { path: 'croch\u00e9s/ks' }, 'NFC, then the long s and the Kelvin sign folded (#398 review I1)');
   });
 
   test('every probe is itself a hit (a probe that missed would let a glob reaching it through)', () => {

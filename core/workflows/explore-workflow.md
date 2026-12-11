@@ -156,4 +156,4 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
 6. Start `/spec` here: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
 
 **Harden in place lands no contained commit (NA-IG-3).** Isabelle's `agent/<n>-<slug>`, cut from the default branch, takes files with
-`git --literal-pathspecs checkout <final_sha> -- <paths>` as new commits (`git rm` for deleted ones), never a merge, rebase or cherry-pick of `<branch>`. Its PR fails the guard while any `PROTO(<slug>):` marker remains.
+`git --literal-pathspecs checkout <final_sha> -- <paths>` as new commits (`git --literal-pathspecs rm -- <paths>` for deleted ones), never a merge, rebase or cherry-pick of `<branch>`. Its PR fails the guard while any `PROTO(<slug>):` marker remains.

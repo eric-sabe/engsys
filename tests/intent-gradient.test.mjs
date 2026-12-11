@@ -15,6 +15,7 @@ import * as exploreStart from '../core/scripts/explore-start.mjs';
 import { MARKER_PATTERN as LEDGER_MARKER_PATTERN } from '../core/scripts/proto-ledger.mjs';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 
 const { parseYaml } = createRequire(import.meta.url)('../core/lib/yaml.js');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1561,28 +1562,70 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
 
   /**
    * The hook's is_control_path, read back as the list it enforces: three `case` blocks (directories on the first
-   * segment, root-relative files, basenames at any depth), each arm that returns 0 split into its patterns, with every
-   * `[Xx]` bracket folded to the lowercase letter.
+   * segment, root-relative files, basenames at any depth). It throws on any shape that would let the shell copy enforce
+   * something other than what it reads as (review of #398, N1):
+   *   - every letter sits in a bracket of its own two cases, `[Xx]`: a bracket such as `[HX]`, or a bare letter, is
+   *     refused (a bare letter would make that position case-sensitive);
+   *   - every directory has both its bare-name pattern and its `<dir>/*` pattern;
+   *   - in the file block, the one `*` + `/` + `*` arm (no action) splits the arms: patterns before it hold no `*` (a shell `*`
+   *     crosses `/`), patterns after it hold no `/` (no path with a `/` reaches them);
+   *   - every other arm returns 0, and the basename block has neither `/` nor `*`.
    */
   function hookControlPaths(hook) {
     const body = hook.slice(hook.indexOf('is_control_path() {'), hook.indexOf('ascii_lower()'));
     const blocks = body.split(/\n\s*case /).slice(1).map((b) => b.slice(0, b.indexOf('\n  esac')));
     assert.equal(blocks.length, 3, 'three case blocks');
-    const arms = (b) => [...b.replace(/\\\n/g, ' ').matchAll(/^\s*([^\n]*?)\) return 0 ;;/gm)]
-      .flatMap((m) => m[1].split('|')).map((p) => p.trim()).filter(Boolean)
-      .map((p) => p.replace(/\[([A-Za-z])[A-Za-z]\]/g, (_, c) => c.toLowerCase()));
     assert.ok(blocks[0].startsWith('"$1" in') && blocks[1].startsWith('"$1" in') && blocks[2].startsWith('"${1##*/}" in'), 'block subjects');
-    return {
-      dirs: [...new Set(arms(blocks[0]).map((p) => p.replace(/\/\*$/, '')))].sort(),
-      files: [...new Set(arms(blocks[1]))].sort(),
-      anyDepth: [...new Set(arms(blocks[2]))].sort(),
+    const unbracket = (p) => {
+      assert.ok(!/[A-Za-z]/.test(p.replace(/\[[^\]]*\]/g, '')), `every letter of ${p} is bracketed`);
+      return p.replace(/\[([^\]]*)\]/g, (_, b) => {
+        assert.ok(b.length === 2 && /^[A-Za-z]{2}$/.test(b) && b[0] !== b[1] && b[0].toLowerCase() === b[1].toLowerCase(), `bracket [${b}] in ${p} must hold the two cases of one letter`);
+        return b[0].toLowerCase();
+      });
     };
+    const arms = (b) => [...b.slice(b.indexOf(' in') + 3).replace(/\\\n/g, ' ').matchAll(/^\s*([^\n]*?)\)\s*(return 0\s*)?;;/gm)]
+      .map((m) => ({ pats: m[1].split('|').map((x) => x.trim()).filter(Boolean), ret: Boolean(m[2]) }));
+    const dirArms = arms(blocks[0]);
+    assert.ok(dirArms.length && dirArms.every((a) => a.ret), 'every directory arm returns 0');
+    const dirPats = dirArms.flatMap((a) => a.pats).map(unbracket);
+    const dirs = [...new Set(dirPats.map((p) => p.replace(/\/\*$/, '')))].sort();
+    for (const d of dirs) {
+      assert.ok(dirPats.includes(d) && dirPats.includes(`${d}/*`), `directory ${d} has both its bare name and ${d}/*`);
+    }
+    const fileArms = arms(blocks[1]);
+    const split = fileArms.findIndex((a) => a.pats.length === 1 && a.pats[0] === '*/*');
+    assert.ok(split > 0 && !fileArms[split].ret && fileArms.filter((a) => a.pats.includes('*/*')).length === 1, 'one */* arm, with no action, after the plain files');
+    const files = [];
+    fileArms.forEach((a, i) => {
+      if (i === split) return;
+      assert.ok(a.ret, `file arm ${i} returns 0`);
+      for (const p of a.pats.map(unbracket)) {
+        if (i < split) assert.ok(!p.includes('*'), `${p}: a * before the */* arm would cross a /`);
+        else assert.ok(!p.includes('/'), `${p}: after the */* arm no path with a / can reach it`);
+        files.push(p);
+      }
+    });
+    const anyArms = arms(blocks[2]);
+    assert.ok(anyArms.every((a) => a.ret), 'every basename arm returns 0');
+    const anyDepth = anyArms.flatMap((a) => a.pats).map(unbracket);
+    for (const p of anyDepth) assert.ok(!/[/*]/.test(p), `${p}: a basename holds neither / nor *`);
+    return { dirs, files: [...new Set(files)].sort(), anyDepth: [...new Set(anyDepth)].sort() };
   }
   const expectedHook = () => {
     const parents = CONTROL_PATHS.files.flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/')));
     return { dirs: [...CONTROL_PATHS.dirs].sort(), files: [...new Set([...CONTROL_PATHS.files, ...parents])].sort(), anyDepth: [...CONTROL_PATHS.anyDepth].sort() };
   };
   const HOOK = 'core/templates/repo-gates/husky/pre-push';
+
+  it('CT-IG-65 (#398 review M1, I1): § 5 says only the checkpoint and resume read core.hooksPath, and that contained pushes take ASCII paths only', () => {
+    const cp = bullet('Control paths');
+    assert.match(cp, /The checkpoint and resume also treat the repository's\s+`core\.hooksPath` as a control path/);
+    assert.match(cp, /the pre-push hook\s+enforces the fixed list only/);
+    assert.match(cp, /contained branches take ASCII paths only at push/);
+    assert.doesNotMatch(cp, /`core\.hooksPath`[^.]*\. Enforced by `explore-checkpoint\.mjs` before every push, by the\s+pre-push hook/, 'the hook is not said to enforce core.hooksPath');
+    const hook = fs.readFileSync(path.join(ROOT, HOOK), 'utf8');
+    assert.doesNotMatch(hook.replace(/^#.*$/gm, ''), /hooksPath/, 'and the hook indeed never reads it');
+  });
 
   it('CT-IG-63 (#395): (d) is team-only, and Security § 7 records the accepted residual of a team holding a machine user', () => {
     const infra = sliceSpecHeading(`${SPEC}#Infrastructure and Rollout Specification`, null, { repoRoot: ROOT, includeAnchors: false }).section;
@@ -1607,6 +1650,25 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
     ]) {
       assert.ok(hook.includes(from), `${label}: the mutation applies`);
       assert.notDeepEqual(hookControlPaths(hook.replace(from, to)), want, label);
+    }
+  });
+
+  it('CT-IG-65 (#398 review N1) control: a hook copy whose shape differs from what it reads as is refused', () => {
+    const hook = fs.readFileSync(path.join(ROOT, HOOK), 'utf8');
+    const want = expectedHook();
+    const differs = (h) => { try { return !isDeepStrictEqual(hookControlPaths(h), want); } catch { return true; } };
+    assert.equal(differs(hook), false, 'the control: the real hook reads as the list');
+    for (const [label, from, to] of [
+      ['a bracket that is not one letter in two cases', '.[Hh][Uu][Ss][Kk][Yy] | ', '.[HX][Uu][Ss][Kk][Yy] | '],
+      ['a bare letter', '.[Hh][Uu][Ss][Kk][Yy] | ', '.h[Uu][Ss][Kk][Yy] | '],
+      ['a directory without its <dir>/* form (the Set would dedupe it)', ' | .[Gg][Ii][Tt][Hh][Uu][Bb]/* | ', ' | '],
+      ['a directory without its bare name', '.[Gg][Ii][Tt][Hh][Uu][Bb] | .[Gg]', '.[Gg]'],
+      ['an arm after */* that a path with a / can never reach', '    */*) ;;\n', '    */*) ;;\n    .[Vv][Ss][Cc][Oo][Dd][Ee]/[Tt][Aa][Ss][Kk][Ss].[Jj][Ss][Oo][Nn]) return 0 ;;\n'],
+      ['a * before the */* arm', ' | .[Cc][Oo][Nn][Ff][Ii][Gg]) return 0 ;;', ' | .[Cc][Oo][Nn][Ff][Ii][Gg] | [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll]) return 0 ;;'],
+      ['the */* arm removed', '    */*) ;;\n', ''],
+    ]) {
+      assert.ok(hook.includes(from), `${label}: the mutation applies`);
+      assert.equal(differs(hook.replace(from, to)), true, label);
     }
   });
 });
@@ -1844,7 +1906,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
       assert.ok(keep.includes(need), `keep covers ${need}`);
     }
     // Harden in place (NA-IG-3).
-    for (const need of ['lands no contained commit (NA-IG-3)', 'cut from the default branch', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'never a merge,', 'rebase or cherry-pick', 'fails the guard while any `PROTO(<slug>):` marker remains']) {
+    for (const need of ['lands no contained commit (NA-IG-3)', 'cut from the default branch', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', '`git --literal-pathspecs rm -- <paths>`', 'never a merge,', 'rebase or cherry-pick', 'fails the guard while any `PROTO(<slug>):` marker remains']) {
       assert.ok(keep.includes(need), `harden in place: ${need}`);
     }
   });
@@ -1915,7 +1977,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
 
   it('CT-IG-76: spec-workflow.md: a promoted spec carries promoted_from and one acceptance-checklist item per ledger row, and harden in place never merges', () => {
     const wf = read(WORKFLOW);
-    for (const need of ['`promoted_from: <spec_id>`', 'every ledger row (present or removed) an acceptance-checklist item', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'never a merge, rebase or cherry-pick']) {
+    for (const need of ['`promoted_from: <spec_id>`', 'every ledger row (present or removed) an acceptance-checklist item', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', '`git --literal-pathspecs rm -- <paths>`', 'never a merge, rebase or cherry-pick']) {
       assert.ok(wf.includes(need), `spec-workflow.md: ${need}`);
     }
   });

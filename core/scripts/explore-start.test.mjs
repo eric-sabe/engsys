@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, GUARD_CONTEXT, GUARD_WORKFLOW, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
+import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, GUARD_CONTEXT, GUARD_WORKFLOW, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-start.mjs');
@@ -95,6 +95,11 @@ function sandbox() {
 function withSandbox(fn) {
   const sb = sandbox();
   try { return fn(sb); } finally { sb.done(); }
+}
+
+async function withSandboxAsync(fn) {
+  const sb = sandbox();
+  try { return await fn(sb); } finally { sb.done(); }
 }
 
 /** Everything about the operator's checkout that a start must leave alone (the draft spec aside). */
@@ -620,6 +625,82 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
     });
   });
 
+  /** Push `name` with the given paths placed straight into the index (exact bytes: with precomposeUnicode off, an NFD name stays NFD). */
+  function pushBranchIndex(sb, name, slug, paths) {
+    const o = sb.other(`m-${slug}`);
+    gitC(o, ['checkout', '-q', '-b', name, 'origin/trunk']);
+    sb.write(`docs/specs/${slug}.md`, spec({ slug, tier: name.startsWith('spike/') ? 'X' : 'P' }), o);
+    gitC(o, ['add', '-A']);
+    for (const p of paths) gitC(o, ['-c', 'core.precomposeunicode=false', 'update-index', '--add', '--cacheinfo', `100644,${gitC(o, ['hash-object', '-w', '--stdin'], { input: '#!/bin/sh\n' }).trim()},${p}`]);
+    gitC(o, ['commit', '-q', '-m', 'work']);
+    gitC(o, ['push', '-q', 'origin', name]);
+  }
+
+  test('CT-IG-64 (#398 review I1): resume refuses control paths spelled with a long s, a Kelvin sign or an NFD hooks directory, before checkout', () => {
+    withSandbox((sb) => {
+      const cases = [['.hu\u017Fky/pre-commit', '.hu\u017Fky/pre-commit'], ['docs/AGENT\u017F.md', 'docs/AGENT\u017F.md'], ['.vscode/ta\u017Fk\u017F.json', '.vscode/ta\u017Fk\u017F.json'],
+        ['.hus\u212Ay/pre-push', '.hus\u212Ay/pre-push'], ['.claude/\u212Aey.json', '.claude/\u212Aey.json']];
+      cases.forEach(([p], i) => {
+        const slug = `f${i}`;
+        pushBranchIndex(sb, `spike/${slug}`, slug, [p]);
+        const r = sb.resume(slug);
+        assert.equal(r.code, 1, `${JSON.stringify(p)}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.startsWith('control_path:') && r.stderr.includes(JSON.stringify(p)), `${JSON.stringify(p)}: ${r.stderr}`);
+        assert.equal(fs.existsSync(sb.wt(`spike-${slug}`)), false, 'no worktree');
+      });
+      // The hooks directory configured in NFC, the branch's file in NFD: the same directory on APFS.
+      gitC(sb.repo, ['config', 'core.hooksPath', 'outils/croch\u00e9s']);
+      pushBranchIndex(sb, 'spike/nfd', 'nfd', ['outils/croche\u0301s/pre-commit']);
+      const names = sb.bareGit(['ls-tree', '-r', '-z', '--name-only', 'refs/heads/spike/nfd']);
+      assert.ok(names.includes('outils/croche\u0301s/pre-commit'), 'the setup: the tree holds the NFD bytes');
+      const r = sb.resume('nfd');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('control_path:'), r.stderr);
+      assert.equal(fs.existsSync(sb.wt('spike-nfd')), false);
+    });
+  });
+
+  test('CT-IG-64 (#398 review I2): resume refuses symlinks that leave through a folded or non-ASCII name (u1, u2, u3); the operator\'s .env is never read', () => {
+    withSandbox((sb) => {
+      sb.write('.env', 'API_KEY=REAL\n');
+      const cases = [
+        ['u1', { 'a/s': { link: '.' }, 'a/e': { link: '\u017F/../..' } }, 'a/e'],
+        ['u2', { 'a/\u00e9': { link: '.' }, 'a/e': { link: 'e\u0301/../..' } }, 'a/e'],
+        ['u3', { 'a/s': { link: '.' }, 'fixtures/settings.txt': { link: '../a/\u017F/\u017F/../../../clone/.env' } }, 'fixtures/settings.txt'],
+        // u4: the link's own name is folded (an ASCII target walks through `a/\u017F`, which APFS reads as `a/s`).
+        ['u4', { 'a/\u017F': { link: '.' }, 'a/e': { link: 's/../..' } }, 'a/e'],
+      ];
+      for (const [slug, files, named] of cases) {
+        pushBranch(sb, `spike/${slug}`, slug, files);
+        const r = sb.resume(slug);
+        assert.equal(r.code, 1, `${slug}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.startsWith('outward_symlink:') && r.stderr.includes(JSON.stringify(named)), `${slug}: ${r.stderr}`);
+        assert.equal(fs.existsSync(sb.wt(`spike-${slug}`)), false, `${slug}: no worktree, nothing to read through`);
+      }
+    });
+  });
+
+  test('CT-IG-64 (#398 review N5): core.hooksPath is read with git\'s own ~ expansion; a ~user git cannot expand fails closed', async () => {
+    await withSandboxAsync(async (sb) => {
+      pushBranch(sb, 'spike/t', 't', { 'tools/hooks/pre-commit': '#!/bin/sh\nexit 0\n' });
+      // ~/ is HOME (the sandbox's home); from there the worktree resume would create.
+      gitC(sb.repo, ['config', 'core.hooksPath', '~/../worktrees/spike-t/tools/hooks']);
+      let r = sb.resume('t');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('control_path:') && r.stderr.includes('"tools/hooks/pre-commit"'), r.stderr);
+      gitC(sb.repo, ['config', 'core.hooksPath', '~no-such-user-395/hooks']);
+      r = sb.resume('t');
+      // git itself already refuses such a config on its first command; either way nothing is judged clean.
+      assert.equal(r.code, 4, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /failed to expand user dir/);
+      assert.equal(fs.existsSync(sb.wt('spike-t')), false, 'no worktree');
+      // configuredHooksDir on its own: a value git cannot expand is an error with its own token, never ''.
+      await assert.rejects(configuredHooksDir(sb.repo, sb.env, [sb.wt('spike-t')]), (e) => e.token === 'hooks_path_unreadable' && e.exitCode === 4);
+      fs.writeFileSync(path.join(sb.repo, '.git', 'config'), fs.readFileSync(path.join(sb.repo, '.git', 'config'), 'utf8').replace(/^\s*hooksPath = .*\n/m, ''));
+      assert.equal(await configuredHooksDir(sb.repo, sb.env, []), '', 'unset is no hooks directory');
+    });
+  });
+
   test('#395: normalizeHooksDir reads an absolute value inside a worktree root as relative, and symlinkLeaves follows the tree', () => {
     const root = '/w/worktrees/spike-a';
     assert.equal(normalizeHooksDir(`${root}/tools/hooks`, [root]), 'tools/hooks');
@@ -642,6 +723,20 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
     assert.equal(symlinkLeaves('l', links({ l: '..\\x' })), true, 'a backslash reads as a separator');
     assert.equal(symlinkLeaves('a/e', links({ 'a/d': '.', 'a/e': 'D/../..' })), true, 'a case-folded lookup counts');
     assert.equal(symlinkLeaves('s/alias', links({ 's/alias': 'real.ts' })), false, 'a sibling file');
+    // #398 review I1, I2, N5: folding as APFS does, and failing closed on a non-ASCII target or a ~user value.
+    assert.equal(symlinkLeaves('a/e', links({ 'a/s': '.', 'a/e': '\u017F/../..' })), true, 'u1: a long s reaches the link named s');
+    assert.equal(symlinkLeaves('a/e', links({ 'a/\u00e9': '.', 'a/e': 'e\u0301/../..' })), true, 'u2: an NFD name reaches the NFC link');
+    assert.equal(symlinkLeaves('f/x', links({ 'a/s': '.', 'f/x': '../a/\u017F/\u017F/../../../clone/.env' })), true, 'u3');
+    assert.equal(symlinkLeaves('f/x', links({ 'f/x': 'caf\u00e9.txt' })), true, 'any non-ASCII target fails closed');
+    assert.equal(symlinkLeaves('a/e', links({ 'a/\u017F': '.', 'a/e': 's/../..' })), true, 'u4: a link named with a long s is reached by an ASCII s');
+    assert.equal(normalizeHooksDir(`${root}/.Hu\u017Fky`, [root]), '.husky', 'an absolute value is folded as the paths are');
+    assert.equal(normalizeHooksDir('outils/croche\u0301s', [root]), 'outils/croch\u00e9s', 'NFD reads as NFC');
+    assert.equal(normalizeHooksDir('~bob/hooks', [root], '/home/u'), '', 'a ~user form is git\'s to expand (configuredHooksDir)');
+    assert.equal(isControlPath('.hu\u017Fky/pre-commit'), true);
+    assert.equal(isControlPath('.hus\u212Ay'), true);
+    assert.equal(isControlPath('outils/croche\u0301s/pre-commit', normalizeHooksDir('outils/croch\u00e9s')), true);
+    assert.equal(isCredentialFile('credential\u017F.json'), true);
+    assert.equal(isCredentialFile('home/.ssh/id_r\u017Fa'), true);
   });
 
   test('CT-IG-64: a clean spike/y resumed from a fresh clone gets a worktree at the origin tip with the spec readable', () => {

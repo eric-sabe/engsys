@@ -30,7 +30,11 @@
 #             and read its own agent instructions. A ref deletion pushes no
 #             commits and is not checked. If the merge base cannot be computed,
 #             the push is refused. Grafts and replace refs are off, so neither
-#             can move the merge base past a control path.
+#             can move the merge base past a control path. This hook folds ASCII
+#             case only, and a case-insensitive disk (APFS) also folds Unicode
+#             (.huſky/ is .husky/ there), so a contained push that changes any
+#             path holding a non-ASCII byte is refused too: contained branches
+#             take ASCII paths only at push.
 #
 #    `git push --no-verify` skips every hook, this one included; CI (the
 #    contained-branch guard and the secret scan) still applies.
@@ -82,7 +86,7 @@ is_control_path() {
       .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss] | .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss]/* | \
       .[Cc][Ll][Aa][Uu][Dd][Ee] | .[Cc][Ll][Aa][Uu][Dd][Ee]/* | .[Aa][Gg][Ee][Nn][Tt][Ss] | .[Aa][Gg][Ee][Nn][Tt][Ss]/* | \
       .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii] | .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii]/* | \
-      .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*) return 0 ;;
+      .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]* | .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*/*) return 0 ;;
   esac
   case "$1" in
     .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | [Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll] | \
@@ -147,22 +151,26 @@ targets_default() {
   return 0
 }
 
-# The control paths a pushed tip changes against its merge base(s) with the default branch. Prints each one,
-# escaped, on its own line (with repeats: the caller sorts them unique). Exit 2: no default branch; 3: no merge
-# base; 4: the diff failed.
+# The control paths a pushed tip changes against its merge base(s) with the default branch, each on its own line as
+# `C <escaped path>`, and every changed path holding a non-ASCII byte as `U <escaped path>` (with repeats: the caller
+# sorts them unique). The non-ASCII test runs tr per path only when the diff holds such a byte at all. Exit 2: no
+# default branch; 3: no merge base; 4: the diff failed.
 LIST=""
 cleanup() { [ -n "$LIST" ] && rm -f "$LIST"; }
 trap cleanup EXIT
 changed_control_paths() { # <tip sha>
-  local tip="$1" mbs mb path
+  local tip="$1" mbs mb path high
   resolve_default || return 2
   mbs="$(git merge-base --all "$DEFAULT_TIP" "$tip" 2>/dev/null)" || return 3
   [ -n "$mbs" ] || return 3
   while IFS= read -r mb; do
     is_sha "$mb" || return 3
     git diff --name-only -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=none "$mb" "$tip" -- >"$LIST" 2>/dev/null || return 4
+    high=""
+    [ -n "$(LC_ALL=C tr -d '\000-\177' <"$LIST")" ] && high=1
     while IFS= read -r -d '' path; do
-      if is_control_path "$path"; then printf '%q\n' "$path"; fi
+      if is_control_path "$path"; then printf 'C %q\n' "$path"; fi
+      if [ -n "$high" ] && [ -n "$(printf '%s' "$path" | LC_ALL=C tr -d '\000-\177')" ]; then printf 'U %q\n' "$path"; fi
     done <"$LIST"
   done <<<"$mbs"
   return 0
@@ -270,7 +278,10 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"); refusing rather than checking an empty diff"
     elif [ -n "$hits" ]; then
       while IFS= read -r h; do
-        refuse "NA-IG-8: $qc changes the control path $h"
+        case "$h" in
+          "C "*) refuse "NA-IG-8: $qc changes the control path ${h#C }" ;;
+          *) refuse "NA-IG-8: $qc changes the non-ASCII path ${h#U }, which a case-insensitive disk can read as a control path; contained branches take ASCII paths only at push" ;;
+        esac
       done <<<"$hits"
     fi
   fi

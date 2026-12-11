@@ -50,7 +50,7 @@ import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { REPO_RE, ghRunner, resolveGh } from '../lib/issue-contract.mjs';
 import { matchRules, reviewerRules } from '../lib/ruleset-gates.mjs';
-import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
+import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, foldPath, isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
 import { BRANCH_RE, DUPLICATE_KEYS, SLUG_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { FLEET_ID_RE, checkOrigin, readSpecFile, scanSecrets, slugOfSpecPath } from './land-spec.mjs';
 
@@ -106,7 +106,6 @@ const failed = (token, detail) => new StartError(EXIT.FAILED, token, detail);
 // Path rules (shared with explore-checkpoint.mjs)
 // ---------------------------------------------------------------------------------------------
 
-const lower = (p) => String(p ?? '').toLowerCase();
 
 /** `p` with its longest existing prefix resolved through symlinks (realpath), the rest appended; `p` when none resolves. */
 function realish(p) {
@@ -120,18 +119,20 @@ function realish(p) {
 
 /**
  * The repository's `core.hooksPath` as a path inside the worktree: normalized (`tools/../tools/hooks`, `./Tools//Hooks/`
- * and `tools/hooks/.` all read as `tools/hooks`), lowercased; `.` when it is the worktree's root. An absolute value
- * (or `~/...`, which git expands with $HOME) is resolved against each of `roots`, the worktree paths it could name (the
- * worktree resume creates, or the one a checkpoint runs in): inside one it is read as that relative path, since the
- * hooks are then the branch's own files. Compared lexically and through realpath, case-insensitively, so a symlinked
- * temp directory or another case cannot hide it. '' when it is unset, or names a directory outside every root.
+ * and `tools/hooks/.` all read as `tools/hooks`), folded (tripwire-paths.mjs foldPath, as isControlPath folds the paths
+ * it is compared with); `.` when it is the worktree's root. An absolute value (or `~/...`, expanded with `home`) is
+ * resolved against each of `roots`, the worktree paths it could name (the worktree resume creates, or the one a
+ * checkpoint runs in): inside one it is read as that relative path, since the hooks are then the branch's own files.
+ * Compared lexically and through realpath, folded, so a symlinked temp directory, another case or another
+ * normalization form cannot hide it. '' when it is unset, names a directory outside every root, or is a `~user/...`
+ * form this pure function cannot expand (configuredHooksDir has git expand it first, so it never passes one).
  */
 export function normalizeHooksDir(value, roots = [], home = '') {
   let v = String(value ?? '').trim();
   if (!v) return '';
   if (v.startsWith('~/') && home) v = path.join(home, v.slice(2));
   if (v.startsWith('/')) {
-    const fold = (p) => path.posix.normalize(p).replace(/\/+$/, '').toLowerCase();
+    const fold = (p) => foldPath(path.posix.normalize(p).replace(/\/+$/, ''));
     for (const a of new Set([fold(v), fold(realish(v))])) {
       for (const r of roots.filter(Boolean)) {
         for (const root of new Set([fold(String(r)), fold(realish(String(r)))])) {
@@ -147,25 +148,36 @@ export function normalizeHooksDir(value, roots = [], home = '') {
   const n = path.posix.normalize(v).replace(/\/+$/, '');
   if (!n || n === '..' || n.startsWith('../')) return '';
   if (n === '.') return '.';
-  return n.replace(/^\.\//, '').toLowerCase();
+  return foldPath(n.replace(/^\.\//, ''));
 }
 
-/** The repository's core.hooksPath as read from `cwd` (normalizeHooksDir against `roots`, the target worktree paths). */
+/**
+ * The repository's core.hooksPath as read from `cwd` (normalizeHooksDir against `roots`, the target worktree paths).
+ * It is read with `--type=path`, so git itself expands `~/` and `~user/` exactly as it does when it runs the hooks. A
+ * value git cannot expand (`~nosuchuser/hooks`) cannot be judged, so it fails closed: a StartError (exit 4,
+ * `hooks_path_unreadable`), never an empty hooks directory. Exit 1 from git config is "not set".
+ */
 export async function configuredHooksDir(cwd, env, roots = []) {
-  const r = await runGit(['config', '--get', 'core.hooksPath'], { cwd, env });
-  return normalizeHooksDir(r.code === 0 ? r.stdout : '', roots, env?.HOME ?? '');
+  const r = await runGit(['config', '--type=path', '--get', 'core.hooksPath'], { cwd, env });
+  if (r.code === 1) return '';
+  if (r.code !== 0) throw failed('hooks_path_unreadable', `git cannot read or expand core.hooksPath (${oneLine(r.stderr, 160)}); it may name the branch's own hooks, so nothing is judged clean. Fix or unset core.hooksPath and re-run.`);
+  return normalizeHooksDir(r.stdout, roots, env?.HOME ?? '');
 }
 
 /** Is the basename of `p` a `.env` name (`.env`, `.env.example`, `.env.local`, ...)? A symlink by such a name is a credential finding. */
 export function isEnvName(p) {
-  const base = lower(p).split('/').pop();
+  const base = foldPath(p).split('/').pop();
   return base === '.env' || base.startsWith('.env.');
 }
 
-/** A symlink target's components, or null when it is absolute (or empty), which leaves the worktree by definition. */
+/**
+ * A symlink target's components, or null when it leaves the worktree by definition: absolute, empty, or holding any
+ * character outside ASCII. A case-insensitive, normalization-insensitive disk (APFS) can read a non-ASCII component as
+ * an ASCII one (`ſ` as `s`, an NFD `é` as the NFC one), so such a target cannot be walked with certainty: fail closed.
+ */
 function linkParts(target) {
   const t = String(target ?? '').replace(/\\/g, '/');
-  if (!t || t.startsWith('/') || /^[A-Za-z]:/.test(t)) return null;
+  if (!t || t.startsWith('/') || /^[A-Za-z]:/.test(t) || /[^\x00-\x7f]/.test(t)) return null;
   return t.split('/');
 }
 
@@ -175,12 +187,13 @@ const MAX_LINK_HOPS = 40;
  * Does following the symlink at `linkPath` leave the worktree? `targets` maps every symlink path in the commit to its
  * target. The target is walked a component at a time from the link's directory, and a component that is itself a
  * symlink in the commit is replaced by its target, as the kernel would; `..` above the root, an absolute target on the
- * way, or more than 40 hops (a loop) leaves. Run with exact and with case-folded lookups, and leaving under either
- * counts, because a case-insensitive disk resolves `D/..` through a link named `d`. Pure.
+ * way, a target holding a non-ASCII character, or more than 40 hops (a loop) leaves. Run with exact and with folded
+ * lookups (foldPath, the same key for the walked path and the map), and leaving under either counts, because a
+ * case-insensitive disk resolves `D/..` or `ſ/..` through a link named `d` or `s`. Pure.
  */
 export function symlinkLeaves(linkPath, targets) {
   return [false, true].some((fold) => {
-    const key = fold ? (s) => s.toLowerCase() : (s) => s;
+    const key = fold ? foldPath : (s) => s;
     const map = new Map([...targets].map(([p, t]) => [key(p), t]));
     const first = linkParts(targets.get(linkPath));
     if (!first) return true;
