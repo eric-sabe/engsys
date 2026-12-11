@@ -1190,6 +1190,28 @@ describe('CT-IG-66: land-spec --from concludes in two commits (#351)', () => {
     });
   });
 
+  test('CT-IG-66 (review round 1, W2): a spike that merged the moved default branch still reports the first-commit check as pass', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb);
+      // The default branch moves on (another machine), and the spike merges it in, then pushes.
+      const o = sb.other();
+      gitC(o, ['pull', '-q', 'origin', 'trunk']);
+      fs.writeFileSync(path.join(o, 'README.md'), 'readme, moved on\n');
+      fs.mkdirSync(path.join(o, 'lib'), { recursive: true });
+      fs.writeFileSync(path.join(o, 'lib', 'new.ts'), 'new\n');
+      gitC(o, ['add', '-A']);
+      gitC(o, ['commit', '-q', '-m', 'trunk moves']);
+      gitC(o, ['push', '-q', 'origin', 'HEAD:trunk']);
+      gitC(sp.wt, ['fetch', '-q', 'origin', 'trunk']);
+      gitC(sp.wt, ['merge', '-q', '--no-edit', 'origin/trunk']);
+      gitC(sp.wt, ['push', '-q', 'origin', 'spike/a']);
+      sp.edit((t) => concludeEdit(t));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /^first-commit check: pass \([0-9a-f]{12} changes only docs\/specs\/a\.md\)$/m);
+    });
+  });
+
   test('CT-IG-66: the first-commit check is reported as fail when the first commit also touched src/x', () => {
     withSandbox((sb) => {
       fs.mkdirSync(path.join(sb.repo, 'src'), { recursive: true });
