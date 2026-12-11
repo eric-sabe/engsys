@@ -6,7 +6,8 @@
 // its classic protection. Every call's argv is logged, one JSON line, to $ES_LOG, and anything it does not model fails,
 // so an unexpected write cannot succeed unnoticed.
 //
-//   ES_STATE  path of a JSON state file: { repo, default, bare, private (default true),
+//   ES_STATE  path of a JSON state file: { repo, default, bare, private (default true; null leaves `private` and
+//               `visibility` out of the answer),
 //               rules: [branch rule] (default []), rulesStatus: <HTTP status served instead of the rules, e.g. 403>,
 //               rulesets: { "<id>": ruleset } (others 404), protection: object (default 404), protectionStatus }
 //   ES_LOG    every invocation's argv, appended as one JSON line.
@@ -32,6 +33,7 @@ if (argv[0] === 'api' && argv[1] === '-i') {
   const repo = `/repos/${state.repo}`;
   let m;
   if (route === repo) {
+    if (state.private === null) reply(200, { full_name: state.repo, default_branch: state.default });
     const priv = state.private !== false;
     reply(200, { full_name: state.repo, default_branch: state.default, private: priv, visibility: priv ? 'private' : 'public' });
   }

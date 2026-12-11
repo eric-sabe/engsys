@@ -135,16 +135,21 @@ export function isControlPath(p, hooksDir = '') {
 }
 
 /**
- * The repository's `core.hooksPath` when it is a path inside the worktree (relative, no `..`): lowercased, without
- * `./` or a trailing `/`. '' when it is unset, absolute or outside (an absolute hooks directory is not on any branch).
+ * The repository's `core.hooksPath` when it is a path inside the worktree: normalized (`tools/../tools/hooks`,
+ * `./Tools//Hooks/` and `tools/hooks/.` all read as `tools/hooks`), lowercased. '' when it is unset, absolute, or
+ * escapes the worktree once normalized (an absolute or outside hooks directory is not on any branch).
  */
+export function normalizeHooksDir(value) {
+  const v = String(value ?? '').trim();
+  if (!v || v.startsWith('/') || v.startsWith('~') || /^[A-Za-z]:/.test(v) || v.includes('\\')) return '';
+  const n = path.posix.normalize(v).replace(/\/+$/, '');
+  if (!n || n === '.' || n === '..' || n.startsWith('../')) return '';
+  return n.replace(/^\.\//, '').toLowerCase();
+}
+
 export async function configuredHooksDir(cwd, env) {
   const r = await runGit(['config', '--get', 'core.hooksPath'], { cwd, env });
-  const v = r.code === 0 ? r.stdout.trim() : '';
-  if (!v || v.startsWith('/') || v.startsWith('~') || /^[A-Za-z]:/.test(v) || v.includes('\\')) return '';
-  const segs = v.split('/').filter((x) => x && x !== '.');
-  if (!segs.length || segs.includes('..')) return '';
-  return segs.join('/').toLowerCase();
+  return normalizeHooksDir(r.code === 0 ? r.stdout : '');
 }
 
 /** Does a basename (lowercase) match a pattern with `*` wildcards? Prefix, suffix and in-order substring tests only. */
@@ -160,6 +165,12 @@ function globName(name, pattern) {
   }
   const last = parts[parts.length - 1];
   return name.length - last.length >= at && name.endsWith(last);
+}
+
+/** Is the basename of `p` a `.env` name (`.env`, `.env.example`, `.env.local`, ...)? A symlink by such a name is a credential finding. */
+export function isEnvName(p) {
+  const base = lower(p).split('/').pop();
+  return base === '.env' || base.startsWith('.env.');
 }
 
 /** Is `p` a credential file (its basename, at any depth)? `.env.example` is not. */
@@ -355,7 +366,13 @@ export function containmentLevel({ workflow, rules = [], rulesError, rulesets = 
       ...list.filter((r) => r.type === 'pull_request').map(rs),
       ...(prot?.required_pull_request_reviews && typeof prot.required_pull_request_reviews === 'object' ? [{ kind: 'classic', pr: true }] : []),
     ],
-    d: reviewerRules(list).filter((rr) => Number(rr.minimumApprovals) >= 1 && (matchRules([rr], GITHUB_PROBES).rules[0]?.files.length ?? 0) === GITHUB_PROBES.length)
+    // ruleset-gates' reviewerRules reads a missing minimum_approvals as 1 (right for Merge Monster, which then gates
+    // more); here a missing, null or non-integer value is no review at all, so the level only ever falls.
+    d: reviewerRules(list.filter((r) => r.type === 'pull_request').map((r) => ({
+      ...r,
+      parameters: { ...r.parameters, required_reviewers: (r.parameters?.required_reviewers ?? []).filter((x) => Number.isInteger(x?.minimum_approvals) && x.minimum_approvals >= 1) },
+    })))
+      .filter((rr) => (matchRules([rr], GITHUB_PROBES).rules[0]?.files.length ?? 0) === GITHUB_PROBES.length)
       .map((rr) => ({ kind: 'ruleset', id: rr.rulesetId })),
   };
   // Classic protection binds admins only with enforce_admins, and its pull-request rule binds nobody listed in
@@ -592,7 +609,8 @@ async function start(ctx, argvPath) {
 
   // --- 4. the worktree, hooks off: no project hook and no bootstrap env sync runs while it is set up ---
   fs.mkdirSync(path.dirname(worktree), { recursive: true });
-  const add = await runGit(['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--no-track', '-b', branch, '--', worktree, commit], { cwd: ctx.top, env: ctx.env });
+  // Filters are not hooks: with git-lfs configured, the checkout would fetch from the URL a branch's .lfsconfig names.
+  const add = await runGit(['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--no-track', '-b', branch, '--', worktree, commit], { cwd: ctx.top, env: { ...ctx.env, GIT_LFS_SKIP_SMUDGE: '1' } });
   if (add.code !== 0) {
     await rollback(ctx, { branch: (await localBranch(ctx, branch)) === commit ? branch : null });
     throw failed('worktree_failed', `git worktree add ${worktree}: ${oneLine(add.stderr)}`);
@@ -649,6 +667,22 @@ function isLink(p) {
 // Resume
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * The credential findings among `changed` (paths `commit` changes against its merge base): credential file names that
+ * `commit` holds, and any `.env*` name that `commit` holds as a symlink (mode 120000), `.env.example` included, since a
+ * linked `.env.example` reads whatever it points at.
+ */
+async function credentialFindings(ctx, commit, changed) {
+  const out = [];
+  for (const p of changed) {
+    if (!isCredentialFile(p) && !isEnvName(p)) continue;
+    const b = await blobAt(ctx.top, ctx.env, commit, p);
+    if (!b) continue; // deleted: nothing is pushed or checked out
+    if (isCredentialFile(p) || b.mode === '120000') out.push(p);
+  }
+  return out;
+}
+
 /** Refuse, naming them, the control paths `tip` changes against its merge base with the default tip. */
 async function checkControlPaths(ctx, tip, defTip, branch) {
   const changed = await changedSinceMergeBase(ctx.top, ctx.env, defTip, tip);
@@ -684,7 +718,7 @@ async function resume(ctx, slug) {
     await fetchCommit(ctx, tip, `the tip of ${branch}`);
     // NA-IG-8 and NA-IG-4: the checks run on the origin tip BEFORE anything is checked out.
     const changed = await checkControlPaths(ctx, tip, defTip, branch);
-    const creds = changed.filter(isCredentialFile);
+    const creds = await credentialFindings(ctx, tip, changed);
     if (creds.length) throw refuse('credential_file', `${branch} (${tip.slice(0, 12)}) adds credential files, so it is not checked out: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
     const spec = await blobAt(ctx.top, ctx.env, tip, rel);
     if (!spec || spec.mode !== '100644' || spec.type !== 'blob') throw refuse('spec_missing', `${branch} has no regular file ${rel} at ${tip.slice(0, 12)}; it is not a spike or prototype branch this script made`);
@@ -703,7 +737,7 @@ async function resume(ctx, slug) {
     if (local && local !== tip) throw refuse('local_branch_differs', `the local branch ${branch} is at ${local.slice(0, 12)}, origin at ${tip.slice(0, 12)}; resume will not discard local commits. Push or remove the local branch, then re-run.`);
     fs.mkdirSync(path.dirname(worktree), { recursive: true });
     const args = local ? ['worktree', 'add', '--', worktree, branch] : ['worktree', 'add', '--no-track', '-b', branch, '--', worktree, tip];
-    const add = await runGit(['-c', 'core.hooksPath=/dev/null', ...args], { cwd: ctx.top, env: ctx.env });
+    const add = await runGit(['-c', 'core.hooksPath=/dev/null', ...args], { cwd: ctx.top, env: { ...ctx.env, GIT_LFS_SKIP_SMUDGE: '1' } });
     if (add.code !== 0) {
       if (!local) await rollback(ctx, { branch: (await localBranch(ctx, branch)) === tip ? branch : null });
       throw failed('worktree_failed', `git worktree add ${worktree}: ${oneLine(add.stderr)}`);
@@ -739,7 +773,7 @@ async function resume(ctx, slug) {
   if (rev.code !== 0) throw failed('git_failed', `listing the commits of ${branch}: ${oneLine(rev.stderr)}`);
   for (const c of rev.stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
     const changed = await checkControlPaths(ctx, c, defTip, branch);
-    const creds = changed.filter(isCredentialFile);
+    const creds = await credentialFindings(ctx, c, changed);
     if (creds.length) throw refuse('credential_file', `${branch} (commit ${c.slice(0, 12)}) adds credential files, so it is not pushed: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}`);
   }
   const push = await pushCreate(ctx, worktree, tip, branch);

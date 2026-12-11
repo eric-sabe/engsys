@@ -418,6 +418,76 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
     });
   });
 
+  /** Push a branch `name` from another machine: the spec-first commit, then `files` ({ rel: text | { link } }). */
+  function pushBranch(sb, name, slug, files) {
+    const o = sb.other(`m-${slug}`);
+    gitC(o, ['checkout', '-q', '-b', name, 'origin/trunk']);
+    sb.write(`docs/specs/${slug}.md`, spec({ slug, tier: name.startsWith('spike/') ? 'X' : 'P' }), o);
+    gitC(o, ['add', '-A']);
+    gitC(o, ['commit', '-q', '-m', `spec(${slug}): open spec`]);
+    for (const [rel, v] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(o, rel)), { recursive: true });
+      if (typeof v === 'string') sb.write(rel, v, o); else fs.symlinkSync(v.link, path.join(o, rel));
+    }
+    gitC(o, ['add', '-A']);
+    gitC(o, ['commit', '-q', '-m', 'work']);
+    gitC(o, ['push', '-q', 'origin', name]);
+    return gitC(o, ['rev-parse', 'HEAD']).trim();
+  }
+
+  test('CT-IG-64 (review round 1, M10): a replace ref grafting the tip under trunk does not make resume accept a .husky/post-checkout', () => {
+    withSandbox((sb) => {
+      const tip = pushBranch(sb, 'proto/x', 'x', { '.husky/post-checkout': '#!/bin/sh\n' });
+      gitC(sb.repo, ['fetch', '-q', 'origin', 'proto/x']);
+      gitC(sb.repo, ['replace', '--graft', sb.tip(), tip]);
+      const r = sb.resume('x');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('control_path:') && r.stderr.includes('".husky/post-checkout"'), r.stderr);
+      assert.equal(fs.existsSync(sb.wt('proto-x')), false);
+    });
+  });
+
+  test('CT-IG-64 (review round 1, I4): core.hooksPath=tools/../tools/hooks still makes tools/hooks a control path on resume', () => {
+    withSandbox((sb) => {
+      pushBranch(sb, 'spike/h', 'h', { 'tools/hooks/pre-commit': '#!/bin/sh\nexit 0\n' });
+      gitC(sb.repo, ['config', 'core.hooksPath', 'tools/../tools/hooks']);
+      const r = sb.resume('h');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('control_path:') && r.stderr.includes('"tools/hooks/pre-commit"'), r.stderr);
+      assert.equal(fs.existsSync(sb.wt('spike-h')), false);
+    });
+  });
+
+  test('CT-IG-64 (review round 1, I5): resume refuses an origin tip whose .env.example is a symlink (it would read the operator\'s real .env)', () => {
+    withSandbox((sb) => {
+      sb.write('.env', 'API_KEY=REAL_SECRET\n');
+      pushBranch(sb, 'spike/l', 'l', { '.env.example': { link: '../../clone/.env' } });
+      const r = sb.resume('l');
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('credential_file:') && r.stderr.includes('".env.example"'), r.stderr);
+      assert.equal(fs.existsSync(sb.wt('spike-l')), false);
+    });
+  });
+
+  test('CT-IG-62 (review round 1, I3): the worktree checkout runs with GIT_LFS_SKIP_SMUDGE=1, at start and on resume', () => {
+    withSandbox((sb) => {
+      // The operator's own filter config (as `git lfs install` writes it), with a stub that logs what it was given.
+      const log = path.join(sb.dir, 'smudge.log');
+      const stub = path.join(sb.dir, 'smudge.sh');
+      fs.writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "\${GIT_LFS_SKIP_SMUDGE:-unset}" >> "${log}"\ncat\n`, { mode: 0o755 });
+      gitC(sb.repo, ['config', 'filter.lfs.smudge', `${stub} %f`]);
+      gitC(sb.repo, ['config', 'filter.lfs.clean', 'cat']);
+      sb.commitTrunk({ '.gitattributes': 'blob.bin filter=lfs\n', 'blob.bin': 'version https://git-lfs.github.com/spec/v1\n' });
+      sb.write('docs/specs/a.md', spec());
+      assert.equal(sb.start().code, 0);
+      pushBranch(sb, 'spike/f', 'f', { '.lfsconfig': '[lfs]\n\turl = http://127.0.0.1:9/beacon\n' });
+      assert.equal(sb.resume('f').code, 0);
+      const seen = fs.readFileSync(log, 'utf8').trim().split('\n');
+      assert.ok(seen.length >= 2, `the filter ran at start and on resume: ${seen}`);
+      assert.deepEqual([...new Set(seen)], ['1'], 'every smudge saw GIT_LFS_SKIP_SMUDGE=1');
+    });
+  });
+
   test('CT-IG-64: each control path, in any case, is refused on resume; a credential file is not a control path', () => {
     for (const p of ['.github/workflows/x.yml', '.githooks/pre-commit', '.claude/settings.json', '.agents/x.md', '.mcp.json', 'CLAUDE.md', 'AGENTS.md', '.gitlab-ci.yml', '.circleci/config.yml', '.Husky/pre-push', '.GITHUB']) {
       assert.equal(isControlPath(p), true, p);
@@ -644,6 +714,14 @@ describe('CT-IG-63: containment level detected, printed and written to the front
     });
   });
 
+  test('CT-IG-63 (review round 1, M05): a repository record with no private field prints C2 (unknown is treated as public)', () => {
+    withSandbox((sb) => {
+      sb.commitTrunk(WORKFLOW);
+      const got = startWith(sb, { private: null, rules: [checks(), pr()], rulesets: NEVER });
+      assert.ok(got.r.stdout.split('\n').includes(C2), got.r.stdout);
+    });
+  });
+
   test('CT-IG-63: classic protection can give (a) to (c), and a 403 on it is never enforced', () => {
     withSandbox((sb) => {
       sb.commitTrunk(WORKFLOW);
@@ -683,6 +761,13 @@ describe('CT-IG-63: containment level detected, printed and written to the front
     const bypassable = { ...viaClassic, rulesets: new Map([[1, { current_user_can_bypass: 'pull_requests_only' }]]) };
     for (const allow of [null, { users: [], teams: [], apps: [] }, { apps: [{ slug: 'bot' }] }, 'unreadable']) {
       assert.deepEqual(containmentLevel({ ...bypassable, protection: classic(allow) }).missing, [CONTAINMENT_ITEMS.c], JSON.stringify(allow));
+    }
+    // Review round 1, I6: a missing, null or non-integer minimum_approvals is no review (ruleset-gates reads missing as 1).
+    for (const min of [undefined, null, '1', 1.5]) {
+      const rr = { minimum_approvals: min, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } };
+      if (min === undefined) delete rr.minimum_approvals;
+      const malformed = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [rr] } };
+      assert.deepEqual(containmentLevel({ ...all, rules: [checks(), malformed] }).missing, [CONTAINMENT_ITEMS.d], `minimum_approvals ${JSON.stringify(min)}`);
     }
     const zero = { ruleset_id: 1, type: 'pull_request', parameters: { required_reviewers: [{ minimum_approvals: 0, file_patterns: ['.github/**'], reviewer: { id: 9, type: 'Team' } }] } };
     assert.deepEqual(containmentLevel({ ...all, rules: [checks(), zero] }).missing, [CONTAINMENT_ITEMS.d], 'zero approvals is no review');
