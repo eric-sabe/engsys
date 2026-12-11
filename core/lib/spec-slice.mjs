@@ -864,7 +864,7 @@ function git(repoRoot, args, opts = {}) {
     cwd: repoRoot,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...scrubbedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+    env: { ...scrubbedGitEnv(), GIT_NAMESPACE: undefined, GIT_TERMINAL_PROMPT: '0' },
     maxBuffer: 64 * 1024 * 1024,
     ...opts,
   });

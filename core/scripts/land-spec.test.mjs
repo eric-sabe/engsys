@@ -1132,9 +1132,17 @@ function makeSpike(sb, { slug = 'a', tier = 'X', firstAlsoTouches = null } = {})
 }
 
 /** `spec-slice --open` from the operator clone: the open slugs. */
-function openSlugs(sb) {
+/** spec-slice --open's slugs. `namespace` puts a decoy GIT_NAMESPACE in this process's environment for the call. */
+function openSlugs(sb, { namespace } = {}) {
   let out = '';
-  const code = specSliceMain(['--repo-root', sb.repo, '--open'], { out: { write: (x) => { out += x; } }, err: { write: () => {} } });
+  const saved = process.env.GIT_NAMESPACE;
+  if (namespace) process.env.GIT_NAMESPACE = namespace;
+  let code;
+  try {
+    code = specSliceMain(['--repo-root', sb.repo, '--open'], { out: { write: (x) => { out += x; } }, err: { write: () => {} } });
+  } finally {
+    if (saved === undefined) delete process.env.GIT_NAMESPACE; else process.env.GIT_NAMESPACE = saved;
+  }
   assert.equal(code, 0);
   return out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).slug);
 }
@@ -1143,15 +1151,17 @@ describe('CT-IG-66: land-spec --from concludes in two commits (#351)', () => {
   test('CT-IG-66: final_sha: C and concluded_on stamped; a spec-only conclusion commit with parent C pushed to spike/a; spec/a holds that blob; PR opened; first-commit check pass; --open no longer lists a', () => {
     withSandbox((sb) => {
       const sp = makeSpike(sb);
-      assert.deepEqual(openSlugs(sb), ['a'], 'open before the conclusion');
+      assert.deepEqual(openSlugs(sb, { namespace: 'decoy' }), ['a'], 'open before the conclusion, read outside any GIT_NAMESPACE (review round 1, I10)');
       sp.edit((t) => concludeEdit(t));
       const decoy = path.join(sb.dir, 'decoy.git');
       hermeticGit(sb.dir, ['init', '-q', '--bare', decoy], G);
       const decoyConfig = fs.readFileSync(path.join(decoy, 'config'), 'utf8');
       const days = [new Date().toISOString().slice(0, 10)];
-      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt, extraEnv: { GIT_DIR: decoy, GIT_INDEX_FILE: path.join(sb.dir, 'decoy-index') } });
+      // A decoy GIT_NAMESPACE too (P10 review round 1, I10): it would move both pushes into refs/namespaces/.
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt, extraEnv: { GIT_DIR: decoy, GIT_INDEX_FILE: path.join(sb.dir, 'decoy-index'), GIT_NAMESPACE: 'decoy' } });
       days.push(new Date().toISOString().slice(0, 10));
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.bareGit(['for-each-ref', 'refs/namespaces/']), '', 'nothing pushed into a namespace');
 
       // The conclusion commit: tip of spike/a, one parent C, only the spec.
       const tip = sb.remote('spike/a');

@@ -141,7 +141,8 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
       const tip = sb.tip();
       const t0 = Date.now();
 
-      const r = sb.start('docs/specs/a.md', { extraEnv: { GIT_DIR: decoy, GIT_INDEX_FILE: path.join(sb.dir, 'decoy-index'), GIT_WORK_TREE: path.join(sb.dir, 'decoy-wt') } });
+      // A decoy GIT_NAMESPACE too (review round 1, I10): it would move the push into refs/namespaces/.
+      const r = sb.start('docs/specs/a.md', { extraEnv: { GIT_DIR: decoy, GIT_INDEX_FILE: path.join(sb.dir, 'decoy-index'), GIT_WORK_TREE: path.join(sb.dir, 'decoy-wt'), GIT_NAMESPACE: 'decoy' } });
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
 
       // The worktree, on the branch, from the default branch's tip.
@@ -169,6 +170,7 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
       assert.equal(fs.readFileSync(path.join(decoy, 'config'), 'utf8'), decoyConfig, 'the decoy GIT_DIR config is unchanged');
       assert.equal(fs.existsSync(path.join(sb.dir, 'decoy-index')), false, 'the decoy GIT_INDEX_FILE was never written');
       assert.equal(sb.tip(), tip, 'the default branch itself was not touched');
+      assert.equal(sb.bareGit(['for-each-ref', 'refs/namespaces/']), '', 'nothing pushed into a namespace');
       assert.match(r.stdout.trim().split('\n').at(-1), /^started kind=spike slug=a branch=spike\/a worktree=\S+ commit=[0-9a-f]{40} timebox=90m containment=\w+$/);
     });
   });

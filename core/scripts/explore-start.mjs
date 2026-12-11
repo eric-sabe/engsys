@@ -175,7 +175,8 @@ export function isCredentialFile(p) {
 
 /**
  * Run git with `args` in `cwd`. Resolves { code, stdout, stderr } and never rejects. The environment is
- * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs and grafts off (a
+ * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller) without GIT_NAMESPACE (it would move
+ * every ref a push or ls-remote names into refs/namespaces/), replace refs and grafts off (a
  * grafts file in the common dir would otherwise move every merge base; GIT_GRAFT_FILE names a path that cannot exist,
  * so git reads no grafts and prints no deprecation hint) and literal pathspecs; `index` (a private index file) is set
  * after the scrub. `core.fsmonitor=false` keeps a configured fsmonitor
@@ -186,7 +187,7 @@ export function runGit(args, { cwd, env, index, input, timeout = 120000, buffer 
   return new Promise((resolve) => {
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: buffer ? 'buffer' : 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -206,7 +207,7 @@ async function gitOk(ctx, args, what, opts = {}) {
 }
 
 /** The environment of gh: repo-location variables scrubbed too. */
-const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' });
+const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1' });
 
 // ---------------------------------------------------------------------------------------------
 // Git reads (shared with explore-checkpoint.mjs and proto-ledger.mjs)

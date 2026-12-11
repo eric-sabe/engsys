@@ -355,8 +355,8 @@ export function prText({ slug, frontmatter }) {
 
 /**
  * Run git with `args` in `cwd`. Resolves { code, stdout, stderr } and never rejects. The environment is
- * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller), replace refs off and literal
- * pathspecs; `index` (a temporary index file) is set after the scrub. `core.fsmonitor=false` keeps a configured
+ * scrubbedGitEnv() (no GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ... from the caller) without GIT_NAMESPACE, replace
+ * refs off and literal pathspecs; `index` (a temporary index file) is set after the scrub. `core.fsmonitor=false` keeps a configured
  * fsmonitor command from running.
  */
 function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
@@ -364,7 +364,7 @@ function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
     // The scrub comes first; the private index file (the one location variable this script sets) comes after it.
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -388,7 +388,7 @@ function runTool(bin, args, { cwd, env, timeout = 120000 }) {
 }
 
 /** The environment of gh: repo-location variables scrubbed too, and no replace refs for any git it starts. */
-const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' });
+const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1' });
 
 // ---------------------------------------------------------------------------------------------
 // The run
