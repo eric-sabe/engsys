@@ -130,7 +130,7 @@ work as in § Spike, with `--open --tier P`, `proto/<slug>` and `K0`'s prototype
 execution-tier session dispatches Melvin for the tripwire evaluation). Inputs come from refs at the tip, never from chat: the brief
 (`spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md`), its ledger rows (present and removed) and `git diff --name-status <merge-base>..<tip>`; other files only when a tripwire needs one.
 
-- No argument: candidates are `spec-slice.mjs --open --tier P` and each `tier: X`, `outcome: go` spec that no `promoted_from` names. None: `P5` `Nothing to promote. Start with /prototype <idea> or /spike <question>.`, no writes. Several: a numbered list (slug, kind, age, timebox status), then ask which.
+- Candidates are `spec-slice.mjs --open --tier P` and each `tier: X`, `outcome: go` spec that no `promoted_from` names; a slug argument must match `^[a-z0-9-]+$` and name one. No argument and none: `P5` `Nothing to promote. Start with /prototype <idea> or /spike <question>.`, no writes. Several: a numbered list (slug, kind, age, timebox status), then ask which.
 - A `no-go` or `inconclusive` spike, or a concluded prototype: `P7` `<slug> is concluded (<outcome>). Cite it from /spec, or start a new /spike.` (`/spec` loads it with `spec-slice.mjs --evidence`). An active spike takes only `kill`; `/spike <slug>` concludes it otherwise.
 - A `go` spike skips the verdict and takes keep, its spec never rewritten (skip keep steps 1 and 5; `final_sha` is its own; Nyx's review goes into the product spec).
 - No verdict: ask for one against the kill/keep criteria, evidence beside each. Unclear twice: `P6` `No verdict, nothing changed. /promote <slug> when ready.`, no writes.
@@ -148,7 +148,7 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
    Every tripwire in `## Containment obligations` (a spike's "If built for real") fires, and a dependency manifest or
    lockfile in the diff fires `TW-3`. Judge the rest, citing a file for each one marked not firing. On doubt, rebuild.
 3. `TW-3` fired by any input: dispatch Nyx's promote review (`<engsys-root>/agents/nyx.md`, § Promote Review) with the worktree, slug, tip,
-   merge base and the `secret-scan.yml` run on the tip. Copy `tmp/nyx-promote-<slug>.md` into `## Outcome` as `### Security review at promote (Nyx)` with `reviewed_sha: <tip>`.
+   merge base and the `secret-scan.yml` run on the tip. Copy `tmp/nyx-promote-<slug>.md` (in the operator's checkout, never the worktree) into `## Outcome` as `### Security review at promote (Nyx)` with `reviewed_sha: <tip>`.
 4. Rebuild (any tripwire, or `FINDINGS`) is normal `/spec` work with the prototype as reference. Harden in place needs zero tripwires, a clean secret scan of the range, and no control path, credential file or floor suspect.
 5. Put the tripwire table and the path in `## Outcome`, set `status: concluded` and `outcome: promoted`, run `land-spec.mjs ... --from <branch>`,
    print `P1`: `Promoted <slug>.` / the tripwire table / `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` /

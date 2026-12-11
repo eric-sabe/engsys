@@ -1767,7 +1767,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const p = section('Promote');
     for (const need of [
       'judgement tier', 'dispatches Melvin', 'never from chat', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md',
-      'git diff --name-status <merge-base>..<tip>', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
+      'git diff --name-status <merge-base>..<tip>', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
       'A `go` spike skips the verdict and takes keep, its spec never rewritten', "Nyx's review goes into the product spec", 'An active spike takes only `kill`', 'Unclear twice',
       '`## Decision log`', 'a checkpoint, no PR', '`P3`',
     ]) assert.ok(p.includes(need), `§ Promote covers ${need}`);

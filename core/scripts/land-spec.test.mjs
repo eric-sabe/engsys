@@ -17,7 +17,7 @@ import { CONTRACT_TOKENS } from '../lib/issue-contract.mjs';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MARKER as NYX_MARKER } from '../lib/security-verdict.mjs';
 import { FENCE_RE } from '../lib/spec-slice.mjs';
-import { CLOSING_RE, DISCARD_HEADING, DISCARD_OUTCOMES, FLEET_ID_RE, OUTCOMES_BY_TIER, REFUSED_MARKERS, activate, discardItem, findForgedMarkers, prText, remoteHost, slugOfSpecPath, stampConclusion, withDiscardList } from './land-spec.mjs';
+import { CLOSING_RE, DISCARD_HEADING, DISCARD_OUTCOMES, FLEET_ID_RE, OUTCOMES_BY_TIER, REFUSED_MARKERS, activate, discardItem, findForgedMarkers, parseDiscardList, prText, remoteHost, slugOfSpecPath, stampConclusion, withDiscardList } from './land-spec.mjs';
 import { main as specSliceMain, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1579,6 +1579,70 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
       assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false);
       assert.ok(sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']).includes(`${DISCARD_HEADING}\n\n- "notes.txt"`));
     });
+  });
+
+  test('CT-IG-66 (#357): a change made after the list was written (here by a pre-push hook) is never discarded: nothing is reset, and a warning names it', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >late.txt\nexit 0\n', { mode: 0o755 });
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /warning: nothing was discarded in .*"late\.txt" changed after the list in Outcome was written/);
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'notes.txt'), 'utf8'), 'LISTED\n', 'the listed file is kept too: nothing is reset');
+      assert.equal(fs.readFileSync(path.join(sp.wt, 'late.txt'), 'utf8'), 'late\n');
+      const blob = sb.bareGit(['show', 'refs/heads/proto/a:docs/specs/a.md']);
+      assert.ok(blob.includes(`${DISCARD_HEADING}\n\n- "notes.txt"`) && !blob.includes('late.txt'));
+      assert.equal(lastLine(r.stdout), 'landed spec/a pr=7 url=https://github.com/acme/widget/pull/7');
+    });
+  });
+
+  test('CT-IG-66 (#357, review 2): a re-run after the conclusion is pushed reads the list from the tip; a changed dirty set neither refuses it nor gets discarded', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'LISTED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const sessionEdit = fs.readFileSync(sp.specFile, 'utf8');
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >late.txt\nexit 0\n', { mode: 0o755 });
+      const args = ['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'];
+      const first = sb.land(args, { cwd: sp.wt });
+      assert.equal(first.code, 0, `${first.stdout}\n${first.stderr}`);
+      const tip = sb.remote('proto/a');
+      fs.rmSync(path.join(hooks, 'pre-push'));
+      // The dirty set is now notes.txt and late.txt; the tip lists notes.txt only.
+      const again = sb.land(args, { cwd: sp.wt });
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.match(again.stderr, /nothing was discarded .*"late\.txt"/);
+      assert.ok(fs.existsSync(path.join(sp.wt, 'notes.txt')) && fs.existsSync(path.join(sp.wt, 'late.txt')), 'nothing reset');
+      assert.equal(sb.remote('proto/a'), tip, 'no second conclusion');
+      // A run that stopped before rewriting the file: the session's own edit is back, late.txt is gone. The tip's list
+      // is applied to the edit, it reads as the tip, and the listed file is discarded.
+      fs.writeFileSync(sp.specFile, sessionEdit);
+      fs.rmSync(path.join(sp.wt, 'late.txt'));
+      const third = sb.land(args, { cwd: sp.wt });
+      assert.equal(third.code, 0, `${third.stdout}\n${third.stderr}`);
+      assert.equal(fs.existsSync(path.join(sp.wt, 'notes.txt')), false);
+      assert.equal(sb.remote('proto/a'), tip);
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, review 3): the list goes after a fenced block or comment in Outcome, never inside one; an Outcome that ends in an open block is refused', () => {
+    const fenced = ['## Outcome', '', 'Killed.', '', '```text', '## step 2 of the log', '```', '', '## Appendix', 'x', ''].join('\n');
+    assert.equal(withDiscardList(fenced, ['a.ts']), ['## Outcome', '', 'Killed.', '', '```text', '## step 2 of the log', '```', '', DISCARD_HEADING, '', '- "a.ts"', '', '## Appendix', 'x', ''].join('\n'));
+    const commented = ['## Outcome', '', 'Killed.', '<!--', '## not a heading', '-->', '', '## Appendix', ''].join('\n');
+    assert.ok(withDiscardList(commented, ['a.ts']).includes(`-->\n\n${DISCARD_HEADING}\n\n- "a.ts"\n\n## Appendix`));
+    const tokenOf = (t) => { try { withDiscardList(t, ['a.ts']); return 'ok'; } catch (e) { return e.token; } };
+    assert.equal(tokenOf(['## Outcome', '', 'Killed.', '```', 'open fence', ''].join('\n')), 'outcome_open_block');
+    assert.equal(tokenOf(['## Outcome', '', 'Killed.', '<!-- open comment', ''].join('\n')), 'outcome_open_block');
+    // A heading-shaped line inside a fence that holds the list heading is not the list either.
+    assert.deepEqual(parseDiscardList(['## Outcome', '', '```', DISCARD_HEADING, '', '- "x.ts"', '```', ''].join('\n')), []);
+    assert.deepEqual(parseDiscardList(withDiscardList(fenced, ['b.ts', 'a.ts'])), ['a.ts', 'b.ts']);
   });
 
   test('CT-IG-66 (#357): hostile path names are listed inert (quoted, escaped, no line starting with a marker) and the spec still lands', () => {

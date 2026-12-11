@@ -840,14 +840,12 @@ export function discardItem(p) {
 }
 
 /**
- * `text` with `paths` listed at the end of its `## Outcome` section under DISCARD_HEADING (the section isOutcomeFilled
- * reads: the first `## Outcome` outside a fence or a multi-line comment, up to the next level-2 heading). A list an
- * earlier run wrote there is replaced, so a re-run writes the same bytes. Every other byte is kept. Throws when there is
- * no Outcome section.
+ * The `## Outcome` section of `lines`: its heading is the first `## Outcome` outside a fence or a multi-line comment (the
+ * one isOutcomeFilled reads), and it ends at the next level-2 heading that is outside a fence or comment too. → { start,
+ * end, outside } (outside[k]: line start+1+k is neither in a fence nor in a comment). Refuses a section with no heading,
+ * or one that ends inside an open fence or comment (a list appended there would be code or hidden).
  */
-export function withDiscardList(text, paths) {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const lines = text.split(/\r?\n/);
+function outcomeSection(lines) {
   let fence = null;
   let comment = false;
   let start = -1;
@@ -867,10 +865,46 @@ export function withDiscardList(text, paths) {
     }
   }
   if (start === -1) throw refuse('outcome_empty', 'the spec has no ## Outcome section to list the discarded work in');
-  let end = lines.findIndex((l, i) => i > start && /^##(?!#)[ \t]/.test(l));
-  if (end === -1) end = lines.length;
+  fence = null;
+  comment = false;
+  let end = lines.length;
+  const outside = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i];
+    const f = FENCE_RE.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+      outside.push(false);
+    } else if (comment) {
+      if (l.includes('-->')) comment = false;
+      outside.push(false);
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+      outside.push(false);
+    } else if (/^##(?!#)[ \t]/.test(l)) {
+      end = i;
+      break;
+    } else if (/^ {0,3}<!--/.test(l)) {
+      comment = !l.slice(l.indexOf('<!--') + 4).includes('-->');
+      outside.push(!comment);
+    } else {
+      outside.push(true);
+    }
+  }
+  if (fence || comment) throw refuse('outcome_open_block', `## Outcome ends inside an open ${fence ? 'code fence' : 'HTML comment'}; close it, then re-run (the list of discarded work goes after it)`);
+  return { start, end, outside };
+}
+
+/**
+ * `text` with `paths` listed at the end of its `## Outcome` section (outcomeSection) under DISCARD_HEADING. A list an
+ * earlier run wrote there is replaced, so a re-run writes the same bytes. Every other byte is kept.
+ */
+export function withDiscardList(text, paths) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const { start, end, outside } = outcomeSection(lines);
   let section = lines.slice(start + 1, end);
-  const at = section.findIndex((l) => l === DISCARD_HEADING);
+  const at = section.findIndex((l, k) => outside[k] && l === DISCARD_HEADING);
   if (at !== -1) {
     // The block this function writes: a blank line, the heading, a blank line, the items.
     const begin = at > 0 && section[at - 1] === '' ? at - 1 : at;
@@ -888,6 +922,31 @@ export function withDiscardList(text, paths) {
   const block = unique.length ? ['', DISCARD_HEADING, '', ...items] : [];
   const out = [...lines.slice(0, start + 1), ...section.slice(0, tail), ...block, ...(trailing.length ? trailing : (end < lines.length ? [''] : [])), ...lines.slice(end)];
   return out.join(eol);
+}
+
+/**
+ * The paths a conclusion's Outcome lists under DISCARD_HEADING, decoded from discardItem's form. An item that does not
+ * decode (cut at MAX_DISCARD_ITEM, or the "and N more" line) is left out, so its path counts as unlisted.
+ */
+export function parseDiscardList(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let sec;
+  try { sec = outcomeSection(lines); } catch { return []; }
+  const section = lines.slice(sec.start + 1, sec.end);
+  const at = section.findIndex((l, k) => sec.outside[k] && l === DISCARD_HEADING);
+  if (at === -1) return [];
+  const out = [];
+  for (let k = at + 1; k < section.length; k++) {
+    const l = section[k];
+    if (l === '' && k === at + 1) continue;
+    if (!l.startsWith('- ')) break;
+    const raw = l.slice(2).replace(/\\([`[\]|*_~])/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    try {
+      const p = JSON.parse(raw);
+      if (typeof p === 'string' && discardItem(p) === l) out.push(p);
+    } catch { /* not an item this script wrote */ }
+  }
+  return out;
 }
 
 /** The worktree checked out on refs/heads/<branch> (git worktree list --porcelain -z), or null. */
@@ -961,12 +1020,19 @@ async function isPushedConclusion(ctx, remote, local) {
 /**
  * Reset the contained worktree to its tip (the conclusion commit) and remove its untracked files, ignored ones kept
  * (`git reset --hard`, `git clean -fd`). Runs only after the conclusion commit, whose Outcome lists the paths, is on
- * origin. Anything git leaves (a nested repository) is named in a warning.
+ * origin, and only when the worktree still holds exactly the paths listed (`listed`): a change made after the list was
+ * written (by the session, or by a hook during the push) is never discarded unrecorded; then nothing is reset, and a
+ * warning names the paths. Anything git leaves (a nested repository) is named in a warning too.
  */
-async function discardWorktree(ctx, wt, branch) {
+async function discardWorktree(ctx, wt, branch, listed) {
   const head = await runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: wt, env: ctx.env });
   if (head.stdout.trim() !== `refs/heads/${branch}`) throw failed('worktree_moved', `${wt} is no longer on ${branch}; nothing was discarded`);
   const before = await worktreeStatus(ctx, wt);
+  const unlisted = [...new Set(before.map((e) => e.path))].filter((p) => !listed.has(p));
+  if (unlisted.length) {
+    ctx.err.write(`warning: nothing was discarded in ${wt}: ${unlisted.slice(0, 10).map((p) => JSON.stringify(oneLine(p, 120))).join(', ')} changed after the list in Outcome was written. The worktree keeps all of its work; reset it by hand once nothing in it is needed.\n`);
+    return;
+  }
   await gitOk({ ...ctx, top: wt }, ['reset', '-q', '--hard', 'HEAD'], `resetting ${wt}`);
   await gitOk({ ...ctx, top: wt }, ['clean', '-f', '-d', '-q'], `removing the untracked files in ${wt}`);
   const left = await worktreeStatus(ctx, wt);
@@ -1022,7 +1088,6 @@ async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
   if (discard) {
     // The list is added after this check, so it can never be what fills an empty Outcome (NA-IG-5).
     if (!isOutcomeFilled(text)) throw refuse('outcome_empty', '## Outcome is empty or still the template text ("Not yet concluded."); fill it before concluding (NA-IG-5)');
-    if (dirty.length) text = withDiscardList(text, dirty.map((e) => e.path));
   } else if (dirty.length) throw refuse('worktree_dirty', `${wt} has changes besides ${ctx.specPath}: ${dirty.slice(0, 10).map((e) => JSON.stringify(oneLine(`${e.xy} ${e.path}`, 120))).join(', ')}. Run a checkpoint first (explore-checkpoint.mjs ${slug}).`);
   const localR = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${from}^{commit}`], { cwd: ctx.top, env: ctx.env });
   let local = localR.stdout.trim();
@@ -1042,6 +1107,14 @@ async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
   const atTip = await blobAt(ctx, local, ctx.specPath);
   const tipText = atTip ? await gitOk(ctx, ['cat-file', 'blob', atTip.sha], `reading ${ctx.specPath} at ${local.slice(0, 12)}`) : '';
   const tipFm = parseSpecFrontmatter(tipText).frontmatter;
+  if (discard) {
+    // A pushed conclusion's list is the record: a re-run reads it from the tip and never rebuilds it from a dirty set
+    // that may have changed since (that would differ from the tip and refuse already_concluded). A first run lists what
+    // is dirty now. Only listed paths are ever discarded (discardWorktree).
+    const listed = tipFm.status === 'concluded' ? parseDiscardList(tipText) : dirty.map((e) => e.path);
+    if (listed.length) text = withDiscardList(text, listed);
+    ctx.discardListed = new Set(listed);
+  }
   let stamped;
   let frontmatter;
   let finalSha;
@@ -1109,7 +1182,7 @@ async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
   }
 
   // --- 1b. --discard-uncommitted: only now, with the conclusion (and its list of the paths) on origin ---
-  if (discard) await discardWorktree(ctx, wt, from);
+  if (discard) await discardWorktree(ctx, wt, from, ctx.discardListed);
 
   // --- 5 (reported before the PR, so `landed` stays the last line): the first commit after the merge base ---
   const { tip: defTip } = await defaultBranchTip(ctx);
