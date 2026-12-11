@@ -271,6 +271,31 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (review round 2, M13c): with diff.ignoreSubmodules=all, a gitlink that is all the fold leaves is committed, checked and pushed', () => {
+    withSandbox((sb) => {
+      gitC(sb.repo, ['config', 'diff.ignoreSubmodules', 'all']);
+      // An unpushed commit holds a credential file; the next one deletes it and adds a submodule at vendor/sub.
+      sb.write('k.pem', 'SECRET=never-on-origin\n');
+      gitC(sb.wt, ['add', '-f', 'k.pem']);
+      gitC(sb.wt, ['commit', '-q', '-m', 'oops']);
+      sb.rm('k.pem');
+      const nested = path.join(sb.wt, 'vendor', 'sub');
+      fs.mkdirSync(nested, { recursive: true });
+      hermeticGit(nested, ['init', '-q'], G);
+      fs.writeFileSync(path.join(nested, 'lib.ts'), 'x\n');
+      gitC(nested, ['add', '-A']);
+      gitC(nested, ['commit', '-q', '-m', 'nested']);
+      const sub = gitC(nested, ['rev-parse', 'HEAD']).trim();
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.doesNotMatch(r.stdout, /together they change nothing/);
+      assert.match(r.stdout, /^folded 2 unpushed commit\(s\) into [0-9a-f]{12}/m);
+      assert.equal(sb.remote(), sb.local(), 'the fold commit is pushed');
+      assert.equal(sb.bareGit(['rev-parse', 'refs/heads/spike/a:vendor/sub']), sub, 'origin holds the gitlink');
+      assert.equal(sb.bareGit(['log', '--all', '--format=', '--name-only']).split('\n').includes('k.pem'), false, 'the credential file is not in origin\'s history');
+    });
+  });
+
   test('CT-IG-65 (review round 1, I5): a .env.example committed as a symlink is a credential finding', () => {
     withSandbox((sb) => {
       const before = sb.remote();
