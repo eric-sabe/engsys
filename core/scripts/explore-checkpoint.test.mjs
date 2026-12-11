@@ -1,8 +1,9 @@
 // explore-checkpoint.test.mjs — SPEC-2026-INTENT-GRADIENT Architecture § 4 (the explore-checkpoint row), § 5 (control
-// paths, credential files), Product § 5 step 3 and "Timebox expiry"; CT-IG-65 (#350).
+// paths, credential files), Product § 5 step 3, § 6 step 4 and "Timebox expiry"; CT-IG-65 (#350), CT-IG-75 (#355).
 // Test titles carry their CT-IG id. Hermetic: a bare origin whose default branch is `trunk`, an operator clone, and a
-// spike worktree ../worktrees/spike-a on spike/a whose first commit holds only the spec (as explore-start makes it).
-// No network, no gh, no sleeps; started_at is set relative to now.
+// spike worktree ../worktrees/spike-a on spike/a (or a prototype worktree ../worktrees/proto-a on proto/a) whose first
+// commit holds only the spec (as explore-start makes it). No network, no gh, no sleeps; started_at is set relative to now.
+// Marker literals are built from fragments (MK), so no line of this file matches the marker pattern.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -12,9 +13,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { containmentFindings } from './explore-checkpoint.mjs';
+import { main as protoLedger } from './proto-ledger.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-checkpoint.mjs');
+const STUB_LEDGER = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'explore-checkpoint', 'proto-ledger-stub.mjs');
+const MK = ['PRO', 'TO'].join('');
 const G = { isolateConfig: true };
 const gitC = (cwd, args, opts = {}) => hermeticGit(cwd, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { ...G, ...opts });
 const T1 = 'Timebox (90m) reached. Reply: conclude, narrow "<new question>", or extend <N>m (once).';
@@ -27,15 +31,19 @@ function spec({ slug = 'a', minutesAgo = 10, tier = 'X' } = {}) {
   return [
     '---', 'spec_id: SPEC-2026-A', 'status: active', `tier: ${tier}`, 'owners: [eric]', 'generated: 2026-12-10',
     `branch: ${prefix}/${slug}`, 'timebox: 90m', `started_at: ${instant(minutesAgo * 60000)}`, 'containment: convention', '---', '',
-    '# Spike: a', '', '## Question', '', 'Can it work?', '', '## Log', '', '## Next step', '', 'try it', '', '## Outcome', '', 'Not yet concluded.', '',
+    '# Spike: a', '', '## Question', '', 'Can it work?', '',
+    ...(tier === 'P' ? ['## Shortcut ledger (generated)', '', '<!-- proto-ledger:begin -->', '<!-- proto-ledger:end -->', ''] : []),
+    '## Log', '', '## Next step', '', 'try it', '', '## Outcome', '', 'Not yet concluded.', '',
   ].join('\n');
 }
 
-function sandbox({ minutesAgo = 10 } = {}) {
+function sandbox({ minutesAgo = 10, tier = 'X', script = SCRIPT } = {}) {
+  const prefix = tier === 'X' ? 'spike' : 'proto';
+  const branch = `${prefix}/a`;
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'explore-checkpoint-')));
   const bare = path.join(dir, 'acme', 'widget.git');
   const repo = path.join(dir, 'clone');
-  const wt = path.join(dir, 'worktrees', 'spike-a');
+  const wt = path.join(dir, 'worktrees', `${prefix}-a`);
   fs.mkdirSync(path.dirname(bare), { recursive: true });
   hermeticGit(dir, ['init', '-q', '--bare', '-b', 'trunk', bare], G);
   hermeticGit(dir, ['clone', '-q', bare, repo], G);
@@ -48,22 +56,24 @@ function sandbox({ minutesAgo = 10 } = {}) {
   gitC(repo, ['commit', '-q', '-m', 'base']);
   gitC(repo, ['push', '-q', 'origin', 'trunk']);
   // What explore-start leaves: spike/a, one commit holding only the spec, pushed, checked out in ../worktrees/spike-a.
-  gitC(repo, ['worktree', 'add', '-q', '-b', 'spike/a', wt, 'trunk']);
+  gitC(repo, ['worktree', 'add', '-q', '-b', branch, wt, 'trunk']);
   fs.mkdirSync(path.join(wt, 'docs', 'specs'), { recursive: true });
-  fs.writeFileSync(path.join(wt, 'docs', 'specs', 'a.md'), spec({ minutesAgo }));
+  fs.writeFileSync(path.join(wt, 'docs', 'specs', 'a.md'), spec({ minutesAgo, tier }));
   gitC(wt, ['add', 'docs/specs/a.md']);
-  gitC(wt, ['commit', '-q', '-m', 'spec(a): open spike spec']);
-  gitC(wt, ['push', '-q', 'origin', 'spike/a']);
+  gitC(wt, ['commit', '-q', '-m', `spec(a): open ${tier === 'X' ? 'spike' : 'prototype'} spec`]);
+  gitC(wt, ['push', '-q', 'origin', branch]);
   const env = { PATH: process.env.PATH, HOME: path.join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
   const sb = {
     dir, bare, repo, wt, env,
     bareGit: (args) => hermeticGit(dir, ['--git-dir', bare, ...args], G).trim(),
-    remote: () => sb.bareGit(['rev-parse', 'refs/heads/spike/a']),
+    branch,
+    remote: () => sb.bareGit(['rev-parse', `refs/heads/${branch}`]),
+    brief: () => fs.readFileSync(path.join(wt, 'docs', 'specs', 'a.md'), 'utf8'),
     local: () => gitC(wt, ['rev-parse', 'HEAD']).trim(),
     write(rel, text) { fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true }); fs.writeFileSync(path.join(wt, rel), text); },
     rm(rel) { fs.rmSync(path.join(wt, rel), { recursive: true, force: true }); },
     run(args = ['a'], { cwd = wt, extraEnv = {} } = {}) {
-      const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
+      const r = spawnSync(process.execPath, [script, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
       return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     },
     done() { fs.rmSync(dir, { recursive: true, force: true }); },
@@ -351,5 +361,162 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     assert.deepEqual(f, { control: ['.github/x.yml', 'CLAUDE.md'], credential: ['config/.env.local'] });
     assert.deepEqual(containmentFindings([{ status: 'A', path: '.env.example', mode: '120000' }, { status: 'A', path: 'x/.env.sample', mode: '120000' }, { status: 'A', path: '.env.example', mode: '100644' }]).credential, ['.env.example', 'x/.env.sample']);
     assert.deepEqual(containmentFindings([{ status: 'M', path: 'tools/hooks/pre-push' }, { status: 'M', path: 'tools/hooksx' }], 'tools/hooks').control, ['tools/hooks/pre-push']);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// CT-IG-75 (#355): a prototype checkpoint regenerates the shortcut ledger first, into the same commit.
+
+/** The scripts copied beside each other, with the logging stub as proto-ledger.mjs: → the copied explore-checkpoint.mjs. */
+function stubLayout(dir) {
+  const root = path.join(dir, 'layout');
+  fs.cpSync(path.resolve(HERE, '..', 'lib'), path.join(root, 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'scripts'));
+  for (const f of ['explore-checkpoint.mjs', 'explore-start.mjs', 'land-spec.mjs', 'start-gate.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(root, 'scripts', f));
+  fs.copyFileSync(STUB_LEDGER, path.join(root, 'scripts', 'proto-ledger.mjs'));
+  return path.join(root, 'scripts', 'explore-checkpoint.mjs');
+}
+
+/** The ledger rows of a brief: the table lines between the begin and end lines. */
+const ledgerRows = (brief) => brief.slice(brief.indexOf('<!-- proto-ledger:begin -->'), brief.indexOf('<!-- proto-ledger:end -->'))
+  .split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Shortcut') && !l.startsWith('| :'));
+
+describe('CT-IG-75: a prototype checkpoint regenerates the ledger before it commits (#355)', () => {
+  test('CT-IG-75: a new marker in the worktree gets its ledger row in the same checkpoint commit, which is pushed', () => {
+    withSandbox((sb) => {
+      const before = sb.local();
+      sb.write('src/a.ts', `// ${MK}(a): fake auth -> real OAuth\nexport const a = 1;\n`);
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(gitC(sb.wt, ['rev-parse', 'HEAD^']).trim(), before, 'one checkpoint commit');
+      assert.deepEqual(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).trim().split('\n'), ['docs/specs/a.md', 'src/a.ts'], 'the code and the brief in one commit');
+      assert.deepEqual(ledgerRows(gitC(sb.wt, ['show', 'HEAD:docs/specs/a.md'])), ['| fake auth -&gt; real OAuth | src/a.ts | present |']);
+      assert.equal(sb.remote(), sb.local(), 'pushed');
+      assert.equal(gitC(sb.wt, ['status', '--porcelain']).trim(), '', 'nothing left uncommitted');
+    }, { tier: 'P' });
+  });
+
+  test('CT-IG-75: a marker removed by a checkpoint reads "removed (this checkpoint)", and the next checkpoint names that commit, which is on origin', () => {
+    withSandbox((sb) => {
+      sb.write('src/a.ts', `// ${MK}(a): fake auth -> real OAuth\nexport const a = 1;\n`);
+      assert.equal(sb.run().code, 0);
+      sb.write('src/a.ts', 'export const a = 1;\n');
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const removal = sb.local();
+      assert.deepEqual(ledgerRows(sb.brief()), ['| fake auth -&gt; real OAuth | src/a.ts | removed (this checkpoint) |']);
+      const again = sb.run();
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.deepEqual(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).trim().split('\n'), ['docs/specs/a.md'], 'only the brief changed');
+      assert.deepEqual(ledgerRows(sb.brief()), [`| fake auth -&gt; real OAuth | src/a.ts | removed@${removal} |`]);
+      assert.equal(sb.remote(), sb.local());
+      sb.bareGit(['merge-base', '--is-ancestor', removal, `refs/heads/${sb.branch}`]);
+    }, { tier: 'P' });
+  });
+
+  test('CT-IG-75: a near-miss in the work exits 5 naming file:line before anything is committed or pushed; fixing it in the worktree and re-running passes', () => {
+    withSandbox((sb) => {
+      sb.write('src/a.ts', `// ${MK}(a): fake auth -> real OAuth\n`);
+      assert.equal(sb.run().code, 0);
+      const local = sb.local();
+      const remote = sb.remote();
+      const brief = sb.brief();
+      sb.write('src/b.ts', `export const b = 1;\n// ${MK} (a): spaced\n`);
+      const r = sb.run();
+      assert.equal(r.code, 5, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /near_miss: .*src\/b\.ts:2/);
+      assert.match(r.stderr, /ledger_refused: proto-ledger\.mjs exited 2; nothing was committed or pushed/);
+      assert.equal(sb.local(), local, 'nothing committed');
+      assert.equal(sb.remote(), remote, 'nothing pushed');
+      assert.equal(sb.brief(), brief, 'the brief is untouched');
+      assert.doesNotMatch(r.stdout, /elapsed=/, 'no timebox line');
+      sb.write('src/b.ts', `export const b = 1;\n// ${MK}(a): spaced -> real spacing\n`);
+      const fixed = sb.run();
+      assert.equal(fixed.code, 0, `${fixed.stdout}\n${fixed.stderr}`);
+      assert.equal(sb.remote(), sb.local());
+      assert.equal(ledgerRows(sb.brief()).length, 2);
+    }, { tier: 'P' });
+  });
+
+  test('CT-IG-75: a brief without exactly one begin and one end line exits 5, nothing committed', () => {
+    withSandbox((sb) => {
+      const local = sb.local();
+      fs.writeFileSync(path.join(sb.wt, 'docs', 'specs', 'a.md'), sb.brief().replace('<!-- proto-ledger:end -->\n', ''));
+      sb.write('src/a.ts', 'export const a = 1;\n');
+      const r = sb.run();
+      assert.equal(r.code, 5, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /ledger_markers/);
+      assert.equal(sb.local(), local);
+    }, { tier: 'P' });
+  });
+
+  test('CT-IG-75: on a spike branch proto-ledger is not run (stub log empty); on a prototype the same stub is called once, with a candidate tip', () => {
+    for (const [tier, calls] of [['X', 0], ['P', 1]]) {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'explore-checkpoint-stub-')));
+      try {
+        const log = path.join(dir, 'ledger.log');
+        withSandbox((sb) => {
+          sb.write('src/a.ts', `// ${MK}(a): fake auth -> real OAuth\n`);
+          const r = sb.run(['a'], { extraEnv: { PROTO_LEDGER_STUB_LOG: log } });
+          assert.equal(r.code, 0, `${tier}: ${r.stdout}\n${r.stderr}`);
+          const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+          assert.equal(lines.length, calls, `${tier}: proto-ledger calls`);
+          if (calls) {
+            const call = JSON.parse(lines[0]);
+            assert.deepEqual(call.argv, ['a']);
+            assert.equal(call.cwd, sb.wt);
+            assert.match(call.tip, /^[0-9a-f]{40}$/);
+            assert.equal(gitC(sb.wt, ['rev-parse', `${call.tip}^`]).trim(), gitC(sb.wt, ['rev-parse', 'HEAD^']).trim(), 'the candidate sits on the tip the checkpoint committed on');
+            assert.equal(gitC(sb.wt, ['rev-parse', `${call.tip}^{tree}`]).trim(), gitC(sb.wt, ['rev-parse', 'HEAD^{tree}']).trim(), 'and holds the tree it committed');
+          }
+        }, { tier, script: stubLayout(dir) });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('CT-IG-75: the ledger reads a candidate tip only when it is one commit on the branch tip (in-process; there is no CLI flag)', async () => {
+    const sb = sandbox({ tier: 'P' });
+    try {
+      const brief = sb.brief();
+      const base = gitC(sb.wt, ['rev-parse', 'trunk']).trim();
+      const io = () => { const buf = []; return { buf, write: (x) => { buf.push(String(x)); return true; } }; };
+      for (const tip of [base, 'HEAD', '-x']) {
+        const out = io();
+        const err = io();
+        const code = await protoLedger(['a'], { out, err, env: sb.env, cwd: sb.wt, tip });
+        assert.equal(code, 1, `${tip}: ${err.buf.join('')}`);
+        assert.match(err.buf.join(''), /invalid_tip/);
+        assert.equal(sb.brief(), brief, `${tip}: the brief is untouched`);
+      }
+      const cli = spawnSync(process.execPath, [path.join(HERE, 'proto-ledger.mjs'), 'a', '--tip', base], { cwd: sb.wt, env: sb.env, encoding: 'utf8' });
+      assert.equal(cli.status, 1, 'proto-ledger has no --tip flag');
+      assert.match(cli.stderr, /usage/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('CT-IG-75: when a refused commit is folded away, the ledger is regenerated on the folded history and never names a commit origin lacks', () => {
+    withSandbox((sb) => {
+      sb.write('src/c.ts', `// ${MK}(a): stub store -> real database\nexport const c = 1;\n`);
+      assert.equal(sb.run().code, 0);
+      // One checkpoint removes the marker and adds a credential file: refused, the commit stays local.
+      sb.write('src/c.ts', 'export const c = 1;\n');
+      fs.writeFileSync(path.join(sb.wt, '.env'), 'REAL=1\n');
+      assert.equal(sb.run().code, 6);
+      const refused = sb.local();
+      // The next one (credential restored) builds on that local commit, then folds it away before the push.
+      fs.writeFileSync(path.join(sb.wt, '.env'), 'COMMITTED_BY_MISTAKE=1\n');
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /folded 2 unpushed commit\(s\)/);
+      assert.equal(sb.remote(), sb.local());
+      const pushedBrief = gitC(sb.wt, ['show', 'HEAD:docs/specs/a.md']);
+      assert.ok(!pushedBrief.includes(refused), 'the folded-away commit is not named');
+      assert.deepEqual(ledgerRows(pushedBrief), ['| stub store -&gt; real database | src/c.ts | removed (this checkpoint) |']);
+      for (const [, sha] of pushedBrief.matchAll(/removed@([0-9a-f]{40})/g)) sb.bareGit(['merge-base', '--is-ancestor', sha, `refs/heads/${sb.branch}`]);
+    }, { tier: 'P' });
   });
 });

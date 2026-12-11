@@ -24,6 +24,11 @@
 // begin first), else exit 2. Only the lines between them change, written to a temporary file and renamed over the brief.
 // Control-path and credential checks are explore-checkpoint.mjs's, not this script's.
 //
+// explore-checkpoint.mjs runs this in-process before its commit (P11) and passes `tip`: a candidate commit whose only
+// parent is the branch tip, holding the work about to be committed. No ref names it and it is never pushed; it is still
+// a git object, so the ledger reads objects only. A marker that commit removes cannot name the commit that carries the
+// ledger, so its row reads `removed (this checkpoint)` until the next checkpoint writes the SHA. `tip` is not a CLI flag.
+//
 // Exit codes: 0 written (or unchanged); 1 refused (bad slug, no worktree, not a prototype, symlinked brief); 2 a near-miss
 // or a begin/end line count other than one each; 4 a git failure.
 
@@ -45,6 +50,8 @@ export const LEDGER_END = '<!-- proto-ledger:end -->';
 /** Architecture § 5's marker pattern, applied after Unicode format characters are removed. */
 export const MARKER_PATTERN = /(^|[^A-Za-z0-9_])PROTO\s*\([a-z0-9][a-z0-9-]*\)\s*:\s+\S/gi;
 export const MAX_ROW = 200;
+/** The status of a marker removed by the candidate commit explore-checkpoint passes (the commit cannot name itself). */
+export const REMOVED_PENDING = 'removed (this checkpoint)';
 export const DATA_WARN_BYTES = 1024 * 1024;
 const MAX_PATH_CELL = 80;
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -289,8 +296,9 @@ async function blobSizes(cwd, env, shas) {
 // The run
 // ---------------------------------------------------------------------------------------------
 
-async function ledger(ctx, slug) {
+async function ledger(ctx, slug, candidate) {
   if (!SLUG_RE.test(String(slug ?? ''))) throw refuse('invalid_slug', `${JSON.stringify(oneLine(slug, 80))} is not a slug (${SLUG_RE.source})`);
+  if (candidate !== undefined && (typeof candidate !== 'string' || !SHA_RE.test(candidate))) throw refuse('invalid_tip', 'the candidate tip must be a full commit SHA');
   const fleet = (ctx.env.FLEET_ID ?? '').trim();
   if (fleet && !FLEET_ID_RE.test(fleet)) throw refuse('invalid_fleet_id', `FLEET_ID ${JSON.stringify(oneLine(fleet, 40))} must match ${FLEET_ID_RE.source}`);
   const branch = fleet ? `proto/${fleet}/${slug}` : `proto/${slug}`;
@@ -303,15 +311,27 @@ async function ledger(ctx, slug) {
   if (frontmatter.tier !== 'P' || frontmatter.branch !== branch) throw refuse('not_a_prototype', `${rel} is tier ${JSON.stringify(oneLine(frontmatter.tier, 8))} on ${JSON.stringify(oneLine(frontmatter.branch, 80))}; the ledger is a tier P brief's, on ${branch}`);
 
   const tipR = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { cwd: wt, env: ctx.env });
-  const tip = tipR.stdout.trim();
-  if (tipR.code !== 0 || !SHA_RE.test(tip)) throw failed('git_failed', `reading the tip of ${branch}`);
+  const branchTip = tipR.stdout.trim();
+  if (tipR.code !== 0 || !SHA_RE.test(branchTip)) throw failed('git_failed', `reading the tip of ${branch}`);
+  // A candidate is read in place of the tip only when it is one commit on top of it: nothing else can enter the history.
+  let tip = branchTip;
+  if (candidate !== undefined && candidate !== branchTip) {
+    const p = await runGit(['rev-list', '--parents', '-n', '1', candidate], { cwd: wt, env: ctx.env });
+    const [self, ...parents] = p.stdout.trim().split(' ');
+    if (p.code !== 0 || self !== candidate || parents.length !== 1 || parents[0] !== branchTip) {
+      throw refuse('invalid_tip', `${candidate.slice(0, 12)} is not a commit whose only parent is the tip of ${branch} (${branchTip.slice(0, 12)})`);
+    }
+    tip = candidate;
+  }
   const { def, tip: defTip } = await originHead(wt, ctx.env);
   await ensureCommit(wt, ctx.env, defTip, `the tip of ${def}`);
   const mb = await runGit(['merge-base', defTip, tip], { cwd: wt, env: ctx.env });
   const base = mb.stdout.trim();
   if (mb.code !== 0 || !SHA_RE.test(base)) throw failed('no_merge_base', `${branch} has no merge base with ${def}`);
 
-  const { rows, misses, big } = await buildLedger(wt, ctx.env, { slug, base, tip });
+  const built = await buildLedger(wt, ctx.env, { slug, base, tip });
+  const { misses, big } = built;
+  const rows = tip === branchTip ? built.rows : built.rows.map((r) => (r.status === `removed@${tip}` ? { ...r, status: REMOVED_PENDING } : r));
   for (const b of big) ctx.err.write(`warning: ${oneLine(b.file, 200)} is ${b.bytes} bytes (over 1 MB); it was not scanned for markers. Keep large data out of the prototype, or say in the brief where it comes from.\n`);
   if (misses.length) {
     throw ledgerError('near_miss', `marker spellings that are not PROTO(${slug}): <text> (write the canonical form, or reword the line): ${misses.map((m) => `${oneLine(m.file, 200)}:${m.line}`).join(', ')}`);
@@ -339,7 +359,8 @@ async function ledger(ctx, slug) {
   return EXIT.OK;
 }
 
-export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd() } = {}) {
+/** `tip`: explore-checkpoint's candidate commit (in-process callers only; see the header). */
+export async function main(argv, { out = process.stdout, err = process.stderr, env = process.env, cwd = process.cwd(), tip } = {}) {
   let parsed;
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: { help: { type: 'boolean', short: 'h' } } });
@@ -350,7 +371,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (parsed.values.help) { out.write(USAGE); return EXIT.OK; }
   if (parsed.positionals.length !== 1) { err.write(`usage: exactly one slug is required\n${USAGE}`); return EXIT.REFUSED; }
   try {
-    return await ledger({ env, cwd, out, err }, parsed.positionals[0]);
+    return await ledger({ env, cwd, out, err }, parsed.positionals[0], tip);
   } catch (e) {
     if (e && typeof e.exitCode === 'number' && typeof e.token === 'string') {
       err.write(`${e.token}: ${e.detail}\n`);
