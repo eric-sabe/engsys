@@ -1662,6 +1662,73 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
     });
   });
 
+  test('CT-IG-66 (#357, independent review I1): a directory standing where the tip has a listed file is not restored over ignored or unlisted files under it', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, '.gitignore'), '*.env\n');
+      gitC(sp.wt, ['add', '.gitignore']);
+      gitC(sp.wt, ['commit', '-q', '-m', 'ignore']);
+      gitC(sp.wt, ['push', '-q', 'origin', sp.branch]);
+      const dir = path.join(sp.wt, 'src', 'x.ts');
+      fs.rmSync(dir);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'LISTED\n');
+      fs.writeFileSync(path.join(dir, 'real.env'), 'TOKEN=keep-me\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const hooks = path.join(sb.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho late >src/x.ts/late.txt\nexit 0\n', { mode: 0o755 });
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(fs.existsSync(path.join(dir, 'a.txt')), false, 'the listed file under the directory is discarded');
+      assert.equal(fs.readFileSync(path.join(dir, 'real.env'), 'utf8'), 'TOKEN=keep-me\n', 'the ignored file is kept');
+      assert.ok(fs.existsSync(path.join(dir, 'late.txt')), 'the unlisted file is kept');
+      assert.match(r.stderr, /warning: still in .* after the discard: "src\/x\.ts"/);
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review I1): an empty directory standing where the tip has a listed file is removed and the file restored', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      const dir = path.join(sp.wt, 'src', 'x.ts');
+      const was = fs.readFileSync(dir, 'utf8');
+      fs.rmSync(dir);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'LISTED\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(fs.readFileSync(dir, 'utf8'), was);
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review M1): a file standing where the index has a directory is discarded on the first run, not refused by git rm --cached', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.rmSync(path.join(sp.wt, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(sp.wt, 'src'), 'a file now\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed' }));
+      const args = ['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'];
+      const r = sb.land(args, { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.ok(fs.statSync(path.join(sp.wt, 'src')).isDirectory(), 'the tracked directory is back');
+      assert.equal(gitC(sp.wt, ['status', '--porcelain', '--untracked-files=all']).trim(), '');
+    });
+  });
+
+  test('CT-IG-66 (#357, independent review M2): a list the session wrote into a template Outcome does not fill it (NA-IG-5)', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { tier: 'P' });
+      fs.writeFileSync(path.join(sp.wt, 'notes.txt'), 'x\n');
+      sp.edit((t) => concludeEdit(t, { outcome: 'killed', body: `Not yet concluded.\n\n${DISCARD_HEADING}\n\n- "anything"` }));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'proto/a', '--discard-uncommitted'], { cwd: sp.wt });
+      assert.equal(r.code, 1, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /outcome_empty/);
+      assert.ok(fs.existsSync(path.join(sp.wt, 'notes.txt')), 'nothing is discarded');
+    });
+  });
+
   test('CT-IG-66 (#357, review 3): the list goes after a fenced block or comment in Outcome, never inside one; an Outcome that ends in an open block is refused', () => {
     const fenced = ['## Outcome', '', 'Killed.', '', '```text', '## step 2 of the log', '```', '', '## Appendix', 'x', ''].join('\n');
     assert.equal(withDiscardList(fenced, ['a.ts']), ['## Outcome', '', 'Killed.', '', '```text', '## step 2 of the log', '```', '', DISCARD_HEADING, '', '- "a.ts"', '', '## Appendix', 'x', ''].join('\n'));

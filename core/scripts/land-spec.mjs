@@ -1050,11 +1050,24 @@ async function discardWorktree(ctx, wt, branch, listed) {
     const inHead = new Set((await gitOk(g, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...todo], 'listing the listed paths the tip holds')).split('\0').filter(Boolean));
     const tracked = todo.filter((p) => inHead.has(p));
     const other = todo.filter((p) => !inHead.has(p));
-    if (tracked.length) await gitOk(g, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...tracked], `restoring the listed paths in ${wt}`);
     if (other.length) {
-      await gitOk(g, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...other], `unstaging the listed new paths in ${wt}`);
+      // Unstage only what the index holds under exactly that name: `git rm --cached` refuses a path the index holds as
+      // a directory (a tracked directory replaced by a file).
+      const inIndex = new Set((await gitOk(g, ['ls-files', '-z', '--', ...other], 'listing the listed new paths the index holds')).split('\0').filter(Boolean));
+      const staged = other.filter((p) => inIndex.has(p));
+      if (staged.length) await gitOk(g, ['rm', '-q', '--cached', '--', ...staged], `unstaging the listed new paths in ${wt}`);
       await gitOk(g, ['clean', '-f', '-q', '--', ...other], `removing the listed untracked paths in ${wt}`);
     }
+    // A directory standing where the tip has a file: `git restore` would remove the whole subtree, ignored and unlisted
+    // files included. It is restored only once the listed paths under it are gone and it is empty (rmdir); otherwise it
+    // is kept and named below.
+    const restore = tracked.filter((p) => {
+      let st;
+      try { st = fs.lstatSync(path.join(wt, p)); } catch { return true; }
+      if (!st.isDirectory()) return true;
+      try { fs.rmdirSync(path.join(wt, p)); return true; } catch { return false; }
+    });
+    if (restore.length) await gitOk(g, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...restore], `restoring the listed paths in ${wt}`);
   }
   const left = new Set((await worktreeStatus(ctx, wt)).map((e) => e.path));
   const stuck = todo.filter((p) => left.has(p));
@@ -1109,8 +1122,11 @@ async function concludeFrom(ctx, argvPath, from, { discard = false } = {}) {
   // The worktree: clean apart from the spec; the local tip on origin.
   const dirty = (await worktreeStatus(ctx, wt)).filter((e) => !(e.path === ctx.specPath && /^[ M][ M]$/.test(e.xy)));
   if (discard) {
-    // The list is added after this check, so it can never be what fills an empty Outcome (NA-IG-5).
-    if (!isOutcomeFilled(text)) throw refuse('outcome_empty', '## Outcome is empty or still the template text ("Not yet concluded."); fill it before concluding (NA-IG-5)');
+    // The check reads the Outcome without any list in it (one the session wrote is replaced below), so a list can
+    // never be what fills an empty Outcome (NA-IG-5).
+    let bare = text;
+    try { bare = withDiscardItems(text, []); } catch { /* no readable Outcome: isOutcomeFilled refuses it */ }
+    if (!isOutcomeFilled(bare)) throw refuse('outcome_empty', '## Outcome is empty or still the template text ("Not yet concluded."); fill it before concluding (NA-IG-5)');
   } else if (dirty.length) throw refuse('worktree_dirty', `${wt} has changes besides ${ctx.specPath}: ${dirty.slice(0, 10).map((e) => JSON.stringify(oneLine(`${e.xy} ${e.path}`, 120))).join(', ')}. Run a checkpoint first (explore-checkpoint.mjs ${slug}).`);
   const localR = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${from}^{commit}`], { cwd: ctx.top, env: ctx.env });
   let local = localR.stdout.trim();
