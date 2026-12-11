@@ -552,7 +552,7 @@ h_branch() { # <branch> [base]: a fresh branch in $HR (deleted first; case-insen
 }
 
 t_hooks() { # <runner> <tag>
-  local H="$1" tag="$2" out rc tip ov p cp
+  local H="$1" tag="$2" out rc tip ov p cp trunk_sha fake
   hook_repo "$tag"
   eq "hooks [$tag]: the clone's origin default branch is trunk" "refs/remotes/origin/trunk" "$(git -C "$HR" symbolic-ref refs/remotes/origin/HEAD)"
 
@@ -680,8 +680,12 @@ t_hooks() { # <runner> <tag>
   # Each control path of Architecture § 5, one at a time, on a spike/ branch; a rename counts on its old side, a
   # deletion counts, and so does another case.
   # The path goes straight into the index, so its exact spelling survives a case-insensitive disk.
+  # #395 adds the hook configs (pre-commit, lefthook), nested agent instructions, CLAUDE.local.md and the VS Code task
+  # file, and .vscode itself (a symlink by that name would supply tasks.json).
   for cp in .github/x.yml .husky/pre-push .githooks/pre-commit .claude/x.json .agents/skills/x.md .mcp.json CLAUDE.md AGENTS.md \
-      .gitlab-ci.yml .circleci/config.yml .GitHub/workflows/y.yml .HUSKY/x Claude.md .circleci; do
+      .gitlab-ci.yml .circleci/config.yml .GitHub/workflows/y.yml .HUSKY/x Claude.md .circleci \
+      .pre-commit-config.yaml lefthook.yml .lefthook.yml lefthook-local.yml Lefthook.YML .lefthook/pre-commit/x.sh .lefthook-local/x \
+      src/CLAUDE.md docs/deep/AGENTS.md CLAUDE.local.md .vscode/tasks.json .VSCode/Tasks.json .vscode; do
     h_branch spike/x
     git -C "$HR" update-index --add --cacheinfo "100644,$(echo x | git -C "$HR" hash-object -w --stdin),$cp"
     git -C "$HR" commit -q -m add
@@ -725,16 +729,34 @@ t_hooks() { # <runner> <tag>
   h_branch spike/x; echo x >>"$HR/.husky/pre-commit"; commit "$HR" a; git -C "$HR" checkout -q HEAD~1 -- .husky/pre-commit; commit "$HR" b
   run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
   h_passed "CT-IG-55 control [$tag]: a restored control path is clean (tree comparison)"
-  h_branch spike/x; mkdir -p "$HR/docs/.github" "$HR/src/.husky"; echo x >"$HR/docs/.github/x.yml"; echo x >"$HR/src/.husky/y"
-  echo x >"$HR/CLAUDE.md.bak"; commit "$HR" nested
+  h_branch spike/x; mkdir -p "$HR/docs/.github" "$HR/src/.husky" "$HR/lefthook" "$HR/.vscode"; echo x >"$HR/docs/.github/x.yml"; echo x >"$HR/src/.husky/y"
+  echo x >"$HR/CLAUDE.md.bak"; echo x >"$HR/src/lefthook.yml"; echo x >"$HR/lefthook/x.yml"; echo x >"$HR/src/.pre-commit-config.yaml"
+  echo x >"$HR/docs/CLAUDE.local.md"; echo '{}' >"$HR/.vscode/settings.json"; commit "$HR" nested
   run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
-  h_passed "CT-IG-55 control [$tag]: nested docs/.github, src/.husky and CLAUDE.md.bak are not root control paths"
+  h_passed "CT-IG-55 control [$tag]: nested docs/.github, src/.husky, src/lefthook.yml, lefthook/x.yml, src/.pre-commit-config.yaml, docs/CLAUDE.local.md, .vscode/settings.json and CLAUDE.md.bak are not control paths"
   # Hostile paths: printed escaped, never executed or taken as options.
   h_branch proto/x; mkdir -p "$HR/.claude"; echo x >"$HR/.claude/a${NL}b.json"; echo x >"$HR/--output=pwned"; commit "$HR" hostile
   run_hook "$H" "refs/heads/proto/x $(sha_of HEAD) refs/heads/proto/x $ZERO${NL}"
   h_refused "CT-IG-55 [$tag]: a control path with a newline in its name is refused" "NA-IG-8"
   has "  …printed escaped on one line" "control path \$'.claude/a\\nb.json'" "$HOUT"
   check "  …and a path that reads as an option was never one" test ! -e "$HR/pwned"
+  # #395: the hook turns grafts and replace refs off, so neither can move the merge base past a control path (the P10
+  # scripts do the same). A parentless commit holding the tip's tree, grafted in as the parent of both the tip and
+  # trunk, becomes their merge base, and the diff from it to the tip is empty: first by a grafts file, then by replace
+  # refs.
+  h_branch spike/g; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  tip="$(sha_of HEAD)"; trunk_sha="$(sha_of origin/trunk)"; mkdir -p "$HR/.git/info"
+  fake="$(git -C "$HR" commit-tree "$tip^{tree}" -m 'fake base')"
+  printf '%s %s\n%s %s\n' "$tip" "$fake" "$trunk_sha" "$fake" >"$HR/.git/info/grafts"
+  eq "  CT-IG-55 [$tag] (the setup): the grafts make the fake commit the merge base" "$fake" "$(git -C "$HR" merge-base "$trunk_sha" "$tip" 2>/dev/null)"
+  run_hook "$H" "refs/heads/spike/g $tip refs/heads/spike/g $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: spike/g adding .github/workflows/evil.yml is refused with a grafts file that moves the merge base" "NA-IG-8: spike/g changes the control path .github/workflows/evil.yml"
+  rm -f "$HR/.git/info/grafts"
+  git -C "$HR" replace --graft "$tip" "$fake"; git -C "$HR" replace --graft "$trunk_sha" "$fake"
+  eq "  CT-IG-55 [$tag] (the setup): the replace refs make the fake commit the merge base" "$fake" "$(git -C "$HR" merge-base "$trunk_sha" "$tip")"
+  run_hook "$H" "refs/heads/spike/g $tip refs/heads/spike/g $ZERO${NL}"
+  h_refused "CT-IG-55 [$tag]: ...and with replace refs that move it" "NA-IG-8: spike/g changes the control path .github/workflows/evil.yml"
+  git -C "$HR" replace -d "$tip" "$trunk_sha" >/dev/null
   # Either side of the push makes it contained; a deletion pushes nothing.
   h_branch wip; mkdir -p "$HR/.github"; echo x >"$HR/.github/z.yml"; commit "$HR" wip
   run_hook "$H" "refs/heads/wip $(sha_of HEAD) refs/heads/proto/y $ZERO${NL}"
@@ -1706,9 +1728,9 @@ t_guard() {
   g_fail "CT-IG-49 [$SH]: merge_group with an added marker fails" "marker: src/a.ts"
 
   # CT-IG-77 (NA-IG-3, harden in place): proto/x holds 3 commits and one marker. agent/9-x is cut from the default branch
-  # and takes the files with git checkout <final_sha> -- <paths> as a new commit: no proto/x commit is an ancestor of its
-  # head, the guard fails while the marker remains and passes once it is removed. A branch that merges proto/x instead is
-  # the control: its head does hold proto/x's history.
+  # and takes the files with git --literal-pathspecs checkout <final_sha> -- <paths> as a new commit: no proto/x commit is
+  # an ancestor of its head, the guard fails while the marker remains and passes once it is removed. A branch that merges
+  # proto/x instead is the control: its head does hold proto/x's history.
   local final c paths
   g_new
   git -C "$GR" checkout -q -b proto/x
@@ -1720,7 +1742,7 @@ t_guard() {
   git -C "$GR" checkout -q -b agent/9-x "$GB"
   paths="$(git -C "$GR" diff --name-only "$GB" "$final" -- src)"
   # shellcheck disable=SC2086 # the paths are this test's own fixed names, split on purpose
-  git -C "$GR" checkout "$final" -- $paths
+  git -C "$GR" --literal-pathspecs checkout "$final" -- $paths
   g_head
   for c in $(git -C "$GR" rev-list "$GB..$final"); do
     if git -C "$GR" merge-base --is-ancestor "$c" "$GH"; then bad "CT-IG-77 [$SH]: proto/x commit $c is an ancestor of the hardened head"; else ok "CT-IG-77 [$SH]: proto/x commit ${c:0:12} is not an ancestor of the hardened head"; fi

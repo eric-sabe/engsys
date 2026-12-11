@@ -138,6 +138,88 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (#395): each new control path and credential file exits 6 naming it, the commit stays local and origin is unchanged; removing it and re-running passes', () => {
+    withSandbox((sb) => {
+      for (const p of ['.pre-commit-config.yaml', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml', '.lefthook/pre-commit/x.sh', 'src/CLAUDE.md', 'docs/AGENTS.md', 'CLAUDE.local.md',
+        '.vscode/tasks.json', '.envrc', 'id_ed25519', '.npmrc', '.aws/credentials', 'config/.env/prod']) {
+        const before = sb.remote();
+        sb.write(p, 'x\n');
+        const r = sb.run();
+        assert.equal(r.code, 6, `${p}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.includes(JSON.stringify(p)), `${p} is named: ${r.stderr}`);
+        assert.match(r.stderr, /^(control_path|credential_file): /m, p);
+        assert.match(r.stderr, /Nothing was pushed; the commit [0-9a-f]{12} stays local/);
+        assert.ok(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).split('\n').includes(p), `${p} is in the local commit`);
+        assert.equal(sb.remote(), before, `${p}: origin is unchanged`);
+        sb.rm(p);
+        const again = sb.run();
+        assert.equal(again.code, 0, `${p} recovery: ${again.stdout}\n${again.stderr}`);
+        assert.equal(sb.bareGit(['log', '--format=%H', 'refs/heads/trunk..refs/heads/spike/a', '--', p]), '', `${p} is in no pushed commit`);
+      }
+    });
+  });
+
+  test('CT-IG-65 (#395): the public half id_ed25519.pub passes, beside .env.example', () => {
+    withSandbox((sb) => {
+      sb.write('keys/id_ed25519.pub', 'ssh-ed25519 AAAA test\n');
+      sb.write('.env.example', 'API_KEY=fake\n');
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.remote(), sb.local());
+    });
+  });
+
+  test('CT-IG-65 (#395): a symlink to an absolute path, or one that climbs out of the worktree, exits 6 under any name; one inside passes', () => {
+    withSandbox((sb) => {
+      const real = path.join(sb.repo, '.env');
+      for (const [p, target] of [['fixtures/settings.txt', real], ['fixtures/settings.txt', '../../../clone/.env'], ['mainrepo', '../../clone']]) {
+        const before = sb.remote();
+        fs.mkdirSync(path.dirname(path.join(sb.wt, p)), { recursive: true });
+        fs.symlinkSync(target, path.join(sb.wt, p));
+        const r = sb.run();
+        assert.equal(r.code, 6, `${p} -> ${target}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, new RegExp(`^outward_symlink: spike/a adds symlinks whose target is absolute or leaves the worktree \\(NA-IG-4\\): ${JSON.stringify(p).replace(/[.]/g, '\\.')}$`, 'm'));
+        assert.equal(sb.remote(), before, 'origin unchanged');
+        sb.rm(p);
+        assert.equal(sb.run().code, 0, `${p}: removing it and re-running passes`);
+      }
+      // The control: a symlink that stays inside the worktree is committed and pushed.
+      sb.write('src/real.ts', 'export const r = 1;\n');
+      fs.symlinkSync('real.ts', path.join(sb.wt, 'src', 'alias.ts'));
+      const ok = sb.run();
+      assert.equal(ok.code, 0, `${ok.stdout}\n${ok.stderr}`);
+      assert.equal(sb.bareGit(['cat-file', '-p', 'refs/heads/spike/a:src/alias.ts']), 'real.ts');
+    });
+  });
+
+  test('CT-IG-65 (#395): an outward symlink committed and then removed is folded away; only the work is pushed', () => {
+    withSandbox((sb) => {
+      sb.write('src/work.ts', 'export const work = 1;\n');
+      fs.symlinkSync('/etc/hosts', path.join(sb.wt, 'hosts.txt'));
+      assert.equal(sb.run().code, 6);
+      const refused = sb.local();
+      sb.rm('hosts.txt');
+      const again = sb.run();
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.match(again.stdout, /folded 2 unpushed commit\(s\) into [0-9a-f]{12}: 1 of them held a refused path/);
+      assert.throws(() => sb.bareGit(['cat-file', '-e', `${refused}^{commit}`]), 'the refused commit is not on origin');
+      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'src/work.ts');
+    });
+  });
+
+  test('CT-IG-65 (#395): an absolute core.hooksPath inside the worktree makes that directory a control path', () => {
+    withSandbox((sb) => {
+      gitC(sb.repo, ['config', 'core.hooksPath', path.join(sb.wt, 'tools', 'hooks')]);
+      sb.write('tools/hooks/pre-commit', '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(path.join(sb.wt, 'tools/hooks/pre-commit'), 0o755);
+      const before = sb.remote();
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('"tools/hooks/pre-commit"'), r.stderr);
+      assert.equal(sb.remote(), before);
+    });
+  });
+
   test('CT-IG-65: .env.example passes, and deleting a credential file the default branch holds is not refused', () => {
     withSandbox((sb) => {
       sb.write('.env.example', 'API_KEY=fake\n');

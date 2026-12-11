@@ -10,7 +10,8 @@ import { parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFron
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
 import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
-import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES } from '../core/scripts/explore-start.mjs';
+import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, controlPathList } from '../core/lib/tripwire-paths.mjs';
+import * as exploreStart from '../core/scripts/explore-start.mjs';
 import { MARKER_PATTERN as LEDGER_MARKER_PATTERN } from '../core/scripts/proto-ledger.mjs';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
@@ -1529,32 +1530,73 @@ describe('#380 the start gate\'s exits in the docs that run it (drift test)', ()
 });
 
 // ---------------------------------------------------------------------------------------------
-// #350: the control-path and credential-file lists exist once in code (explore-start.mjs, which explore-checkpoint.mjs
-// imports) and say what Architecture § 5 says; the pre-push hook's own list is the same ten paths.
+// #350, #395: the control-path and credential-file lists exist once in code (core/lib/tripwire-paths.mjs, which
+// explore-start.mjs re-exports and explore-checkpoint.mjs imports) and say what Architecture § 5 says; the pre-push
+// hook's own shell copy is the same list.
 describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
   const rules = sliceSpecHeading(`${SPEC}#Containment rules`, null, { repoRoot: ROOT, includeAnchors: false }).section;
   const bullet = (label) => (rules.split('\n- ').find((b) => b.startsWith(`**${label}`)) ?? '').split('\n\n')[0];
   const spans = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 
   it('CT-IG-65: CONTROL_PATHS is exactly the Architecture § 5 control-path list', () => {
-    const listed = spans(bullet('Control paths').split(/must not add, modify or delete/)[1].split(/A push runs/)[0]).map((p) => p.replace(/\/\*\*$/, '').toLowerCase()).sort();
-    assert.ok(listed.length >= 10, listed.join(', '));
-    assert.deepEqual([...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files].sort(), listed);
+    const listed = spans(bullet('Control paths').split(/must not add, modify or delete/)[1].split(/A push runs/)[0]).map((p) => p.toLowerCase()).sort();
+    assert.ok(listed.length >= 16, listed.join(', '));
+    assert.deepEqual(controlPathList().sort(), listed);
+    for (const p of ['.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', '.lefthook*/**', '**/claude.md', '**/agents.md', 'claude.local.md', '.vscode/tasks.json']) {
+      assert.ok(listed.includes(p), `§ 5 lists ${p} (#395)`);
+    }
+    assert.equal(exploreStart.CONTROL_PATHS, CONTROL_PATHS, 'explore-start re-exports the one list');
   });
 
-  it('CT-IG-65: CREDENTIAL_FILES (with .env.example allowed) is exactly the Architecture § 5 credential list', () => {
-    const listed = spans(bullet('Credential files'));
-    assert.deepEqual([...CREDENTIAL_FILES].sort(), listed.filter((p) => p !== '.env.example').sort());
-    assert.deepEqual([...CREDENTIAL_ALLOWED], ['.env.example']);
+  it('CT-IG-65: CREDENTIAL_FILES and CREDENTIAL_ALLOWED are exactly the Architecture § 5 credential list', () => {
+    // Every span of the bullet but the module, the constant and the `.env*` symlink rule's name pattern.
+    const listed = [...new Set(spans(bullet('Credential files')).filter((p) => !p.includes('tripwire-paths') && !/^[A-Z_]+$/.test(p) && p !== '.env*'))];
+    assert.deepEqual([...CREDENTIAL_FILES, ...CREDENTIAL_ALLOWED].sort(), listed.sort());
+    assert.deepEqual([...CREDENTIAL_ALLOWED], ['.env.example', 'id_*.pub']);
+    for (const p of ['.envrc', 'id_*', '.npmrc', '.aws/credentials', '.env/**']) assert.ok(CREDENTIAL_FILES.includes(p), `${p} (#395)`);
+    assert.equal(exploreStart.CREDENTIAL_FILES, CREDENTIAL_FILES, 'explore-start re-exports the one list');
   });
 
-  it('CT-IG-65: the pre-push hook\'s is_control_path names the same ten paths', () => {
-    const hook = fs.readFileSync(path.join(ROOT, 'core/templates/repo-gates/husky/pre-push'), 'utf8');
+  /**
+   * The hook's is_control_path, read back as the list it enforces: three `case` blocks (directories on the first
+   * segment, root-relative files, basenames at any depth), each arm that returns 0 split into its patterns, with every
+   * `[Xx]` bracket folded to the lowercase letter.
+   */
+  function hookControlPaths(hook) {
     const body = hook.slice(hook.indexOf('is_control_path() {'), hook.indexOf('ascii_lower()'));
-    const pats = body.slice(body.indexOf('case "$1" in') + 12, body.indexOf(') return 0'))
-      .replace(/\\\n/g, ' ').split('|').map((p) => p.trim()).filter(Boolean)
-      .map((p) => p.replace(/\/\*$/, '').replace(/\[([A-Za-z])[A-Za-z]\]/g, (_, c) => c.toLowerCase()));
-    assert.deepEqual([...new Set(pats)].sort(), [...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files].sort());
+    const blocks = body.split(/\n\s*case /).slice(1).map((b) => b.slice(0, b.indexOf('\n  esac')));
+    assert.equal(blocks.length, 3, 'three case blocks');
+    const arms = (b) => [...b.replace(/\\\n/g, ' ').matchAll(/^\s*([^\n]*?)\) return 0 ;;/gm)]
+      .flatMap((m) => m[1].split('|')).map((p) => p.trim()).filter(Boolean)
+      .map((p) => p.replace(/\[([A-Za-z])[A-Za-z]\]/g, (_, c) => c.toLowerCase()));
+    assert.ok(blocks[0].startsWith('"$1" in') && blocks[1].startsWith('"$1" in') && blocks[2].startsWith('"${1##*/}" in'), 'block subjects');
+    return {
+      dirs: [...new Set(arms(blocks[0]).map((p) => p.replace(/\/\*$/, '')))].sort(),
+      files: [...new Set(arms(blocks[1]))].sort(),
+      anyDepth: [...new Set(arms(blocks[2]))].sort(),
+    };
+  }
+  const expectedHook = () => {
+    const parents = CONTROL_PATHS.files.flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/')));
+    return { dirs: [...CONTROL_PATHS.dirs].sort(), files: [...new Set([...CONTROL_PATHS.files, ...parents])].sort(), anyDepth: [...CONTROL_PATHS.anyDepth].sort() };
+  };
+  const HOOK = 'core/templates/repo-gates/husky/pre-push';
+
+  it('CT-IG-65 (#395): the pre-push hook\'s is_control_path is the shared list of core/lib/tripwire-paths.mjs, block for block', () => {
+    assert.deepEqual(hookControlPaths(fs.readFileSync(path.join(ROOT, HOOK), 'utf8')), expectedHook());
+  });
+
+  it('CT-IG-65 (#395) control: a hook copy that drops, adds or moves an entry differs from the shared list', () => {
+    const hook = fs.readFileSync(path.join(ROOT, HOOK), 'utf8');
+    const want = expectedHook();
+    for (const [label, from, to] of [
+      ['an entry dropped', ' | .[Vv][Ss][Cc][Oo][Dd][Ee]) return 0 ;;', ') return 0 ;;'],
+      ['an entry added', '[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]) return 0 ;;', '[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd] | [Gg][Ee][Mm][Ii][Nn][Ii].[Mm][Dd]) return 0 ;;'],
+      ['an any-depth name made root-only', '  case "${1##*/}" in\n    [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | ', '  case "${1##*/}" in\n    '],
+    ]) {
+      assert.ok(hook.includes(from), `${label}: the mutation applies`);
+      assert.notDeepEqual(hookControlPaths(hook.replace(from, to)), want, label);
+    }
   });
 });
 
@@ -1689,7 +1731,7 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
     ['W5', 'CT-IG-74', ['`K1`', '`T1`', '`T2`', '`K3`', '--resume', '`## Next step`', 'W5-REAL-ENV-MARKER', 'first-commit check: pass', 'only changed file is']],
     ['W6', 'CT-IG-78', ['`P5`', '`P6`', '`P7`', '`P8`', '`P4`', '`P2`', '`P1`', '`K2`', '`K4`', '`T3`', '`T4`', 'removed@<sha>', 'exits 5',
       '--discard-uncommitted', '`Discarded uncommitted work:`', 'package-lock.json', 'tmp/nyx-promote-<slug2>.md', '`reviewed_sha`', 'never harden in place',
-      '`promoted_from: <spec_id>`', 'git-prune-contained-branches.sh --apply', '`git checkout <final_sha> -- <paths>`', 'no writes']],
+      '`promoted_from: <spec_id>`', 'git-prune-contained-branches.sh --apply', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'no writes']],
   ]) {
     it(`${id}: ${w} is scripted in the walkthrough fixture with W1's sections, in order, and leaks nothing`, () => {
       const all = read('tests/fixtures/intent-gradient-walkthroughs.md');
@@ -1768,7 +1810,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const p = section('Promote');
     for (const need of [
       'judgement tier', 'dispatches Melvin', 'never from chat', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md',
-      'git diff --name-status <merge-base>..<tip>', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
+      'git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<tip>', '`git --no-replace-objects merge-base <default tip> <tip>`', '(`git ls-remote origin HEAD`)', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
       'A `go` spike skips the verdict and takes keep, its spec never rewritten', "Nyx's review goes into the product spec", 'An active spike takes only `kill`', 'Unclear twice',
       '`## Decision log`', 'a checkpoint, no PR', '`P3`', 'relay any `warning: not discarded` line beside `P2`',
     ]) assert.ok(p.includes(need), `§ Promote covers ${need}`);
@@ -1791,15 +1833,15 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
       assert.ok(keep.includes(need), `keep covers ${need}`);
     }
     // Harden in place (NA-IG-3).
-    for (const need of ['lands no contained commit (NA-IG-3)', 'cut from the default branch', '`git checkout <final_sha> -- <paths>`', 'never a merge,', 'rebase or cherry-pick', 'fails the guard while any `PROTO(<slug>):` marker remains']) {
+    for (const need of ['lands no contained commit (NA-IG-3)', 'cut from the default branch', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'never a merge,', 'rebase or cherry-pick', 'fails the guard while any `PROTO(<slug>):` marker remains']) {
       assert.ok(keep.includes(need), `harden in place: ${need}`);
     }
   });
 
   it('CT-IG-76: the tripwire pre-pass in § Promote runs as written: tripwire-paths.mjs reads the paths from stdin, never from the command line', () => {
     const p = section('Promote');
-    const cmd = /`git (diff --name-only -z --no-renames <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
-    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path)');
+    const cmd = /`git (--no-replace-objects diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
+    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path), replace refs off and every submodule change shown');
     const script = cmd[2].replace('<engsys-root>/lib/tripwire-paths.mjs', path.join(ROOT, 'core', 'lib', 'tripwire-paths.mjs'));
     assert.ok(!/<[a-z-]+>/.test(script), 'no other placeholder in the program');
     const paths = ['README.md', 'package-lock.json', 'src/auth/login.ts', 'db/migrations/1.sql', 'odd $(touch pwned) name.ts'];
@@ -1842,7 +1884,8 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const promote = nyx.slice(at(nyx, '### Promote Review', 'nyx.md'), nyx.indexOf('### Stack Knowledge'));
     for (const need of ['`tmp/nyx-promote-<slug>.md`', '`NYX-VERDICT: PASS | FINDINGS`', '`### Security review at promote (Nyx)`', '`reviewed_sha: <final_sha>`',
       'before `/spec`', 'never replaces', 'final_sha', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md', 'full shortcut ledger',
-      'git diff --name-status <merge-base>..<final_sha>', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
+      'git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<final_sha>', '`git --no-replace-objects merge-base <default tip> <final_sha>`',
+      '(`git ls-remote origin HEAD`), never a local ref', '`git --no-replace-objects show <final_sha>:<path>`', '`<engsys-root>/lib/tripwire-paths.mjs`', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
       '`NA-*` rows', 'one obligation per stub', "in the operator's checkout, never in the contained worktree", '`FINDINGS` forces the rebuild path', 'signed security verdict does not apply at `/promote`']) {
       assert.ok(promote.includes(need), `nyx.md promote review: ${need}`);
     }
@@ -1859,7 +1902,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
 
   it('CT-IG-76: spec-workflow.md: a promoted spec carries promoted_from and one acceptance-checklist item per ledger row, and harden in place never merges', () => {
     const wf = read(WORKFLOW);
-    for (const need of ['`promoted_from: <spec_id>`', 'every ledger row (present or removed) an acceptance-checklist item', '`git checkout <final_sha> -- <paths>`', 'never a merge, rebase or cherry-pick']) {
+    for (const need of ['`promoted_from: <spec_id>`', 'every ledger row (present or removed) an acceptance-checklist item', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'never a merge, rebase or cherry-pick']) {
       assert.ok(wf.includes(need), `spec-workflow.md: ${need}`);
     }
   });

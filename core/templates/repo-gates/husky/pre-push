@@ -19,11 +19,16 @@
 #             pushed tip (both sides of a rename count; any case, because a
 #             case-insensitive disk makes .Husky/ the same directory as .husky/):
 #               .github/**  .husky/**  .githooks/**  .claude/**  .agents/**
-#               .mcp.json  CLAUDE.md  AGENTS.md  .gitlab-ci.yml  .circleci/**
-#             A push runs the pushed commit's workflows with repo secrets, and a
-#             resumed worktree would run the branch's own hooks. A ref deletion
-#             pushes no commits and is not checked. If the merge base cannot be
-#             computed, the push is refused.
+#               .circleci/**  .lefthook*/**  .mcp.json  CLAUDE.local.md
+#               .gitlab-ci.yml  .pre-commit-config.yaml  lefthook*.yml
+#               .lefthook*.yml  .vscode/tasks.json  **/CLAUDE.md  **/AGENTS.md
+#             (the list of core/lib/tripwire-paths.mjs, which a test pins this
+#             copy to). A push runs the pushed commit's workflows with repo
+#             secrets, and a resumed worktree would run the branch's own hooks
+#             and read its own agent instructions. A ref deletion pushes no
+#             commits and is not checked. If the merge base cannot be computed,
+#             the push is refused. Grafts and replace refs are off, so neither
+#             can move the merge base past a control path.
 #
 #    `git push --no-verify` skips every hook, this one included; CI (the
 #    contained-branch guard and the secret scan) still applies.
@@ -46,6 +51,9 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set +o posix
 set -u
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_EXTERNAL_DIFF
+# No grafts file and no replace refs: either could make a commit the merge base that hides a control path. The graft
+# path cannot exist, so git reads no grafts and prints no deprecation hint (as explore-start.mjs runGit does).
+export GIT_GRAFT_FILE=/dev/null/no-grafts GIT_NO_REPLACE_OBJECTS=1
 
 REMOTE="${1:-}"
 REFUSED=0
@@ -59,15 +67,30 @@ is_zero() { case "$1" in *[!0]* | '') return 1 ;; esac; }
 # into a prefix (nocasematch would, in a UTF-8 locale).
 is_docs_only_head() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/* | [Ss][Pp][Ee][Cc]/*) return 0 ;; esac; return 1; }
 is_contained() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/*) return 0 ;; esac; return 1; }
-# The control paths of Architecture § 5, root-relative, any ASCII case. The bare directory name counts too (a file
-# or symlink named .github replaces the directory).
+# The control paths of Architecture § 5 (CONTROL_PATHS in core/lib/tripwire-paths.mjs), any ASCII case, in three
+# blocks that tests/intent-gradient.test.mjs reads back and compares with that list:
+#   1. directories, on the first segment; the bare name counts too (a file or symlink named .github replaces the
+#      directory);
+#   2. root-relative files; a * never crosses a / (a path holding a / reaches only the patterns before the */* arm),
+#      and a directory above a file (.vscode) counts too, since a symlink by that name would supply the file;
+#   3. basenames at any depth (CLAUDE.md and AGENTS.md in every directory).
 is_control_path() {
   case "$1" in
     .[Gg][Ii][Tt][Hh][Uu][Bb] | .[Gg][Ii][Tt][Hh][Uu][Bb]/* | .[Hh][Uu][Ss][Kk][Yy] | .[Hh][Uu][Ss][Kk][Yy]/* | \
       .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss] | .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss]/* | \
       .[Cc][Ll][Aa][Uu][Dd][Ee] | .[Cc][Ll][Aa][Uu][Dd][Ee]/* | .[Aa][Gg][Ee][Nn][Tt][Ss] | .[Aa][Gg][Ee][Nn][Tt][Ss]/* | \
-      .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii] | .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii]/* | .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | \
-      [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll]) return 0 ;;
+      .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii] | .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii]/* | \
+      .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*) return 0 ;;
+  esac
+  case "$1" in
+    .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | [Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll] | \
+      .[Pp][Rr][Ee]-[Cc][Oo][Mm][Mm][Ii][Tt]-[Cc][Oo][Nn][Ff][Ii][Gg].[Yy][Aa][Mm][Ll] | \
+      .[Vv][Ss][Cc][Oo][Dd][Ee]/[Tt][Aa][Ss][Kk][Ss].[Jj][Ss][Oo][Nn] | .[Vv][Ss][Cc][Oo][Dd][Ee]) return 0 ;;
+    */*) ;;
+    [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll] | .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll]) return 0 ;;
+  esac
+  case "${1##*/}" in
+    [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]) return 0 ;;
   esac
   return 1
 }

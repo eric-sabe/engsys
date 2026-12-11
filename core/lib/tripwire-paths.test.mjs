@@ -24,6 +24,17 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     ['package-lock.json', 'TW-3'],
     ['yarn.lock', 'TW-3'],
     ['go.sum', 'TW-3'],
+    // #395: the control paths § 5 gained (hook configs and nested agent instructions) are tripwire hits too.
+    ['.pre-commit-config.yaml', 'TW-3'],
+    ['lefthook.yml', 'TW-3'],
+    ['lefthook-local.yml', 'TW-3'],
+    ['.lefthook.yml', 'TW-3'],
+    ['.lefthook/pre-commit/x.sh', 'TW-3'],
+    ['.lefthook-local/pre-push/y.sh', 'TW-3'],
+    ['.vscode/tasks.json', 'TW-3'],
+    ['src/CLAUDE.md', 'TW-5'],
+    ['docs/AGENTS.md', 'TW-5'],
+    ['CLAUDE.local.md', 'TW-5'],
   ];
   for (const [p, tw] of hits) {
     test(`CT-IG-42: ${p} hits with ${tw}`, () => {
@@ -37,8 +48,12 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     assert.deepEqual(matchTripwires(['src/author.ts', 'src/components/AuthorCard.tsx', 'docs/github.md', 'src/prompt-utils.ts', 'lib/packages.ts']), []);
   });
 
+  test('CT-IG-42 (#395) control: near-misses of the new rules stay misses', () => {
+    assert.deepEqual(matchTripwires(['.vscode/settings.json', 'src/lefthook.ts', 'docs/pre-commit.md', 'CLAUDE.md.bak', 'notes/claude.txt']), []);
+  });
+
   // The § 5 control paths, read from the spec itself, so a path added there and not here fails this case. CI paths
-  // are TW-6, hook and agent config TW-3, CLAUDE.md and AGENTS.md TW-5 (Architecture § 6).
+  // are TW-6, hook and agent config TW-3, CLAUDE.md, AGENTS.md and CLAUDE.local.md TW-5 (Architecture § 6).
   test('CT-IG-42: each Architecture § 5 control path hits, with the TW id § 6 gives it', () => {
     const bullet = /\*\*Control paths \(NA-IG-8\)\.\*\*([\s\S]*?)(?:\n- \*\*|\n\n)/.exec(SPEC);
     assert.ok(bullet, 'the § 5 control-path bullet is in the spec');
@@ -46,10 +61,11 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     const list = /add, modify or delete([\s\S]*?)\.\s/.exec(bullet[1]);
     assert.ok(list, 'the control-path sentence');
     const paths = [...list[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-    assert.equal(paths.length, 10, paths.join(', '));
-    const tw = { '.github/**': 'TW-6', '.gitlab-ci.yml': 'TW-6', '.circleci/**': 'TW-6', 'CLAUDE.md': 'TW-5', 'AGENTS.md': 'TW-5' };
+    assert.equal(paths.length, 16, paths.join(', '));
+    const tw = { '.github/**': 'TW-6', '.gitlab-ci.yml': 'TW-6', '.circleci/**': 'TW-6', '**/CLAUDE.md': 'TW-5', '**/AGENTS.md': 'TW-5', 'CLAUDE.local.md': 'TW-5' };
     for (const p of paths) {
-      const sample = p.replace(/\/\*\*$/, '/x.yml');
+      // A sample path for the pattern: a file under a directory, a nested file for `**/`, a name for each `*`.
+      const sample = p.replace(/\/\*\*$/, '/x.yml').replace(/^\*\*\//, 'src/deep/').replace(/\*/g, '-local');
       assert.deepEqual(tripwiresOf(sample), [tw[p] ?? 'TW-3'], `${p} (${sample})`);
       assert.deepEqual(tripwiresOf(p), [tw[p] ?? 'TW-3'], `${p} as written`);
     }

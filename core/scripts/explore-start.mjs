@@ -28,8 +28,9 @@
 // Resume (--resume <slug>). Fetches the branch from origin and runs the control-path check (Architecture § 5) on its
 // tip against the merge base with the default branch BEFORE `git worktree add`: a branch that adds, changes or
 // deletes a control path is refused, naming the paths, and nothing is checked out (a resumed worktree would run the
-// branch's own hooks). Then it re-creates the worktree at the origin tip. If the branch exists only locally (the K5
-// case), it checks that tip the same way and retries the push first.
+// branch's own hooks). So is a branch that adds a credential file, or a symlink whose target is absolute or resolves
+// outside the worktree. Then it re-creates the worktree at the origin tip. If the branch exists only locally (the K5
+// case), it checks every unpushed commit the same way and retries the push first.
 //
 // Exit codes: 0 started or resumed; 1 refused (nothing was created or changed); 2 usage; 4 a git or gh failure after
 // validation (anything created was rolled back); 5 the push failed (K5): the worktree and the local branch are kept.
@@ -49,6 +50,7 @@ import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { REPO_RE, ghRunner, resolveGh } from '../lib/issue-contract.mjs';
 import { matchRules, reviewerRules } from '../lib/ruleset-gates.mjs';
+import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
 import { BRANCH_RE, DUPLICATE_KEYS, SLUG_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { FLEET_ID_RE, checkOrigin, readSpecFile, scanSecrets, slugOfSpecPath } from './land-spec.mjs';
 
@@ -64,25 +66,9 @@ export const KINDS = Object.freeze({
   P: Object.freeze({ prefix: 'proto', cmd: 'prototype', word: 'prototype' }),
 });
 
-/**
- * The control paths of Architecture § 5 (NA-IG-8), root-relative. A spike/ or proto/ branch must not add, modify or
- * delete one. `dirs` match the first path segment (the bare name too: a file named `.github` replaces the directory);
- * `files` match the whole root-level path. Compared case-insensitively, because a case-insensitive disk makes
- * `.Husky/` the same directory as `.husky/`. The same list as the pre-push hook's (core/templates/repo-gates/husky/
- * pre-push), which tests/intent-gradient.test.mjs pins. explore-checkpoint.mjs imports it; nothing keeps a copy.
- */
-export const CONTROL_PATHS = Object.freeze({
-  dirs: Object.freeze(['.github', '.husky', '.githooks', '.claude', '.agents', '.circleci']),
-  files: Object.freeze(['.mcp.json', 'claude.md', 'agents.md', '.gitlab-ci.yml']),
-});
-
-/**
- * The credential files of Architecture § 5, matched on the basename at any depth, case-insensitively: `.env`, `.env.*`
- * other than `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `credentials*.json`, `*service-account*.json`.
- * Kept beside the control-path list; explore-checkpoint.mjs checks both before every push.
- */
-export const CREDENTIAL_FILES = Object.freeze(['.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', 'id_rsa*', 'credentials*.json', '*service-account*.json']);
-export const CREDENTIAL_ALLOWED = Object.freeze(['.env.example']);
+// The control-path and credential-file lists of Architecture § 5 and their matchers live in core/lib/tripwire-paths.mjs
+// (one list, which the pre-push hook's copy is pinned to); they are re-exported here for explore-checkpoint.mjs.
+export { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, isControlPath, isCredentialFile };
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -122,49 +108,52 @@ const failed = (token, detail) => new StartError(EXIT.FAILED, token, detail);
 
 const lower = (p) => String(p ?? '').toLowerCase();
 
-/**
- * Is `p` (a root-relative path as git prints it) a control path? `hooksDir` is the repository's own relative
- * `core.hooksPath` (configuredHooksDir), a control path as well: a resumed worktree runs the hooks found there, which is
- * the reason § 5 lists `.husky/` and `.githooks/`.
- */
-export function isControlPath(p, hooksDir = '') {
-  const s = lower(p);
-  const first = s.split('/')[0];
-  if (hooksDir && (s === hooksDir || s.startsWith(`${hooksDir}/`))) return true;
-  return CONTROL_PATHS.dirs.includes(first) || CONTROL_PATHS.files.includes(s);
+/** `p` with its longest existing prefix resolved through symlinks (realpath), the rest appended; `p` when none resolves. */
+function realish(p) {
+  let head = p;
+  const rest = [];
+  for (let i = 0; i < 256 && head && head !== path.dirname(head); i++) {
+    try { return path.join(fs.realpathSync(head), ...rest); } catch { rest.unshift(path.basename(head)); head = path.dirname(head); }
+  }
+  return p;
 }
 
 /**
- * The repository's `core.hooksPath` when it is a path inside the worktree: normalized (`tools/../tools/hooks`,
- * `./Tools//Hooks/` and `tools/hooks/.` all read as `tools/hooks`), lowercased. '' when it is unset, absolute, or
- * escapes the worktree once normalized (an absolute or outside hooks directory is not on any branch).
+ * The repository's `core.hooksPath` as a path inside the worktree: normalized (`tools/../tools/hooks`, `./Tools//Hooks/`
+ * and `tools/hooks/.` all read as `tools/hooks`), lowercased; `.` when it is the worktree's root. An absolute value
+ * (or `~/...`, which git expands with $HOME) is resolved against each of `roots`, the worktree paths it could name (the
+ * worktree resume creates, or the one a checkpoint runs in): inside one it is read as that relative path, since the
+ * hooks are then the branch's own files. Compared lexically and through realpath, case-insensitively, so a symlinked
+ * temp directory or another case cannot hide it. '' when it is unset, or names a directory outside every root.
  */
-export function normalizeHooksDir(value) {
-  const v = String(value ?? '').trim();
-  if (!v || v.startsWith('/') || v.startsWith('~') || /^[A-Za-z]:/.test(v) || v.includes('\\')) return '';
+export function normalizeHooksDir(value, roots = [], home = '') {
+  let v = String(value ?? '').trim();
+  if (!v) return '';
+  if (v.startsWith('~/') && home) v = path.join(home, v.slice(2));
+  if (v.startsWith('/')) {
+    const fold = (p) => path.posix.normalize(p).replace(/\/+$/, '').toLowerCase();
+    for (const a of new Set([fold(v), fold(realish(v))])) {
+      for (const r of roots.filter(Boolean)) {
+        for (const root of new Set([fold(String(r)), fold(realish(String(r)))])) {
+          if (!root || root === '/') continue;
+          if (a === root) return '.';
+          if (a.startsWith(`${root}/`)) return a.slice(root.length + 1);
+        }
+      }
+    }
+    return '';
+  }
+  if (v.startsWith('~') || /^[A-Za-z]:/.test(v) || v.includes('\\')) return '';
   const n = path.posix.normalize(v).replace(/\/+$/, '');
-  if (!n || n === '.' || n === '..' || n.startsWith('../')) return '';
+  if (!n || n === '..' || n.startsWith('../')) return '';
+  if (n === '.') return '.';
   return n.replace(/^\.\//, '').toLowerCase();
 }
 
-export async function configuredHooksDir(cwd, env) {
+/** The repository's core.hooksPath as read from `cwd` (normalizeHooksDir against `roots`, the target worktree paths). */
+export async function configuredHooksDir(cwd, env, roots = []) {
   const r = await runGit(['config', '--get', 'core.hooksPath'], { cwd, env });
-  return normalizeHooksDir(r.code === 0 ? r.stdout : '');
-}
-
-/** Does a basename (lowercase) match a pattern with `*` wildcards? Prefix, suffix and in-order substring tests only. */
-function globName(name, pattern) {
-  const parts = pattern.split('*');
-  if (parts.length === 1) return name === pattern;
-  if (!name.startsWith(parts[0])) return false;
-  let at = parts[0].length;
-  for (let i = 1; i < parts.length - 1; i++) {
-    const j = name.indexOf(parts[i], at);
-    if (j === -1) return false;
-    at = j + parts[i].length;
-  }
-  const last = parts[parts.length - 1];
-  return name.length - last.length >= at && name.endsWith(last);
+  return normalizeHooksDir(r.code === 0 ? r.stdout : '', roots, env?.HOME ?? '');
 }
 
 /** Is the basename of `p` a `.env` name (`.env`, `.env.example`, `.env.local`, ...)? A symlink by such a name is a credential finding. */
@@ -173,11 +162,81 @@ export function isEnvName(p) {
   return base === '.env' || base.startsWith('.env.');
 }
 
-/** Is `p` a credential file (its basename, at any depth)? `.env.example` is not. */
-export function isCredentialFile(p) {
-  const base = lower(p).split('/').pop();
-  if (CREDENTIAL_ALLOWED.includes(base)) return false;
-  return CREDENTIAL_FILES.some((pat) => globName(base, pat));
+/** A symlink target's components, or null when it is absolute (or empty), which leaves the worktree by definition. */
+function linkParts(target) {
+  const t = String(target ?? '').replace(/\\/g, '/');
+  if (!t || t.startsWith('/') || /^[A-Za-z]:/.test(t)) return null;
+  return t.split('/');
+}
+
+const MAX_LINK_HOPS = 40;
+
+/**
+ * Does following the symlink at `linkPath` leave the worktree? `targets` maps every symlink path in the commit to its
+ * target. The target is walked a component at a time from the link's directory, and a component that is itself a
+ * symlink in the commit is replaced by its target, as the kernel would; `..` above the root, an absolute target on the
+ * way, or more than 40 hops (a loop) leaves. Run with exact and with case-folded lookups, and leaving under either
+ * counts, because a case-insensitive disk resolves `D/..` through a link named `d`. Pure.
+ */
+export function symlinkLeaves(linkPath, targets) {
+  return [false, true].some((fold) => {
+    const key = fold ? (s) => s.toLowerCase() : (s) => s;
+    const map = new Map([...targets].map(([p, t]) => [key(p), t]));
+    const first = linkParts(targets.get(linkPath));
+    if (!first) return true;
+    const stack = String(linkPath).split('/').slice(0, -1);
+    const todo = first.reverse();
+    let hops = 0;
+    while (todo.length) {
+      const c = todo.pop();
+      if (c === '' || c === '.') continue;
+      if (c === '..') {
+        if (!stack.length) return true;
+        stack.pop();
+        continue;
+      }
+      stack.push(c);
+      const t = map.get(key(stack.join('/')));
+      if (t === undefined) continue;
+      if (++hops > MAX_LINK_HOPS) return true;
+      stack.pop();
+      const parts = linkParts(t);
+      if (!parts) return true;
+      for (let i = parts.length - 1; i >= 0; i--) todo.push(parts[i]);
+    }
+    return false;
+  });
+}
+
+/**
+ * Architecture § 5, symlinks (NA-IG-4): the paths among `paths` that `commit` holds as a symlink whose target is
+ * absolute or resolves outside the worktree, following every symlink of `commit` on the way (symlinkLeaves). A
+ * symlink that stays inside is allowed. → [path], in the order given.
+ */
+export async function outwardSymlinks(cwd, env, commit, paths) {
+  const r = await runGit(['ls-tree', '-r', '-z', '--full-tree', commit], { cwd, env });
+  if (r.code !== 0) throw failed('git_failed', `listing the tree of ${String(commit).slice(0, 12)}: ${oneLine(r.stderr)}`);
+  const links = new Map();
+  for (const entry of r.stdout.split('\0')) {
+    const m = /^120000 blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+    if (m) links.set(m[2], m[1]);
+  }
+  const wanted = paths.filter((p) => links.has(p));
+  if (!wanted.length) return [];
+  const blobs = await runGit(['cat-file', '--batch'], { cwd, env, buffer: true, input: `${[...links.values()].join('\n')}\n` });
+  if (blobs.code !== 0) throw failed('git_failed', `reading the symlink targets of ${String(commit).slice(0, 12)}: ${oneLine(blobs.stderr)}`);
+  const targets = new Map();
+  const buf = blobs.stdout;
+  let at = 0;
+  for (const [p] of links) {
+    const nl = buf.indexOf(0x0a, at);
+    const head = /^([0-9a-f]+) blob (\d+)$/.exec(nl === -1 ? '' : buf.subarray(at, nl).toString('latin1'));
+    if (!head) throw failed('git_failed', `unreadable symlink target for ${JSON.stringify(oneLine(p, 120))}`);
+    const size = Number(head[2]);
+    targets.set(p, buf.subarray(nl + 1, nl + 1 + size).toString('utf8'));
+    at = nl + 1 + size + 1;
+  }
+  return wanted.filter((p) => symlinkLeaves(p, targets));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -331,7 +390,7 @@ export const CONTAINMENT_ITEMS = Object.freeze({
   a: '(a) the contained-branch-guard check, required and pinned to GitHub Actions',
   b: '(b) a required pull request',
   c: '(c) no bypass for the current identity',
-  d: '(d) an operator review rule for .github/**',
+  d: '(d) a review rule for .github/** whose reviewer is a team of human operators (a bot does not count)',
 });
 const MAX_PAGES = 10;
 
@@ -367,10 +426,17 @@ export function containmentLevel({ workflow, rules = [], rulesError, rulesets = 
       ...(prot?.required_pull_request_reviews && typeof prot.required_pull_request_reviews === 'object' ? [{ kind: 'classic', pr: true }] : []),
     ],
     // ruleset-gates' reviewerRules reads a missing minimum_approvals as 1 (right for Merge Monster, which then gates
-    // more); here a missing, null or non-integer value is no review at all, so the level only ever falls.
+    // more); here a missing, null or non-integer value is no review at all, so the level only ever falls. Only a human
+    // operator's review counts (operator decision, 2026-12-11): the reviewer must be a team (`type: Team`, an integer
+    // id), the one reviewer type a ruleset gives that holds people; a bot, an app, or a missing or unknown type is no
+    // operator review.
     d: reviewerRules(list.filter((r) => r.type === 'pull_request').map((r) => ({
       ...r,
-      parameters: { ...r.parameters, required_reviewers: (r.parameters?.required_reviewers ?? []).filter((x) => Number.isInteger(x?.minimum_approvals) && x.minimum_approvals >= 1) },
+      parameters: {
+        ...r.parameters,
+        required_reviewers: (r.parameters?.required_reviewers ?? []).filter((x) => Number.isInteger(x?.minimum_approvals) && x.minimum_approvals >= 1
+          && x?.reviewer?.type === 'Team' && Number.isSafeInteger(x.reviewer.id) && x.reviewer.id > 0),
+      },
     })))
       .filter((rr) => (matchRules([rr], GITHUB_PROBES).rules[0]?.files.length ?? 0) === GITHUB_PROBES.length)
       .map((rr) => ({ kind: 'ruleset', id: rr.rulesetId })),
@@ -683,10 +749,13 @@ async function credentialFindings(ctx, commit, changed) {
   return out;
 }
 
-/** Refuse, naming them, the control paths `tip` changes against its merge base with the default tip. */
-async function checkControlPaths(ctx, tip, defTip, branch) {
+/**
+ * Refuse, naming them, the control paths `tip` changes against its merge base with the default tip. `roots` are the
+ * worktree paths the branch is (or will be) checked out at, against which an absolute core.hooksPath is read.
+ */
+async function checkControlPaths(ctx, tip, defTip, branch, roots) {
   const changed = await changedSinceMergeBase(ctx.top, ctx.env, defTip, tip);
-  const hooksDir = await configuredHooksDir(ctx.top, ctx.env);
+  const hooksDir = await configuredHooksDir(ctx.top, ctx.env, roots);
   const bad = changed.filter((p) => isControlPath(p, hooksDir));
   if (bad.length) {
     throw refuse('control_path', `${branch} (${tip.slice(0, 12)}) changes control paths (NA-IG-8), so it is not checked out: ${bad.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
@@ -716,14 +785,16 @@ async function resume(ctx, slug) {
     const { kind, branch } = remote[0];
     const tip = onOrigin.get(`refs/heads/${branch}`);
     await fetchCommit(ctx, tip, `the tip of ${branch}`);
-    // NA-IG-8 and NA-IG-4: the checks run on the origin tip BEFORE anything is checked out.
-    const changed = await checkControlPaths(ctx, tip, defTip, branch);
-    const creds = await credentialFindings(ctx, tip, changed);
-    if (creds.length) throw refuse('credential_file', `${branch} (${tip.slice(0, 12)}) adds credential files, so it is not checked out: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
-    const spec = await blobAt(ctx.top, ctx.env, tip, rel);
-    if (!spec || spec.mode !== '100644' || spec.type !== 'blob') throw refuse('spec_missing', `${branch} has no regular file ${rel} at ${tip.slice(0, 12)}; it is not a spike or prototype branch this script made`);
     const worktree = path.join(path.dirname(ctx.top), 'worktrees', `${kind.prefix}-${slug}`);
     const existing = await worktreeFor(ctx.top, ctx.env, branch);
+    // NA-IG-8 and NA-IG-4: the checks run on the origin tip BEFORE anything is checked out.
+    const changed = await checkControlPaths(ctx, tip, defTip, branch, [worktree, existing]);
+    const creds = await credentialFindings(ctx, tip, changed);
+    if (creds.length) throw refuse('credential_file', `${branch} (${tip.slice(0, 12)}) adds credential files, so it is not checked out: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
+    const outward = await outwardSymlinks(ctx.top, ctx.env, tip, changed);
+    if (outward.length) throw refuse('outward_symlink', `${branch} (${tip.slice(0, 12)}) adds symlinks whose target is absolute or leaves the worktree, so it is not checked out: ${outward.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}. Nothing was created.`);
+    const spec = await blobAt(ctx.top, ctx.env, tip, rel);
+    if (!spec || spec.mode !== '100644' || spec.type !== 'blob') throw refuse('spec_missing', `${branch} has no regular file ${rel} at ${tip.slice(0, 12)}; it is not a spike or prototype branch this script made`);
     const fields = `kind=${kind.word} slug=${slug} branch=${branch} worktree=${existing ?? worktree} tip=${tip} containment=${containment.level}`;
     if (existing) {
       const local = await localBranch(ctx, branch);
@@ -772,9 +843,11 @@ async function resume(ctx, slug) {
   const rev = await runGit(['rev-list', `${defTip}..${tip}`], { cwd: ctx.top, env: ctx.env });
   if (rev.code !== 0) throw failed('git_failed', `listing the commits of ${branch}: ${oneLine(rev.stderr)}`);
   for (const c of rev.stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
-    const changed = await checkControlPaths(ctx, c, defTip, branch);
+    const changed = await checkControlPaths(ctx, c, defTip, branch, [worktree]);
     const creds = await credentialFindings(ctx, c, changed);
     if (creds.length) throw refuse('credential_file', `${branch} (commit ${c.slice(0, 12)}) adds credential files, so it is not pushed: ${creds.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}`);
+    const outward = await outwardSymlinks(ctx.top, ctx.env, c, changed);
+    if (outward.length) throw refuse('outward_symlink', `${branch} (commit ${c.slice(0, 12)}) adds symlinks whose target is absolute or leaves the worktree, so it is not pushed: ${outward.map((p) => JSON.stringify(oneLine(p, 200))).join(', ')}`);
   }
   const push = await pushCreate(ctx, worktree, tip, branch);
   const fields = `kind=${kind.word} slug=${slug} branch=${branch} worktree=${worktree} tip=${tip} containment=${containment.level}`;
