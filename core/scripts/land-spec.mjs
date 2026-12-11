@@ -838,7 +838,9 @@ async function worktreeStatus(ctx, wt) {
 /**
  * The first commit after the merge base with the default tip, on the branch's first-parent line, and the paths it
  * changes against its own first parent (NA-IG-1: it must be the spec-first commit, changing only the spec). Diffing
- * against the current merge base instead would count a later merge of the default branch against it. → { sha, paths }.
+ * against the current merge base instead would count a later merge of the default branch against it. A root commit (a
+ * spec committed on an orphan branch, with the default branch merged in later) is diffed against the empty tree, so the
+ * check reports pass or FAIL and never throws. → { sha, paths }.
  */
 async function firstCommitAfterBase(ctx, defTip, tip) {
   const mb = await runGit(['merge-base', defTip, tip], { cwd: ctx.top, env: ctx.env });
@@ -847,7 +849,9 @@ async function firstCommitAfterBase(ctx, defTip, tip) {
   const list = await gitOk(ctx, ['rev-list', '--reverse', '--first-parent', `${base}..${tip}`], 'listing the branch commits');
   const first = list.split('\n').map((x) => x.trim()).find(Boolean);
   if (!first) return null;
-  const names = await gitOk(ctx, ['diff-tree', '-r', '--no-renames', '--no-commit-id', '--name-only', '-z', `${first}^1`, first], `listing the paths ${first.slice(0, 12)} changes`);
+  const parents = (await gitOk(ctx, ['rev-list', '--parents', '-n', '1', first], `reading the parents of ${first.slice(0, 12)}`)).trim().split(' ').slice(1);
+  const against = parents.length ? [`${first}^1`, first] : ['--root', first];
+  const names = await gitOk(ctx, ['diff-tree', '-r', '--no-renames', '--no-commit-id', '--name-only', '-z', ...against], `listing the paths ${first.slice(0, 12)} changes`);
   return { sha: first, paths: names.split('\0').filter(Boolean) };
 }
 

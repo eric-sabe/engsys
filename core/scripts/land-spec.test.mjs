@@ -1111,16 +1111,25 @@ const concludeEdit = (text, { outcome = 'no-go', body = 'No: the API has no comp
   text.replace('status: active', `status: concluded\noutcome: ${outcome}`).replace('Not yet concluded.', body);
 
 /** A spike branch in a worktree ../worktrees/<prefix>-<slug>: the spec-first commit, then a code commit C, both pushed. */
-function makeSpike(sb, { slug = 'a', tier = 'X', firstAlsoTouches = null } = {}) {
+function makeSpike(sb, { slug = 'a', tier = 'X', firstAlsoTouches = null, orphan = false } = {}) {
   const prefix = tier === 'X' ? 'spike' : 'proto';
   const branch = `${prefix}/${slug}`;
   const wt = path.join(sb.dir, 'worktrees', `${prefix}-${slug}`);
-  gitC(sb.repo, ['worktree', 'add', '-q', '-b', branch, wt, 'trunk']);
+  if (orphan) {
+    // The spec-first commit is a root commit on an orphan branch; the default branch is merged in after it.
+    gitC(sb.repo, ['worktree', 'add', '-q', '--detach', wt, 'trunk']);
+    gitC(wt, ['checkout', '-q', '--orphan', branch]);
+    gitC(wt, ['rm', '-r', '-q', '--cached', '.']);
+    for (const e of fs.readdirSync(wt)) if (e !== '.git') fs.rmSync(path.join(wt, e), { recursive: true, force: true });
+  } else {
+    gitC(sb.repo, ['worktree', 'add', '-q', '-b', branch, wt, 'trunk']);
+  }
   fs.mkdirSync(path.join(wt, 'docs', 'specs'), { recursive: true });
   fs.writeFileSync(path.join(wt, 'docs', 'specs', `${slug}.md`), spikeSpec({ slug, tier }));
   if (firstAlsoTouches) fs.writeFileSync(path.join(wt, firstAlsoTouches), 'smuggled\n');
   gitC(wt, ['add', '-A']);
   gitC(wt, ['commit', '-q', '-m', `spec(${slug}): open spike spec`]);
+  if (orphan) gitC(wt, ['merge', '-q', '--allow-unrelated-histories', '--no-ff', '-m', 'merge trunk', 'trunk']);
   fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
   fs.writeFileSync(path.join(wt, 'src', 'x.ts'), 'export const tried = true;\n');
   gitC(wt, ['add', '-A']);
@@ -1131,7 +1140,6 @@ function makeSpike(sb, { slug = 'a', tier = 'X', firstAlsoTouches = null } = {})
   return { wt, branch, C, specFile, edit: (fn) => fs.writeFileSync(specFile, fn(fs.readFileSync(specFile, 'utf8'))) };
 }
 
-/** `spec-slice --open` from the operator clone: the open slugs. */
 /** spec-slice --open's slugs. `namespace` puts a decoy GIT_NAMESPACE in this process's environment for the call. */
 function openSlugs(sb, { namespace } = {}) {
   let out = '';
@@ -1219,6 +1227,27 @@ describe('CT-IG-66: land-spec --from concludes in two commits (#351)', () => {
       const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
       assert.match(r.stdout, /^first-commit check: pass \([0-9a-f]{12} changes only docs\/specs\/a\.md\)$/m);
+    });
+  });
+
+  test('CT-IG-66 (review round 2, Info 1): a spec-first root commit (orphan branch, trunk merged in after) reports pass and exits 0', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { orphan: true });
+      sp.edit((t) => concludeEdit(t));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /^first-commit check: pass \([0-9a-f]{12} changes only docs\/specs\/a\.md\)$/m);
+      assert.ok(sb.remote('spec/a'), 'spec/a is pushed');
+    });
+  });
+
+  test('CT-IG-66 (review round 2, Info 1): a root first commit that also adds y.txt reports FAIL naming it, and exits 0', () => {
+    withSandbox((sb) => {
+      const sp = makeSpike(sb, { orphan: true, firstAlsoTouches: 'y.txt' });
+      sp.edit((t) => concludeEdit(t));
+      const r = sb.land(['--repo', 'acme/widget', 'docs/specs/a.md', '--from', 'spike/a'], { cwd: sp.wt });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /^first-commit check: FAIL .*y\.txt/m);
     });
   });
 
