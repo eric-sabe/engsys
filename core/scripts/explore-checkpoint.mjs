@@ -37,7 +37,7 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { KINDS, configuredHooksDir, isControlPath, isCredentialFile, pushError, runGit, worktreeFor } from './explore-start.mjs';
+import { KINDS, configuredHooksDir, isControlPath, isCredentialFile, isEnvName, pushError, runGit, worktreeFor } from './explore-start.mjs';
 import { FLEET_ID_RE, readSpecFile } from './land-spec.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, TIMEBOX: 3, FAILED: 4, CHECK_FAILED: 6 });
@@ -93,7 +93,8 @@ export async function ensureCommit(cwd, env, sha, what) {
 }
 
 /**
- * The changes between `tip` and its merge base(s) with `base`, as trees, no renames: [{ status, path }] (A, M, D, T).
+ * The changes between `tip` and its merge base(s) with `base`, as trees, no renames: [{ status, path, mode }] (A, M, D,
+ * T; `mode` is the mode at `tip`, 000000 for a deletion). Submodule changes are never ignored, whatever the config says.
  * Throws when there is no merge base: a branch with no common history is never judged clean.
  */
 export async function changesSinceMergeBase(cwd, env, base, tip) {
@@ -104,26 +105,30 @@ export async function changesSinceMergeBase(cwd, env, base, tip) {
   }
   const seen = new Map();
   for (const b of bases) {
-    const d = await runGit(['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', b, tip, '--'], { cwd, env });
+    const d = await runGit(['diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', b, tip, '--'], { cwd, env });
     if (d.code !== 0) throw failed('git_failed', `diffing ${tip.slice(0, 12)} against ${b.slice(0, 12)}: ${oneLine(d.stderr)}`);
     const toks = d.stdout.split('\0');
     for (let i = 0; i + 1 < toks.length; i += 2) {
-      if (!toks[i]) break;
-      const status = toks[i][0];
+      const m = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(toks[i]);
+      if (!m) {
+        if (!toks[i]) break;
+        throw failed('git_failed', `unreadable diff entry ${JSON.stringify(oneLine(toks[i], 80))}`);
+      }
       const p = toks[i + 1];
-      if (!seen.has(p) || status !== 'D') seen.set(p, status);
+      if (!seen.has(p) || m[3] !== 'D') seen.set(p, { status: m[3], mode: m[2] });
     }
   }
-  return [...seen].map(([p, status]) => ({ status, path: p })).sort((a, b) => (a.path < b.path ? -1 : 1));
+  return [...seen].map(([p, v]) => ({ ...v, path: p })).sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
 /**
  * The findings of the § 5 check on a list of changes: control paths (any change; `hooksDir` is the repository's own
- * relative core.hooksPath, a control path too) and credential files (added or changed).
+ * relative core.hooksPath, a control path too) and credential files (added or changed), counting any `.env*` name
+ * added or changed as a symlink (mode 120000), `.env.example` included: a link reads whatever it points at.
  */
 export function containmentFindings(changes, hooksDir = '') {
   const control = changes.filter((c) => isControlPath(c.path, hooksDir)).map((c) => c.path);
-  const credential = changes.filter((c) => c.status !== 'D' && isCredentialFile(c.path)).map((c) => c.path);
+  const credential = changes.filter((c) => c.status !== 'D' && (isCredentialFile(c.path) || (isEnvName(c.path) && c.mode === '120000'))).map((c) => c.path);
   return { control, credential };
 }
 
@@ -163,7 +168,7 @@ async function checkpoint(ctx, slug, message) {
   // --- 1. commit everything (the project's commit hooks run: the floor's gitleaks pre-commit hook included) ---
   const add = await runGit(['add', '-A'], { cwd: worktree, env: ctx.env });
   if (add.code !== 0) throw failed('git_failed', `git add -A: ${oneLine(add.stderr)}`);
-  const staged = await runGit(['diff', '--cached', '--quiet'], { cwd: worktree, env: ctx.env });
+  const staged = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
   if (staged.code === 1) {
     const commit = await runGit(['commit', '-q', '-F', '-'], { cwd: worktree, env: ctx.env, input: `${msg}\n` });
     if (commit.code !== 0) throw failed('commit_failed', `git commit in ${worktree}: ${oneLine(commit.stderr, 600)}. The changes stay staged; fix what the hook reports and re-run.`);
@@ -213,7 +218,7 @@ async function checkpoint(ctx, slug, message) {
   if (tainted.length) {
     const reset = await runGit(['reset', '-q', '--soft', pushed], { cwd: worktree, env: ctx.env });
     if (reset.code !== 0) throw failed('git_failed', `folding the unpushed commits: ${oneLine(reset.stderr)}`);
-    const left = await runGit(['diff', '--cached', '--quiet'], { cwd: worktree, env: ctx.env });
+    const left = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
     if (left.code === 0) {
       ctx.out.write(`folded ${unpushed.length} unpushed commit(s): together they change nothing, so nothing is pushed\n`);
       pushTip = pushed;

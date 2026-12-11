@@ -243,12 +243,62 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (review round 1, M24): a rename into .github/ is refused, origin unchanged', () => {
+    withSandbox((sb) => {
+      const before = sb.remote();
+      gitC(sb.wt, ['mv', 'README.md', '.github/README.md']);
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('".github/README.md"'), r.stderr);
+      assert.equal(sb.remote(), before);
+    });
+  });
+
+  test('CT-IG-65 (review round 1, M13): a submodule at .github/sub is refused even with diff.ignoreSubmodules=all in the repository config', () => {
+    withSandbox((sb) => {
+      gitC(sb.repo, ['config', 'diff.ignoreSubmodules', 'all']);
+      const nested = path.join(sb.wt, '.github', 'sub');
+      fs.mkdirSync(nested, { recursive: true });
+      hermeticGit(nested, ['init', '-q'], G);
+      fs.writeFileSync(path.join(nested, 'pre-commit'), '#!/bin/sh\n');
+      gitC(nested, ['add', '-A']);
+      gitC(nested, ['commit', '-q', '-m', 'nested']);
+      const before = sb.remote();
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('".github/sub"'), r.stderr);
+      assert.equal(sb.remote(), before);
+    });
+  });
+
+  test('CT-IG-65 (review round 1, I5): a .env.example committed as a symlink is a credential finding', () => {
+    withSandbox((sb) => {
+      const before = sb.remote();
+      fs.symlinkSync('../../clone/.env', path.join(sb.wt, '.env.example'));
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.startsWith('credential_file:') && r.stderr.includes('".env.example"'), r.stderr);
+      assert.equal(sb.remote(), before);
+    });
+  });
+
+  test('CT-IG-65 (review round 1, I10): a GIT_NAMESPACE in the environment does not move the push into a namespace', () => {
+    withSandbox((sb) => {
+      sb.write('src/n.ts', 'n\n');
+      const r = sb.run(['a'], { extraEnv: { GIT_NAMESPACE: 'decoy' } });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.remote(), sb.local(), 'pushed to refs/heads/spike/a');
+      assert.equal(sb.bareGit(['for-each-ref', 'refs/namespaces/']), '');
+    });
+  });
+
   test('CT-IG-65: the findings rule: control paths on any change, credential files only when added or changed', () => {
     const f = containmentFindings([
       { status: 'A', path: 'src/a.ts' }, { status: 'D', path: '.github/x.yml' }, { status: 'D', path: 'k.pem' },
       { status: 'M', path: 'config/.env.local' }, { status: 'A', path: '.env.example' }, { status: 'T', path: 'CLAUDE.md' },
     ]);
     assert.deepEqual(f, { control: ['.github/x.yml', 'CLAUDE.md'], credential: ['config/.env.local'] });
+    assert.deepEqual(containmentFindings([{ status: 'A', path: '.env.example', mode: '120000' }, { status: 'A', path: 'x/.env.sample', mode: '120000' }, { status: 'A', path: '.env.example', mode: '100644' }]).credential, ['.env.example', 'x/.env.sample']);
     assert.deepEqual(containmentFindings([{ status: 'M', path: 'tools/hooks/pre-push' }, { status: 'M', path: 'tools/hooksx' }], 'tools/hooks').control, ['tools/hooks/pre-push']);
   });
 });
