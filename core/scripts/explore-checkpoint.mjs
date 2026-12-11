@@ -193,7 +193,10 @@ async function regenerateLedger(ctx, { worktree, slug, rel, parent, msg }) {
   const code = await protoLedger([slug], { out: ctx.out, err: ctx.err, env: ctx.env, cwd: worktree, tip: candidate });
   if (code !== 0) {
     const exit = LEDGER_EXIT[code] ?? EXIT.FAILED;
-    throw new CheckpointError(exit, 'ledger_refused', `proto-ledger.mjs exited ${code}; nothing was committed or pushed. Fix what it names in ${worktree} (write each marker as PROTO(${slug}): <what is faked> -> <what real needs>, or reword the line) and re-run the checkpoint.`);
+    const advice = code === 2
+      ? `Fix what it names in ${worktree} (write each marker as PROTO(${slug}): <what is faked> -> <what real needs>, or reword the line; keep exactly one begin and one end line in the brief) and re-run the checkpoint.`
+      : 'Relay its message above and re-run the checkpoint once that is fixed.';
+    throw new CheckpointError(exit, 'ledger_refused', `proto-ledger.mjs exited ${code}; nothing was committed or pushed. ${advice}`);
   }
   const add = await runGit(['add', '--', rel], { cwd: worktree, env: ctx.env });
   if (add.code !== 0) throw failed('git_failed', `staging the regenerated ledger: ${oneLine(add.stderr)}`);
@@ -284,7 +287,16 @@ async function checkpoint(ctx, slug, message) {
     const reset = await runGit(['reset', '-q', '--soft', pushed], { cwd: worktree, env: ctx.env });
     if (reset.code !== 0) throw failed('git_failed', `folding the unpushed commits: ${oneLine(reset.stderr)}`);
     // The ledger may name an unpushed commit that the fold removes: regenerate it on the folded history first.
-    if (isProto) await regenerateLedger(ctx, { worktree, slug, rel, parent: pushed, msg });
+    if (isProto) {
+      try {
+        await regenerateLedger(ctx, { worktree, slug, rel, parent: pushed, msg });
+      } catch (e) {
+        // The branch was already rewound for the fold: put it back on the checked tip before reporting.
+        const back = await runGit(['reset', '-q', '--soft', tip], { cwd: worktree, env: ctx.env });
+        const where = back.code === 0 ? `the branch is back on the local commit ${tip.slice(0, 12)}` : `the work is staged on origin's tip ${pushed.slice(0, 12)}`;
+        throw new CheckpointError(e?.exitCode ?? EXIT.FAILED, 'fold_ledger_failed', `regenerating the ledger for the folded history failed (${oneLine(e?.detail ?? e?.message ?? e, 300)}); nothing was pushed and ${where}. Re-run the checkpoint.`);
+      }
+    }
     const left = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
     if (left.code === 0) {
       ctx.out.write(`folded ${unpushed.length} unpushed commit(s): together they change nothing, so nothing is pushed\n`);
