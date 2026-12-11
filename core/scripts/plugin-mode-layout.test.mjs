@@ -151,7 +151,7 @@ describe('plugin-mode module resolution (engsys#140 C1)', () => {
 			assert.ok(cited.has('spec-full.md.tmpl'), [...cited].join(', '));
 			for (const c of cited) assert.ok(existsSync(join(pluginRoot, 'templates', c)), `<engsys-root>/templates/${c} does not resolve in the plugin layout`);
 			// A landed phase is mandatory: its script may no longer be skipped for being absent (P5: land-spec.mjs).
-			for (const r of scripts.filter((x) => ['P2', 'P3', 'P5'].includes(x.phase))) {
+			for (const r of scripts.filter((x) => ['P2', 'P3', 'P5', 'P9'].includes(x.phase))) {
 				assert.ok(existsSync(join(CORE_DIR, r.rel)), `${r.phase}: core/${r.rel} is missing`);
 			}
 			for (const r of scripts.filter((x) => existsSync(join(CORE_DIR, x.rel)))) {

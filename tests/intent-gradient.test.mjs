@@ -130,6 +130,8 @@ const OWNERS = {
   R1: 'core/workflows/spec-workflow.md',
   F1: 'core/commands/file-issue.md',
   F2: 'core/commands/file-issue.md',
+  // P9: preflight carries M1 as the `bounce` field of a containment failure.
+  M1: 'core/skills/merge-monster/scripts/mm-preflight.sh',
 };
 // Catalog IDs whose owner prints only the first N code spans so far (none since P6, when G6 gained its clause).
 const OWNED_SPANS = {};
@@ -1323,6 +1325,48 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
       'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', 'not run: push rulesets need a private or internal repository on a plan that offers them',
     ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
+  });
+});
+
+// P9a: Merge Monster's preflight applies the docs-only rule itself (#345). Its literal is the guard's and the spec's, verbatim,
+// and the bounce it carries is M1 (the catalog drift case above owns the text; here: it is the value the script prints).
+describe('SPEC-2026-INTENT-GRADIENT preflight containment (#345)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const PREFLIGHT = 'core/skills/merge-monster/scripts/mm-preflight.sh';
+  const GUARD = 'core/templates/repo-gates/github/workflows/contained-branch-guard.yml';
+  const LITERAL = '^docs/specs/[^/]+\\.md$';
+
+  // The drift check itself, as a function of the three texts, so the control below runs this very check on mutated copies.
+  const driftProblems = (pf, guard, spec) => {
+    const problems = [];
+    if (!spec.includes(`\`${LITERAL}\``)) problems.push('the spec does not state the literal');
+    if (!guard.includes(`DOCS_ONLY_RE='${LITERAL}'`)) problems.push('the guard does not hold the literal');
+    if (!pf.includes(`DOCS_ONLY_RE='${LITERAL}'`)) problems.push('mm-preflight.sh does not hold the literal verbatim');
+    if (!pf.includes('[[ $p =~ $DOCS_ONLY_RE ]]')) problems.push('mm-preflight.sh does not apply it with [[ =~ ]]');
+    return problems;
+  };
+
+  it('CT-IG-50 (P9): mm-preflight.sh holds the docs-only literal the guard and the spec hold, and applies it with [[ =~ ]]', () => {
+    assert.deepEqual(driftProblems(read(PREFLIGHT), read(GUARD), read(SPEC)), []);
+  });
+
+  it('CT-IG-50 (P9) control: the same check fails on a drifted copy of each text', () => {
+    const [pf, guard, spec] = [read(PREFLIGHT), read(GUARD), read(SPEC)];
+    const drift = (text) => text.split(LITERAL).join('^docs/specs/.+\\.md$');
+    assert.deepEqual(driftProblems(drift(pf), guard, spec), ['mm-preflight.sh does not hold the literal verbatim']);
+    assert.deepEqual(driftProblems(pf.replace('[[ $p =~ $DOCS_ONLY_RE ]]', '[[ $p == docs/specs/* ]]'), guard, spec), ['mm-preflight.sh does not apply it with [[ =~ ]]']);
+    assert.deepEqual(driftProblems(pf, drift(guard), spec), ['the guard does not hold the literal']);
+    assert.deepEqual(driftProblems(pf, guard, drift(spec)), ['the spec does not state the literal']);
+  });
+
+  it('CT-IG-57: the bounce value is the catalog\'s M1, whole, in one assignment', () => {
+    const section = sliceSpecHeading(`${SPEC}#Message catalog`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+    const row = section.split('\n').find((l) => /^\|\s*`M1`\s*\|/.test(l));
+    assert.ok(row, 'the catalog has M1');
+    const m1 = codeSpans(cells(row)[2])[0];
+    assert.equal(m1, 'This PR can never merge (NA-IG-2): land the spec with land-spec, or /promote.');
+    assert.ok(read(PREFLIGHT).includes(`M1_BOUNCE='${m1}'`), 'mm-preflight.sh assigns M1 verbatim');
+    assert.equal(OWNERS.M1, PREFLIGHT, 'the catalog owner map names mm-preflight.sh for M1');
   });
 });
 

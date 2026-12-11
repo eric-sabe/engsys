@@ -7,6 +7,8 @@
 #   3. husky hooks, in a temp clone on feat whose origin's default branch is trunk: pre-push override +
 #      propagation, its containment rules (CT-IG-55), pre-commit gitleaks handling
 #   4. git-prune-merged-branches.sh in a temp repo
+#  4b. git-prune-contained-branches.sh: a bare origin whose default branch is trunk, specs on trunk, a gh shim and a
+#      git shim that moves a ref between the check and the delete (CT-IG-59)
 #   5. worktree-bootstrap.sh.tmpl in a temp repo + worktree; no env file in a contained worktree (CT-IG-56)
 #   6. workflow YAML parses (+ actionlint when installed); JSON/JSONC configs parse; the spec-PR
 #      auto-draft exemption; the skip companion's own file check; the README's required-check advice;
@@ -15,7 +17,7 @@
 #  6c. secret-scan.yml: no push filter, and the extracted range step under every bash (CT-IG-53)
 #   7. the README upgrade block (CT-IG-51) and a public-neutrality scan of everything this task ships
 #
-# Sections 2, 4 and 5 run under every bash they can find (PATH bash, and macOS
+# Sections 2, 4, 4b and 5 run under every bash they can find (PATH bash, and macOS
 # /bin/bash 3.2 when different) so a bash-4-ism cannot slip in.
 set -uo pipefail
 
@@ -25,6 +27,7 @@ CORE="$(cd "$GATES_DIR/../.." && pwd -P)"       # core
 PRECHECK_TMPL="$GATES_DIR/scripts/precheck.sh.tmpl"
 BOOTSTRAP_TMPL="$GATES_DIR/scripts/worktree-bootstrap.sh.tmpl"
 PRUNE="$CORE/scripts/git-prune-merged-branches.sh"
+PRUNE_C="$CORE/scripts/git-prune-contained-branches.sh"
 
 # Hermetic git: this test may itself run from inside a git hook (which exports
 # GIT_DIR and friends), and must never read or write the caller's git config.
@@ -76,7 +79,7 @@ echo "1. shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
   if out="$(shellcheck -x -S warning \
       "$PRECHECK_TMPL" "$BOOTSTRAP_TMPL" "$GATES_DIR/husky/pre-commit" "$GATES_DIR/husky/pre-push" \
-      "$PRUNE" "$HERE/fixtures/proto.cfg" "${BASH_SOURCE[0]}" 2>&1)"; then
+      "$PRUNE" "$PRUNE_C" "$HERE/fixtures/proto.cfg" "${BASH_SOURCE[0]}" 2>&1)"; then
     ok "shellcheck -S warning clean (templates, hooks, prune, this test)"
   else
     bad "shellcheck" "$out"
@@ -891,6 +894,208 @@ t_prune() {
 }
 
 # ---------------------------------------------------------------------------
+# 4b. git-prune-contained-branches.sh (CT-IG-59): a bare origin whose default branch is trunk, the specs on trunk,
+#     a gh shim (open PRs) and a git shim (logs every push; advances one ref between the check and the delete)
+# ---------------------------------------------------------------------------
+days_ago() { node -e 'process.stdout.write(new Date(Date.now() - Number(process.argv[1]) * 864e5).toISOString().slice(0, 10))' "$1"; }
+pc_commit() { git -C "$PR_R" add -A && git -C "$PR_R" commit -q -m "$1"; }
+# pc_spec <slug> <branch> <status> [<outcome> <concluded_on> <final_sha>] [promoted_from]: a spec file's text
+pc_spec() {
+  printf -- '---\nspec_id: SPEC-2026-%s\nstatus: %s\ntier: P\nowners: [t]\ngenerated: 2026-01-01\nbranch: %s\n' \
+    "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" "$3" "$2"
+  [ -z "${4:-}" ] || printf 'outcome: %s\nconcluded_on: %s\nfinal_sha: %s\n' "$4" "$5" "$6"
+  printf -- '---\n# %s\n\n## Outcome\n\n%s\n' "$1" "${4:-not yet}"
+}
+# pc_branch <branch> <final|concl|badparent>: build the branch from trunk's base (spec-first commit, one code commit = final_sha,
+# then the tip) and push it. Prints final_sha. concl: a spec-only conclusion commit on final_sha; final: the tip is final_sha;
+# badparent: a spec-only commit whose parent is a later code commit; codetip: a conclusion commit on final_sha that also changes code;
+# nlpath: a conclusion commit on final_sha whose one file is src/evil.ts under a directory named "a.md<newline>src" in docs/specs.
+pc_branch() {
+  local b="$1" slug f
+  slug="$(printf '%s' "${1#*/}" | tr '/' '-')"
+  git -C "$PR_R" checkout -q --detach "$PR_B"
+  mkdir -p "$PR_R/docs/specs" "$PR_R/src"
+  pc_spec "$slug" "$b" active >"$PR_R/docs/specs/$slug.md"; pc_commit "spec($slug): open"
+  printf 'export const v = "%s";\n' "$slug" >"$PR_R/src/$slug.ts"; pc_commit "code $slug"
+  f="$(git -C "$PR_R" rev-parse HEAD)"
+  case "$2" in
+    concl) pc_spec "$slug" "$b" concluded killed "$(days_ago 15)" "$f" >"$PR_R/docs/specs/$slug.md"; pc_commit "spec($slug): conclude" ;;
+    nlpath) mkdir -p "$PR_R/docs/specs/a.md"$'\n'"src"; printf 'x\n' >"$PR_R/docs/specs/a.md"$'\n'"src/evil.ts"; pc_commit "conclude, oddly" ;;
+    codetip) printf 'more\n' >>"$PR_R/src/$slug.ts"
+      pc_spec "$slug" "$b" concluded killed "$(days_ago 15)" "$f" >"$PR_R/docs/specs/$slug.md"; pc_commit "spec($slug): conclude, and code" ;;
+    badparent) printf 'more\n' >>"$PR_R/src/$slug.ts"; pc_commit "more $slug"
+      pc_spec "$slug" "$b" concluded killed "$(days_ago 15)" "$f" >"$PR_R/docs/specs/$slug.md"; pc_commit "spec($slug): conclude" ;;
+  esac
+  git -C "$PR_R" push -q origin "HEAD:refs/heads/$b"
+  printf '%s' "$f"
+}
+# pc_trunk <file> <text> [mode]: commit one spec on trunk (a path under docs/specs/, any depth; chmod mode if given) and push it
+pc_trunk() {
+  git -C "$PR_R" checkout -q trunk
+  mkdir -p "$(dirname "$PR_R/docs/specs/$1")"; printf '%s' "$2" >"$PR_R/docs/specs/$1"; [ -z "${3:-}" ] || chmod "$3" "$PR_R/docs/specs/$1"
+  pc_commit "spec: $1"
+  git -C "$PR_R" push -q origin trunk
+}
+pc_origin_branches() { git --git-dir="$PR_O" for-each-ref --format='%(refname:short)' refs/heads/ | sort | tr '\n' ' ' | sed 's/ $//'; }
+run_prune_c() { # [args...]: run the script in the clone with the shims first on PATH; OUT and RC
+  OUT="$(cd "$PR_R" && PATH="$PR_L/bin:$PATH" "$SH" "$PRUNE_C" "$@" 2>&1)"; RC=$?
+}
+
+t_prune_contained() {
+  PR_O="$T/pcb-origin-$SHNAME/acme/app.git" PR_R="$T/pcb-$SHNAME" PR_L="$T/pcb-log-$SHNAME"
+  local f_ok f_moved f_ksame f_kdiff f_kfail f_ktag f_kforced tip_ok tip_moved tip_ksame before b old
+  mkdir -p "$PR_L/bin" "$(dirname "$PR_O")"
+  git init -q --bare --initial-branch=trunk "$PR_O"
+  git init -q --initial-branch=trunk "$PR_R"; git -C "$PR_R" remote add origin "$PR_O"
+  printf 'app\n' >"$PR_R/README.md"; pc_commit base; git -C "$PR_R" push -q origin trunk
+  PR_B="$(git -C "$PR_R" rev-parse HEAD)"
+
+  # the branches and their specs on trunk
+  f_ok="$(pc_branch proto/ok concl)";             pc_trunk ok.md "$(pc_spec ok proto/ok concluded killed "$(days_ago 15)" "$f_ok")"
+  b="$(pc_branch proto/recent concl)";            pc_trunk recent.md "$(pc_spec recent proto/recent concluded killed "$(days_ago 13)" "$b")"
+  b="$(pc_branch proto/nocc final)";              pc_trunk nocc.md "$(pc_spec nocc proto/nocc concluded killed "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/badparent badparent)";     pc_trunk badparent.md "$(pc_spec badparent proto/badparent concluded killed "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/codetip codetip)";         pc_trunk codetip.md "$(pc_spec codetip proto/codetip concluded killed "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/nl nlpath)";               pc_trunk nl.md "$(pc_spec nl proto/nl concluded killed "$(days_ago 15)" "$b")"
+  f_moved="$(pc_branch proto/moved concl)";       pc_trunk moved.md "$(pc_spec moved proto/moved concluded killed "$(days_ago 15)" "$f_moved")"
+  b="$(pc_branch proto/promo concl)";             pc_trunk promo.md "$(pc_spec promo proto/promo concluded promoted "$(days_ago 15)" "$b")"
+  pc_trunk product.md "$(printf -- '---\nspec_id: SPEC-2026-PRODUCT\nstatus: active\ntier: M\nowners: [t]\ngenerated: 2026-01-01\npromoted_from: SPEC-2026-PROMO\n---\n# p\n')"
+  pc_branch spike/nospec concl >/dev/null
+  b="$(pc_branch spike/two concl)";               pc_trunk two.md "$(pc_spec two spike/two concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk two-b.md "$(pc_spec two-b spike/two concluded killed "$(days_ago 15)" "$b")"
+  pc_branch spike/branchonly concl >/dev/null;    pc_trunk branchonly.md "$(pc_spec branchonly spike/branchonly active)"
+  # review round 1, I5: a second file naming the branch counts whatever its mode, depth or spec_id; an unknown outcome keeps it
+  b="$(pc_branch proto/shadow concl)";            pc_trunk shadow.md "$(pc_spec shadow proto/shadow concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk shadow-b.md "$(pc_spec shadowb proto/shadow active)" 755
+  b="$(pc_branch proto/nested concl)";            pc_trunk nested.md "$(pc_spec nested proto/nested concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk sub/nested-b.md "$(pc_spec nestedb proto/nested active)"
+  b="$(pc_branch proto/noid concl)";              pc_trunk noid.md "$(pc_spec noid proto/noid concluded killed "$(days_ago 15)" "$b")"
+  pc_trunk noid-b.md "$(printf -- '---\nstatus: active\ntier: P\nbranch: proto/noid\n---\n# x\n')"
+  b="$(pc_branch proto/miscase concl)";           pc_trunk miscase.md "$(pc_spec miscase proto/miscase concluded Promoted "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/list concl)";              pc_trunk list.md "$(pc_spec list '[proto/list]' concluded killed "$(days_ago 15)" "$b")"
+  # review round 2, W1: final_sha as a list, or 64 hex, is what preflight would not count: kept
+  b="$(pc_branch proto/listfinal concl)";         pc_trunk listfinal.md "$(pc_spec listfinal proto/listfinal concluded killed "$(days_ago 15)" "[$b]")"
+  b="$(pc_branch proto/longfinal concl)";         pc_trunk longfinal.md "$(pc_spec longfinal proto/longfinal concluded killed "$(days_ago 15)" "${b}000000000000000000000000")"
+  # operator decision 2026-12-10, keep refs: one already on origin at the same SHA (fine), one at another SHA, one whose push fails
+  f_ksame="$(pc_branch proto/ksame concl)";       pc_trunk ksame.md "$(pc_spec ksame proto/ksame concluded killed "$(days_ago 15)" "$f_ksame")"
+  f_kdiff="$(pc_branch proto/kdiff concl)";       pc_trunk kdiff.md "$(pc_spec kdiff proto/kdiff concluded killed "$(days_ago 15)" "$f_kdiff")"
+  f_kfail="$(pc_branch proto/kfail concl)";       pc_trunk kfail.md "$(pc_spec kfail proto/kfail concluded killed "$(days_ago 15)" "$f_kfail")"
+  # review round 3: a local tag named for the final_sha must not become the push source (I1); a push that reports a forced update
+  # with exit 0 must still keep the branch (I2)
+  f_ktag="$(pc_branch proto/ktag concl)";         pc_trunk ktag.md "$(pc_spec ktag proto/ktag concluded killed "$(days_ago 15)" "$f_ktag")"
+  f_kforced="$(pc_branch proto/kforced concl)";   pc_trunk kforced.md "$(pc_spec kforced proto/kforced concluded killed "$(days_ago 15)" "$f_kforced")"
+  git --git-dir="$PR_O" update-ref "refs/engsys/contained/$f_ksame" "$f_ksame"
+  git --git-dir="$PR_O" update-ref "refs/engsys/contained/$f_kdiff" "$PR_B"
+  # review round 1, I6: a branch already gone from origin, still in this clone's remote-tracking refs
+  pc_branch proto/gone concl >/dev/null
+  b="$(pc_branch proto/wt concl)";                pc_trunk wt.md "$(pc_spec wt proto/wt concluded killed "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/openpr concl)";            pc_trunk openpr.md "$(pc_spec openpr proto/openpr concluded killed "$(days_ago 15)" "$b")"
+  b="$(pc_branch proto/ghfail concl)";            pc_trunk ghfail.md "$(pc_spec ghfail proto/ghfail concluded killed "$(days_ago 15)" "$b")"
+  # names a shell would run: each is a valid git ref name, and none may reach a command
+  # shellcheck disable=SC2016 # the payloads are the point
+  for b in 'proto/a;b' 'proto/$(touch${IFS}pwned)' 'proto/$(id)'; do git -C "$PR_R" push -q origin "$PR_B:refs/heads/$b"; done
+  git -C "$PR_R" checkout -q trunk; git -C "$PR_R" fetch -q origin; git --git-dir="$PR_O" update-ref -d refs/heads/proto/gone
+  git -C "$PR_R" tag "$f_ktag" "$PR_B"
+  git -C "$PR_R" branch -q proto/wt origin/proto/wt; git -C "$PR_R" worktree add -q "$T/pcb-wt-$SHNAME" proto/wt
+  tip_ok="$(git -C "$PR_R" rev-parse origin/proto/ok)"; tip_moved="$(git -C "$PR_R" rev-parse origin/proto/moved)"; tip_ksame="$(git -C "$PR_R" rev-parse origin/proto/ksame)"
+  # a commit origin holds for the shim to move proto/moved to, between the check and the delete
+  git -C "$PR_R" checkout -q --detach "$tip_moved"; printf 'late\n' >>"$PR_R/README.md"; pc_commit late
+  git -C "$PR_R" push -q origin "HEAD:refs/keep/late"; PR_LATE="$(git -C "$PR_R" rev-parse HEAD)"; git -C "$PR_R" checkout -q trunk
+
+  # the shims: gh answers the open-PR lookup per --head; git logs every push, for proto/moved moves the ref first, and
+  # fails proto/kfail's keep-ref push
+  cat >"$PR_L/bin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>$(printf '%q' "$PR_L/gh.log")
+h=""; while [ \$# -gt 0 ]; do [ "\$1" != --head ] || h="\${2:-}"; shift; done
+case "\$h" in proto/openpr) echo '[{"number":9}]' ;; proto/ghfail) echo "gh: HTTP 502" >&2; exit 1 ;; *) echo '[]' ;; esac
+SH
+  cat >"$PR_L/bin/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" push "*) printf '%s\n' "\$*" >>$(printf '%q' "$PR_L/push.log")
+    case " \$* " in *" :refs/heads/proto/moved "*) $(printf '%q' "$(command -v git)") --git-dir=$(printf '%q' "$PR_O") update-ref refs/heads/proto/moved $PR_LATE ;; esac
+    case " \$* " in *":refs/engsys/contained/$f_kfail "*) echo "remote: refusing refs/engsys" >&2; exit 1 ;; esac
+    case " \$* " in *":refs/engsys/contained/$f_kforced "*) printf 'To origin\n+\t%s^{commit}:refs/engsys/contained/%s\t(forced update)\nDone\n' $f_kforced $f_kforced; exit 0 ;; esac ;;
+esac
+exec $(printf '%q' "$(command -v git)") "\$@"
+SH
+  chmod +x "$PR_L/bin/gh" "$PR_L/bin/git"
+  : >"$PR_L/gh.log"; : >"$PR_L/push.log"
+  before="$(pc_origin_branches)"
+
+  run_prune_c --repo acme/app
+  eq "CT-IG-59: the dry run exits 0" 0 "$RC"
+  has "CT-IG-59: the dry run names a deletable branch and the keep ref it would push first" "would push refs/engsys/contained/$f_ok, then delete proto/ok @ $tip_ok" "$OUT"
+  check "  …and pushes no keep ref" test -z "$(git --git-dir="$PR_O" for-each-ref "refs/engsys/contained/$f_ok")"
+  eq "CT-IG-59: the dry run deletes nothing" "$before" "$(pc_origin_branches)"
+  eq "  …and pushes nothing" "" "$(cat "$PR_L/push.log")"
+  has "CT-IG-59: the dry run prints the rotate-secret line" "deleting a branch does not remove pushed objects: rotate any secret that was pushed." "$OUT"
+  has "  …and reads the default branch from origin (trunk)" "Default branch: trunk" "$OUT"
+  for want in "proto/recent: too_recent" "proto/nocc: tip_not_conclusion" "proto/badparent: tip_not_conclusion" "proto/codetip: tip_not_conclusion" "proto/nl: tip_not_conclusion" "proto/promo: promoted_not_shipped" \
+    "spike/nospec: no_spec" "spike/two: two_specs" "spike/branchonly: not_concluded" "proto/wt: in_worktree" "proto/openpr: open_pr" \
+    "proto/ghfail: pr_list_unreadable" "proto/shadow: two_specs" "proto/nested: two_specs" "proto/noid: two_specs" \
+    "proto/miscase: unknown_outcome" "proto/list: ambiguous_spec" "proto/listfinal: no_final_sha" "proto/longfinal: no_final_sha"; do
+    has "CT-IG-59: keep $want" "keep    $want" "$OUT"
+  done
+  eq "CT-IG-59: proto/a;b, proto/\$(touch\${IFS}pwned) and proto/\$(id) are kept as invalid_name" 3 "$(grep -c ': invalid_name$' <<<"$OUT")"
+  lacks "  …no invalid name reached gh" ';' "$(cat "$PR_L/gh.log")"
+  lacks "  …nor any \$( )" "\$(" "$(cat "$PR_L/gh.log")"
+  check "  …and nothing in a name ran" test ! -e "$PR_R/pwned" -a ! -e "$T/pwned"
+  check "review round 1, I6: the dry run leaves a gone branch's remote-tracking ref as it is" git -C "$PR_R" rev-parse -q --verify refs/remotes/origin/proto/gone
+
+  : >"$PR_L/gh.log"
+  run_prune_c --apply --repo acme/app
+  eq "CT-IG-59: --apply exits 0" 0 "$RC"
+  has "CT-IG-59: --apply deletes the spec-only conclusion commit on final_sha, concluded +15 days" "deleted proto/ok @ $tip_ok" "$OUT"
+  eq "CT-IG-59: --apply deletes only proto/ok, proto/ksame and proto/ktag on origin" "$(tr ' ' '\n' <<<"$before" | grep -vxe proto/ok -e proto/ksame -e proto/ktag | sort | tr '\n' ' ' | sed 's/ $//')" "$(pc_origin_branches)"
+  eq "keep refs: proto/ok's final_sha is kept on origin under refs/engsys/contained/<final_sha>" "$f_ok" "$(git --git-dir="$PR_O" rev-parse -q --verify "refs/engsys/contained/$f_ok")"
+  has "  …pushed create-only (an empty lease), before the delete" "push --porcelain --force-with-lease=refs/engsys/contained/$f_ok: origin $f_ok^{commit}:refs/engsys/contained/$f_ok" "$(cat "$PR_L/push.log")"
+  eq "  …in that order" "refs/engsys/contained/$f_ok :refs/heads/proto/ok" "$(grep -oE "refs/engsys/contained/$f_ok\$| :refs/heads/proto/ok\$" "$PR_L/push.log" | sed 's/^ //' | tr '\n' ' ' | sed 's/ $//')"
+  has "keep refs: one already on origin at the same SHA is fine: deleted" "deleted proto/ksame @ $tip_ksame" "$OUT"
+  has "keep refs: one already on origin at another SHA keeps the branch" "keep    proto/kdiff: keep_ref_failed" "$OUT"
+  eq "  …and is not overwritten (create-only)" "$PR_B" "$(git --git-dir="$PR_O" rev-parse "refs/engsys/contained/$f_kdiff")"
+  has "keep refs: a keep-ref push that fails keeps the branch" "keep    proto/kfail: keep_ref_failed" "$OUT"
+  check "  …which origin still holds" git --git-dir="$PR_O" rev-parse -q --verify refs/heads/proto/kfail
+  eq "review round 3, I1: a local tag named for the final_sha is not pushed: origin's keep ref holds the final_sha" "$f_ktag" "$(git --git-dir="$PR_O" rev-parse -q --verify "refs/engsys/contained/$f_ktag")"
+  has "  …and the branch is deleted" "deleted proto/ktag @" "$OUT"
+  has "review round 3, I2: a keep-ref push that reports a forced update (exit 0) keeps the branch" "keep    proto/kforced: keep_ref_failed" "$OUT"
+  check "  …which origin still holds" git --git-dir="$PR_O" rev-parse -q --verify refs/heads/proto/kforced
+  has "CT-IG-59: the shim moved proto/moved between the check and the delete: kept" "keep    proto/moved: tip_moved" "$OUT"
+  eq "  …and origin still holds the moved tip" "$PR_LATE" "$(git --git-dir="$PR_O" rev-parse refs/heads/proto/moved)"
+  eq "CT-IG-59: one delete push per deleted ref (proto/ok, proto/ksame, proto/ktag, proto/moved)" 4 "$(grep -c ' :refs/heads/' "$PR_L/push.log")"
+  eq "  …and one keep-ref push before each (and for proto/kdiff, proto/kfail and proto/kforced, which stop there)" 7 "$(grep -c ':refs/engsys/contained/' "$PR_L/push.log")"
+  has "CT-IG-59: proto/ok's push is a compare-and-swap on its verified tip, one ref" \
+    "push --quiet --force-with-lease=refs/heads/proto/ok:$tip_ok origin :refs/heads/proto/ok" "$(cat "$PR_L/push.log")"
+  has "  …and so is proto/moved's" "--force-with-lease=refs/heads/proto/moved:$tip_moved origin :refs/heads/proto/moved" "$(cat "$PR_L/push.log")"
+  has "CT-IG-59: --apply prints the rotate-secret line" "deleting a branch does not remove pushed objects: rotate any secret that was pushed." "$OUT"
+  check "  …and --apply prunes the gone branch's remote-tracking ref" test -z "$(git -C "$PR_R" for-each-ref refs/remotes/origin/proto/gone)"
+
+  # the positive control for promoted: once the product spec that names it ships, the branch goes
+  pc_trunk product.md "$(printf -- '---\nspec_id: SPEC-2026-PRODUCT\nstatus: shipped\ntier: M\nowners: [t]\ngenerated: 2026-01-01\npromoted_from: SPEC-2026-PROMO\n---\n# p\n')"
+  run_prune_c --apply --repo acme/app
+  has "CT-IG-59 control: promoted, its product spec shipped: deleted" "deleted proto/promo @" "$OUT"
+
+  # hermetic: a decoy GIT_DIR (a hook exports one) changes nothing; no --repo on a non-GitHub origin is a usage error
+  git init -q --bare "$T/pcb-decoy-$SHNAME.git"
+  OUT="$(cd "$PR_R" && GIT_DIR="$T/pcb-decoy-$SHNAME.git" PATH="$PR_L/bin:$PATH" "$SH" "$PRUNE_C" --repo acme/app 2>&1)"; RC=$?
+  eq "a decoy GIT_DIR: rc 0" 0 "$RC"
+  has "  …the clone's branches are read, not the decoy's" "keep    proto/recent: too_recent" "$OUT"
+  run_prune_c
+  eq "no --repo and a non-GitHub origin: rc 2, nothing done" 2 "$RC"
+  has "  …and the rotate-secret line is printed (review round 1, I4)" "rotate any secret that was pushed." "$OUT"
+  run_prune_c --aply --repo acme/app
+  eq "an unknown option: rc 2" 2 "$RC"
+  has "  …and the rotate-secret line is printed" "rotate any secret that was pushed." "$OUT"
+  run_prune_c --help
+  eq "--help: rc 0" 0 "$RC"
+  has "  …and says it is a dry run by default" "DRY RUN BY DEFAULT" "$OUT"
+  has "  …that both modes update the remote-tracking refs (I6)" "updates this" "$OUT"
+  has "  …and that only this clone's worktrees are seen (I6)" "worktrees of other clones are not" "$OUT"
+  git -C "$PR_R" worktree remove --force "$T/pcb-wt-$SHNAME"
+}
+
+# ---------------------------------------------------------------------------
 # 5. worktree bootstrap
 # ---------------------------------------------------------------------------
 t_bootstrap() {
@@ -1001,6 +1206,8 @@ for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
   t_markdown
   echo "4. prune [$SH]"
   t_prune
+  echo "4b. prune contained branches [$SH]"
+  t_prune_contained
   echo "5. worktree bootstrap [$SH]"
   t_bootstrap
 done
@@ -1217,6 +1424,11 @@ if [ "$GUARD_OK" = 1 ]; then
   gr="$(cat "$GUARD_RUN")"
   has "CT-IG-50: the run: block holds the docs-only literal (Architecture § 5)" '^docs/specs/[^/]+\.md$' "$gr"
   has "CT-IG-50: ...and applies it with [[ =~ ]] to each path" '[[ $path =~ $DOCS_ONLY_RE ]]' "$gr"
+  # Merge Monster's preflight applies the same rule from the plugin (Architecture § 5): the same literal, no drift.
+  mp="$(cat "$CORE/skills/merge-monster/scripts/mm-preflight.sh")"
+  has "CT-IG-50: mm-preflight.sh holds the guard's docs-only literal" "DOCS_ONLY_RE='^docs/specs/[^/]+\.md\$'" "$mp"
+  # shellcheck disable=SC2016 # the script's own text, matched literally
+  has "CT-IG-50: ...and applies it with [[ =~ ]] to each path" '[[ $p =~ $DOCS_ONLY_RE ]]' "$mp"
   lacks "CT-IG-50: no \${{ in the run: block" '${{' "$gr"
   if command -v shellcheck >/dev/null 2>&1; then
     if out="$(shellcheck -s bash -S warning "$GUARD_RUN" 2>&1)"; then
@@ -1695,7 +1907,7 @@ fi
 echo "7. public-neutrality scan"
 # Patterns are assembled from fragments so this file does not contain them itself.
 pat="fee""dfrwd|key""stone|ff-eng""sys|ff""-fleet|#[0-9]{3,}|orb""start|@feed"
-scan_targets=("$GATES_DIR" "$PRUNE" "$CORE/skills/github-actions/SKILL.md" "$CORE/skills/pre-push/SKILL.md")
+scan_targets=("$GATES_DIR" "$PRUNE" "$PRUNE_C" "$CORE/skills/github-actions/SKILL.md" "$CORE/skills/pre-push/SKILL.md")
 hits="$(grep -rniE "$pat" "${scan_targets[@]}" 2>/dev/null | grep -v '/test/repo-gates.test.sh:' || true)"
 if [ -z "$hits" ]; then ok "no product-specific names or issue numbers"; else bad "neutrality" "$hits"; fi
 

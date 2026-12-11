@@ -179,7 +179,9 @@ engsys (spec travels with the skill; the config travels with the repo).
      the operator gate, or for `mergeBy: "operator"` post no gate request and
      never merge). Fail → remove `mm:ready`, comment exactly what's missing, then
      **nudge the author** (§ Cross-session messaging) — a bounce is the case
-     where notification latency costs the most. Exit 3
+     where notification latency costs the most. A failure carrying a
+     `bounce` field (§ Preflight, Containment) is terminal for that head:
+     relay the `bounce` text and do not retry it. Exit 3
      (`security_review_required`) with nothing else failing is not a bounce:
      § Preflight, Security review requests.
    - `CHECK_FAIL #N <name>: <conclusion>` → a check on the active PR ended
@@ -463,9 +465,30 @@ default branch to fix it). When it
 runs, a cited spec that is 404 at the base fails `spec_not_on_base` (so does a
 spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
 needs a trusted bug spec on the issue (`bug_spec_missing`, exit 6) and fails
-`bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path;
-its regression id is not checked here until P9 (a visible
-`regression_test_unchecked` warning).
+`bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path.
+
+**Bug rules at the merge gate (engsys#376, Architecture § 6).** Preflight is
+the authority for both P6 bug rules, which the start gate only previews. For
+a closing issue whose trusted meta is `track: bug`:
+
+- **Regression id.** contract-check reads the PR's added lines itself
+  (`git diff <base.sha>...<head.sha>` in the ancestry check's own store of
+  the run, whose every object was hashed on arrival, § Containment). A bug spec whose regression `CT-*`
+  id no added line holds fails `regression_test_missing` (exit 1), not a
+  warning. Added lines that cannot be read fail `added_lines_unreadable`:
+  there is no fallback to the `regression_test_unchecked` warning.
+- **Sensitive paths.** The diff and the bug's `touches` are checked against
+  the tripwire list and the repository's `security_sensitive_globs`: the
+  merge configs `start-gate.mjs` reads (the copy on the default branch, read
+  through the API, `$ENGSYS_MM_CONFIG` and the fleet-config-dir copy) and the
+  `--config` and in-repo files preflight discovers, united. A hit is
+  `bug_spec_escalate` (exit 8). A source that cannot be read fails
+  `sensitive_globs_unreadable`; it is never read as an empty list.
+
+Relay either failure like any contract failure: remove `mm:ready`, comment the
+reason and the id or path it names, and nudge the author (a regression test
+that fails before the fix, or `/spec #<n>` for an escalation). A feature PR
+is unaffected.
 
 **`spec_only`.** A PR is `spec_only` when all of these hold, from complete API
 facts: at least one changed file; the paginated `pulls/<n>/files` list is as long
@@ -519,7 +542,13 @@ flag). A fleet App or `trusted_apps` bot is not an operator here.
   request, and never merge. Merge Monster has no second operator to approve it.
 
 **Reasons preflight can print** (exit 1 unless noted; remove `mm:ready`,
-comment, nudge): `issue_file_not_accepted`; `pull_unreadable`;
+comment, nudge): the containment bounces `contained_branch_non_spec_paths`,
+`contained_branch_unreadable`, `contained_file_list_unreadable` and
+`contained_commit_ancestry` (§ Containment: terminal for that head, relay
+`bounce`); `contained_ancestry_unreadable` (the history could not be read: no
+bounce, retry on the next run); `added_lines_unreadable` and
+`sensitive_globs_unreadable` (a bug's inputs could not be read; § Bug rules at
+the merge gate); `issue_file_not_accepted`; `pull_unreadable`;
 `pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
 read, or it is not the whole PR on a PR that is not `spec_only`: shorter than
 `changed_files`, or over 3000 files; with the contract on, also a path with a
@@ -542,6 +571,164 @@ name); `merge_config_unreadable`;
 its table; and the security ones (`security_config_unreadable`,
 `security_file_list_unreadable`, `security_verdict_unconfigured`,
 `security_verdict_check_failed`, and `security_review_required` as exit 3).
+
+### Containment (NA-IG-2, Architecture § 5)
+
+Merge Monster runs from the plugin, so a PR cannot edit the rule it is
+judged by. `mm-preflight.sh` applies the docs-only rule on every run, with no
+flag and no config key: a head whose name starts `spike/`, `proto/` or
+`spec/` (the prefix folded in ASCII only, as the `contained-branch-guard`
+folds it) may change only paths matching `^docs/specs/[^/]+\.md$`. Deletions
+and both paths of a rename count, and the rule holds whatever the base branch
+is. The head is contained when either name the API gives for it (the view's
+`headRefName` or `pulls/<n>` `head.ref`) is, a fork's head included. The file
+list is the paginated `pulls/<n>/files` list, read once per run and shared
+with the ruleset and security checks.
+
+It fails, before any security review or operator gate is asked for:
+
+- `contained_branch_non_spec_paths`: a path outside `docs/specs/<name>.md`,
+  or a path that is not text or holds a control character (the detail names
+  up to 20 paths);
+- `contained_branch_unreadable`: the view's `headRefName` is empty or
+  missing, on any PR (whether the head is contained cannot be decided);
+- `contained_file_list_unreadable`: the list is not the whole PR (fewer
+  entries than `changed_files`, more than 3000 files, which GitHub cannot
+  list), or the head moved while it was read. A read of `pulls/<n>` or of the
+  list that fails is `pull_unreadable` or `file_list_unreadable` instead,
+  with no `bounce`: an API error is not a fact about the head, so retry.
+
+Each prints the usual `{"ok":false,"state":"error","reason":…,"detail":…}`
+object on stderr (exit 1) with one more field, `bounce`, holding catalog
+message `M1` verbatim: "This PR can never merge (NA-IG-2): land the spec with
+land-spec, or /promote." **A `bounce` is terminal for that head.** Remove
+`mm:ready`, comment with the `bounce` text, nudge the author with it, and stop:
+do not re-run preflight on that head, do not rebase it, do not dispatch a fix
+agent, and do not escalate it as a failure to diagnose. The way out is the
+author's: land the spec with `land-spec.mjs` (a `spec/` PR built from the
+default branch), or `/promote`. A new head, or the author's re-ready, starts
+over. Modes are not in the REST list; a changed spec that is a symlink or a
+submodule at the head fails the spec validation (`spec_only_not_regular`).
+
+**Contained history (NA-IG-3, Security § 7).** Code reaches the default branch
+from a prototype only through `/promote`. An `agent/` branch that merges
+`proto/` history and then deletes the markers passes the guard; preflight is
+the only layer that sees the history. On **every** PR it fails
+`contained_commit_ancestry`, with the same `bounce` (M1), when a commit of
+`base..head` is reachable from any `spike/` or `proto/` branch tip of the base
+repository (the prefix folded in ASCII only), the PR's own head branch
+included, from any keep ref `refs/engsys/contained/<sha>` on the base
+repository, or from the `final_sha` that any concluded (or archived) `spike/`
+or `proto/` spec on the base branch records. A branch that was pruned or
+deleted after it concluded keeps counting that way (operator decision
+2026-12-10): the prune script pushes the keep ref, create-only, before it
+deletes the branch, and the ref keeps the commits reachable so GitHub never
+garbage-collects them. The keep refs are listed in the same run-owned
+`ls-remote` as the branches. A keep ref's name must be exactly the 40-hex SHA
+it holds, and the SHA must be a commit, or the run fails closed. Commits already on the base branch's current tip are not counted.
+On a contained head that passed the docs-only rule, a shared commit that has
+one parent and changes only `docs/specs/<name>.md` regular files (a `spike/`
+branch's own spec-first commit) is let through; any other shared commit,
+code that was added and later removed included, bounces. The detail names up
+to five of the shared commits. Bringing the same content over without the history (`git
+checkout <sha> -- <paths>`, then a new commit) passes; that is what `/promote`
+does.
+
+How it reads the history. Objects are cached in a bare mirror
+(`$XDG_CACHE_HOME`, else `~/.cache`, then
+`engsys/mm-preflight/<owner>/<name>.git`), never a session's clone or worktree.
+Every git call has every `GIT_*` variable removed and reads no system or global
+config, graft file or commit-graph. Over https, git asks the same `gh` identity
+preflight uses for a token. Every network call names the one transport it
+allows and refuses the others by name. For an https clone URL it allows
+https and refuses `file`, `ext`, `ssh`, `git` and `http`. For a local-path
+clone URL (only a test's `gh` gives one) it allows `file` and refuses
+`https`, `http`, `ext`, `ssh` and `git`.
+
+**The mirror is an untrusted network cache.** Any process running as the
+fleet's OS user can write to it at any moment, and same-user is not a
+security boundary in this project. So no git process ever runs in the
+mirror, and its config and refs are never read: a config swapped in during
+a run changes nothing (review round 2). The network store's fetches empty
+`core.alternateRefsCommand`, so git does not list the mirror's refs, as it
+otherwise would for a borrowed object store (review round 3); a ref or an
+`include.path` planted in the mirror changes nothing either. Preflight also fails closed when a path
+from `<cache>/engsys` down to the mirror's own files is a symlink, when the
+mirror is not the user's, when it names another object store
+(`objects/info/alternates`), or when it holds a `shallow` file. Each run
+owns two stores in its own 0700 temp directory, removed on exit, on error
+and on HUP, INT or TERM:
+
+- **The network store** runs `git ls-remote --refs <url> 'refs/heads/*'
+  'refs/engsys/contained/*'` against the clone URL the API gives (it must
+  end in `<owner>/<name>`). `ls-remote` matches those patterns at the tail and
+  sends GitHub no ref prefix, so GitHub lists every ref of the repository on
+  each run; preflight keeps only names that start exactly with
+  `refs/heads/` or `refs/engsys/contained/`. It then fetches
+  `refs/pull/<n>/head`, the base branch and each contained tip (by its SHA:
+  no branch name from the remote ever reaches a refspec) from GitHub. It
+  borrows the mirror's objects through an alternate for negotiation only,
+  and its new packs are then copied into the mirror as plain files.
+- **The verified store** receives `head.sha`, `base.sha`, the base
+  branch's tip and every contained tip from the network store, by the SHAs
+  GitHub gave. `index-pack` hashes every object as it arrives, so a forged
+  or missing object, in the mirror or anywhere else, fails that fetch.
+
+The rules, and the bug rules' diff (§ Bug rules at the merge gate), read
+only the verified store. `base.sha` must be the base branch's tip or in its
+history. The recorded `final_sha` values are read from the base tip in that
+store, every file under `docs/specs/` at any depth, with spec-slice's
+frontmatter reader. A value that is not 40 hex is skipped and counted in the
+snapshot (`finalsSkipped`); the prune script never deletes such a branch, so
+its tip still counts. Each one is fetched from GitHub by its SHA, then into
+the verified store. This buys integrity against an accident or a careless
+process, not against a hostile one running as the same user, which could
+also replace this script. Known limits: concurrent runs can make each other
+fail closed (never pass), and the run's stores are protected only by their
+0700 temp directory and its random path.
+
+Cost: one `ls-remote` and one incremental fetch from GitHub (the network
+store negotiates from the SHAs the mirror already holds, and from the base
+tip it last recorded in its `mm-keep-base` file), then one local copy of the
+history the rules need. That local copy took 0.3 s for engsys. The mirror
+never runs git's automatic gc. Past 2000 loose objects or 20 packs (counted
+as files), the verified store is repacked and its pack replaces the mirror's
+objects, swapped in by rename; a failure there only warns. To reclaim the
+space by hand, delete the mirror directory: the next preflight rebuilds it.
+The snapshot carries `containment`: `{head, docsOnlyChecked, ancestry:
+{containedTips, keepRefs, recordedFinals, finalsSkipped, commits, shared: 0,
+sharedSpecOnly}}`.
+
+It fails closed with `contained_ancestry_unreadable` (exit 1, **no** `bounce`:
+the next run can succeed, so handle it like any transient preflight failure)
+when the branch list or a fetch fails, the fetched
+`refs/pull/<n>/head` is not the API's `head.sha` (the head moved), an object
+does not come out of the mirror whole, a keep ref is misnamed or not a
+commit, a keep ref or a recorded `final_sha` cannot be fetched, or the base
+branch's specs cannot be read, `base.sha` is not in the base branch's
+history, the base branch name or the clone URL is unusable, or the mirror
+cannot be created or is unsound. **Accepted risks (Security § 7):** the rule
+is enforced only here, so a human who merges such a PR by hand bypasses it.
+In the same class, a `spike/` or `proto/` branch deleted by hand without a
+concluded spec on the base branch is no longer seen: its commits count only
+through a live tip, a keep ref or a recorded `final_sha`.
+
+**Recovery: a recorded `final_sha` that cannot be fetched.** Every preflight
+on the repository then fails closed with "fetching the final_sha of N
+concluded spike/ or proto/ spec(s) ... failed". This happens when a contained
+branch was deleted by hand, with no keep ref, and GitHub has since
+garbage-collected its commits. Do not merge around it by hand. Instead:
+
+1. From any clone that still has the commit (`git cat-file -e <sha>` succeeds
+   there), push the keep ref:
+   `git push --force-with-lease=refs/engsys/contained/<sha>: origin '<sha>^{commit}:refs/engsys/contained/<sha>'`.
+   The `^{commit}` makes git push that commit even when a local ref is
+   named for the SHA, and the empty lease refuses to overwrite an existing
+   keep ref. The next preflight
+   fetches it and passes the rule again.
+2. If no clone has it, the commits are gone. The operator fixes the spec on
+   the base branch (for example, archives it without the `final_sha`) and
+   merges that fix by hand, since every preflight fails until it lands.
 
 ### Security review requests (engsys#231, #240, #241)
 

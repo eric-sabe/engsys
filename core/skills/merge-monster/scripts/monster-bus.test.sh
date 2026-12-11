@@ -31,6 +31,7 @@ case "$all" in *"query mmLists"*) key=api-graphql-lists ;; esac
 # mm-preflight reads the PR's REST facts on every run (engsys#331): the file list and the issue-contract GETs (`api -i -X GET <path>`)
 case "$all" in
   "api repos/"*"/pulls/"*"/files"*) key=api-pull-files ;;
+  "api repos/"*" --jq .clone_url") key=api-clone-url ;;   # mm-preflight's ancestry check (engsys#346): the base repository's clone URL
   "api -i -X GET "*) last="${all##* }"; key="api-i-$(printf '%s' "$last" | tr '/?=.' '____')" ;;
 esac
 jq_expr="" body_file=""
@@ -870,8 +871,17 @@ unset ENGSYS_SESSIONS_DIR
 rm -rf "$T/state"/baton-* "$T/state/.watch"
 
 echo "preflight comment projection (engsys#126)"
+# mm-preflight fetches the PR head and the contained tips into its own mirror on every run (engsys#346): a real bare origin,
+# its commits the PR's base and head, and the mirror under $T (XDG_CACHE_HOME), never the real cache.
+mbgit() { env -u GIT_DIR -u GIT_WORK_TREE GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com \
+  GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com git "$@"; }
+mbgit init -q --bare "$T/origin/acme/app.git"; mbgit init -q "$T/mbw"
+mbgit -C "$T/mbw" commit -q --allow-empty -m base; MB_BASE="$(mbgit -C "$T/mbw" rev-parse HEAD)"
+mbgit -C "$T/mbw" commit -q --allow-empty -m head; MB_HEAD="$(mbgit -C "$T/mbw" rev-parse HEAD)"
+mbgit -C "$T/mbw" push -q "$T/origin/acme/app.git" "$MB_BASE:refs/heads/main" "$MB_HEAD:refs/pull/12/head"
+jq -n --arg u "$T/origin/acme/app.git" '{clone_url: $u}' >"$T/resp/api-clone-url"
 BIG="$(printf 'finding detail %.0s' $(seq 1 2000))"
-jq -n --arg big "$BIG" '{isDraft: true, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", baseRefName: "main", body: "Closes #1", files: [], commits: [],
+jq -n --arg big "$BIG" '{isDraft: true, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", baseRefName: "main", headRefName: "agent/x", body: "Closes #1", files: [], commits: [],
   comments: [
     {author: {login: "alice"}, createdAt: "t1", url: "u1", body: ("<!-- review-findings -->\n## Findings\n" + $big)},
     {author: {login: "bob"}, createdAt: "t2", url: "u2", body: "<!-- mm-handoff -->\ndepends_on: [7]\nmigration: true\n"},
@@ -879,17 +889,17 @@ jq -n --arg big "$BIG" '{isDraft: true, mergeable: "MERGEABLE", mergeStateStatus
     {author: {login: "dave"}, createdAt: "t4", url: "u4", body: "Thanks!\nFINDING-ACK F1 fixed in abc123\n  FINDING-ACK F2 wontfix: by design"},
     {author: {login: "erin"}, createdAt: "t5", url: "u5", body: "looks good <!-- not-leading -->"},
     {author: {login: "alice"}, createdAt: "t6", url: "u6", body: "<!-- review-findings -->\nround 2"}
-  ], headRefOid: "'"$(printf 'a%.0s' $(seq 1 40))"'", closingIssuesReferences: []}' >"$T/resp/pr-view"
+  ], headRefOid: "'"$MB_HEAD"'", closingIssuesReferences: []}' >"$T/resp/pr-view"
 # the PR as the REST API states it (no changed files, closes nothing), and no operator or merge config files on the default branch
 mkdir -p "$T/resp/api-repos/acme/app/pulls"
-jq -n -c --arg h "$(printf 'a%.0s' $(seq 1 40))" --arg b "$(printf 'c%.0s' $(seq 1 40))" \
-  '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/x", repo: {full_name: "acme/app"}}, changed_files: 0, user: {login: "alice", id: 5, type: "User"}}' >"$T/resp/api-repos/acme/app/pulls/12"
+jq -n -c --arg h "$MB_HEAD" --arg b "$MB_BASE" \
+  '{base: {sha: $b, ref: "main", repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/x", repo: {full_name: "acme/app"}}, changed_files: 0, user: {login: "alice", id: 5, type: "User"}}' >"$T/resp/api-repos/acme/app/pulls/12"
 echo '[]' >"$T/resp/api-pull-files"
 printf 'HTTP/2.0 200 X\r\n\r\n{"default_branch":"main"}' >"$T/resp/api-i-_repos_acme_app"
 printf 'HTTP/2.0 404 X\r\n\r\n{}' >"$T/resp/api-i-$(printf '%s' '/repos/acme/app/contents/.claude/merge-monster.yml?ref=main' | tr '/?=.' '____')"
 printf 'HTTP/2.0 404 X\r\n\r\n{}' >"$T/resp/api-i-$(printf '%s' '/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main' | tr '/?=.' '____')"
 echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"t","isResolved":true}]}}}}}' >"$T/resp/api-graphql"
-run bash "$HERE/mm-preflight.sh" --repo acme/app --pr 12
+run env XDG_CACHE_HOME="$T/cache" bash "$HERE/mm-preflight.sh" --repo acme/app --pr 12
 rc_is "mm-preflight.sh exits 0" 0
 C="$(jq -c .comments <<<"$OUT")"
 [ "$(jq -r .count <<<"$C")" = 6 ] && ok "every comment is counted" || bad "every comment is counted" "$C"
@@ -901,7 +911,7 @@ C="$(jq -c .comments <<<"$OUT")"
 jq -e '.items[] | select(.url == "u2") | .excerpt | startswith("depends_on: [7]\nmigration: true")' <<<"$C" >/dev/null && ok "  …a marked comment keeps a short excerpt (a handoff block's fields)" || bad "excerpt" "$C"
 [ "${#OUT}" -lt 4000 ] && ok "  …and the 30 KB review dump is gone (${#OUT} bytes)" || bad "projection size" "${#OUT}"
 [ "$(jq -r '.reviewThreads.nodes | length' <<<"$OUT")" = 1 ] && [ "$(jq -r .mergeStateStatus <<<"$OUT")" = BLOCKED ] && ok "  …the other preflight fields are unchanged" || bad "other fields" "$OUT"
-run bash "$HERE/mm-preflight.sh" --repo acme/app --pr 12 --full
+run env XDG_CACHE_HOME="$T/cache" bash "$HERE/mm-preflight.sh" --repo acme/app --pr 12 --full
 [ "$(jq -r '.comments | type' <<<"$OUT")" = array ] && ok "--full keeps the raw comments" || bad "--full" "$(jq -c '.comments | type' <<<"$OUT")"
 grep -n 'review-findings\|mm-handoff' "$HERE/mm-preflight.sh" | grep -v '^[0-9]*:#' >/dev/null \
   && bad "no marker name is hardcoded in the script's code" "$(grep -n 'review-findings\|mm-handoff' "$HERE/mm-preflight.sh")" || ok "no marker name is hardcoded in the script's code"

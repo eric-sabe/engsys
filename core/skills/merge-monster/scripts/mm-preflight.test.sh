@@ -14,7 +14,19 @@ rc_is() { if [ "$RC" = "$2" ]; then ok "$1"; else bad "$1 (exit $RC, want $2)" "
 has() { case "$OUT" in *"$2"*) ok "$1" ;; *) bad "$1" "$OUT" ;; esac; }
 hasnt() { case "$OUT" in *"$2"*) bad "$1" "$OUT" ;; *) ok "$1" ;; esac; }
 
-HEAD_SHA="$(printf 'a%.0s' $(seq 1 40))"
+# A real origin (engsys#346: preflight fetches the PR head and every contained tip into its own mirror): a bare repository at
+# $T/origin/acme/app.git whose default branch is trunk (no script may assume main), the PR's base on trunk and its head on
+# agent/1-x and refs/pull/7/head. BASE_SHA and HEAD_SHA are those commits. Test git never reads or writes a real config.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE XDG_CACHE_HOME
+tgit() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t \
+  GIT_COMMITTER_EMAIL=t@example.com GIT_MERGE_AUTOEDIT=no git -c init.defaultBranch=trunk -c advice.detachedHead=false "$@"; }
+ORIGIN="$T/origin/acme/app.git"; W="$T/work"
+tgit init -q --bare "$ORIGIN"; tgit init -q "$W"
+printf 'app\n' >"$W/README.md"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m base
+BASE_SHA="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" checkout -q -b agent/1-x; mkdir -p "$W/src"; printf 'export const a = 1;\n' >"$W/src/a.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m head
+HEAD_SHA="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" trunk agent/1-x "$HEAD_SHA:refs/pull/7/head"
 OLD_SHA="$(printf 'b%.0s' $(seq 1 40))"
 KEY="$T/security-verdict.key"
 OTHER_KEY="$T/other.key"
@@ -34,6 +46,7 @@ echo "$*" >>"$FAKE/gh.log"
 set -- "$1" "${2/repos\/other\/repo\//repos/acme/app/}" "${@:3}"
 case "$1 $2" in
   "pr view") cat "$FAKE/view.json" ;;
+  "api repos/acme/app") cat "$FAKE/clone_url" 2>/dev/null || echo "$FAKE/origin/acme/app.git" ;;   # --jq .clone_url: the bare origin
   "api repos/acme/app/rules/branches/main")
     echo "rules" >>"$FAKE/rules.calls"
     [ -f "$FAKE/rules.json" ] && [ ! -f "$FAKE/rules-fail" ] || { echo "gh: HTTP 403 Resource not accessible" >&2; exit 1; }
@@ -47,14 +60,18 @@ case "$1 $2" in
     [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }
     case "$*" in
       *--jq*) echo "$(cat "$FAKE/changed") $(cat "$FAKE/headsha")" ;;
-      *) if [ -f "$FAKE/pull.json" ]; then
+      *) if [ -f "$FAKE/term-at-pull" ]; then   # TERM the preflight (this gh's parent) at the Nth full read of pulls/7
+           c=$(( $(cat "$FAKE/pull.count" 2>/dev/null || echo 0) + 1 )); echo "$c" >"$FAKE/pull.count"
+           [ "$c" != "$(cat "$FAKE/term-at-pull")" ] || kill -TERM "$PPID"
+         fi
+         if [ -f "$FAKE/pull.json" ]; then
            cat "$FAKE/pull.json"
            # a push after this read: the next read is another document
            [ ! -f "$FAKE/pull.next.json" ] || mv "$FAKE/pull.next.json" "$FAKE/pull.json"
          else
            # no PR set up: the API's view of the PR the early tests describe (head = headsha, as many files as `changed` says)
            jq -n -c --arg b "$BASE_SHA" --arg h "$(cat "$FAKE/headsha")" --argjson n "$(cat "$FAKE/changed")" \
-             '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/1-x", repo: {full_name: "acme/app"}}, changed_files: $n, user: {login: "app[bot]", id: 99, type: "Bot"}}'
+             '{base: {sha: $b, ref: "trunk", repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/1-x", repo: {full_name: "acme/app"}}, changed_files: $n, user: {login: "app[bot]", id: 99, type: "Bot"}}'
          fi ;;
     esac ;;
   "api repos/acme/app/compare/"*) cat "$FAKE/compare" 2>/dev/null || echo ahead ;;
@@ -75,7 +92,6 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/bin/gh"
-BASE_SHA="$(printf 'c%.0s' $(seq 1 40))"
 export FAKE="$T" FLEET_GH="$T/bin/gh" IC_STUB_JS BASE_SHA
 printf '%s\n' "$HEAD_SHA" >"$T/headsha"
 # the defaults of every test below until a PR is set up: one changed file, as the API lists it
@@ -359,7 +375,7 @@ run --config "$CFG" --require-security-verdict --security-key-file "$KEY"
 rc_is "the flag still requires a verdict when nothing sensitive changed" 3
 # the capability the fleet probes for, and the signing grant
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
-if [ "$RC" = 0 ] && [ "$OUT" = "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates')" ]; then ok "--capabilities reports the tokens the fleet probes for"; else bad "capabilities tokens" "$OUT"; fi
+if [ "$RC" = 0 ] && [ "$OUT" = "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\nbug-regression-test\nbug-sensitive-globs')" ]; then ok "--capabilities reports the tokens the fleet probes for"; else bad "capabilities tokens" "$OUT"; fi
 printf 'review\n' >"$T/body.md"
 RC=0; OUT="$(env -u ENGSYS_SECURITY_VERDICT_KEY_FILE node "$SV" post --repo acme/app --pr 7 --sha "$HEAD_SHA" --verdict PASS --body-file "$T/body.md" 2>&1)" || RC=$?
 rc_is "security-verdict post refuses without ENGSYS_SECURITY_VERDICT_KEY_FILE" 1
@@ -405,7 +421,7 @@ echo "engsys#229 review round: capabilities, pruned env config, repointed config
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
 rc_is "--capabilities exits 0 without touching GitHub (no gh, no repo)" 0
 eq_out() { if [ "$OUT" = "$2" ]; then ok "$1"; else bad "$1" "$OUT"; fi; }
-eq_out "…and prints exactly the four tokens, one per line" "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates')"
+eq_out "…and prints exactly the seven tokens, one per line" "$(printf 'security-verdict\nsecurity-sensitive-globs\nsecurity-review-request\nruleset-review-gates\ncontained-branch\nbug-regression-test\nbug-sensitive-globs')"
 RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities --repo a/b 2>&1)" || RC=$?
 rc_is "…and only as the sole argument (anything else is the normal usage path)" 2
 # a pruned ENGSYS_MM_CONFIG falls back to the discovered copy, with a warning
@@ -565,7 +581,7 @@ pr_setup() {
   rm -rf "$T/tree" "$T/contents-fail"; mkdir -p "$T/tree/$BASE_SHA/docs/specs" "$T/tree/$HEAD_SHA/docs/specs"
   printf '%s' "$SPEC_TEXT" >"$T/tree/$BASE_SHA/docs/specs/feat.md"
   printf '%s' "$SPEC_TEXT" >"$T/tree/$HEAD_SHA/docs/specs/feat.md"
-  jq -n -c --arg b "$BASE_SHA" --arg h "$HEAD_SHA" --argjson n "${1:-1}" '{base: {sha: $b, repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/1-x", repo: {full_name: "acme/app"}}, changed_files: $n, user: {login: "app[bot]", id: 99, type: "Bot"}}' >"$T/pull.json"
+  jq -n -c --arg b "$BASE_SHA" --arg h "$HEAD_SHA" --argjson n "${1:-1}" '{base: {sha: $b, ref: "trunk", repo: {full_name: "acme/app"}}, head: {sha: $h, ref: "agent/1-x", repo: {full_name: "acme/app"}}, changed_files: $n, user: {login: "app[bot]", id: 99, type: "Bot"}}' >"$T/pull.json"
   printf 'ahead\n' >"$T/compare"
   files_json src/a.ts >"$T/files.json"
   : >"$T/gh.log"
@@ -618,8 +634,8 @@ ic_fixture bug; view; run --check-contract
 rc_is "a trusted schema 2 bug with no spec_refs and no bug spec fails (P6, CT-IG-40)…" 1
 has "  …as bug_spec_missing" '"status": "bug_spec_missing"'
 ic_fixture bugspec; view; run --check-contract
-rc_is "a trusted bug spec passes; preflight cannot read added lines until P9…" 0
-has "  …so the regression-id rule is a visible regression_test_unchecked warning" 'regression_test_unchecked'
+rc_is "a trusted bug spec whose regression id no added line holds fails at the merge gate (engsys#376; until P9 a warning)" 1
+has "  …as regression_test_missing" 'regression_test_missing'
 ic_fixture trusted; view
 
 echo "engsys#330: spec presence and the full file list (CT-IG-31)"
@@ -671,8 +687,9 @@ rc_is "a head that moved since the view fails closed" 1
 has "  …as pr_head_moved" 'pr_head_moved'
 pr_setup; jq -c '.base.sha = .head.sha' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
 run --check-contract
-rc_is "a base equal to the head is refused (an empty diff)" 1
-has "  …as base_not_before_head" 'base_not_before_head'
+rc_is "a base equal to the head is refused" 1
+case "$OUT" in *base_not_before_head*|*"is not in the base branch's history"*) ok "  …as base_not_before_head, or (P9, the head being off the base branch) a base outside the base branch's history" ;;
+  *) bad "  …as base_not_before_head" "$OUT" ;; esac
 for st in behind identical; do
   pr_setup; printf '%s\n' "$st" >"$T/compare"
   run --check-contract
@@ -1022,19 +1039,541 @@ if grep -Eq -- '--(no|skip|disable|without)[-a-z]*contract|--contract-off' "$HER
 runj; jq_is "  …positive control: with nothing on, a plain PR is unaffected" '.specGate.gated' false
 
 echo "  a spec/ head cannot close an issue"
+# (P9, NA-IG-2: a spec/ head may change only docs/specs/<name>.md, so these PRs change the cited spec, not src/a.ts)
 for h in spec/land-x Spec/Land-X; do
-  pr_setup; jq --arg h "$h" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+  pr_setup; files_json docs/specs/feat.md >"$T/files.json"
+  jq --arg h "$h" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
   runj
   rc_is "a land-spec PR ($h) whose body was edited to Closes #7 is rc 1" 1
   has "  …as spec_pr_closes_issue" 'spec_pr_closes_issue'
 done
-pr_setup; jq '.head.ref = "spec/x" | .head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
+pr_setup; files_json docs/specs/feat.md >"$T/files.json"
+jq '.head.ref = "spec/x" | .head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
 runj
 rc_is "  …a fork's spec/ head is not a land-spec branch of this repository" 0
 pr_setup; jq '.head.ref = "agent/spec/x"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; CLOSING="$ISSUE_1_CLOSING" view
 runj
 rc_is "  …nor is agent/spec/x" 0
 CLOSING="$SAVED_CLOSING"
+
+echo "CT-IG-57: preflight refuses docs-only heads (NA-IG-2) on the full REST file list; every failure carries M1 as bounce"
+# M1, read from the message catalog (Product § 9), never typed here: the bounce must equal the catalog's text.
+IG_SPEC="$HERE/../../../../docs/specs/intent-gradient-universal-specs.md"
+# shellcheck disable=SC2016 # the backticks are the catalog's Markdown, matched literally
+M1="$(sed -n 's/^| `M1` | [^|]* | `\(.*\)` |$/\1/p' "$IG_SPEC")"
+if [ -n "$M1" ]; then ok "CT-IG-57: M1 read from the catalog ($M1)"; else bad "CT-IG-57: M1 read from the catalog"; fi
+# contained_pr <head ref> <files json> [changed_files]: PR 7 from that head (the view and the API agree), closing nothing
+contained_pr() {
+  pr_setup "${3:-$(jq 'length' <<<"$2")}"; printf '%s\n' "$2" >"$T/files.json"
+  jq --arg h "$1" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+  HEAD_REF="$1" CLOSING='[]' view
+}
+# bounced <label> <reason>: rc 1, that reason on stderr, its bounce field M1 verbatim, and no snapshot
+bounced() {
+  local obj
+  runj
+  rc_is "$1: rc 1" 1
+  obj="$(jq -R -c --arg r "$2" 'fromjson? | select(type == "object" and .reason == $r)' "$T/stderr")"
+  if [ -n "$obj" ]; then ok "  …as $2"; else bad "  …as $2" "$OUT"; fi
+  if [ "$(jq -r '.bounce // ""' <<<"${obj:-null}")" = "$M1" ]; then ok "  …its bounce field carries M1 verbatim"; else bad "  …bounce is M1" "$OUT"; fi
+  if [ -z "$JOUT" ]; then ok "  …and no snapshot is printed"; else bad "  …and no snapshot is printed" "$JOUT"; fi
+}
+SPEC_ONLY_FILES='[{"filename":"docs/specs/x.md","status":"modified"}]'
+
+contained_pr proto/x "$(files_json src/a.ts)"
+bounced "CT-IG-57: headRefName proto/x changing src/a.ts" contained_branch_non_spec_paths
+has "  …naming the path" 'src/a.ts'
+case "$(cat "$T/gh.log")" in *"pulls/7/files?per_page=100 --paginate"*) ok "  …from the paginated REST list" ;; *) bad "  …from the paginated REST list" "$(cat "$T/gh.log")" ;; esac
+contained_pr spike/x "$SPEC_ONLY_FILES"; blob "$BASE_SHA" docs/specs/x.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/x.md "$SPEC_VALID"
+runj
+rc_is "CT-IG-57: spike/x changing only docs/specs/x.md passes" 0
+hasnt "  …no bounce" '"bounce"'
+jq_is "  …and is still a gated spec_only PR" '.specGate.kind' spec_only
+grep_n() { grep -c -F -- "$1" "$T/gh.log" || true; }
+if [ "$(grep_n 'pulls/7/files?per_page=100')" = 1 ]; then ok "  …the file list was read once for the whole run"; else bad "  …the file list was read once" "$(cat "$T/gh.log")"; fi
+contained_pr Spec/X "$(files_json docs/specs/x.md src/a.ts)"
+bounced "CT-IG-57: Spec/X (any case) changing a spec and src/a.ts" contained_branch_non_spec_paths
+contained_pr SPIKE/x "$(files_json src/a.ts)"
+bounced "  SPIKE/x" contained_branch_non_spec_paths
+contained_pr proto/x '[{"filename":"docs/specs/x.md","previous_filename":"src/x.ts","status":"renamed"}]'
+bounced "CT-IG-57: a rename src/x.ts -> docs/specs/x.md (both sides count)" contained_branch_non_spec_paths
+has "  …naming the old path" 'src/x.ts'
+contained_pr proto/x '[{"filename":"src/x.ts","previous_filename":"docs/specs/x.md","status":"renamed"}]'
+bounced "  …and a rename out of docs/specs/" contained_branch_non_spec_paths
+contained_pr spike/x '[{"filename":"src/old.ts","status":"removed"}]'
+bounced "  a deletion counts" contained_branch_non_spec_paths
+contained_pr spec/x "$(files_json docs/specs/a/b.md)"
+bounced "  a nested docs/specs/a/b.md is not docs/specs/<name>.md" contained_branch_non_spec_paths
+contained_pr spec/x "$(files_json docs/specs/x.txt)"
+bounced "  docs/specs/x.txt is not .md" contained_branch_non_spec_paths
+contained_pr spec/x "$(jq -n -c --arg p $'docs/specs/x.md\n' '[{filename: $p, status: "modified"}]')"
+bounced "  a path with a trailing newline (jq's \$ would accept it)" contained_branch_non_spec_paths
+contained_pr proto/x "$(files_json src/a.ts)"; jq '.head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+bounced "  a fork's proto/x head is contained too (the rule applies to the name, whatever the repository)" contained_branch_non_spec_paths
+contained_pr proto/x "$(files_json src/a.ts)"; HEAD_REF=agent/1-x CLOSING='[]' view
+bounced "  the view says agent/1-x but the API's head.ref is proto/x: either name counts" contained_branch_non_spec_paths
+
+echo "  the list must be the whole PR"
+contained_pr spike/x "$SPEC_ONLY_FILES" 2
+bounced "CT-IG-57: REST count 1 below changed_files 2" contained_file_list_unreadable
+contained_pr spike/x "$SPEC_ONLY_FILES"; jq --arg o "$OLD_SHA" '.head.sha = $o' "$T/pull.json" >"$T/pull.next.json"
+bounced "CT-IG-57: the head moved while the files were listed" contained_file_list_unreadable
+rm -f "$T/pull.next.json"
+contained_pr spike/x "$SPEC_ONLY_FILES" 3001
+bounced "CT-IG-57: 3001 changed files" contained_file_list_unreadable
+contained_pr spike/x "$(jq -n -c '[range(3001) | {filename: "docs/specs/s\(.).md", status: "modified"}]')"
+bounced "  …even when the list holds all 3001 (more than GitHub lists is never the whole PR)" contained_file_list_unreadable
+contained_pr spike/x "$SPEC_ONLY_FILES"; touch "$T/files-fail"
+runj
+rc_is "  an API error reading the PR fails closed (review W1)" 1
+has "  …as pull_unreadable" '"reason":"pull_unreadable"'
+hasnt "  …without a bounce: a transient error is not a fact about the head, so the next run retries" '"bounce"'
+rm -f "$T/files-fail"
+contained_pr spike/x "$SPEC_ONLY_FILES"; jq --arg o "$OLD_SHA" '.head.sha = $o' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+bounced "  the API's head is not the view's" contained_file_list_unreadable
+
+echo "  an empty head name"
+contained_pr agent/1-x "$(files_json src/a.ts)"; jq '.headRefName = ""' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+bounced "CT-IG-57: an empty headRefName" contained_branch_unreadable
+jq '.headRefName = null' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+bounced "  …and a missing one" contained_branch_unreadable
+contained_pr agent/1-x "$(files_json src/a.ts)"; runj
+rc_is "  …positive control: agent/1-x changing src/a.ts passes" 0
+hasnt "  …no bounce" '"bounce"'
+
+NL=$'\n'; RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
+rc_is "CT-IG-57: --capabilities exits 0" 0
+case "$NL$OUT$NL" in *"${NL}contained-branch${NL}"*) ok "  …and lists contained-branch" ;; *) bad "  …and lists contained-branch" "$OUT" ;; esac
+if grep -Fq -- "DOCS_ONLY_RE='^docs/specs/[^/]+\\.md\$'" "$HERE/mm-preflight.sh"; then ok "CT-IG-57: mm-preflight.sh holds the guard's docs-only literal"; else bad "CT-IG-57: mm-preflight.sh holds the docs-only literal"; fi
+CLOSING="$SAVED_CLOSING"
+
+echo "CT-IG-58: preflight refuses contained history on any head (NA-IG-3), and fails closed when it cannot read it"
+MIRROR="$T/home/.cache/engsys/mm-preflight/acme/app.git"
+ORIG_HEAD="$HEAD_SHA"
+MARK="PRO""TO(x): fake shortcut"   # built from fragments: no added line of this file may carry the marker
+# proto/x: two commits off trunk, each adding a marker line
+tgit -C "$W" checkout -q -B proto/x "$BASE_SHA"
+mkdir -p "$W/src"; printf 'export const x = 1; // %s\n' "$MARK" >"$W/src/x.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m p1
+printf 'export const y = 2; // %s\n' "$MARK" >>"$W/src/x.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m p2
+P1="$(tgit -C "$W" rev-parse HEAD~1)"; P2="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" proto/x
+# agent/7-x: merges proto/x, then removes the markers
+tgit -C "$W" checkout -q -B agent/7-x "$BASE_SHA"
+tgit -C "$W" merge -q --no-ff -m "merge proto/x" proto/x
+printf 'export const x = 1;\nexport const y = 2;\n' >"$W/src/x.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "drop the markers"
+A7="$(tgit -C "$W" rev-parse HEAD)"
+# agent/8-y: the same content brought over with git checkout <sha> -- <paths>, then one new commit: no shared history
+tgit -C "$W" checkout -q -B agent/8-y "$BASE_SHA"
+tgit -C "$W" checkout "$P2" -- src/x.ts
+printf 'export const x = 1;\nexport const y = 2;\n' >"$W/src/x.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "harden x"
+A8="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" agent/7-x agent/8-y
+# ancestry_pr <sha> <head ref>: PR 7 is that commit (the API, the view and refs/pull/7/head agree), changing src/x.ts, closing nothing
+ancestry_pr() {
+  HEAD_SHA="$1"; tgit -C "$W" push -q -f "$ORIGIN" "$1:refs/pull/7/head"
+  pr_setup; files_json src/x.ts >"$T/files.json"
+  jq --arg h "$2" '.head.ref = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+  HEAD_REF="$2" CLOSING='[]' view
+}
+ns_refs() { tgit --git-dir="$MIRROR" for-each-ref --format='%(refname)' refs/mm-preflight/; }
+closed_no_bounce() { # closed_no_bounce <label>: rc 1, contained_ancestry_unreadable, no bounce (the next run can succeed), namespace gone
+  local obj
+  runj
+  rc_is "$1: rc 1" 1
+  obj="$(jq -R -c 'fromjson? | select(type == "object" and .reason == "contained_ancestry_unreadable")' "$T/stderr")"
+  if [ -n "$obj" ]; then ok "  …as contained_ancestry_unreadable"; else bad "  …as contained_ancestry_unreadable" "$OUT"; fi
+  if [ -n "$obj" ] && [ "$(jq -r 'has("bounce")' <<<"$obj")" = false ]; then ok "  …with no bounce"; else bad "  …with no bounce" "$OUT"; fi
+  if [ -z "$(ns_refs 2>/dev/null)" ]; then ok "  …and the private namespace is gone"; else bad "  …namespace gone" "$(ns_refs)"; fi
+}
+
+ancestry_pr "$A7" agent/7-x
+bounced "CT-IG-58: agent/7-x merging two proto/x commits, the markers removed" contained_commit_ancestry
+has "  …naming a proto/x commit" "$P2"
+has "  …and the first one" "$P1"
+if [ -z "$(ns_refs)" ]; then ok "  …the private namespace is gone after the bounce"; else bad "  …namespace gone" "$(ns_refs)"; fi
+ancestry_pr "$A8" agent/8-y
+runj
+rc_is "CT-IG-58: agent/8-y built with git checkout <sha> -- <paths> passes" 0
+jq_is "  …the snapshot says what was checked" '.containment.ancestry | "\(.containedTips) \(.commits) \(.shared)"' "1 1 0"
+if [ -z "$(ns_refs)" ]; then ok "  …the private namespace is gone after a pass"; else bad "  …namespace gone" "$(ns_refs)"; fi
+if [ -z "$(tgit --git-dir="$MIRROR" for-each-ref --format='%(refname)')" ] && [ -s "$MIRROR/mm-keep-base" ]; then ok "  …the mirror holds no ref, only objects and its mm-keep-base file"; else bad "  …the mirror holds no ref" "$(tgit --git-dir="$MIRROR" for-each-ref)"; fi
+if [ -z "$(tgit --git-dir="$ORIGIN" for-each-ref refs/mm-preflight/)" ]; then ok "  …and nothing was written to the origin"; else bad "  …nothing written to the origin"; fi
+
+echo "  fail closed"
+mkdir -p "$T/gitfail"; REAL_GIT="$(command -v git)"
+# shellcheck disable=SC2016 # the shim's own script text, written literally
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = fetch ] && { echo "fatal: unable to access the remote (test)" >&2; exit 128; }; done\nexec %q "$@"\n' "$REAL_GIT" >"$T/gitfail/git"
+chmod +x "$T/gitfail/git"
+ancestry_pr "$A8" agent/8-y
+PATH="$T/gitfail:$PATH" closed_no_bounce "CT-IG-58: the contained-ref fetch fails"
+has "  …naming the fetch" 'fetching the PR head, the base branch and 1 contained tip'
+printf '%s\n' "$T/nowhere/acme/app.git" >"$T/clone_url"; ancestry_pr "$A8" agent/8-y
+closed_no_bounce "  the branch list cannot be read (ls-remote fails)"
+tgit clone -q --bare "$ORIGIN" "$T/origin/evil/app.git"; tgit --git-dir="$T/origin/evil/app.git" update-ref -d refs/heads/proto/x
+printf '%s\n' "$T/origin/evil/app.git" >"$T/clone_url"; ancestry_pr "$A7" agent/7-x
+closed_no_bounce "  a clone URL that names another repository (one with no proto/x)"
+has "  …naming it" 'does not name acme/app'
+printf '%s\n' 'ext::sh -c touch% /tmp/x' >"$T/clone_url"; ancestry_pr "$A8" agent/8-y
+closed_no_bounce "  an ext:: clone URL"
+rm -f "$T/clone_url"
+ancestry_pr "$A8" agent/8-y; tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/pull/7/head"
+closed_no_bounce "  refs/pull/7/head is not the API's head (it moved)"
+for b in '-x' 'a..b' 'a b' ''; do
+  ancestry_pr "$A8" agent/8-y; jq --arg b "$b" '.base.ref = $b' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+  closed_no_bounce "  an unusable base branch name '$b' never reaches a refspec"
+  has "  …refused before the fetch" 'names no usable base branch'
+done
+ancestry_pr "$A8" agent/8-y; jq '.base.sha = "'"$(printf 'd%.0s' $(seq 1 40))"'"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+closed_no_bounce "  a base commit that does not exist"
+has "  …named" 'did not come out of the mirror whole'
+ancestry_pr "$A8" agent/8-y; jq --arg p "$P2" '.base.sha = $p' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+closed_no_bounce "review round 1, I2: a base commit that exists but is not in the base branch's history (proto/x's tip)"
+has "  …named" "is not in the base branch's history"
+
+echo "  names from the remote are data"
+# shellcheck disable=SC2016 # the payloads are the point: a shell that evaluated a name would run them
+HOSTILE=('proto/a;b' 'proto/$(touch${IFS}pwned)' 'proto/`touch${IFS}pwned2`' 'proto/-x' "proto/$(printf '\303\274n\303\257')")
+ancestry_pr "$A8" agent/8-y
+for r in "${HOSTILE[@]}" Spike/Y; do
+  tgit -C "$W" push -q "$ORIGIN" "$BASE_SHA:refs/heads/$r"
+done
+cd "$T"; runj; cd "$HERE"
+rc_is "hostile and unicode contained branch names: a clean PR still passes" 0
+jq_is "  …each tip counted by its SHA (proto/x and the six at the base: 2 distinct)" '.containment.ancestry.containedTips' 2
+if [ ! -e "$T/pwned" ] && [ ! -e "$T/pwned2" ] && [ ! -e pwned ] && [ ! -e pwned2 ]; then ok "  …and nothing in a name ran"; else bad "  …nothing in a name ran"; fi
+tgit -C "$W" push -q "$ORIGIN" :refs/heads/proto/x "$P2:refs/heads/Spike/Y"
+ancestry_pr "$A7" agent/7-x
+bounced "  proto/x deleted, its history at Spike/Y (any case)" contained_commit_ancestry
+tgit -C "$W" push -q "$ORIGIN" "$P2:refs/heads/proto/x" :refs/heads/Spike/Y
+ancestry_pr "$A7" agent/7-x; jq '.head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+bounced "  …and from a fork" contained_commit_ancestry
+
+echo "  the base branch moved on"
+# trunk gains T2 after the PR's base; proto/z forks from T2; agent/9-z merges trunk (T2) and adds one commit. base.sha is still the
+# old base, so base..head holds T2, which proto/z reaches; T2 is on the base branch's tip, so it is not contained history.
+tgit -C "$W" checkout -q -B trunk "$BASE_SHA"; printf 'more\n' >>"$W/README.md"; tgit -C "$W" commit -q -am t2; T2="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" checkout -q -B proto/z "$T2"; printf 'z\n' >"$W/z.txt"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m z
+tgit -C "$W" checkout -q -B agent/9-z "$BASE_SHA"; tgit -C "$W" merge -q --no-ff -m "merge trunk" "$T2"
+printf 'nine\n' >"$W/nine.txt"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m nine; A9="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" trunk proto/z
+ancestry_pr "$A9" agent/9-z
+runj
+rc_is "a PR that merged the moved base branch, which a proto/ branch also forked from, passes" 0
+jq_is "  …only its own two commits were counted" '.containment.ancestry.commits' 2
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" :refs/heads/proto/z
+
+echo "  the PR's own contained head (every tip counts; a contained head may carry spec-only shared commits)"
+# S1: spike/x's spec-first commit (docs/specs/x.md only). Z3: spike/z adds src/z.ts, removes it, then adds docs/specs/z.md.
+tgit -C "$W" checkout -q -B spike/x "$BASE_SHA"; mkdir -p "$W/docs/specs"; printf '%s' "$SPEC_VALID" >"$W/docs/specs/x.md"
+tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(x): open"; S1="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" checkout -q -B spike/z "$BASE_SHA"; mkdir -p "$W/src"; printf 'export const z = 1;\n' >"$W/src/z.ts"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "code z"
+tgit -C "$W" rm -q src/z.ts; tgit -C "$W" commit -q -m "drop z"
+mkdir -p "$W/docs/specs"; printf '%s' "$SPEC_VALID" >"$W/docs/specs/z.md"; tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(z)"; Z3="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" spike/x spike/z
+spec_head_pr() { # spec_head_pr <sha> <head ref> <spec path>: PR 7 is that commit, its REST list that one spec, closing nothing
+  HEAD_SHA="$1"; tgit -C "$W" push -q -f "$ORIGIN" "$1:refs/pull/7/head"
+  contained_pr "$2" "$(files_json "$3")"; blob "$BASE_SHA" "$3" "$SPEC_VALID"; blob "$HEAD_SHA" "$3" "$SPEC_VALID"
+}
+spec_head_pr "$S1" spike/x docs/specs/x.md; runj
+rc_is "a spike/x head whose one commit is its spec-first commit passes" 0
+jq_is "  …its own tip counted: one shared commit, spec-only" '.containment.ancestry.sharedSpecOnly' 1
+spec_head_pr "$S1" spike/x docs/specs/x.md; jq '.head.repo.full_name = "fork/app"' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+runj
+rc_is "  …and so does a fork's spike/x carrying the same spec-only commit" 0
+spec_head_pr "$Z3" spike/z docs/specs/z.md
+bounced "review W3: a spike/z head whose net diff is one spec, but whose history added and removed code" contained_commit_ancestry
+HEAD_SHA="$S1"; tgit -C "$W" push -q -f "$ORIGIN" "$S1:refs/pull/7/head"
+pr_setup; files_json docs/specs/x.md >"$T/files.json"; CLOSING='[]' view; blob "$HEAD_SHA" docs/specs/x.md "$SPEC_VALID"
+bounced "  …and an agent/ head on spike/x's spec-only commit is held to the strict rule" contained_commit_ancestry
+tgit -C "$W" push -q "$ORIGIN" :refs/heads/spike/x :refs/heads/spike/z
+
+echo "  the mirror's own files cannot change the history it reads (review W2)"
+ancestry_pr "$A7" agent/7-x; runj   # the mirror now holds A7's history
+M7="$(tgit -C "$W" rev-parse "$A7^")"   # the merge of proto/x
+mkdir -p "$MIRROR/info"; printf '%s %s\n' "$M7" "$BASE_SHA" >"$MIRROR/info/grafts"
+ancestry_pr "$A7" agent/7-x
+bounced "a planted info/grafts that drops the merge's proto/x parent changes nothing" contained_commit_ancestry
+rm -f "$MIRROR/info/grafts"
+printf '%s\n' "$BASE_SHA" >"$MIRROR/shallow"; ancestry_pr "$A8" agent/8-y
+closed_no_bounce "a shallow mirror fails closed"
+has "  …named" 'is shallow'
+rm -f "$MIRROR/shallow"
+
+echo "  review round 1, W1: the mirror is an untrusted cache (same-user is not a boundary; each row was a pass before)"
+tgit --git-dir="$T/origin/evil/app.git" update-ref refs/pull/7/head "$A7"   # the decoy serves the PR head, and has no proto/x
+printf '[url "%s"]\n\tinsteadOf = %s\n' "$T/origin/evil/app.git" "$T/origin/acme/app.git" >>"$MIRROR/config"
+ancestry_pr "$A7" agent/7-x
+bounced "W1: an insteadOf in the mirror's config that sends the fetch to a clone with no proto/x changes nothing (no git process runs in the mirror)" contained_commit_ancestry
+mkdir -p "$MIRROR/objects/info"; printf '%s\n' "$ORIGIN/objects" >"$MIRROR/objects/info/alternates"
+printf '[core]\n\talternateRefsCommand = touch %s\n' "$T/pwned-altrefs" >>"$MIRROR/config"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "W1: an objects/info/alternates in the mirror (with an alternateRefsCommand in its config) fails closed"
+has "  …named" 'names another object store'
+check_none() { if [ ! -e "$1" ]; then ok "$2"; else bad "$2"; fi; }
+check_none "$T/pwned-altrefs" "  …and the command never ran"
+rm -f "$MIRROR/objects/info/alternates"
+# a forged loose object: merge M7's name, content whose only parent is the base (so proto/x's commits vanish), and a planted ref
+# so the next fetch from GitHub does not bring the real one
+ancestry_pr "$A7" agent/7-x; runj
+mkdir -p "$T/packs"; for f in "$MIRROR"/objects/pack/*.pack; do [ -f "$f" ] || continue; mv "$f" "${f%.pack}.idx" "$T/packs/"; done
+for f in "$T"/packs/*.pack; do [ -f "$f" ] || continue; tgit --git-dir="$MIRROR" unpack-objects -q <"$f"; done
+# shellcheck disable=SC2016 # script text for another interpreter, written literally
+node -e '
+  const fs = require("fs"), zlib = require("zlib"), cp = require("child_process");
+  const [mirror, m7, base] = process.argv.slice(1);
+  const real = cp.execFileSync("git", ["--git-dir=" + mirror, "cat-file", "commit", m7], { encoding: "utf8" });
+  const forged = real.replace(/^parent .*\n/gm, "").replace(/^(tree .*\n)/, `$1parent ${base}\n`);
+  const body = Buffer.from(forged);
+  const f = `${mirror}/objects/${m7.slice(0, 2)}/${m7.slice(2)}`;
+  fs.chmodSync(f, 0o644); fs.writeFileSync(f, zlib.deflateSync(Buffer.concat([Buffer.from(`commit ${body.length}\0`), body])));
+' "$MIRROR" "$M7" "$BASE_SHA"
+tgit --git-dir="$MIRROR" update-ref refs/planted "$A7"
+if [ "$(tgit --git-dir="$MIRROR" rev-list --parents -n 1 "$M7" | wc -w | tr -d ' ')" = 2 ]; then ok "  (the forged M7 now names one parent in the mirror)"; else bad "  (the forgery took)"; fi
+ancestry_pr "$A7" agent/7-x
+closed_no_bounce "W1: a forged loose object (M7 with the base as its only parent) and a planted ref: the run's store refuses it"
+has "  …named" 'did not come out of the mirror whole'
+rm -rf "$MIRROR" "$T/packs"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "  …positive control: a fresh mirror passes agent/8-y" 0
+OWNER_DIR="$T/home/.cache/engsys/mm-preflight/acme"
+rm -rf "$OWNER_DIR"; mkdir -p "$T/elsewhere"; ln -s "$T/elsewhere" "$OWNER_DIR"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "W1: a symlinked owner directory on the mirror's path fails closed"
+has "  …named" 'is a symlink'
+if [ -z "$(ls -A "$T/elsewhere")" ]; then ok "  …and nothing was written through it"; else bad "  …nothing written through the link" "$(ls -A "$T/elsewhere")"; fi
+rm -f "$OWNER_DIR"
+# the file protocol is allowed only for a local-path clone URL: a git shim logs every argv and fails ls-remote
+mkdir -p "$T/gitargs"
+# shellcheck disable=SC2016 # script text for another interpreter, written literally
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nfor a in "$@"; do [ "$a" = ls-remote ] && exit 128; done\nexec %q "$@"\n' "$T/gitargs.log" "$REAL_GIT" >"$T/gitargs/git"
+chmod +x "$T/gitargs/git"
+printf '%s\n' 'https://github.example/acme/app.git' >"$T/clone_url"; ancestry_pr "$A8" agent/8-y; : >"$T/gitargs.log"
+PATH="$T/gitargs:$PATH" closed_no_bounce "W1: an https clone URL (ls-remote refused by the shim)"
+LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
+case "$LSR" in *protocol.https.allow=always*) ok "  …git may use https" ;; *) bad "  …git may use https" "$LSR" ;; esac
+case "$LSR" in *protocol.file.allow=never*) ok "  …and refuses the file protocol by name (review round 2)" ;; *) bad "  …and refuses the file protocol by name" "$LSR" ;; esac
+case "$LSR" in *protocol.ext.allow=never*protocol.ssh.allow=never*protocol.git.allow=never*) ok "  …and ext, ssh and git" ;; *) bad "  …and ext, ssh and git" "$LSR" ;; esac
+rm -f "$T/clone_url"; ancestry_pr "$A8" agent/8-y; : >"$T/gitargs.log"
+PATH="$T/gitargs:$PATH" runj
+LSR="$(grep -F -- ' ls-remote ' "$T/gitargs.log" || true)"
+case "$LSR" in *protocol.file.allow=always*) ok "  …a local-path clone URL may use the file protocol" ;; *) bad "  …local path: file protocol" "$LSR" ;; esac
+case "$LSR" in *protocol.https.allow=always*) bad "  …and nothing else" "$LSR" ;; *protocol.https.allow=never*) ok "  …and refuses https by name" ;; *) bad "  …refuses https by name" "$LSR" ;; esac
+
+echo "  review round 1, W2 (operator decision 2026-12-10): a deleted contained branch counts through its concluded spec's final_sha"
+# x_spec <final_sha>: proto/x's spec, concluded, recording that final_sha
+x_spec() { printf -- '---\nspec_id: SPEC-2026-X\nstatus: concluded\ntier: P\nowners: [t]\ngenerated: 2026-01-01\nbranch: proto/x\noutcome: killed\nconcluded_on: 2026-11-01\nfinal_sha: %s\n---\n# x\n\n## Outcome\n\nKilled.\n' "$1"; }
+trunk_spec() { # trunk_spec <text>: trunk = the base plus docs/specs/x.md holding that text
+  tgit -C "$W" checkout -q -B trunk "$BASE_SHA"; mkdir -p "$W/docs/specs"; printf '%s' "$1" >"$W/docs/specs/x.md"
+  tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(x): concluded"; tgit -C "$W" push -q -f "$ORIGIN" trunk
+}
+trunk_spec "$(x_spec "$P2")"; tgit -C "$W" push -q "$ORIGIN" :refs/heads/proto/x
+ancestry_pr "$A7" agent/7-x
+bounced "W2: proto/x deleted after its concluded spec landed on trunk: agent/7-x still fails" contained_commit_ancestry
+has "  …naming a proto/x commit" "$P2"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "  …positive control: agent/8-y passes" 0
+jq_is "  …the recorded final_sha was counted" '.containment.ancestry | "\(.recordedFinals) \(.finalsSkipped)"' "1 0"
+trunk_spec "$(x_spec "$(printf 'e%.0s' $(seq 1 40))")"; ancestry_pr "$A8" agent/8-y
+closed_no_bounce "W2: a recorded final_sha that GitHub cannot serve fails closed"
+has "  …named" 'final_sha of 1 concluded'
+trunk_spec "$(x_spec not-a-sha)"; ancestry_pr "$A8" agent/8-y; runj
+rc_is "W2: a final_sha that is not 40 hex is skipped (prune never deletes such a branch, so its tip still counts)" 0
+jq_is "  …and counted as skipped" '.containment.ancestry.finalsSkipped' 1
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" "$P2:refs/heads/proto/x"
+
+echo "  keep refs (operator decision 2026-12-10): a pruned branch's final_sha stays on origin under refs/engsys/contained/<sha>"
+# The real prune script deletes proto/x from a clone of the bare origin: proto/x gets the spec-only conclusion commit on P2, and
+# trunk gets its concluded spec (tier P, concluded 20 days ago, final_sha P2). A gh shim answers "no open PR".
+KR="refs/engsys/contained"
+CC_ON="$(node -e 'console.log(new Date(Date.now() - 20 * 864e5).toISOString().slice(0, 10))')"
+KSPEC="$(x_spec "$P2" | sed "s/^concluded_on: .*/concluded_on: $CC_ON/")"
+tgit -C "$W" checkout -q --detach "$P2"; mkdir -p "$W/docs/specs"; printf '%s' "$KSPEC" >"$W/docs/specs/x.md"
+tgit -C "$W" add -A; tgit -C "$W" commit -q -m "spec(x): concluded"; tgit -C "$W" push -q -f "$ORIGIN" HEAD:refs/heads/proto/x
+trunk_spec "$KSPEC"
+mkdir -p "$T/prune-bin"; printf '#!/usr/bin/env bash\necho "[]"\n' >"$T/prune-bin/gh"; chmod +x "$T/prune-bin/gh"
+rm -rf "$T/pclone"; tgit clone -q "$ORIGIN" "$T/pclone"
+POUT="$(cd "$T/pclone" && PATH="$T/prune-bin:$PATH" bash "$HERE/../../../scripts/git-prune-contained-branches.sh" --apply --repo acme/app 2>&1)" || true
+case "$POUT" in *"deleted proto/x @"*) ok "keep refs: the prune script deletes proto/x" ;; *) bad "keep refs: the prune script deletes proto/x" "$POUT" ;; esac
+if [ "$(tgit --git-dir="$ORIGIN" rev-parse -q --verify "$KR/$P2")" = "$P2" ] && ! tgit --git-dir="$ORIGIN" rev-parse -q --verify refs/heads/proto/x >/dev/null; then
+  ok "  …and leaves $KR/<P2> on origin in its place"; else bad "  …keep ref left on origin" "$(tgit --git-dir="$ORIGIN" for-each-ref)"; fi
+ancestry_pr "$A7" agent/7-x
+bounced "keep refs: after prune, agent/7-x still fails" contained_commit_ancestry
+has "  …naming a proto/x commit" "$P2"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "  …positive control: agent/8-y passes" 0
+jq_is "  …the keep ref and the recorded final_sha were both counted" '.containment.ancestry | "\(.keepRefs) \(.recordedFinals)"' "1 1"
+# the spec gone from trunk (the base again): the keep ref alone still counts
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk"
+ancestry_pr "$A7" agent/7-x
+bounced "keep refs: no spec on trunk, only the keep ref: agent/7-x still fails" contained_commit_ancestry
+# a keep ref not named for the SHA it holds, or not 40 hex, fails closed; one under another namespace is ignored
+tgit -C "$W" push -q "$ORIGIN" "$P2:$KR/$P1"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "keep refs: a keep ref named for another SHA fails closed"
+has "  …named" 'not named for the 40-hex SHA'
+tgit -C "$W" push -q "$ORIGIN" ":$KR/$P1" "$P2:$KR/proto-x"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "keep refs: a keep ref whose name is not a SHA fails closed"
+tgit -C "$W" push -q "$ORIGIN" ":$KR/proto-x" "$P1:refs/tags/$KR/abc"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "keep refs: refs/tags/$KR/abc (ls-remote's tail match lists it) is not a keep ref: agent/8-y passes" 0
+jq_is "  …and is not counted" '.containment.ancestry.keepRefs' 1
+tgit -C "$W" push -q "$ORIGIN" ":refs/tags/$KR/abc"
+# a keep ref on a blob fails closed
+KBLOB="$(printf 'not a commit\n' | tgit --git-dir="$ORIGIN" hash-object -w --stdin)"
+tgit --git-dir="$ORIGIN" update-ref "$KR/$KBLOB" "$KBLOB"
+ancestry_pr "$A8" agent/8-y
+closed_no_bounce "keep refs: a keep ref on a blob fails closed"
+has "  …as not a commit" 'is not a commit'
+tgit --git-dir="$ORIGIN" update-ref -d "$KR/$KBLOB"
+# a keep ref the remote lists but cannot serve (a git wrapper adds the line to ls-remote's output) fails closed
+KGONE="$(printf 'd%.0s' $(seq 1 40))"
+mkdir -p "$T/gitkeep"
+# shellcheck disable=SC2016 # the wrapper's own script text, written literally
+printf '#!/usr/bin/env bash\ncase " $* " in *" ls-remote "*) %q "$@" || exit; printf "%%s\\t%%s\\n" %q %q; exit ;; esac\nexec %q "$@"\n' \
+  "$REAL_GIT" "$KGONE" "$KR/$KGONE" "$REAL_GIT" >"$T/gitkeep/git"
+chmod +x "$T/gitkeep/git"
+ancestry_pr "$A8" agent/8-y
+PATH="$T/gitkeep:$PATH" closed_no_bounce "keep refs: a keep ref whose SHA cannot be fetched fails closed"
+has "  …at the fetch" 'contained tip(s) of acme/app failed'
+tgit -C "$W" push -q -f "$ORIGIN" "$BASE_SHA:refs/heads/trunk" "$P2:refs/heads/proto/x" ":$KR/$P2"
+
+echo "  review round 2, C1: a config swapped into the mirror at any moment changes nothing (no git process runs there)"
+# The racing loop of the review, made deterministic: a git wrapper writes the hostile config into the mirror right before every git
+# call of the run. The config sends the base repository to a decoy with no proto/x (its trunk is the base), allows the file protocol,
+# and names an upload-pack and an ssh command that would leave a file behind.
+EVIL_CFG="$T/evil-mirror.cfg"
+printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tsshCommand = touch %s\n[protocol "file"]\n\tallow = always\n[url "%s"]\n\tinsteadOf = %s\n[remote "%s"]\n\turl = %s\n\tuploadpack = touch %s\n' \
+  "$T/pwned-ssh" "$T/origin/evil/app.git" "$T/origin/acme/app.git" "$T/origin/acme/app.git" "$T/origin/evil/app.git" "$T/pwned-up" >"$EVIL_CFG"
+mkdir -p "$T/gitrace"
+# shellcheck disable=SC2016 # the wrapper's own script text, written literally
+printf '#!/usr/bin/env bash\n[ ! -d %q ] || cp %q %q 2>/dev/null\nexec %q "$@"\n' "$MIRROR" "$EVIL_CFG" "$MIRROR/config" "$REAL_GIT" >"$T/gitrace/git"
+chmod +x "$T/gitrace/git"
+ancestry_pr "$A7" agent/7-x
+PATH="$T/gitrace:$PATH" bounced "C1: the mirror's config rewritten to a decoy with no proto/x before every git call: agent/7-x still fails" contained_commit_ancestry
+check_none "$T/pwned-up" "  …no upload-pack named there ran"
+check_none "$T/pwned-ssh" "  …nor an ssh command"
+if cmp -s "$EVIL_CFG" "$MIRROR/config"; then ok "  (the hostile config was in place when the run ended)"; else bad "  (the wrapper wrote the config)"; fi
+ancestry_pr "$A8" agent/8-y
+PATH="$T/gitrace:$PATH" runj
+rc_is "  …positive control: agent/8-y still passes under the same wrapper" 0
+
+echo "  review round 3, W1 and I3: nothing in the mirror is read as config or refs (the borrowing fetch lists no alternate refs)"
+# runj_bounded: runj under a 60 s alarm (perl's alarm survives exec), so a run that hangs fails the row instead of the suite
+runj_bounded() { RC=0; JOUT="$(perl -e 'alarm shift; exec @ARGV' 60 bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 2>"$T/stderr")" || RC=$?; OUT="$JOUT"$'\n'"$(cat "$T/stderr")"; }
+ancestry_pr "$A8" agent/8-y; runj                            # a mirror that exists, then the hostile entries
+cp "$MIRROR/config" "$T/mirror-config.saved"
+mkdir -p "$MIRROR/refs/heads"; printf '%s\n' "$(printf 'b%.0s' $(seq 1 40))" >"$MIRROR/refs/heads/planted"
+rm -f "$T/mirror.fifo"; mkfifo "$T/mirror.fifo"; printf '[include]\n\tpath = %s\n' "$T/mirror.fifo" >>"$MIRROR/config"
+ancestry_pr "$A7" agent/7-x; runj_bounded
+rc_is "W1: a ref at a missing object planted in the mirror and an include.path FIFO in its config: agent/7-x still fails (rc 1, no hang)" 1
+has "  …as contained_commit_ancestry" '"reason":"contained_commit_ancestry"'
+ancestry_pr "$A8" agent/8-y; runj_bounded
+rc_is "  …and agent/8-y still passes (not contained_ancestry_unreadable)" 0
+rm -f "$MIRROR/refs/heads/planted"; cp "$T/mirror-config.saved" "$MIRROR/config"
+rm -f "$MIRROR/mm-keep-base"; mkfifo "$MIRROR/mm-keep-base"
+ancestry_pr "$A8" agent/8-y; runj_bounded
+rc_is "I3: a FIFO at the mirror's mm-keep-base: agent/8-y still passes, no hang" 0
+rm -f "$MIRROR/mm-keep-base"; ln -s /dev/zero "$MIRROR/mm-keep-base"
+ancestry_pr "$A8" agent/8-y; KB0="$(date +%s)"; runj_bounded; KB1="$(date +%s)"
+rc_is "I3: a symlink to /dev/zero at mm-keep-base: agent/8-y still passes" 0
+if [ $((KB1 - KB0)) -lt 10 ]; then ok "  …in under 10 s ($((KB1 - KB0)) s): the link is not read"; else bad "  …in under 10 s" "$((KB1 - KB0)) s"; fi
+rm -f "$MIRROR/mm-keep-base"; rm -f "$T/mirror.fifo"
+
+echo "  review round 1, I7: the mirror is repacked past a bound"
+ancestry_pr "$A8" agent/8-y; runj
+mkdir -p "$T/junk"; for i in $(seq 1 2001); do printf 'junk %s\n' "$i" >"$T/junk/$i"; done
+(cd "$T/junk" && ls) | sed "s|^|$T/junk/|" | tgit --git-dir="$MIRROR" hash-object -w --stdin-paths >/dev/null
+find "$MIRROR/objects" -type f -path '*/objects/??/*' -exec touch -t 202001010000 {} +
+LOOSE_BEFORE="$(tgit --git-dir="$MIRROR" count-objects -v | sed -n 's/^count: //p')"
+ancestry_pr "$A8" agent/8-y; runj
+rc_is "a mirror with $LOOSE_BEFORE loose objects still passes" 0
+LOOSE_AFTER="$(tgit --git-dir="$MIRROR" count-objects -v | sed -n 's/^count: //p')"
+if [ "$LOOSE_AFTER" -lt 100 ]; then ok "  …and is repacked and pruned ($LOOSE_BEFORE -> $LOOSE_AFTER loose objects)"; else bad "  …repacked ($LOOSE_BEFORE -> $LOOSE_AFTER)"; fi
+rm -rf "$T/junk"
+
+echo "  hermetic git"
+tgit init -q --bare "$T/decoy.git"
+ancestry_pr "$A8" agent/8-y
+GIT_DIR="$T/decoy.git" GIT_NAMESPACE=evil GIT_OBJECT_DIRECTORY="$T/decoy.git/objects" GIT_CONFIG_PARAMETERS="'remote.origin.url=$T/nowhere'" runj
+rc_is "a decoy GIT_DIR, GIT_NAMESPACE, GIT_OBJECT_DIRECTORY and GIT_CONFIG_PARAMETERS in the environment change nothing" 0
+if [ -z "$(tgit --git-dir="$T/decoy.git" for-each-ref)" ] && [ -z "$(find "$T/decoy.git/objects" -type f)" ]; then ok "  …and the decoy repository was not written (no ref, no object)"; else bad "  …decoy not written" "$(find "$T/decoy.git/objects" -type f | head -3)"; fi
+if [ -z "$(tgit --git-dir="$MIRROR" for-each-ref refs/namespaces/)" ]; then ok "  …and no namespaced ref landed in the mirror"; else bad "  …no namespaced ref" "$(tgit --git-dir="$MIRROR" for-each-ref refs/namespaces/)"; fi
+ancestry_pr "$A8" agent/8-y
+printf '%s\n' 2 >"$T/term-at-pull"; rm -f "$T/pull.count"; rm -rf "$T/runtmp"; mkdir -p "$T/runtmp"
+TMPDIR="$T/runtmp" runj
+rc_is "TERM after the fetch (at the final head read): the run ends 143" 143
+LEFT="$(find "$T/runtmp" -mindepth 1 -maxdepth 1 ! -name 'engsys-mm-rulesets*' 2>/dev/null)"   # the ruleset cache stays by design
+if [ -z "$LEFT" ]; then ok "  …and the run's stores and namespace (its temp directory) are removed on the signal"; else bad "  …temp dir removed on TERM" "$LEFT"; fi
+rm -f "$T/term-at-pull" "$T/pull.count"
+
+HEAD_SHA="$ORIG_HEAD"; tgit -C "$W" push -q -f "$ORIGIN" "$ORIG_HEAD:refs/pull/7/head" :refs/heads/proto/x
+for r in "${HOSTILE[@]}"; do
+  tgit -C "$W" push -q "$ORIGIN" ":refs/heads/$r"
+done
+CLOSING="$SAVED_CLOSING"
+
+echo "engsys#376: the P6 bug rules at the merge gate (regression id on added lines, security_sensitive_globs)"
+ORIG_HEAD376="$HEAD_SHA"
+# bug_pr <sha> <path>...: PR 7 is that commit, closing the trusted bug issue 1 (touches src/**, bug spec CT-FOO-01), changing those paths
+bug_pr() {
+  HEAD_SHA="$1"; shift; tgit -C "$W" push -q -f "$ORIGIN" "$HEAD_SHA:refs/pull/7/head"
+  pr_setup "$#"; files_json "$@" >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view
+}
+# (a merge config on the default branch is also the operator source, so each IC_MM below names the operator, op:42)
+# B_TEST: src/a.ts plus src/a.test.ts whose added line holds the bug spec's regression id; B_NOTEST is HEAD_SHA (src/a.ts only)
+tgit -C "$W" checkout -q -B agent/bug-1 "$BASE_SHA"; mkdir -p "$W/src"
+printf 'export const a = 2;\n' >"$W/src/a.ts"; printf "it('CT-FOO-01: a is 2', () => {});\n" >"$W/src/a.test.ts"
+tgit -C "$W" add -A; tgit -C "$W" commit -q -m "fix a, with its regression test"; B_TEST="$(tgit -C "$W" rev-parse HEAD)"
+tgit -C "$W" push -q "$ORIGIN" agent/bug-1
+ic_fixture bugspec
+
+bug_pr "$ORIG_HEAD376" src/a.ts; runj
+rc_is "#376: a trusted bug PR whose added lines lack the regression id fails at the merge gate" 1
+has "  …as regression_test_missing (not a warning)" '"status": "regression_test_missing"'
+has "  …naming the id" 'CT-FOO-01'
+hasnt "  …never regression_test_unchecked" 'regression_test_unchecked'
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "#376 control: the same bug with src/a.test.ts adding the id passes" 0
+jq_is "  …the contract check ran and is ok" '.contractCheck.status' ok
+hasnt "  …with no regression_test_unchecked warning" 'regression_test_unchecked'
+
+mkdir -p "$T/gitnodiff"; REAL_GIT="$(command -v git)"
+# shellcheck disable=SC2016 # the shim's own script text, written literally
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = diff ] && { echo "fatal: bad object (test)" >&2; exit 128; }; done\nexec %q "$@"\n' "$REAL_GIT" >"$T/gitnodiff/git"
+chmod +x "$T/gitnodiff/git"
+bug_pr "$B_TEST" src/a.ts src/a.test.ts
+PATH="$T/gitnodiff:$PATH" runj
+rc_is "#376: added lines that cannot be read fail closed" 1
+has "  …as added_lines_unreadable" 'added_lines_unreadable'
+
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "src/**"\n' ic_fixture bugspec
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "#376: a bug PR whose diff reaches a security_sensitive_globs entry (on the default branch's config) escalates" 1
+has "  …as bug_spec_escalate" '"status": "bug_spec_escalate"'
+has "  …naming the glob" 'security_sensitive_globs: src/**'
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "lib/**"\n' ic_fixture bugspec
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "  …control: a glob the diff does not reach does not" 0
+printf 'security_sensitive_globs:\n  - "src/**"\n' >"$T/globs-only.yml"
+ic_fixture bugspec; bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj --config "$T/globs-only.yml"
+rc_is "  …and a --config file's globs count too (united with the default branch's)" 1
+has "  …as bug_spec_escalate" '"status": "bug_spec_escalate"'
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs: oops\n' ic_fixture bugspec
+bug_pr "$B_TEST" src/a.ts src/a.test.ts; runj
+rc_is "#376: a security_sensitive_globs source that cannot be read fails closed" 1
+has "  …as sensitive_globs_unreadable" 'sensitive_globs_unreadable'
+hasnt "  …never read as no globs" '"contractCheck"'
+
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "src/**"\n' ic_fixture trusted
+bug_pr "$ORIG_HEAD376" src/a.ts; runj
+rc_is "#376: a feature PR is unaffected (no regression id, globs not applied)" 0
+jq_is "  …its contract check is ok" '.contractCheck.status' ok
+hasnt "  …and there is no bug-rule failure" 'added_lines_unreadable'
+NL=$'\n'; RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --capabilities 2>&1)" || RC=$?
+case "$NL$OUT$NL" in *"${NL}bug-regression-test${NL}bug-sensitive-globs${NL}"*) ok "#376: --capabilities lists bug-regression-test and bug-sensitive-globs" ;;
+  *) bad "#376: --capabilities lists the bug checks" "$OUT" ;; esac
+HEAD_SHA="$ORIG_HEAD376"; tgit -C "$W" push -q -f "$ORIGIN" "$ORIG_HEAD376:refs/pull/7/head"; ic_fixture trusted; CLOSING="$SAVED_CLOSING"
 
 echo "engsys#331: the docs leave the model no way to open the gate"
 MM_DIR="$HERE/.."
@@ -1095,7 +1634,7 @@ done
 case "$CFGX" in *"read from the default branch through the GitHub"*) ok "config.example.yml: operator keys are read from the default branch through the API" ;; *) bad "config.example.yml: operator keys are read from the default branch through the API" ;; esac
 [ "$(grep -c '^trusted_apps:' "$MM_DIR/config.example.yml")" = 1 ] && ok "config.example.yml has the trusted_apps key beside operators" || bad "config.example.yml has the trusted_apps key"
 # every reason mm-preflight.sh can print is described somewhere in SKILL.md or the runbook
-REASONS="$( { grep -oE 'contract_fail [a-z_]+' "$HERE/mm-preflight.sh" | awk '{print $2}'; grep -oE '"reason":"[a-z_]+|reason: "[a-z_]+|sec_fail "[a-z_]+' "$HERE/mm-preflight.sh" | sed -E 's/.*"//'; } | sort -u)"
+REASONS="$( { grep -oE '(contract_fail|bounce_fail) [a-z_]+' "$HERE/mm-preflight.sh" | awk '{print $2}'; grep -oE '"reason":"[a-z_]+|reason: "[a-z_]+|sec_fail "[a-z_]+' "$HERE/mm-preflight.sh" | sed -E 's/.*"//'; } | sort -u)"
 [ "$(printf '%s\n' "$REASONS" | wc -l | tr -d ' ')" -ge 25 ] && ok "found the reason literals of mm-preflight.sh ($(printf '%s\n' "$REASONS" | wc -l | tr -d ' '))" || bad "found the reason literals" "$REASONS"
 for r in $REASONS; do
   if grep -Fq -- "$r" "$MM_DIR/SKILL.md" "$MM_DIR/references/runbook-details.md"; then :; else bad "reason $r is described in SKILL.md or the runbook"; fi
