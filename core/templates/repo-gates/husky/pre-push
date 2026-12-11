@@ -21,7 +21,9 @@
 #               .github/**  .husky/**  .githooks/**  .claude/**  .agents/**
 #               .circleci/**  .lefthook*/**  .mcp.json  CLAUDE.local.md
 #               .gitlab-ci.yml  .pre-commit-config.yaml  lefthook*.yml
-#               .lefthook*.yml  .vscode/tasks.json  **/CLAUDE.md  **/AGENTS.md
+#               .lefthook*.yml  lefthook.yaml  .lefthook.yaml  lefthook.json
+#               lefthook.toml  .config/lefthook.yml  .vscode/tasks.json
+#               **/CLAUDE.md  **/AGENTS.md
 #             (the list of core/lib/tripwire-paths.mjs, which a test pins this
 #             copy to). A push runs the pushed commit's workflows with repo
 #             secrets, and a resumed worktree would run the branch's own hooks
@@ -72,7 +74,7 @@ is_contained() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/*) r
 #   1. directories, on the first segment; the bare name counts too (a file or symlink named .github replaces the
 #      directory);
 #   2. root-relative files; a * never crosses a / (a path holding a / reaches only the patterns before the */* arm),
-#      and a directory above a file (.vscode) counts too, since a symlink by that name would supply the file;
+#      and a directory above a file (.vscode, .config) counts too, since a symlink by that name would supply the file;
 #   3. basenames at any depth (CLAUDE.md and AGENTS.md in every directory).
 is_control_path() {
   case "$1" in
@@ -85,7 +87,10 @@ is_control_path() {
   case "$1" in
     .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | [Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll] | \
       .[Pp][Rr][Ee]-[Cc][Oo][Mm][Mm][Ii][Tt]-[Cc][Oo][Nn][Ff][Ii][Gg].[Yy][Aa][Mm][Ll] | \
-      .[Vv][Ss][Cc][Oo][Dd][Ee]/[Tt][Aa][Ss][Kk][Ss].[Jj][Ss][Oo][Nn] | .[Vv][Ss][Cc][Oo][Dd][Ee]) return 0 ;;
+      .[Vv][Ss][Cc][Oo][Dd][Ee]/[Tt][Aa][Ss][Kk][Ss].[Jj][Ss][Oo][Nn] | .[Vv][Ss][Cc][Oo][Dd][Ee] | \
+      [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk].[Yy][Aa][Mm][Ll] | .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk].[Yy][Aa][Mm][Ll] | \
+      [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk].[Jj][Ss][Oo][Nn] | [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk].[Tt][Oo][Mm][Ll] | \
+      .[Cc][Oo][Nn][Ff][Ii][Gg]/[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk].[Yy][Mm][Ll] | .[Cc][Oo][Nn][Ff][Ii][Gg]) return 0 ;;
     */*) ;;
     [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll] | .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll]) return 0 ;;
   esac

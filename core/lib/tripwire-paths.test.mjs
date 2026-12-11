@@ -35,6 +35,11 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     ['src/CLAUDE.md', 'TW-5'],
     ['docs/AGENTS.md', 'TW-5'],
     ['CLAUDE.local.md', 'TW-5'],
+    ['lefthook.yaml', 'TW-3'],
+    ['.lefthook.yaml', 'TW-3'],
+    ['lefthook.json', 'TW-3'],
+    ['lefthook.toml', 'TW-3'],
+    ['.config/lefthook.yml', 'TW-3'],
   ];
   for (const [p, tw] of hits) {
     test(`CT-IG-42: ${p} hits with ${tw}`, () => {
@@ -61,7 +66,7 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     const list = /add, modify or delete([\s\S]*?)\.\s/.exec(bullet[1]);
     assert.ok(list, 'the control-path sentence');
     const paths = [...list[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-    assert.equal(paths.length, 16, paths.join(', '));
+    assert.equal(paths.length, 21, paths.join(', '));
     const tw = { '.github/**': 'TW-6', '.gitlab-ci.yml': 'TW-6', '.circleci/**': 'TW-6', '**/CLAUDE.md': 'TW-5', '**/AGENTS.md': 'TW-5', 'CLAUDE.local.md': 'TW-5' };
     for (const p of paths) {
       // A sample path for the pattern: a file under a directory, a nested file for `**/`, a name for each `*`.

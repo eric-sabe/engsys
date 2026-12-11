@@ -8,7 +8,7 @@
 //
 //   TW-1  migrations and schema
 //   TW-3  auth paths; hook and agent config (.husky, .githooks, .claude, .agents, .mcp.json, .pre-commit-config.yaml,
-//         lefthook, .vscode/tasks.json); dependency manifests, lockfiles and registry config
+//         lefthook configs, .vscode/tasks.json); dependency manifests, lockfiles and registry config
 //   TW-5  prompt and model files; CLAUDE.md, AGENTS.md and CLAUDE.local.md
 //   TW-6  CI (.github, .gitlab-ci.yml, .circleci, ...), IaC and Docker
 //
@@ -62,7 +62,7 @@ export const TRIPWIRE_RULES = Object.freeze([
   {
     tw: 'TW-3', what: 'hook and agent config',
     dirs: ['.husky', '.githooks', '.claude', '.agents', '.lefthook*'],
-    files: ['.mcp.json', '.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', '.vscode/tasks.json'],
+    files: ['.mcp.json', '.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml', '.vscode/tasks.json'],
   },
   {
     tw: 'TW-3', what: 'dependency manifests, lockfiles and registry config',
@@ -198,7 +198,8 @@ export function matchTripwires(paths) {
  *   dirs      the first path segment, a name or a pattern with at most one `*`; the bare name counts too (a file or a
  *             symlink named `.github` replaces the directory);
  *   files     a root-relative path, a pattern with at most one `*`, which never matches a `/`; a directory above one
- *             (`.vscode` for `.vscode/tasks.json`) counts too, since a symlink by that name would supply the file;
+ *             (`.vscode` for `.vscode/tasks.json`, `.config` for `.config/lefthook.yml`) counts too, since a symlink by
+ *             that name would supply the file;
  *   anyDepth  a basename at any depth (CLAUDE.md in any directory).
  * Compared case-insensitively, because a case-insensitive disk makes `.Husky/` the same directory as `.husky/`. The
  * pre-push hook (core/templates/repo-gates/husky/pre-push) keeps a shell copy, which tests/intent-gradient.test.mjs
@@ -206,7 +207,10 @@ export function matchTripwires(paths) {
  */
 export const CONTROL_PATHS = Object.freeze({
   dirs: Object.freeze(['.github', '.husky', '.githooks', '.claude', '.agents', '.circleci', '.lefthook*']),
-  files: Object.freeze(['.mcp.json', 'claude.local.md', '.gitlab-ci.yml', '.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', '.vscode/tasks.json']),
+  files: Object.freeze([
+    '.mcp.json', 'claude.local.md', '.gitlab-ci.yml', '.pre-commit-config.yaml',
+    'lefthook*.yml', '.lefthook*.yml', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml', '.vscode/tasks.json',
+  ]),
   anyDepth: Object.freeze(['claude.md', 'agents.md']),
 });
 
@@ -253,14 +257,16 @@ export function isControlPath(p, hooksDir = '') {
  * The credential files of Architecture § 5 (NA-IG-4), lowercase, matched case-insensitively at any depth: a pattern
  * without `/` on the basename (`*` wildcards); `<name>/**` on any directory above the file (every file under a `.env/`
  * directory); `.aws/credentials` on the path's last two segments. CREDENTIAL_ALLOWED names the basenames that are not
- * credential files although a pattern matches them: `.env.example`, and the public halves `id_*.pub` of `id_*` keys.
+ * credential files although a pattern matches them: `.env.example`. The `id_` entries are the OpenSSH private-key names
+ * (operator decision, 2026-12-11), matched exactly, so their `.pub` halves and a source file such as `id_map.ts` pass.
  * explore-checkpoint.mjs checks the list before every push, explore-start.mjs on resume.
  */
 export const CREDENTIAL_FILES = Object.freeze([
-  '.env', '.env.*', '.env/**', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', 'id_*', '.npmrc', '.aws/credentials',
+  '.env', '.env.*', '.env/**', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx',
+  'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk', '.npmrc', '.aws/credentials',
   'credentials*.json', '*service-account*.json',
 ]);
-export const CREDENTIAL_ALLOWED = Object.freeze(['.env.example', 'id_*.pub']);
+export const CREDENTIAL_ALLOWED = Object.freeze(['.env.example']);
 
 /** Does a basename (lowercase) match a pattern with `*` wildcards? Prefix, suffix and in-order substring tests only. */
 function globName(name, pattern) {
@@ -277,7 +283,7 @@ function globName(name, pattern) {
   return name.length - last.length >= at && name.endsWith(last);
 }
 
-/** Is `p` (a path as git prints it) a credential file? `.env.example` and `id_*.pub` are not, outside a `.env/` directory. */
+/** Is `p` (a path as git prints it) a credential file? `.env.example` is not, outside a `.env/` directory. */
 export function isCredentialFile(p) {
   const segs = String(p ?? '').toLowerCase().split('/');
   const base = segs[segs.length - 1];

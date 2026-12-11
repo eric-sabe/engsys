@@ -141,7 +141,8 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
   test('CT-IG-65 (#395): each new control path and credential file exits 6 naming it, the commit stays local and origin is unchanged; removing it and re-running passes', () => {
     withSandbox((sb) => {
       for (const p of ['.pre-commit-config.yaml', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml', '.lefthook/pre-commit/x.sh', 'src/CLAUDE.md', 'docs/AGENTS.md', 'CLAUDE.local.md',
-        '.vscode/tasks.json', '.envrc', 'id_ed25519', '.npmrc', '.aws/credentials', 'config/.env/prod']) {
+        '.vscode/tasks.json', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml',
+        '.envrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'keys/id_ecdsa_sk', 'keys/id_ed25519_sk', '.npmrc', '.aws/credentials', 'config/.env/prod']) {
         const before = sb.remote();
         sb.write(p, 'x\n');
         const r = sb.run();
@@ -159,9 +160,10 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
-  test('CT-IG-65 (#395): the public half id_ed25519.pub passes, beside .env.example', () => {
+  test('CT-IG-65 (#395): the public half id_ed25519.pub and source files named id_* pass, beside .env.example', () => {
     withSandbox((sb) => {
       sb.write('keys/id_ed25519.pub', 'ssh-ed25519 AAAA test\n');
+      sb.write('src/id_map.ts', 'export const idMap = new Map();\n');
       sb.write('.env.example', 'API_KEY=fake\n');
       const r = sb.run();
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);

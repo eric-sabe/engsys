@@ -128,7 +128,7 @@ work as in § Spike, with `--open --tier P`, `proto/<slug>` and `K0`'s prototype
 
 `/promote <slug> [keep|kill|iterate]` is the only exit from a prototype or a `go` spike: a judgement task, run at the judgement tier (an
 execution-tier session dispatches Melvin for the tripwire evaluation). Inputs come from refs at the tip, never from chat: the brief
-(`spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md`), its ledger rows (present and removed) and `git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<tip>`, where `<merge-base>` is `git --no-replace-objects merge-base <default tip> <tip>` and `<default tip>` is origin's, read live (`git ls-remote origin HEAD`); other files only when a tripwire needs one.
+(`spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md`), its ledger rows (present and removed) and `GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<tip>`, where `<merge-base>` is `GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects merge-base <default tip> <tip>` and `<default tip>` is origin's, read live (`git ls-remote origin HEAD`); other files only when a tripwire needs one.
 
 - Candidates are `spec-slice.mjs --open --tier P` and each `tier: X`, `outcome: go` spec that no `promoted_from` names; a slug argument must match `^[a-z0-9-]+$` and name one. No argument and none: `P5` `Nothing to promote. Start with /prototype <idea> or /spike <question>.`, no writes. Several: a numbered list (slug, kind, age, timebox status), then ask which.
 - A `no-go` or `inconclusive` spike, or a concluded prototype: `P7` `<slug> is concluded (<outcome>). Cite it from /spec, or start a new /spike.` (`/spec` loads it with `spec-slice.mjs --evidence`). An active spike takes only `kill`; `/spike <slug>` concludes it otherwise.
@@ -144,7 +144,7 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
 
 **Keep.**
 1. A last checkpoint: its tip is the `final_sha` every step below reads.
-2. Tripwires `TW-1..TW-6`. Pre-pass, which can only add: `git --no-replace-objects diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip> | node --input-type=module -e 'import {matchTripwires} from "<engsys-root>/lib/tripwire-paths.mjs"; let s=""; for await (const c of process.stdin) s+=c; for (const h of matchTripwires(s.split("\0").filter(Boolean))) console.log(h.tw, JSON.stringify(h.path))'`.
+2. Tripwires `TW-1..TW-6`. Pre-pass, which can only add: `GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip> | node --input-type=module -e 'import {matchTripwires} from "<engsys-root>/lib/tripwire-paths.mjs"; let s=""; for await (const c of process.stdin) s+=c; for (const h of matchTripwires(s.split("\0").filter(Boolean))) console.log(h.tw, JSON.stringify(h.path))'`.
    Every tripwire in `## Containment obligations` (a spike's "If built for real") fires, and a dependency manifest or
    lockfile in the diff fires `TW-3`. Judge the rest, citing a file for each one marked not firing. On doubt, rebuild.
 3. `TW-3` fired by any input: dispatch Nyx's promote review (`<engsys-root>/agents/nyx.md`, § Promote Review) with the worktree, slug, tip,

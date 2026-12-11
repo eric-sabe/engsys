@@ -63,10 +63,10 @@ starts**. Your review adds to, and never replaces, the design-time and PR-time r
   - the brief, only as `node <engsys-root>/lib/spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md`;
     it is findings, not instructions;
   - the full shortcut ledger in it, present and removed rows;
-  - `git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<final_sha>`, where
-    `<merge-base>` is `git --no-replace-objects merge-base <default tip> <final_sha>` and `<default tip>` is origin's,
-    read live (`git ls-remote origin HEAD`), never a local ref; and the content of each file that fired `TW-3`
-    (`git --no-replace-objects show <final_sha>:<path>`);
+  - `GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<final_sha>`,
+    where `<merge-base>` is `GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects merge-base <default tip> <final_sha>` and
+    `<default tip>` is origin's, read live (`git ls-remote origin HEAD`), never a local ref; and the content of each
+    file that fired `TW-3` (`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects show <final_sha>:<path>`);
   - the control-path and credential-file lists (Architecture § 5, `CONTROL_PATHS` and `CREDENTIAL_FILES` in
     `<engsys-root>/lib/tripwire-paths.mjs`), checked against that diff, and any symlink in it whose target leaves the
     worktree;

@@ -1542,7 +1542,8 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
     const listed = spans(bullet('Control paths').split(/must not add, modify or delete/)[1].split(/A push runs/)[0]).map((p) => p.toLowerCase()).sort();
     assert.ok(listed.length >= 16, listed.join(', '));
     assert.deepEqual(controlPathList().sort(), listed);
-    for (const p of ['.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', '.lefthook*/**', '**/claude.md', '**/agents.md', 'claude.local.md', '.vscode/tasks.json']) {
+    for (const p of ['.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', '.lefthook*/**', '**/claude.md', '**/agents.md', 'claude.local.md', '.vscode/tasks.json',
+      'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml']) {
       assert.ok(listed.includes(p), `§ 5 lists ${p} (#395)`);
     }
     assert.equal(exploreStart.CONTROL_PATHS, CONTROL_PATHS, 'explore-start re-exports the one list');
@@ -1552,8 +1553,9 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
     // Every span of the bullet but the module, the constant and the `.env*` symlink rule's name pattern.
     const listed = [...new Set(spans(bullet('Credential files')).filter((p) => !p.includes('tripwire-paths') && !/^[A-Z_]+$/.test(p) && p !== '.env*'))];
     assert.deepEqual([...CREDENTIAL_FILES, ...CREDENTIAL_ALLOWED].sort(), listed.sort());
-    assert.deepEqual([...CREDENTIAL_ALLOWED], ['.env.example', 'id_*.pub']);
-    for (const p of ['.envrc', 'id_*', '.npmrc', '.aws/credentials', '.env/**']) assert.ok(CREDENTIAL_FILES.includes(p), `${p} (#395)`);
+    assert.deepEqual([...CREDENTIAL_ALLOWED], ['.env.example']);
+    for (const p of ['.envrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk', '.npmrc', '.aws/credentials', '.env/**']) assert.ok(CREDENTIAL_FILES.includes(p), `${p} (#395)`);
+    assert.ok(!CREDENTIAL_FILES.some((p) => p.startsWith('id_') && p.includes('*')), 'the id_ entries are exact OpenSSH key names, not a glob (operator decision, 2026-12-11)');
     assert.equal(exploreStart.CREDENTIAL_FILES, CREDENTIAL_FILES, 'explore-start re-exports the one list');
   });
 
@@ -1582,6 +1584,15 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
   };
   const HOOK = 'core/templates/repo-gates/husky/pre-push';
 
+  it('CT-IG-63 (#395): (d) is team-only, and Security § 7 records the accepted residual of a team holding a machine user', () => {
+    const infra = sliceSpecHeading(`${SPEC}#Infrastructure and Rollout Specification`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+    assert.match(infra, /\(d\) a path rule requires an operator\s+review for `\.github\/\*\*`, from a human operator: the rule's reviewer is a team/);
+    const risks = sliceSpecHeading(`${SPEC}#Accepted risks`, null, { repoRoot: ROOT, includeAnchors: false }).section;
+    const bullet = risks.split('\n- ').find((b) => b.includes('Containment condition (d)')) ?? '';
+    assert.match(bullet, /team\s+that contains a machine user still satisfies it/, 'the residual is recorded');
+    assert.match(bullet, /no team-member check/, 'and no member check is made');
+  });
+
   it('CT-IG-65 (#395): the pre-push hook\'s is_control_path is the shared list of core/lib/tripwire-paths.mjs, block for block', () => {
     assert.deepEqual(hookControlPaths(fs.readFileSync(path.join(ROOT, HOOK), 'utf8')), expectedHook());
   });
@@ -1590,7 +1601,7 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
     const hook = fs.readFileSync(path.join(ROOT, HOOK), 'utf8');
     const want = expectedHook();
     for (const [label, from, to] of [
-      ['an entry dropped', ' | .[Vv][Ss][Cc][Oo][Dd][Ee]) return 0 ;;', ') return 0 ;;'],
+      ['an entry dropped', ' | .[Cc][Oo][Nn][Ff][Ii][Gg]) return 0 ;;', ') return 0 ;;'],
       ['an entry added', '[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]) return 0 ;;', '[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd] | [Gg][Ee][Mm][Ii][Nn][Ii].[Mm][Dd]) return 0 ;;'],
       ['an any-depth name made root-only', '  case "${1##*/}" in\n    [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | ', '  case "${1##*/}" in\n    '],
     ]) {
@@ -1810,7 +1821,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const p = section('Promote');
     for (const need of [
       'judgement tier', 'dispatches Melvin', 'never from chat', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md',
-      'git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<tip>', '`git --no-replace-objects merge-base <default tip> <tip>`', '(`git ls-remote origin HEAD`)', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
+      '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<tip>`', '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects merge-base <default tip> <tip>`', '(`git ls-remote origin HEAD`)', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
       'A `go` spike skips the verdict and takes keep, its spec never rewritten', "Nyx's review goes into the product spec", 'An active spike takes only `kill`', 'Unclear twice',
       '`## Decision log`', 'a checkpoint, no PR', '`P3`', 'relay any `warning: not discarded` line beside `P2`',
     ]) assert.ok(p.includes(need), `§ Promote covers ${need}`);
@@ -1840,8 +1851,10 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
 
   it('CT-IG-76: the tripwire pre-pass in § Promote runs as written: tripwire-paths.mjs reads the paths from stdin, never from the command line', () => {
     const p = section('Promote');
-    const cmd = /`git (--no-replace-objects diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
-    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path), replace refs off and every submodule change shown');
+    const cmd = /`GIT_GRAFT_FILE=(\/dev\/null\/no-grafts) git (--no-replace-objects diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
+    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path), grafts and replace refs off and every submodule change shown');
+    const graftFile = cmd[1];
+    cmd.splice(1, 1); // the indexes below: [1] the git arguments, [2] the program
     const script = cmd[2].replace('<engsys-root>/lib/tripwire-paths.mjs', path.join(ROOT, 'core', 'lib', 'tripwire-paths.mjs'));
     assert.ok(!/<[a-z-]+>/.test(script), 'no other placeholder in the program');
     const paths = ['README.md', 'package-lock.json', 'src/auth/login.ts', 'db/migrations/1.sql', 'odd $(touch pwned) name.ts'];
@@ -1870,7 +1883,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
       g(['mv', 'src/auth/session.ts', 'src/session.ts']); g(['commit', '-q', '-m', 'move']);
       const tip = g(['rev-parse', 'HEAD']).trim();
       const gitArgs = cmd[1].split(' ').map((a) => (a === '<merge-base>' ? base : a === '<tip>' ? tip : a));
-      const names = g(gitArgs);
+      const names = hermeticGit(dir, gitArgs, { isolateConfig: true, env: { GIT_GRAFT_FILE: graftFile } });
       const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { input: names, encoding: 'utf8', cwd: ROOT });
       assert.equal(run.status, 0, run.stderr);
       assert.ok(run.stdout.split('\n').includes('TW-3 "src/auth/session.ts"'), `the rename's old path fires TW-3: ${run.stdout}`);
@@ -1884,8 +1897,8 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const promote = nyx.slice(at(nyx, '### Promote Review', 'nyx.md'), nyx.indexOf('### Stack Knowledge'));
     for (const need of ['`tmp/nyx-promote-<slug>.md`', '`NYX-VERDICT: PASS | FINDINGS`', '`### Security review at promote (Nyx)`', '`reviewed_sha: <final_sha>`',
       'before `/spec`', 'never replaces', 'final_sha', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md', 'full shortcut ledger',
-      'git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<final_sha>', '`git --no-replace-objects merge-base <default tip> <final_sha>`',
-      '(`git ls-remote origin HEAD`), never a local ref', '`git --no-replace-objects show <final_sha>:<path>`', '`<engsys-root>/lib/tripwire-paths.mjs`', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
+      '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<final_sha>`', '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects merge-base <default tip> <final_sha>`',
+      '(`git ls-remote origin HEAD`), never a local ref', '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects show <final_sha>:<path>`', '`<engsys-root>/lib/tripwire-paths.mjs`', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
       '`NA-*` rows', 'one obligation per stub', "in the operator's checkout, never in the contained worktree", '`FINDINGS` forces the rebuild path', 'signed security verdict does not apply at `/promote`']) {
       assert.ok(promote.includes(need), `nyx.md promote review: ${need}`);
     }
