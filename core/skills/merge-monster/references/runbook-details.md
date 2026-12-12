@@ -946,7 +946,7 @@ silent, never double-acts):
   the seconds between these checks and the send; a required review is then
   GitHub's own ruleset to enforce.
   mm-act treats its environment as host-level and trusts it the way it
-  trusts a flag: `ENGSYS_MM_CONFIG` and `CLAUDE_CONFIG_DIR` choose the merge
+  trusts a flag. For example, `ENGSYS_MM_CONFIG` and `CLAUDE_CONFIG_DIR` choose the merge
   configs, and with them the operator source (a merge config's operators
   win over `.claude/engsys-operators.yml`), and `FLEET_GH` chooses the gh
   binary every read goes through. An `ENGSYS_MM_CONFIG` that names an

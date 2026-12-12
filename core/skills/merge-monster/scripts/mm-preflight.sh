@@ -384,7 +384,7 @@ SENS_LABELS=()
 # working directory's .claude/merge-monster.yml never names the key unless it is the --config file: a key is where a verdict is
 # trusted from, and the clone is the session's to write.
 CFG_KEY_FILE="" CFG_KEY_FROM=""
-YAML_JS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/yaml.js"
+YAML_JS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/yaml.cjs"
 if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
   command -v node >/dev/null && [ -f "$SS_SCRIPT" ] || sec_fail "security_config_unreadable: node or security-sensitive.mjs not found"
   SS_LIST=("${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"}"); [ "${#SS_LIST[@]}" -gt 0 ] || SS_LIST=("")
@@ -401,8 +401,12 @@ const cfg = parseYaml(fs.readFileSync(process.argv[2], "utf8")) || {};
 const rr = cfg.ready_requirements;
 const v = rr && typeof rr === "object" ? rr.security_verdict_key_file : undefined;
 if (v === undefined || v === null || v === "") process.exit(0);
-if (typeof v !== "string") process.exit(1);
-process.stdout.write(v);' "$YAML_JS" "$c" 2>/dev/null)" || sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c is not a path"
+if (typeof v !== "string") process.exit(3);
+process.stdout.write(v);' "$YAML_JS" "$c" 2>"$CC_WORK/kf.err")" || {
+        # exit 3: the key is there and is not a string; anything else (the parser missing, an unreadable file) says why
+        if [ "$?" -eq 3 ]; then sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c is not a path"; fi
+        sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c could not be read: $(head -n 1 "$CC_WORK/kf.err" | head -c 300)"
+      }
       if [ -n "$KF" ]; then
         case "$KF" in /*) ;; *) sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c must be an absolute path, got '$KF'" ;; esac
         if [ -z "$CFG_KEY_FROM" ]; then CFG_KEY_FILE="$KF" CFG_KEY_FROM="$c"

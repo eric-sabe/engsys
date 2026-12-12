@@ -25,7 +25,7 @@
 #           the issue contract's (the default branch's config and the host files, never the working
 #           directory's). A --gate given for a PR no gate holds must exit 0 too (engsys#369). A ruleset gate
 #           preflight could not read (rulesetGate.unreadable) is refused too: whether it holds the PR is unknown.
-#           The environment is host-level and trusted the way a flag is: ENGSYS_MM_CONFIG and CLAUDE_CONFIG_DIR
+#           The environment is host-level and trusted the way a flag is, for example: ENGSYS_MM_CONFIG and CLAUDE_CONFIG_DIR
 #           choose merge configs (and with them the operator source; a merge config's operators win over
 #           .claude/engsys-operators.yml, as the spec's CT-IG-18 says), FLEET_GH chooses the gh binary every read
 #           goes through. So ENGSYS_MM_CONFIG naming an outsider as an operator lets that outsider's approval

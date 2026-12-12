@@ -308,6 +308,11 @@ view "$(sign "$OTHER_KEY" "$HEAD_SHA" PASS 'No findings.')"
 RC=0; OUT="$(cd "$T/kcwd" && bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 2>&1)" || RC=$?
 rc_is "the working directory's config cannot name the key: a PASS signed with the key it names is not checked (rc 1)" 1
 has "  …security_verdict_unconfigured" "security_verdict_unconfigured"
+printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: [a, b]\n' >"$T/mm-key4.yml"
+view "$GOOD"; run --config "$T/mm-key4.yml"
+rc_is "a key file that is not a string: rc 1" 1
+has "  …not a path" "security_verdict_key_file in $T/mm-key4.yml is not a path"
+view
 view
 # a large PR: patch bodies of several MB per page must not reach an argument list (E2BIG)
 node -e 'const big="x".repeat(400000);const a=[];for(let i=0;i<30;i++)a.push({filename:"f"+i+".md",patch:big});process.stdout.write(JSON.stringify(a))' >"$T/files.json"; echo 30 >"$T/changed"
