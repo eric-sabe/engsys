@@ -23,7 +23,13 @@
 #           and gate-check does not exit 0 for --gate, --requester, kind merge and the target <repo>#N@<sha>.
 #           The target and the kind are built here, never taken from the caller, and the operator source is
 #           the issue contract's (the default branch's config and the host files, never the working
-#           directory's). A --gate given for a PR no gate holds must exit 0 too (engsys#369).
+#           directory's). A --gate given for a PR no gate holds must exit 0 too (engsys#369). A ruleset gate
+#           preflight could not read (rulesetGate.unreadable) is refused too: whether it holds the PR is unknown.
+#           The environment is trusted the way a flag is: ENGSYS_MM_CONFIG and CLAUDE_CONFIG_DIR choose merge
+#           configs (and with them the operator source), FLEET_GH chooses the gh binary every read goes through.
+#           This stops a session that misreads the skill, not one that sets its own environment; the boundary
+#           for that is a separate GitHub identity (engsys#220). The PUT pins the head only: the base, or an
+#           approval, can still change in the seconds between these checks and the send.
 #   guard   gh mutations (pr ready, labels, comments, close, api) and gate requests; never `gh pr merge`
 #           or --admin; a git push only in the two shapes above (checked against the PR / origin, run with
 #           hooks off). Its command's stdout passes through; a JSON status line goes to stderr.
@@ -87,6 +93,10 @@ if [ "$op" = merge ]; then
   [ "$pf_head" = "$m_sha" ] || refuse head_moved "the PR head is $pf_head, not --sha $m_sha: validate the new head (a gated PR needs a gate request for it)"
   [ "$(jq -r '.specGate.mergeBy // ""' <<<"$pf_out")" != operator ] \
     || refuse merge_by_operator "the PR's author is an operator (specGate.mergeBy: operator): the operator merges it by hand, never Merge Monster"
+  # preflight never fails on unreadable rulesets (it infers nothing); a merge cannot know whether a ruleset holds the PR, so it waits
+  if [ "$(jq -r '.rulesetGate.unreadable // empty | tostring' <<<"$pf_out")" != "" ]; then
+    refuse ruleset_unreadable "the base branch's rulesets could not be read, so whether a ruleset gate holds the PR is unknown: $(jq -r '.rulesetGate.unreadable | tostring' <<<"$pf_out" | head -c 300)"
+  fi
   gated="$(jq -r '[if .specGate.gated then "specGate" else empty end, if .rulesetGate.gated then "rulesetGate" else empty end] | join(",")' <<<"$pf_out")"
   if [ -n "$gated" ] || [ -n "$m_gate" ]; then
     { [ -n "$m_gate" ] && [ -n "$m_req" ]; } \
@@ -109,7 +119,8 @@ out(await gc.checkGate(api, { repo, pr, gate, requester, target, kind: "merge", 
     gc_out="$(MM_LIB="$here/../../../lib" env -u NODE_OPTIONS node --input-type=module -e "$MM_GATE_JS" -- \
       "$m_repo" "$m_pr" "$m_gate" "$m_req" "$m_repo#$m_pr@$m_sha")" || gc_rc=$?
     if [ "$gc_rc" -ne 0 ]; then
-      gc_json="$(jq -c '{status, reason: (.reason // .message), stale}' <<<"$gc_out" 2>/dev/null | tail -n 1)"
+      # gate-check's verdict is one JSON line; anything else (a crash, a warning) is still a refusal, never a jq exit under set -e
+      gc_json="$(jq -c '{status, reason: (.reason // .message), stale}' <<<"$gc_out" 2>/dev/null | tail -n 1 || true)"
       refuse gate_not_approved "gate-check gave exit $gc_rc for gate $m_gate on $m_repo#$m_pr@$m_sha${gated:+ (held by $gated)}" \
         "$(jq -n -c --argjson e "$gc_rc" --argjson g "${gc_json:-null}" '{gateExit: $e, gate: $g}')"
     fi

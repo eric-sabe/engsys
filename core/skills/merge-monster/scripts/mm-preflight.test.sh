@@ -286,6 +286,29 @@ rc_is "**/x.bicep matches a nested file" 3
 files main.bicep
 run --config "$CFG" --security-key-file "$KEY"
 rc_is "…and a root-level one" 3
+echo "engsys#369 review: ready_requirements.security_verdict_key_file names the key (mm-act's preflight passes no key flag)"
+KCFG="$T/mm-key.yml"; KCFG2="$T/mm-key2.yml"; KCFG3="$T/mm-key3.yml"
+printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: %s\n' "$KEY" >"$KCFG"
+printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n' "$OTHER_KEY" >"$KCFG2"
+printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: keys/verdict.key\n' >"$KCFG3"
+files README.md; view "$GOOD"
+run --config "$KCFG"
+rc_is "the key named only in the config, no flag and no FLEET_STATE: the signed PASS is checked with it" 0
+has "  …verified, signed for the head" 'signed_pass_for_head'
+ENGSYS_MM_CONFIG="$KCFG2" run --config "$KCFG"
+rc_is "two configs naming different key files: rc 1" 1
+has "  …security_config_unreadable, naming both" "security_verdict_key_file is"
+run --config "$KCFG3"
+rc_is "a relative key path in the config: rc 1" 1
+has "  …security_config_unreadable" "must be an absolute path"
+run --config "$KCFG" --security-key-file "$OTHER_KEY"
+rc_is "--security-key-file still wins over the config: a verdict signed with another key does not pass" 1
+mkdir -p "$T/kcwd/.claude"; printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: %s\n' "$OTHER_KEY" >"$T/kcwd/.claude/merge-monster.yml"
+view "$(sign "$OTHER_KEY" "$HEAD_SHA" PASS 'No findings.')"
+RC=0; OUT="$(cd "$T/kcwd" && bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 2>&1)" || RC=$?
+rc_is "the working directory's config cannot name the key: a PASS signed with the key it names is not checked (rc 1)" 1
+has "  …security_verdict_unconfigured" "security_verdict_unconfigured"
+view
 # a large PR: patch bodies of several MB per page must not reach an argument list (E2BIG)
 node -e 'const big="x".repeat(400000);const a=[];for(let i=0;i<30;i++)a.push({filename:"f"+i+".md",patch:big});process.stdout.write(JSON.stringify(a))' >"$T/files.json"; echo 30 >"$T/changed"
 run --config "$CFG" --security-key-file "$KEY"
@@ -903,6 +926,12 @@ VIEW_UPDATED="2026-12-11T10:00:00Z" f8_pr 2026-12-11T10:00:00Z
 runj
 rc_is "the view and both reads of pulls/N state the same updated_at: ok" 0
 jq_is "  …and the snapshot carries it" '.updatedAt' "2026-12-11T10:00:00Z"
+VIEW_UPDATED="2026-12-11T10:00:00.000+00:00" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "the same instant with a fraction and +00:00 in the view: ok (engsys#369 review)" 0
+VIEW_UPDATED="2026-12-11T12:00:00+02:00" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "  …and with another offset" 0
 rm -f "$T/pull.next.json"; f8_pr
 
 echo "  edits of existing specs on a PR that closes an issue (spec_edit)"

@@ -938,8 +938,19 @@ silent, never double-acts):
     `--gate` passed for a PR no gate holds must exit 0 too, so a handoff
     `operator_gate:` or a migration gate can ride along.
   A snapshot without `headRefOid`, `specGate` or `rulesetGate` is
-  `preflight_unreadable`. These refusals come before the fence, so a lost
-  baton still shows as `lost_earlier` only once the gates pass.
+  `preflight_unreadable`, and a `rulesetGate.unreadable` (the base branch's
+  rules could not be read) is `ruleset_unreadable`: fix the read, then merge.
+  These refusals come before the fence, so a lost baton still shows as
+  `lost_earlier` only once the gates pass.
+  The PUT pins the head only. The base, or an approval, can still change in
+  the seconds between these checks and the send; a required review is then
+  GitHub's own ruleset to enforce.
+  mm-act trusts its environment the way it trusts a flag: `ENGSYS_MM_CONFIG`
+  and `CLAUDE_CONFIG_DIR` choose the merge configs, and with them the
+  operator source, and `FLEET_GH` chooses the gh binary every read goes
+  through. The checks stop a session that misreads this runbook, not one
+  that sets its own environment (the boundary for that is a separate GitHub
+  identity, engsys#220). Never set those variables to get a merge through.
 - Post-merge: **remove all `mm:*` labels** (`mm-act.sh guard … -- gh pr
   edit N --remove-label mm:active`). Labels are LIVE pipeline state; a merged PR's status is
   GitHub's MERGED state, and a lingering `mm:active` misreports the queue.

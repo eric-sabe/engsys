@@ -379,6 +379,12 @@ SEC_REASONS="[]"
 REVIEW_LABEL="security-review-requested"   # security_review_label (engsys#231); the first source that sets it, all must agree
 REVIEW_LABEL_FROM=""
 SENS_LABELS=()
+# ready_requirements.security_verdict_key_file (engsys#369 review): the first source that sets it names the key, every source that
+# sets it must name the same absolute path, and --security-key-file still wins. Without either, $FLEET_STATE's key (below). The
+# working directory's .claude/merge-monster.yml never names the key unless it is the --config file: a key is where a verdict is
+# trusted from, and the clone is the session's to write.
+CFG_KEY_FILE="" CFG_KEY_FROM=""
+YAML_JS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/yaml.js"
 if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
   command -v node >/dev/null && [ -f "$SS_SCRIPT" ] || sec_fail "security_config_unreadable: node or security-sensitive.mjs not found"
   SS_LIST=("${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"}"); [ "${#SS_LIST[@]}" -gt 0 ] || SS_LIST=("")
@@ -388,6 +394,23 @@ if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
     SS_POLICY=$(node "$SS_SCRIPT" policy ${SS_CFG[@]+"${SS_CFG[@]}"}) || sec_fail "$(jq -r '.reason // "security_config_unreadable"' <<<"$SS_POLICY" 2>/dev/null || echo security_config_unreadable)"
     if [ "$(jq -r '.signedVerdict' <<<"$SS_POLICY")" = true ]; then SEC_VERDICT=1; fi
     SENS_LABELS+=("$(jq -r '.label' <<<"$SS_POLICY")")
+    if [ -n "$c" ] && { [ "$c" != .claude/merge-monster.yml ] || [ "$c" = "$MM_CONFIG_FILE" ]; }; then
+      KF="$(node -e '
+const fs = require("fs"); const { parseYaml } = require(process.argv[1]);
+const cfg = parseYaml(fs.readFileSync(process.argv[2], "utf8")) || {};
+const rr = cfg.ready_requirements;
+const v = rr && typeof rr === "object" ? rr.security_verdict_key_file : undefined;
+if (v === undefined || v === null || v === "") process.exit(0);
+if (typeof v !== "string") process.exit(1);
+process.stdout.write(v);' "$YAML_JS" "$c" 2>/dev/null)" || sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c is not a path"
+      if [ -n "$KF" ]; then
+        case "$KF" in /*) ;; *) sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c must be an absolute path, got '$KF'" ;; esac
+        if [ -z "$CFG_KEY_FROM" ]; then CFG_KEY_FILE="$KF" CFG_KEY_FROM="$c"
+        elif [ "$KF" != "$CFG_KEY_FILE" ]; then
+          sec_fail "security_config_unreadable: security_verdict_key_file is '$CFG_KEY_FILE' in $CFG_KEY_FROM but '$KF' in $c"
+        fi
+      fi
+    fi
     if [ "$(jq -r '.reviewLabelSet // false' <<<"$SS_POLICY")" = true ]; then
       RL="$(jq -r '.reviewLabel' <<<"$SS_POLICY")"
       if [ -z "$REVIEW_LABEL_FROM" ]; then REVIEW_LABEL="$RL" REVIEW_LABEL_FROM="$c"
@@ -431,11 +454,12 @@ SECURITY_JSON="null"
 REVIEW_NEEDED=0
 if [ "$SEC_VERDICT" -eq 1 ]; then
   # Fail closed on every path below: no key, no head SHA, no node, or any non-zero verdict exit.
+  [ -n "$SEC_KEY_FILE" ] || SEC_KEY_FILE="$CFG_KEY_FILE"
   [ -n "$SEC_KEY_FILE" ] || SEC_KEY_FILE="${FLEET_STATE:+$FLEET_STATE/security-verdict.key}"
   SV_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/security-verdict.mjs"
   HEAD_SHA=$(jq -r '.headRefOid // ""' <<<"$VIEW")
   if [ -z "$SEC_KEY_FILE" ] || [ -z "$HEAD_SHA" ] || ! command -v node >/dev/null || [ ! -f "$SV_SCRIPT" ]; then
-    echo '{"ok":false,"state":"error","reason":"security_verdict_unconfigured: need a key file (--security-key-file or FLEET_STATE), the PR head SHA, node and security-verdict.mjs"}' >&2
+    echo '{"ok":false,"state":"error","reason":"security_verdict_unconfigured: need a key file (--security-key-file, ready_requirements.security_verdict_key_file or FLEET_STATE), the PR head SHA, node and security-verdict.mjs"}' >&2
     exit 1
   fi
   SV_ARGS=(verify --repo "$REPO" --pr "$PR" --sha "$HEAD_SHA" --key-file "$SEC_KEY_FILE")
@@ -1084,8 +1108,13 @@ END_BASE_SHA="$(jq -r '.base.sha // ""' "$CC_WORK/pull-end.json" 2>/dev/null)" |
   || contract_fail pr_changed "the PR changed while it was read (updated_at moved since the first read of pulls/$PR): run preflight again"
 VIEW_UPDATED="$(jq -r '.updatedAt // ""' <<<"$VIEW")"
 if [ -n "$VIEW_UPDATED" ]; then
-  # the view and the REST read state the same instant in ISO 8601; compared as times, so a format difference never reads as a change
-  [ "$(jq -n -r --arg a "$VIEW_UPDATED" --arg b "$(jq -r '.updated_at // ""' "$CC_WORK/pull-end.json")" '($a | fromdateiso8601) == ($b | fromdateiso8601)' 2>/dev/null)" = true ] \
+  # The view and the REST read state the same instant in ISO 8601, compared as whole seconds: a fraction is dropped and an offset
+  # (Z, +00:00, -05:00) applied, since fromdateiso8601 itself takes neither. A time that is not ISO 8601 reads as a change.
+  [ "$(jq -n -r --arg a "$VIEW_UPDATED" --arg b "$(jq -r '.updated_at // ""' "$CC_WORK/pull-end.json")" '
+    def epoch: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:[.][0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$") as $m
+      | ($m.d + "Z" | fromdateiso8601)
+        - (if $m.z == "Z" then 0 else ((($m.z[1:3] | tonumber) * 3600 + ($m.z[4:6] | tonumber) * 60) * (if $m.z[0:1] == "+" then 1 else -1 end)) end);
+    ($a | epoch) == ($b | epoch)' 2>/dev/null)" = true ] \
     || contract_fail pr_changed "the PR changed while it was read (updated_at moved since the view was read): run preflight again"
 fi
 

@@ -203,6 +203,22 @@ pf "$SPEC_GATED" "$RULESET_GATED"
 merge "${GATE[@]}"
 rc_is "both gates, one merge request approved for the head: merges" 0
 
+echo "unreadable rulesets (engsys#369 review)"
+pf "$UNGATED" '{"gated":false,"unreadable":"rulesets: gh: HTTP 403 Resource not accessible"}'; gh_fixture "$HEAD" op:42 "$HEAD"
+merge "${GATE[@]}"
+rc_is "rulesets preflight could not read: exit 1, whatever the gate says" 1
+has "  …ruleset_unreadable" '"code":"ruleset_unreadable"'
+no_put "  …and no PUT"
+
+echo "gate-check that prints no verdict (engsys#369 review)"
+pf "$SPEC_GATED"; gh_fixture "$HEAD" op:42 "$HEAD"
+rm "$KIT/lib/gate-check.mjs"; printf 'process.stdout.write("not a verdict\\n");\n' >"$KIT/lib/gate-check.mjs"
+merge "${GATE[@]}"
+rc_is "a gate-check that crashes after printing text: exit 1" 1
+has "  …gate_not_approved, still one JSON line" '"code":"gate_not_approved"'
+no_put "  …and no PUT"
+rm "$KIT/lib/gate-check.mjs"; ln -s "$LIB/gate-check.mjs" "$KIT/lib/gate-check.mjs"
+
 echo "a gate passed for a PR no gate holds"
 pf "$UNGATED"; gh_fixture "$HEAD"
 merge "${GATE[@]}"
