@@ -15,10 +15,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 S="$HERE"                                          # the scripts under test
 LIB="$(cd "$HERE/../../../lib/lease" && pwd -P)"   # core/lib/lease
 T="$(cd "$(mktemp -d)" && pwd -P)"
-WAITERS=()
+WAITERS=() # "<pid>|<start time>" of each detached waiter (engsys#409)
+pstart() { ps -o lstart= -p "$1" 2>/dev/null | awk '{$1=$1; print}'; }
+add_waiter() { local p; p="$(jq -r .waiter_pid <<<"$1")"; WAITERS+=("$p|$(pstart "$p")"); }
+# waiter_kill <pid>|<start time>: TERM a waiter only while its pid still has the recorded start time. The waiters
+# are detached, so a parent check cannot tell them apart; a recycled pid has another start time, as in
+# mm-watch.sh's keepalive_running. A waiter gone before it was recorded has no start time and is left alone.
+waiter_kill() {
+  local p="${1%%|*}" st="${1#*|}"
+  [ -n "$st" ] && [ "$(pstart "$p")" = "$st" ] || return 0
+  kill "$p" 2>/dev/null || true
+}
 cleanup() {
-  local p
-  for p in ${WAITERS[@]+"${WAITERS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  local w
+  for w in ${WAITERS[@]+"${WAITERS[@]}"}; do waiter_kill "$w"; done
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -431,7 +441,7 @@ C="$(pc acquire --owner acme-cache --no-wait)"
 run $W
 has "a second grant is journaled" "$(cat "$JM.md")" "slot_granted slot $(slot_of "$C") acme-cache"
 REQ="$(pc request --owner acme-agent --session acme-agent)"
-WAITERS+=("$(jq -r .waiter_pid <<<"$REQ")")
+add_waiter "$REQ"
 eq "a saturated pool queues the request at position 1" "$(jq -r .position <<<"$REQ")" 1
 run $W
 has "watch detects the waiter: WAITER_QUEUED <session> <mode> <position>" "$OUT" "WAITER_QUEUED acme-agent async 1"
@@ -496,7 +506,7 @@ $W >/dev/null 2>&1
 : >"$FAKE/actions.log"
 REQ="$(pc request --owner acme-agent --session acme-agent)"
 RID="$(jq -r .request_id <<<"$REQ")"
-WAITERS+=("$(jq -r .waiter_pid <<<"$REQ")")
+add_waiter "$REQ"
 run $W
 has "the waiter is seen queued" "$OUT" "WAITER_QUEUED acme-agent async 1"
 pc release --slot "$(slot_of "$C")" --owner acme-cache --token "$(tok_of "$C")" >/dev/null
@@ -836,6 +846,39 @@ for f in "$S"/*.sh; do
   fi
 done
 command -v shellcheck >/dev/null 2>&1 || echo "  skip shellcheck (not installed)"
+
+echo "== cleanup signals a waiter only while its pid has the recorded start time (engsys#409)"
+cat >"$T/victim.sh" <<'SH'
+#!/usr/bin/env bash
+# victim.sh <log> [child]: logs each TERM and USR1 it gets; the parent also starts a child that does the same
+who="${2:-parent}"
+trap 'echo "$who term" >>"$1"; exit' TERM
+trap 'echo "$who usr1" >>"$1"' USR1
+if [ "$who" = parent ]; then bash "$0" "$1" child & fi # a simple command, so its pid is the child itself
+echo "$who ready" >>"$1"
+while :; do sleep 1 & wait $!; done
+SH
+until_log() { # until_log <log> <extended regex>…: wait until the log has a line matching each regex, at most 30 s
+  local log="$1" re deadline=$(( $(date +%s) + 30 )); shift
+  for re in "$@"; do
+    until grep -qE -- "$re" "$log" || [ "$(date +%s)" -ge "$deadline" ]; do sleep 0.05; done
+  done
+}
+# A detached process stands in for one that took over a recorded waiter's pid: the record carries another start time.
+: >"$T/other.log"
+other="$(sh -c 'bash "$1" "$2" child >/dev/null 2>&1 & echo $!' sh "$T/victim.sh" "$T/other.log")" # the child role starts no process of its own
+until_log "$T/other.log" '^child ready$'
+waiter_kill "$other|Thu Jan  1 00:00:00 2026"
+kill -USR1 "$other" 2>/dev/null || true
+until_log "$T/other.log" '^child (usr1|term)$'
+if grep -qx 'child term' "$T/other.log"; then bad "a recorded pid with another start time is left alone" "$(cat "$T/other.log")"
+else ok "a recorded pid with another start time is left alone"; fi
+waiter_kill "$other|$(pstart "$other")"
+until_log "$T/other.log" '^child term$'
+if grep -qx 'child term' "$T/other.log"; then ok "  …and the same pid with its own start time is stopped"
+else bad "  …and the same pid with its own start time is stopped" "$(cat "$T/other.log")"; fi
+kill -KILL "$other" 2>/dev/null || true
+rm -f "$T/victim.sh" "$T/other.log"
 
 # =============================================================================================
 pass="$(wc -l <"$T/pass.log" | tr -d ' ')"; fail="$(wc -l <"$T/fail.log" | tr -d ' ')"
