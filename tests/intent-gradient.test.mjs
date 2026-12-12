@@ -17,7 +17,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 
-const { parseYaml } = createRequire(import.meta.url)('../core/lib/yaml.js');
+const { parseYaml } = createRequire(import.meta.url)('../core/lib/yaml.cjs');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC = 'docs/specs/intent-gradient-universal-specs.md';
 const TEMPLATES = path.join(ROOT, 'core', 'templates');
@@ -629,7 +629,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
   });
 });
 
-// #333: spec PRs are cheap. Workflow assertions parse the YAML (core/lib/yaml.js), so a commented-out line or a
+// #333: spec PRs are cheap. Workflow assertions parse the YAML (core/lib/yaml.cjs), so a commented-out line or a
 // push-level filter cannot pass. The auto-draft exemption and the markdown gate's behaviour are run in
 // core/templates/repo-gates/test/repo-gates.test.sh (§ 2 and § 6).
 describe('SPEC-2026-INTENT-GRADIENT cheap spec PRs (#333)', () => {

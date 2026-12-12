@@ -73,7 +73,7 @@ import { isMainEntry } from './is-main.mjs';
 import { defang, wrapUntrusted } from './untrusted.mjs';
 
 const require = createRequire(import.meta.url);
-const { parseYaml } = require('./yaml.js');
+const { parseYaml } = require('./yaml.cjs');
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** The document format written by `fetch`. */

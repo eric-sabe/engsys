@@ -13,7 +13,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { createRequire } from 'node:module';
@@ -108,6 +108,31 @@ describe('plugin-mode module resolution (engsys#140 C1)', () => {
 			const result = run('node', [join(pluginRoot, 'scripts', 'memory-sync.mjs'), '--delta', '--repo-root', pluginRoot]);
 			assertNoModuleResolutionCrash(result, 'memory-sync.mjs');
 			assert.equal(result.code, 0);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	// #373: core/ has no package.json, so Node takes a `.js` file's module type from the nearest one above
+	// the plugin cache. A "type": "module" there made the CommonJS yaml helper load as ESM and crash.
+	test('#373: the yaml-loading entry points start under a "type": "module" package.json above the plugin cache', () => {
+		const { base, pluginRoot } = makePluginRoot();
+		try {
+			// A plain .js name takes its module type from that package.json, so nothing under core/ may use one.
+			assert.deepEqual(readdirSync(pluginRoot, { recursive: true }).map(String).filter((f) => f.endsWith('.js')), []);
+			writeFileSync(join(base, 'package.json'), '{ "type": "module" }\n');
+			const checks = [
+				[join('lib', 'issue-contract.mjs'), ['--help']],
+				[join('scripts', 'start-gate.mjs'), ['--help']],
+				[join('scripts', 'memory-brief.mjs'), ['--repo-root', pluginRoot, '--agent-type', 'isabelle']],
+				[join('scripts', 'validate-lessons.mjs'), [join(pluginRoot, 'lessons-library')]],
+			];
+			for (const [rel, args] of checks) {
+				const result = run('node', [join(pluginRoot, rel), ...args], { cwd: base });
+				assert.ok(!result.stderr.includes('module is not defined in ES module scope'), `${rel}: ${result.stderr}`);
+				assertNoModuleResolutionCrash(result, rel);
+				assert.equal(result.code, 0, `${rel}: ${result.stderr}`);
+			}
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}

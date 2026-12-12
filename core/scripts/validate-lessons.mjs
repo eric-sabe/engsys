@@ -3,7 +3,7 @@
 // `lessons-library/*.md`. Wired into `npm test` (scripts/run-tests.mjs) so a lesson PR that omits
 // or malforms frontmatter fails CI the same way any other suite would.
 //
-// Zero-dependency ESM, Node >= 20. Reuses the repo's own CJS YAML-subset parser (lib/yaml.js) for
+// Zero-dependency ESM, Node >= 20. Reuses the repo's own CJS YAML-subset parser (lib/yaml.cjs) for
 // the frontmatter block — frontmatter is a flat map of scalars/lists, well inside that parser's
 // supported subset.
 //
@@ -23,7 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseYaml } from '../lib/yaml.js';
+import { parseYaml } from '../lib/yaml.cjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 
 const REQUIRED_ARRAY_KEYS = ['globs', 'stacks', 'roles', 'keywords', 'supersedes'];

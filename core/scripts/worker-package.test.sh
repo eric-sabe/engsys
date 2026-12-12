@@ -115,7 +115,7 @@ git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git remote add origin git@github.com:acme/widget.git
 mkdir -p .claude/scripts/workers .claude/workflows/briefs .claude/lib docs/specs
 cp "$HERE/worker-package.mjs" .claude/scripts/
-cp "$HERE/../lib/"*.mjs "$HERE/../lib/yaml.js" .claude/lib/
+cp "$HERE/../lib/"*.mjs "$HERE/../lib/yaml.cjs" .claude/lib/
 # The operator config counts only as on the default branch ON GITHUB: the gh stub serves it
 # through GET /repos/acme/widget and the contents API (see `fixture`). A working-tree copy naming
 # the outsider is planted to show it never counts.
