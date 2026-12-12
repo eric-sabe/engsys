@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
-import { addedLinesOf, baseRefProblem, braceBound, coCommitNamedPaths, coCommitSections, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, hasCoCommitJustification, justifyUndeclaredTouches, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
+import { addedLinesOf, baseRefProblem, braceBound, coCommitHiddenDiagnostic, coCommitNamedPaths, coCommitSections, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, hasCoCommitJustification, justifyUndeclaredTouches, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
 import { contractRecord } from './issue-contract.mjs';
 import { matchTripwires } from './tripwire-paths.mjs';
 import { compileGlob } from './security-sensitive.mjs';
@@ -2431,5 +2431,57 @@ describe('#387 review round 2: a unit with link or HTML syntax names nothing', (
       justifyUndeclaredTouches(['core/bar.js'], body);
       assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
     }
+  });
+});
+
+// #387: the whole-body strip fails closed before code spans are read, so its cost is made visible: when it hides a
+// justification heading, or a strip that never closes starts inside a section, the error says where.
+describe('#387: the error says when hidden HTML hides the justification', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r3-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const msg = (r) => r.errors.join('\n');
+
+  it('a tag quoted in backticks above the section hides it, and the error names the opener and its line', () => {
+    const r = check('## Summary\n\nComments now open with `<!--` anywhere.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n');
+    assert.deepEqual([r.ok, r.unjustifiedTouches], [false, ['core/bar.js']]);
+    assert.match(msg(r), /The ### Co-commit justification section is hidden by an unclosed `<!--` at line 3; GitHub may show it, but the gate reads it as hidden\. Close it or remove it\./);
+    const s = check('## Summary\n\nThe `<script>` element is stripped.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n');
+    assert.match(msg(s), /hidden by an unclosed `<script` at line 3;/);
+  });
+
+  it('the reworded form, naming the element in words, passes', () => {
+    const r = check('## Summary\n\nComments now open with an HTML comment opener anywhere, and the script element is stripped.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n');
+    assert.deepEqual([r.ok, r.unjustifiedTouches], [true, []]);
+  });
+
+  it('a closed element around the heading, and an unclosed opener inside the section, are named too', () => {
+    const closed = check('<details>\n\n### Co-commit justification\n\n- `core/bar.js`\n\n</details>\n');
+    assert.match(msg(closed), /The ### Co-commit justification section is hidden by `<details` at line 1 \(closed at line 7\); GitHub may show it, but the gate reads it as hidden\. Close it or remove it\./);
+    const inside = check('### Co-commit justification\n\nSee `<!--` here.\n\n- `core/bar.js`\n');
+    assert.match(msg(inside), /Part of the ### Co-commit justification section is hidden by an unclosed `<!--` at line 3; GitHub may show it, but the gate reads it as hidden\. Close it or remove it\./);
+  });
+
+  it('the diagnostic is linear: 64 KB of headings and closed or unclosed openers', () => {
+    for (const unit of ['### Co-commit justification\n<!-- x -->\n', '<!--', '### Co-commit justification\n', '<details>\n']) {
+      const body = unit.repeat(Math.floor(65536 / unit.length));
+      const t0 = performance.now();
+      coCommitHiddenDiagnostic(body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
+  });
+
+  it('no hidden-HTML sentence when the strip hides nothing of the section', () => {
+    const r = check('Intro <!-- closed -->\n\n### Co-commit justification\n\n- `core/foo.js`\n');
+    assert.equal(r.ok, false);
+    assert.ok(!/hidden by/.test(msg(r)), msg(r));
   });
 });

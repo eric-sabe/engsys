@@ -480,8 +480,10 @@ bullet with no links: a bullet or paragraph that holds a link, an image, a
 footnote or an HTML tag (`[`, `]`, or `<` before a letter, outside backticks)
 names nothing, even a path in the link text. The heading is not seen inside a
 fenced code block or after any `<!--` up to its `-->` (or an unclosed
-`<script>`, `<style>`, `<details>` and similar). A rename needs both paths when
-both are outside the touches. Each file
+`<script>`, `<style>`, `<details>` and similar). That strip runs before code
+spans are read, so a tag quoted in backticks anywhere above the section, such
+as `<!--` or `<script>`, hides the section: name such elements in words. A
+rename needs both paths when both are outside the touches. Each file
 left unnamed fails `undeclared_touches`; the error lists the exact paths to
 write and says when the body used a short name or a sibling instead. The fix is
 an edit of the PR body, and the next run judges the new body. The start gate

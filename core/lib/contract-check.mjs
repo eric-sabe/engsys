@@ -134,22 +134,68 @@ const HIDDEN_HTML_OPEN_RE = /<!--|<\?|<!\[CDATA\[|<![A-Za-z]|<(script|style|text
  * after the last close.
  */
 function withoutHiddenHtml(text) {
+  return stripHiddenHtml(text).out;
+}
+
+/** withoutHiddenHtml's work, with each removed run: → { out, ranges: [{ start, end, opener, closed }] }, in order. */
+function stripHiddenHtml(text) {
   const lower = text.toLowerCase();
+  const ranges = [];
   let out = '';
   let i = 0;
   for (;;) {
     HIDDEN_HTML_OPEN_RE.lastIndex = i;
     const m = HIDDEN_HTML_OPEN_RE.exec(text);
-    if (!m) return out + text.slice(i);
+    if (!m) return { out: out + text.slice(i), ranges };
     out += `${text.slice(i, m.index)} `;
     const o = m[0];
+    const opener = o.length > 12 ? o.slice(0, 12) : o;
+    const unclosed = () => { ranges.push({ start: m.index, end: text.length, opener, closed: false }); return { out, ranges }; };
     const [closer, from] = m[1] ? [`</${m[1].toLowerCase()}`, m.index + o.length]
       : o === '<!--' ? ['-->', m.index + 4] : o === '<?' ? ['?>', m.index + 2] : o.startsWith('<![') ? [']]>', m.index + o.length] : ['>', m.index + 2];
     const close = m[1] === undefined && closer !== '>' ? text.indexOf(closer, from) : lower.indexOf(closer, from);
-    if (close === -1 || m[1]?.toLowerCase() === 'plaintext') return out;
+    if (close === -1 || m[1]?.toLowerCase() === 'plaintext') return unclosed();
     i = close + closer.length;
-    if (m[1]) { const gt = text.indexOf('>', i); if (gt === -1) return out; i = gt + 1; }
+    if (m[1]) { const gt = text.indexOf('>', i); if (gt === -1) return unclosed(); i = gt + 1; }
+    ranges.push({ start: m.index, end: i, opener, closed: true });
   }
+}
+
+/**
+ * Why hidden HTML costs a body its justification, or null (#387): the whole-body strip runs before code spans are
+ * read, so a tag quoted in backticks (`` `<!--` ``) can hide a section GitHub shows. Names the first removed run that
+ * covers a raw `### Co-commit justification` heading line, else the first unclosed run that starts inside a section.
+ * Linear: the heading offsets and the runs are both in order.
+ */
+export function coCommitHiddenDiagnostic(prBody) {
+  const text = String(prBody ?? '');
+  const { ranges } = stripHiddenHtml(text);
+  if (!ranges.length) return null;
+  const lineAt = (idx) => {
+    let n = 1;
+    for (let k = 0; k < idx; k++) { const c = text.charCodeAt(k); if (c === 10 || (c === 13 && text.charCodeAt(k + 1) !== 10)) n += 1; }
+    return n;
+  };
+  const headings = [];
+  const re = /\r\n|\r|\n/g;
+  let start = 0;
+  for (;;) {
+    const m = re.exec(text);
+    const end = m ? m.index : text.length;
+    if (CO_COMMIT_HEADING_RE.test(text.slice(start, end))) headings.push(start);
+    if (!m) break;
+    start = m.index + m[0].length;
+  }
+  const say = (r) => (r.closed ? `\`${r.opener}\` at line ${lineAt(r.start)} (closed at line ${lineAt(r.end - 1)})` : `an unclosed \`${r.opener}\` at line ${lineAt(r.start)}`);
+  const tail = '; GitHub may show it, but the gate reads it as hidden. Close it or remove it.';
+  let q = 0;
+  for (const h of headings) {
+    while (q < ranges.length && ranges[q].end <= h) q += 1;
+    if (q < ranges.length && ranges[q].start <= h) return `The ### Co-commit justification section is hidden by ${say(ranges[q])}${tail}`;
+  }
+  const last = ranges[ranges.length - 1];
+  if (!last.closed && headings.some((h) => h < last.start)) return `Part of the ### Co-commit justification section is hidden by ${say(last)}${tail}`;
+  return null;
 }
 
 /**
@@ -1405,8 +1451,9 @@ export function verifyContract({
       const section = coCommitSections(prBody).length > 0;
       // The paths to copy, in backticks, and what the body came near (#407 review M2); both capped, so the message stays bounded.
       const copy = unjustified.slice(0, 50).map((f) => `\`${normPath(f)}\``).join(', ') + (unjustified.length > 50 ? `, and ${unjustified.length - 50} more` : '');
+      const hidden = coCommitHiddenDiagnostic(prBody);
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}. If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}.${hidden ? ` ${hidden}` : ''} If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
       );
     }
     if (cleared.length > 0) {
