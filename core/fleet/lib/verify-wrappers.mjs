@@ -90,7 +90,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../../lib/git-env.mjs';
 import { exitAfterFlush } from '../../lib/exit-after-flush.mjs';
-import { parseYaml } from '../../lib/yaml.js';
+import { parseYaml } from '../../lib/yaml.cjs';
 
 /** The repo directory the engsys core plugin is built from (its marketplace `source`). */
 export const PLUGIN_SUBDIR = 'core';

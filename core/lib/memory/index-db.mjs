@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { splitFrontmatter } from '../../scripts/validate-lessons.mjs';
 import { isConsumedRef, loadVerifiedRefEvents, pubkeysFingerprint } from './ref-consumer.mjs';
 import { FLEET_ID_RE } from './signing.mjs';
-import { parseYaml } from '../yaml.js';
+import { parseYaml } from '../yaml.cjs';
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -449,7 +449,7 @@ function loadProjectClassADocs(repoRoot, sha, dirSpecs, fileSpecs, docs, manifes
 export function readFrontmatter(text) {
 	const { frontmatter, body } = splitFrontmatter(text);
 	if (frontmatter === null) return { fm: {}, body: text };
-	// Delegates to the SAME parser validate-lessons.mjs validates frontmatter with (lib/yaml.js's
+	// Delegates to the SAME parser validate-lessons.mjs validates frontmatter with (lib/yaml.cjs's
 	// parseYaml) — a hand-rolled `split(',')` here previously broke on a quoted list element that
 	// itself contains a comma (e.g. a brace glob `"**/*.{ts,tsx}"`), silently storing a value the
 	// validator would have accepted as-is. A malformed block degrades to {} rather than throwing.

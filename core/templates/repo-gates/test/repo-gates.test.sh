@@ -1307,13 +1307,13 @@ rs="$(cat "$WF_DIR/required-check-skip.yml.example")"
 has "required-check-skip: paths-ignore mirrors the main CI" "paths-ignore" "$rs"
 has "required-check-skip: documents the !cancelled() aggregator" 'if: ${{ !cancelled() }}' "$rs"
 
-# CT-IG-37 and the spec-PR amendment: parse the YAML (core/lib/yaml.js), never grep, so a commented-out
+# CT-IG-37 and the spec-PR amendment: parse the YAML (core/lib/yaml.cjs), never grep, so a commented-out
 # line cannot pass. wf_js <file> <js expression over d, the parsed document>.
 wf_js() {
   node -e '
     const { parseYaml } = require(process.argv[1]);
     const d = parseYaml(require("fs").readFileSync(process.argv[2], "utf8"));
-    process.stdout.write(String(new Function("d", "return (" + process.argv[3] + ")")(d)));' "$CORE/lib/yaml.js" "$1" "$2" 2>&1
+    process.stdout.write(String(new Function("d", "return (" + process.argv[3] + ")")(d)));' "$CORE/lib/yaml.cjs" "$1" "$2" 2>&1
 }
 if command -v node >/dev/null 2>&1; then
   AD="$WF_DIR/auto-draft-pr.yml"
@@ -1426,7 +1426,7 @@ else
   echo "  skip JSON/JSONC parse: node not available"
 fi
 
-# contained-branch-guard.yml, the YAML contract (CT-IG-50). The structure is parsed (core/lib/yaml.js), never
+# contained-branch-guard.yml, the YAML contract (CT-IG-50). The structure is parsed (core/lib/yaml.cjs), never
 # grepped, so a commented-out line cannot pass. The run: block is extracted with python3-yaml or ruby (yaml_run).
 echo "6. contained-branch-guard YAML contract"
 GW="$WF_DIR/contained-branch-guard.yml"
