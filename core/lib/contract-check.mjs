@@ -121,34 +121,47 @@ const SETEXT_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 /** A fenced code block's opening line: its fence character, its length, and the rest of the line. */
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
+/** What opens HTML that can hide text across lines and blank lines, and what closes it (#407 review rounds 1 and 2). */
+const HIDDEN_HTML_OPEN_RE = /<!--|<\?|<!\[CDATA\[|<![A-Za-z]|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext|template|details)(?=[\s/>]|$)/gi;
+
 /**
- * `text` with each HTML comment removed, without a backtracking pattern. A comment is `<!--` up to the next `-->`, and
- * an unclosed one hides the rest of the text: wherever `<!--` opens, at a line start or mid-line, GitHub may hide what
- * follows, so this fails closed (#407 review I1). Each comment becomes one space, so it never joins two words.
+ * `text` with the HTML that can hide text removed, without a backtracking pattern: a comment (`<!--` to `-->`), a
+ * processing instruction (`<?` to `?>`), CDATA (`<![CDATA[` to `]]>`), a declaration (`<!X` to `>`), and a raw-text or
+ * inert element (`<script>`, `<style>`, `<textarea>`, `<template>` and the rest, to its closing tag, any letter case),
+ * and `<details>`, whose body GitHub shows collapsed.
+ * One that does not close hides the rest of the text. Wherever it opens, mid-line too, GitHub may hide what follows, so
+ * this fails closed. Each removed run becomes one space, so it never joins two words. Linear: every search starts
+ * after the last close.
  */
-function withoutHtmlComments(text) {
+function withoutHiddenHtml(text) {
+  const lower = text.toLowerCase();
   let out = '';
   let i = 0;
   for (;;) {
-    const open = text.indexOf('<!--', i);
-    if (open === -1) return out + text.slice(i);
-    out += `${text.slice(i, open)} `;
-    const close = text.indexOf('-->', open + 4);
-    if (close === -1) return out;
-    i = close + 3;
+    HIDDEN_HTML_OPEN_RE.lastIndex = i;
+    const m = HIDDEN_HTML_OPEN_RE.exec(text);
+    if (!m) return out + text.slice(i);
+    out += `${text.slice(i, m.index)} `;
+    const o = m[0];
+    const [closer, from] = m[1] ? [`</${m[1].toLowerCase()}`, m.index + o.length]
+      : o === '<!--' ? ['-->', m.index + 4] : o === '<?' ? ['?>', m.index + 2] : o.startsWith('<![') ? [']]>', m.index + o.length] : ['>', m.index + 2];
+    const close = m[1] === undefined && closer !== '>' ? text.indexOf(closer, from) : lower.indexOf(closer, from);
+    if (close === -1 || m[1]?.toLowerCase() === 'plaintext') return out;
+    i = close + closer.length;
+    if (m[1]) { const gt = text.indexOf('>', i); if (gt === -1) return out; i = gt + 1; }
   }
 }
 
 /**
  * The text of each `### Co-commit justification` section of a PR body (NA-SDD-4, #387), as a reviewer sees it. HTML
- * comments are removed from the whole body first (withoutHtmlComments), so a heading or a name after any `<!--` is
- * not seen. Lines end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block is not a heading;
+ * that can hide text is removed from the whole body first (withoutHiddenHtml), so a heading or a name after any `<!--`
+ * is not seen. Lines end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block is not a heading;
  * the heading must start its line (no list marker, quote or BOM before it), and `###` and the title must be on one line.
  * A section runs to the next heading of any level outside a fence, ATX or setext, or to a `---` thematic break.
  * → [string]
  */
 export function coCommitSections(prBody) {
-  const lines = withoutHtmlComments(String(prBody ?? '')).split(/\r\n|\r|\n/);
+  const lines = withoutHiddenHtml(String(prBody ?? '')).split(/\r\n|\r|\n/);
   const sections = [];
   let cur = null;
   let fence = null; // { ch, len } while inside a fenced code block
@@ -186,69 +199,113 @@ export function coCommitSections(prBody) {
   return sections.map((l) => l.join('\n'));
 }
 
-/** A link reference definition line (`[ref]: dest "title"`): GitHub shows none of it. */
-const LINK_REF_DEF_RE = /^ {0,3}\[[^\]\n]+\]:.*$/gm;
-
-/**
- * `text` with link syntax reduced to what a reader sees (#407 review I1): `[text](dest "title")` becomes its text, an
- * image `![alt](src)` becomes nothing, and the destination and title are dropped. One pass with precomputed next-`]`,
- * next-`)` and next-line-break positions, so a body full of unclosed brackets stays linear. A destination holding `(`
- * is left as written (its words then fail to match a path cleanly, which fails closed).
- */
-function visibleLinkText(text) {
-  const n = text.length;
-  const nextOf = (ch) => {
-    const a = new Int32Array(n + 1);
-    a[n] = n;
-    for (let i = n - 1; i >= 0; i--) a[i] = text[i] === ch ? i : a[i + 1];
-    return a;
-  };
-  const close = nextOf(']');
-  const paren = nextOf(')');
-  const openP = nextOf('(');
-  const nl = nextOf('\n');
-  let out = '';
-  let i = 0;
-  let from = 0;
-  while (i < n) {
-    if (text[i] !== '[') { i += 1; continue; }
-    const j = close[i + 1];
-    if (j < nl[i] && text[j + 1] === '(') {
-      const k = paren[j + 2]; // j + 1 < n here, so j + 2 <= n
-      if (k < nl[j] && openP[j + 2] > k) {
-        const image = i > 0 && text[i - 1] === '!';
-        out += text.slice(from, image ? i - 1 : i) + (image ? ' ' : ` ${text.slice(i + 1, j)} `);
-        i = k + 1;
-        from = i;
-        continue;
-      }
-    }
-    i += 1;
-  }
-  return out + text.slice(from);
-}
-
 /** A path as the touches check compares it: forward slashes, no leading `./`. */
 const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
 
+/** A list item's first line: `-`, `*`, `+`, or a number with `.` or `)`, indented at most three spaces. → [, bullet, number, rest] */
+const BULLET_RE = /^ {0,3}(?:([-*+])|(\d{1,9})[.)])(?:[ \t]+(.*))?$/;
+
 /**
- * The paths a PR body's `### Co-commit justification` sections name (#387): the content of each inline code span
- * (`` `core/a.mjs` ``), and each word with surrounding brackets, quotes, asterisks, backticks and trailing punctuation
- * taken off (`core/a.mjs:`). Exact strings, case-sensitive, normalized as normPath; a glob names only itself. Only
- * visible text counts: link reference definitions, link destinations and titles, and image alt text name nothing.
+ * A section's units (#407 review round 2): a list item (a bullet line up to the next bullet line or blank line, lazy
+ * continuation lines included) or a paragraph (lines between blank lines). A bullet line starts a unit as CommonMark
+ * lets it interrupt a paragraph: always inside a list, and after a paragraph line only when its item is not empty and an
+ * ordered one starts at 1. Any other line continues the unit, so a unit is never split where GitHub joins the lines. A
+ * fenced code block is a literal unit: GitHub shows its text as written. → [{ literal, text }]
+ */
+function sectionUnits(text) {
+  const units = [];
+  let cur = null;
+  let isItem = false;
+  let fence = null; // { ch, len, lines } while inside a fenced code block: its text is literal
+  for (const line of text.split('\n')) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      else fence.lines.push(line);
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = { ch: open[1][0], len: open[1].length, lines: [] };
+      units.push({ literal: true, lines: fence.lines });
+      cur = null;
+      continue;
+    }
+    if (!line.trim()) { cur = null; continue; }
+    const b = BULLET_RE.exec(line);
+    const opens = b && (cur === null || isItem || (Boolean(b[3]?.trim()) && (b[1] !== undefined || Number(b[2]) === 1)));
+    if (opens) { cur = [line]; units.push({ literal: false, lines: cur }); isItem = true; continue; }
+    if (cur === null) { cur = [line]; units.push({ literal: false, lines: cur }); isItem = false; continue; }
+    cur.push(line);
+  }
+  return units.map((u) => ({ literal: u.literal, text: u.lines.join('\n') }));
+}
+
+/**
+ * A unit's code spans, matched as CommonMark matches them: a backtick run opens a span that only the next run of the
+ * same length closes, and a run with no such partner is literal. → { rest: the unit with each span as a space, spans }.
+ * O(n log n): each opener finds its partner by binary search in the runs of its length.
+ */
+function splitCodeSpans(text) {
+  const runs = [];
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== '`') { i += 1; continue; }
+    let j = i;
+    while (j < text.length && text[j] === '`') j += 1;
+    runs.push([i, j - i]);
+    i = j;
+  }
+  const byLen = new Map();
+  runs.forEach(([, len], r) => { if (!byLen.has(len)) byLen.set(len, []); byLen.get(len).push(r); });
+  const spans = [];
+  let rest = '';
+  let from = 0;
+  for (let r = 0; r < runs.length; r++) {
+    const [start, len] = runs[r];
+    const same = byLen.get(len);
+    let lo = 0, hi = same.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (same[mid] <= r) lo = mid + 1; else hi = mid; }
+    if (lo === same.length) continue; // no partner: literal backticks
+    const q = same[lo];
+    spans.push(text.slice(start + len, runs[q][0]));
+    rest += `${text.slice(from, start)} `;
+    from = runs[q][0] + runs[q][1];
+    r = q;
+  }
+  return { rest: rest + text.slice(from), spans };
+}
+
+/** Link or raw-HTML syntax outside code spans, or an escaped backtick: such a unit names nothing (#407 review round 2). */
+const UNIT_VOID_RE = /[[\]]|<[A-Za-z/!?]|\\`/;
+
+/**
+ * The paths a PR body's `### Co-commit justification` sections name (#387): in each unit (sectionUnits) without link
+ * or HTML syntax, the content of each inline code span (`` `core/a.mjs` ``) and each word outside them with surrounding
+ * parentheses, braces, quotes, asterisks, tildes and trailing punctuation taken off (`core/a.mjs:`). Exact strings, case-sensitive,
+ * normalized as normPath; a glob, a short name or a relative name names only itself. A unit that holds `[`, `]`, a `<`
+ * before a letter, `/`, `!` or `?`, or an escaped backtick, outside its code spans, names nothing: CommonMark links and
+ * raw HTML are not regular, so a unit that could hide text fails closed rather than being parsed (#407 review round 2).
  * → Set
  */
 export function coCommitNamedPaths(prBody) {
   const names = new Set();
-  for (const raw of coCommitSections(prBody)) {
-    const text = visibleLinkText(raw.replace(LINK_REF_DEF_RE, ' '));
-    for (const m of text.matchAll(/`([^`\n]+)`/g)) {
-      const t = m[1].trim();
-      if (t) names.add(normPath(t));
-    }
-    for (const w of text.split(/\s+/)) {
-      const t = w.replace(/^[(\[{<"'*`]+/, '').replace(/[)\]}>"'*`,;:.!?]+$/, '');
-      if (t) names.add(normPath(t));
+  for (const section of coCommitSections(prBody)) {
+    for (const { literal, text: unit } of sectionUnits(section)) {
+      let rest = unit;
+      let spans = [];
+      if (!literal) {
+        if (unit.includes('\\`')) continue;
+        ({ rest, spans } = splitCodeSpans(unit));
+        if (UNIT_VOID_RE.test(rest)) continue;
+      }
+      for (const sp of spans) {
+        const t = sp.replace(/\n/g, ' ').trim();
+        if (t) names.add(normPath(t));
+      }
+      for (const w of rest.split(/\s+/)) {
+        const t = w.replace(/^[({"'*~]+/, '').replace(/[)}>"'*~,;:.!?]+$/, '');
+        if (t) names.add(normPath(t));
+      }
     }
   }
   return names;

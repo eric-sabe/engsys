@@ -475,10 +475,13 @@ of that body names the file's exact path, as the diff lists it: in backticks
 reason. A glob, a directory or a section that names no file clears nothing,
 and so do a short or relative name (`SKILL.md` for
 `core/skills/merge-monster/SKILL.md`) and "`a.mjs` and its test": the test
-file needs its own full path. Only visible text counts: the heading is not seen
-inside a fenced code block or after any `<!--` up to its `-->`, and a link's
-destination or title, a link reference definition and image alt text name
-nothing. A rename needs both paths when both are outside the touches. Each file
+file needs its own full path. Write paths as plain text or in backticks, in a
+bullet with no links: a bullet or paragraph that holds a link, an image, a
+footnote or an HTML tag (`[`, `]`, or `<` before a letter, outside backticks)
+names nothing, even a path in the link text. The heading is not seen inside a
+fenced code block or after any `<!--` up to its `-->` (or an unclosed
+`<script>`, `<style>`, `<details>` and similar). A rename needs both paths when
+both are outside the touches. Each file
 left unnamed fails `undeclared_touches`; the error lists the exact paths to
 write and says when the body used a short name or a sibling instead. The fix is
 an edit of the PR body, and the next run judges the new body. The start gate

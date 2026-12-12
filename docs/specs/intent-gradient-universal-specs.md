@@ -694,14 +694,19 @@ When several apply, the lowest exit code above 1 wins.
   every issue's `touches` is cleared only when a `### Co-commit justification` section of the PR body
   names it. The rule is the exact path, as the diff lists it: case-sensitive, compared after the touches
   check's normalization (backslashes to `/`, no leading `./`). A name is the content of an inline code
-  span (`` `core/lib/x.mjs` ``) or a word with surrounding brackets, quotes, asterisks, backticks and
-  trailing punctuation removed. A glob names only itself, so `core/**` clears nothing, and a short or
-  relative name (`SKILL.md`) names only itself. Only visible text counts. Every HTML comment is removed
-  from the whole body first, and an unclosed `<!--` hides the rest of it, wherever it opens. A link
-  counts by its text only: its destination and title, a link reference definition and an image's alt
-  text name nothing. The heading is `##` to `####` and `Co-commit justification` on one line that
-  starts with `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside a fenced code block is not
-  one. A section runs to the next heading of any level, ATX or setext, or to a `---` thematic break. A
+  span (`` `core/lib/x.mjs` ``) or a word with surrounding parentheses, quotes, asterisks and trailing
+  punctuation removed. A glob names only itself, so `core/**` clears nothing, and a short or
+  relative name (`SKILL.md`) names only itself. Only visible text counts, and the rule fails closed
+  rather than parse CommonMark links. HTML that can hide text is removed from the whole body first:
+  comments, processing instructions, declarations, CDATA, and raw-text or collapsed elements
+  (`<script>`, `<style>`, `<template>`, `<details>` and the like) up to their close. One that does not
+  close hides the rest of the body, wherever it opens. A section is then read in units: a list item (a
+  bullet line up to the next bullet line or blank line) or a paragraph. A unit that holds `[`, `]`, a
+  `<` before a letter, `/`, `!` or `?`, or an escaped backtick, outside its code spans, names nothing,
+  so a path inside link text does not count either. Code spans are matched by backtick run length, and
+  a fenced code block is literal text. The heading is `##` to `####` and `Co-commit justification` on
+  one line that starts with `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside a fenced
+  code block is not one. A section runs to the next heading of any level, ATX or setext, or to a `---` thematic break. A
   body may have several sections, and their names add up. Each unnamed file fails `undeclared_touches`,
   is listed in `unjustifiedTouches`, and the error gives the exact path to write and says when the body
   used a short name or a sibling instead. `verifyContract` applies the rule, and the start gate lists a

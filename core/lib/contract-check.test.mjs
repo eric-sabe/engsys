@@ -2225,7 +2225,7 @@ describe('#387 a co-commit justification clears only the files it names', () => 
   it('coCommitSections, coCommitNamedPaths and hasCoCommitJustification', () => {
     assert.deepEqual(coCommitSections('## A\n\nx\n\n### Co-commit justification\n\none\n\n# B\n\ntwo\n'), ['\none\n']);
     assert.deepEqual(coCommitSections('### Co-commit justification\n\n```\n# not a heading\n```\nafter\n'), ['\n```\n# not a heading\n```\nafter\n']);
-    assert.deepEqual([...coCommitNamedPaths('### Co-commit justification\n\n- `a b/c.md` (and **x/y.ts**).\n')].filter((n) => n.includes('/')), ['a b/c.md', 'b/c.md', 'x/y.ts'], 'a code span whole, and each word');
+    assert.deepEqual([...coCommitNamedPaths('### Co-commit justification\n\n- `a b/c.md` (and **x/y.ts**).\n')].filter((n) => n.includes('/')), ['a b/c.md', 'x/y.ts'], 'a code span whole, and each word outside code spans');
     assert.equal(hasCoCommitJustification('### Co-commit justification\n​ ⁠\n'), false, 'format characters and spaces only');
     assert.equal(hasCoCommitJustification('### Co-commit justification\n\nWhy.\n'), true);
     assert.equal(hasCoCommitJustification('### Co-commit justification\n<!-- hidden -->\n'), false, 'a comment only');
@@ -2280,9 +2280,9 @@ describe('#387 review round 1: visible text only, renames at both gates, and err
       'image alt text': '### Co-commit justification\n\n![ core/bar.js ](https://example.com/x.png)\n',
     };
     for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
-    // Controls: a link's visible text names the path, in a code span or as a word.
-    assert.deepEqual(verdict(check('### Co-commit justification\n\n[`core/bar.js`](https://example.com/b)\n', one)), [true, 'ok', []], 'a code span as link text');
-    assert.deepEqual(verdict(check('### Co-commit justification\n\n[core/bar.js](https://example.com/b "t"): the caller.\n', one)), [true, 'ok', []], 'a word as link text');
+    // Round 2: a link's visible text no longer counts either; a unit with link syntax names nothing (fails closed).
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n[`core/bar.js`](https://example.com/b)\n', one)), [false, 'undeclared_touches', one], 'a code span as link text');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js`: the caller.\n- [docs](https://example.com/b)\n', one)), [true, 'ok', []], 'control: the path in its own bullet');
   });
 
   it('a setext heading or a thematic break ends the section, as GitHub renders it', () => {
@@ -2326,5 +2326,110 @@ describe('#387 review round 1: visible text only, renames at both gates, and err
     assert.match(msg, /core\/skills\/merge-monster\/SKILL\.md is named only as merge-monster\/SKILL\.md; write the full path\./, 'the longest short name');
     assert.match(msg, /core\/lib2\/issue-contract\.test\.mjs is not named; the section names core\/lib2\/issue-contract\.mjs, and "and its test" or a sibling does not count\./);
     assert.ok(!/docs\/x\.md is (not|named)/.test(msg), 'no hint for a path the body does not come near');
+  });
+});
+
+// #387 review round 2 (PR #407): CommonMark links and raw HTML are not regular, so the section is read in units and
+// fails closed per unit. A unit is a list item (a bullet line up to the next bullet line or blank line) or a paragraph
+// (lines between blank lines). After code spans are taken out, a unit holding `[`, `]`, a `<` before a letter, `/`, `!`
+// or `?`, or an escaped backtick names nothing. Raw-text HTML elements (`<script>`, `<style>`, `<template>`, ...),
+// processing instructions, declarations and CDATA hide the body up to their close, as comments do.
+describe('#387 review round 2: a unit with link or HTML syntax names nothing', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody, extra = ['core/bar.js']) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r2-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', ...extra], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const cleared = (body, extra) => check(body, extra).unjustifiedTouches.length === 0;
+  const sec = (text) => `### Co-commit justification\n\nThe caller.\n\n${text}\n`;
+
+  it('the eleven round-2 bodies (each checked against GitHub\'s renderer) clear nothing', () => {
+    const cases = {
+      'a nested bracket in link text': '[a [b] c]( core/bar.js )',
+      'a link destination on the next line': '[the caller](\ncore/bar.js\n)',
+      'link text split across lines': '[the\ncaller]( core/bar.js )',
+      'a ( inside a title': "[x](https://e 'core/bar.js (1)')",
+      'a definition with its destination on the next line': '[ref]:\ncore/bar.js',
+      'a definition with its title on the next line': '[ref]: https://e\n"core/bar.js"',
+      'a reference label': '[the caller][ core/bar.js ]\n\n[core/bar.js]: https://example.com',
+      'a nested bracket in image alt text': '![a [b] c]( core/bar.js )',
+      'an image inside a link': '[![x](https://example.com/i.png)]( core/bar.js )',
+      'a raw HTML title after = ': '<a href="https://example.com" title= "core/bar.js" >the caller</a>',
+      'a raw HTML alt after = ': '<img src="https://example.com/x.png" alt= "core/bar.js" >',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), false, label);
+  });
+
+  it('the earlier probe bodies, and the other raw HTML forms, clear nothing', () => {
+    const cases = {
+      'a link reference definition': '[ref]: core/bar.js',
+      'a link title': '[the caller](https://example.com "core/bar.js")',
+      'a destination with spaces': '[the caller]( core/bar.js )',
+      'image alt text': '![ core/bar.js ](https://example.com/x.png)',
+      'a footnote definition (fails closed)': 'See[^1].\n\n[^1]: core/bar.js',
+      'a full reference link': '[the caller][r]\n\n[r]: https://example.com/core/bar.js',
+      'an autolink-like tag': '<core/bar.js>',
+      'a hidden span': '<span hidden> core/bar.js </span>',
+      'a styled div': '<div style="display:none"> core/bar.js </div>',
+      'an empty comment <!--> (fails closed)': '<!--> core/bar.js',
+      'an empty comment <!---> (fails closed)': '<!---> core/bar.js',
+      'a style element across a blank line': 'Text <style>\n\ncore/bar.js\n\n</style>',
+      'a script element': '<script>\n\n- `core/bar.js`\n\n</script>',
+      'a template element': '<TEMPLATE>\n\n- `core/bar.js`\n',
+      'a collapsed details element': '<details><summary>files</summary>\n\ncore/bar.js\n\n</details>',
+      'a processing instruction': '<?php\n\n- `core/bar.js`\n\n?>',
+      'a CDATA section': '<![CDATA[\n\n- `core/bar.js`\n\n]]>',
+      'a declaration': '<!DOCTYPE x\n\n- `core/bar.js`\n\n>',
+      'an escaped backtick': '\\`[x]( core/bar.js )\\`',
+      'escaped backticks around a link whose title holds the path': "\\`[x](u '\\` core/bar.js \\`')\\`",
+      'a bullet indented four spaces continues the paragraph': 'Text [x](\n    - core/bar.js)',
+      'an ordered item other than 1 continues the paragraph': 'Text [x](\n2. core/bar.js)',
+      'an empty bullet continues the paragraph': 'Text [x](\n*\ncore/bar.js)',
+      'a lazy continuation line of a voided item': '- see [x](\ncore/bar.js)',
+      'an honest link (fails closed: write the path as text)': '- [core/bar.js](https://example.com)',
+      'a code span inside a link': '- [`core/bar.js`](https://example.com)',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), false, label);
+    // The error still says what to write.
+    assert.match(check(sec('- [core/bar.js](https://example.com)')).errors.join('\n'), /Write these exact paths in the section: `core\/bar\.js`\./);
+  });
+
+  it('a bullet or paragraph without link or HTML syntax still names its paths', () => {
+    const cases = {
+      'brackets inside a code span': '- `core/bar.js`: replaces `a[0]` and `[x](y)`.',
+      'a voided bullet next to a clean one': '- [x](https://example.com): context.\n- `core/bar.js`: the caller.',
+      'a clean bullet after a voided paragraph': 'See [x](https://example.com).\n- `core/bar.js`: the caller.',
+      'a clean paragraph after a blank line': '<span>x</span>\n\n`core/bar.js` is the caller.',
+      'a numbered list': '1. `core/foo.js`\n2. `core/bar.js`',
+      'a nested bullet': '- context [x](u)\n  - `core/bar.js`',
+      'a code span the link syntax only sits in': '`[x](` core/bar.js `)`',
+      'a double-backtick code span holding a backtick': '- ``a`[b]`` and `core/bar.js`',
+      'a closed comment before the name': '<!-- a --><!-- b --> core/bar.js',
+      'text after a comment that ends at its first -->, as in HTML': '<!-- a <!-- b --> core/bar.js -->',
+      'a fenced block (its text is literal, brackets included)': '```\n[x](u) core/bar.js\n```',
+      'a less-than sign before a space or digit': '- `core/bar.js`: n < 3 and 2<4.',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), true, label);
+  });
+
+  it('a double-backtick span is matched by run length, so an unmatched single backtick does not hide a link', () => {
+    // `` opens a span only an equal run closes; here none does, so both runs are literal and the link is live.
+    assert.equal(cleared(sec('``x`[y]( core/bar.js )')), false);
+  });
+
+  it('the unit reader is linear: 64 KB hostile bodies are judged in well under a second', () => {
+    const units = ['`', '``', '`a', '[', '- ', '<a', '\n- x', '\n\n', '<!--', '<script', '<?', '<![CDATA[', '- `x`\n'];
+    for (const unit of units) {
+      const body = `### Co-commit justification\n\n${unit.repeat(Math.floor(65536 / unit.length))}`;
+      const t0 = performance.now();
+      justifyUndeclaredTouches(['core/bar.js'], body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
   });
 });
