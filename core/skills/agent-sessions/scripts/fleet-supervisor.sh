@@ -339,8 +339,12 @@ pane_cmd() {
 }
 
 # Claude Code shows "esc to interrupt" while a turn is running; absent = idle at the prompt.
+# The pane is captured first: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337), and a
+# busy pane read as idle could be relaunched mid-turn.
 pane_busy() {
-  tmux capture-pane -p -t "${TMUX_SESSION}:$1" -S -15 2>/dev/null | grep -q 'esc to interrupt'
+  local text
+  text="$(tmux capture-pane -p -t "${TMUX_SESSION}:$1" -S -15 2>/dev/null)" || return 1
+  grep -q 'esc to interrupt' <<<"$text"
 }
 
 # --- Claude Code / Copilot CLI login (engsys#103; header) -----------------------------------------
@@ -598,7 +602,7 @@ limit_hold_done() {
   [ "$2" != resumed ] || auth_add_lines "$LIMIT_RESUMED_LIST" "$name"
   log "$name: seat limit hold ended ($2)"
   # another pane can still show the limit with no hold (an unreadable reset): the tick's own resolve handles that
-  if ! limit_holds_remaining && ! { cat "$QUOTA_ACKED" 2>/dev/null; printf '%s' "$QUOTA_BLOCKED"; } | grep -v -F -- "$name|" | grep -q .; then
+  if ! limit_holds_remaining && ! grep -q . < <({ cat "$QUOTA_ACKED" 2>/dev/null; printf '%s' "$QUOTA_BLOCKED"; } | grep -v -F -- "$name|"); then
     names="$(paste -sd, - <"$LIMIT_RESUMED_LIST" 2>/dev/null | sed 's/,/, /g' || true)"
     if [ ! -f "$QUOTA_ALERTED" ]; then rm -f "${LIMIT_RESUMED_LIST:?}"
     elif notify --level info --incident "$QUOTA_INCIDENT" --resolve "Resolved: the Claude usage limit has reset on $HOST_NAME${names:+; resumed on their own: $names}."; then
@@ -790,8 +794,8 @@ relaunch() { # relaunch <name> <ledger> <repo> <reason>
     [ -n "$first_err" ] || first_err="$(grep -m 1 '^fleet: not launching' "$out" | cut -c1-300 || true)"
     # only a "not verified" line (verify rc 3: the check could not run) says what was unreachable; a local tool's
     # "connection refused" is not GitHub's outage, and a MISMATCH ("fleet: not launching … does not match") never is
-    if printf '%s\n' "$first_err" | grep -qE '^(fleet )?verify: not verified' \
-      && printf '%s\n' "$first_err" | grep -qiE 'TLS handshake timeout|i/o timeout|connection (refused|reset)|could not resolve host|no such host|HTTP 50[0-9]'; then
+    if grep -qE '^(fleet )?verify: not verified' <<<"$first_err" \
+      && grep -qiE 'TLS handshake timeout|i/o timeout|connection (refused|reset)|could not resolve host|no such host|HTTP 50[0-9]' <<<"$first_err"; then
       first_err="$first_err (GitHub looks unreachable from this host: likely transient, the next tick retries)"
     fi
     cat "$out" >>"$LOG"; rm -f "$out"

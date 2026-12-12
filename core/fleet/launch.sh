@@ -70,7 +70,7 @@ if [ "$health" = 1 ]; then
 fi
 if [ "$check" = 1 ]; then
   [ -n "$name" ] || fleet_die "launch --check needs a session name"
-  fleet_roster_sessions | grep -Fxq "$name" || { echo "$name: not in the roster"; exit 1; }
+  grep -Fxq -- "$name" <<<"$(fleet_roster_sessions)" || { echo "$name: not in the roster"; exit 1; }
   if why="$(fleet_host_excluded "$name")"; then echo "$name: not on this host ($why)"; exit 1; fi
   echo "$name: runs on this host"; exit 0
 fi
@@ -273,13 +273,19 @@ launch_harness="$(sed -n 's/^HARNESS=//p' "$FLEET_STATE/roster" | tail -n 1 | tr
 launch_harness="${launch_harness:-${HARNESS:-claude}}"
 case "$launch_harness" in agy) launch_harness=antigravity ;; esac
 harness_refused() { [ "$launch_harness" != claude ] && claude_only "$1"; }
+window_listed() { # window_listed <name>: a window by that name is up anywhere on the tmux server
+  # captured first: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337)
+  local w
+  w="$(tmux list-windows -a -F '#{window_name}' 2>/dev/null)" || return 1
+  grep -Fxq -- "$1" <<<"$w"
+}
 # One login per session (engsys#205): a session whose own config dir does not exist yet, or is not logged in, is
 # held with the command to fix it, never launched into a login prompt. Prints the reason and returns 0 when held.
 session_dir_problem() { # session_dir_problem <name>
   [ "${FLEET_CLAUDE_CONFIG_DIR_PER_SESSION:-off}" = on ] && [ "$launch_harness" = claude ] && uses_fleet_config_dir "$1" || return 1
   local d li at
   # a session that is already running is not a launch candidate (the launcher skips its window): leave its credential alone
-  if tmux list-windows -a -F '#{window_name}' 2>/dev/null | grep -Fxq -- "$1"; then return 1; fi
+  if window_listed "$1"; then return 1; fi
   d="$(fleet_session_config_dir "$1")" || { echo "its name can't be a per-session config dir name"; return 0; }
   if [ ! -d "$d" ]; then echo "its Claude config dir $d does not exist: run fleet config-dir init --session $1, then $(fleet_login_cmd "$d") (/login, /exit)"; return 0; fi
   # a logged-in answer verify cached for this dir (auth-ok.<name>) within VERIFY_MAX_AGE_MIN is reused
@@ -301,9 +307,10 @@ deferred_dir_synced() {
 # The supervisor reads a seat-limit line only from a pane it knows it launched: record the pane of every
 # supervised session started here (the supervisor's own relaunches come through here too).
 record_panes() { # record_panes <name>...
-  local n id sd="$FLEET_REPO/logs/fleet-supervisor"
+  local n id sd="$FLEET_REPO/logs/fleet-supervisor" ledger
+  ledger="$(fleet_ledger_sessions)"
   for n in "$@"; do
-    fleet_ledger_sessions | grep -Fxq -- "$n" || continue
+    grep -Fxq -- "$n" <<<"$ledger" || continue
     id="$(tmux list-panes -t "${TMUX_SESSION}:$n" -F '#{pane_id}' 2>/dev/null | head -1 || true)"
     [ -n "$id" ] || continue
     mkdir -p "$sd" && printf '%s\n' "$id" >"$sd/$n.pane"
@@ -360,7 +367,7 @@ while IFS= read -r line; do
       # one login per session: a window that is already up is skipped by the launcher; its dir and plugins are not re-checked
       # here (each check is a claude process on a credential its session is refreshing)
       if [ "${FLEET_CLAUDE_CONFIG_DIR_PER_SESSION:-off}" = on ] && uses_fleet_config_dir "$n" \
-        && tmux list-windows -a -F '#{window_name}' 2>/dev/null | grep -Fxq -- "$n"; then
+        && window_listed "$n"; then
         kept=$((kept + 1)); printf '%s\n' "$line" >>"$host_roster"; continue
       fi
       if why_dir="$(session_dir_problem "$n")"; then

@@ -54,7 +54,7 @@ is_security_session() { # is_security_session <name>
 # any security-tier line. They run on Claude only.
 claude_only() { # claude_only <name> → 0 when <name> is a supervised or security-lane session
   case "$(fleet_host_kind_of "$1")" in merge | maintain | broker | monster) return 0 ;; esac
-  fleet_ledger_sessions | grep -Fxq -- "$1" && return 0
+  grep -Fxq -- "$1" <<<"$(fleet_ledger_sessions)" && return 0   # a here-string, never a pipe into grep -q (SC2337)
   case "$(norm_words "$(roster_field "$1" 3)")" in *merge-monster* | *maintenance-monster* | *resource-broker*) return 0 ;; esac
   is_security_session "$1"
 }

@@ -406,7 +406,10 @@ launch_one() {
   # Code suffix this one (name-2), which breaks name addressing. Reject a name
   # already present in any window on the whole tmux server. Sessions launched
   # OUTSIDE tmux can't be seen here — `claude` + ListAgents to confirm free.
-  if tmux list-windows -a -F '#{window_name}' 2>/dev/null | grep -Fxq -- "$name"; then
+  # The list is captured first: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337).
+  local windows
+  windows="$(tmux list-windows -a -F '#{window_name}' 2>/dev/null)" || windows=""
+  if grep -Fxq -- "$name" <<<"$windows"; then
     echo "skip: a tmux window named '$name' already exists on this server" >&2
     return 0
   fi

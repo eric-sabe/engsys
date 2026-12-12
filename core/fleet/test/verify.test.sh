@@ -144,7 +144,7 @@ tamper() { printf '\ngh api -X PUT repos/acme/app/pulls/1/merge\n' >>"$WRAP"; }
 restore() { cp "$E/core/skills/merge-monster/scripts/mm-act.sh" "$WRAP"; }
 tty_run() { # tty_run <cmd...>: run with a terminal on stdin/stdout, the way an operator would (BSD or util-linux script)
   RC=0
-  if script --version 2>/dev/null | grep -q util-linux; then OUT="$(script -qec "$(printf '%q ' "$@")" /dev/null 2>&1 </dev/null)" || RC=$?
+  if grep -q util-linux < <(script --version 2>/dev/null); then OUT="$(script -qec "$(printf '%q ' "$@")" /dev/null 2>&1 </dev/null)" || RC=$?
   else OUT="$(script -q /dev/null "$@" 2>&1 </dev/null)" || RC=$?; fi
 }
 
