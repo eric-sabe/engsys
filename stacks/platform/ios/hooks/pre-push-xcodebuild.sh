@@ -33,7 +33,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         base="$remote_sha"
     fi
 
-    if git diff --name-only "$base" "$local_sha" 2>/dev/null | grep -q "^${IOS_PATH_PREFIX}"; then
+    # process substitution, not a pipe: a large diff that lists a matching path early would let git die of SIGPIPE
+    # after grep -q's match, and under pipefail the check would read "nothing changed" and skip the build (SC2337)
+    if grep -q "^${IOS_PATH_PREFIX}" < <(git diff --name-only "$base" "$local_sha" 2>/dev/null); then
         IOS_CHANGED=1
         break
     fi

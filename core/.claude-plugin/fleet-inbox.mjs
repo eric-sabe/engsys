@@ -23,8 +23,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { detectHarness, recordHookTelemetry, resolvePluginRoot } from '../lib/harness-io.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 export const MAX_LINES = 10;
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'fish', 'ksh', 'env', 'login', 'timeout', 'nohup']);
@@ -104,7 +104,7 @@ export async function run(event, env = process.env) {
 }
 
 const isMain = () => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) {
   const arg = process.argv[2];

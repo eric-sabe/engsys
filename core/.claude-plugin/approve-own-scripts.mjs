@@ -14,8 +14,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseHookInput, recordHookTelemetry, resolvePluginRoot } from '../lib/harness-io.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 // Low-risk bookkeeping only: liveness registry + watchdog, GitHub watch/snapshot, ledger heartbeat, the
 // single-call ticks (renew-if-due + snapshot delta + heartbeat-when-due, engsys#123),
@@ -128,7 +128,7 @@ async function main() {
 
 // Run as a hook only when executed directly (tests import approvable()).
 const isMain = (() => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 })();
 if (isMain) {
   main().catch(() => {}).finally(() => process.exit(0));
