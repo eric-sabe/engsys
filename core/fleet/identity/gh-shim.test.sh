@@ -136,12 +136,10 @@ check "190: the in-tree shim with both copies ahead of the real gh" tok_default 
 # that prints the real answer, then 500 KB more, and dies of SIGPIPE when its reader stops) must still mark the copy as a shim:
 # read through a pipe into grep -q under pipefail, the SIGPIPE read as "not a shim", and the copies exec'd each other (exit 126).
 mkdir -p "$T/headbin"
-printf '#!/usr/bin/env bash
-%q "$@" || exit $?
-[ "${1:-}" = -c ] && [ "${2:-}" = 4096 ] || exit 0
-exec awk %q
-' "$(command -v head)" \
-  'BEGIN { for (i = 0; i < 10000; i++) print "a line written after the first 4 KB, long enough to fill the pipe" }' >"$T/headbin/head"
+FILLER_AWK='BEGIN { for (i = 0; i < 10000; i++) print "a line written after the first 4 KB, long enough to fill the pipe" }'
+# shellcheck disable=SC2016 # the stub's own text: its "$@" and ${1:-} expand when the stub runs, not here
+printf '#!/usr/bin/env bash\n%q "$@" || exit $?\n[ "${1:-}" = -c ] && [ "${2:-}" = 4096 ] || exit 0\nexec awk %q\n' \
+  "$(command -v head)" "$FILLER_AWK" >"$T/headbin/head"
 chmod +x "$T/headbin/head"
 check "385: a head that writes on after the marker: shim copy A still reaches the real gh" tok_default \
   "$(cd "$T/norepo" && env -u GH_APP_OWNER -u ENGSYS_GH_SHIM_HOPS PATH="$T/headbin:$T/ckA/identity/bin:$T/ckB/identity/bin:$T/realbin:$PATH" GH_APP_ENV_FILE="$T/gh-app.env" "$T/ckA/identity/bin/gh" pr list 2>&1)"
