@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
-import { addedLinesOf, baseRefProblem, braceBound, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
+import { addedLinesOf, baseRefProblem, braceBound, coCommitHiddenDiagnostic, coCommitNamedPaths, coCommitSections, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, hasCoCommitJustification, justifyUndeclaredTouches, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
 import { contractRecord } from './issue-contract.mjs';
 import { matchTripwires } from './tripwire-paths.mjs';
 import { compileGlob } from './security-sensitive.mjs';
@@ -50,14 +50,22 @@ describe('contract-check.mjs (#147)', () => {
       assert.equal(failRes.status, 'undeclared_touches');
       assert.deepEqual(failRes.undeclaredTouches, ['stacks/db/prisma/SKILL.md']);
 
-      // 2. Adding ### Co-commit justification allows the undeclared path with a warning
+      // 2. A ### Co-commit justification that names the undeclared path allows it with a warning (#387: it must name it)
       const passRes = verifyContract({
+        repoRoot: tmpDir,
+        issueBodies: [issueBody],
+        changedFiles: ['core/lib/spec-slice.mjs', 'stacks/db/prisma/SKILL.md'],
+        prBody: '## Summary\n\n### Co-commit justification\n- `stacks/db/prisma/SKILL.md`: shared type export needed by prisma skill.\n',
+      });
+      assert.equal(passRes.ok, true);
+      // 3. #387: the same section without the path clears nothing
+      const vague = verifyContract({
         repoRoot: tmpDir,
         issueBodies: [issueBody],
         changedFiles: ['core/lib/spec-slice.mjs', 'stacks/db/prisma/SKILL.md'],
         prBody: '## Summary\n\n### Co-commit justification\nShared type export needed by prisma skill.\n',
       });
-      assert.equal(passRes.ok, true);
+      assert.deepEqual([vague.ok, vague.status, vague.unjustifiedTouches], [false, 'undeclared_touches', ['stacks/db/prisma/SKILL.md']]);
       assert.ok(
         passRes.warnings.some((w) => w.startsWith('Undeclared file touches permitted via ### Co-commit justification')),
         'the co-commit warning is among the warnings (legacy_meta may accompany it)',
@@ -2121,5 +2129,416 @@ describe('#378 the bounded matchers agree with the old ones on ordinary input, a
     });
     assert.equal(r.exitCode, 8);
     assert.ok(r.escalations.some((h) => h.source === 'diff' && h.path === 'svc/ab/x.ts'), JSON.stringify(r.escalations));
+  });
+});
+
+// #387: a co-commit justification clears only the files it names (NA-SDD-4 as tightened). verifyContract is the one
+// function both gates run: start-gate.mjs --phase pr --pr-body-file and Merge Monster's preflight (contract-check
+// --pr-body-file with the PR's own body).
+describe('#387 a co-commit justification clears only the files it names', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  /** verifyContract at the pr phase for a diff of core/lib/x.mjs plus `extra` undeclared paths, judged with `prBody`. */
+  const check = (prBody, extra = ['core/foo.js', 'core/bar.js']) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', ...extra], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const sec = (text) => `## Summary\n\nThe fix.\n\n### Co-commit justification\n\n${text}\n\n## Test plan\n\nnpm test\n`;
+  const verdict = (r) => [r.ok, r.status, r.unjustifiedTouches];
+
+  it('AC1: a section naming core/foo.js does not clear an undeclared core/bar.js, and the error names core/bar.js', () => {
+    const r = check(sec('- `core/foo.js`: the shared helper moved.'));
+    assert.deepEqual(verdict(r), [false, 'undeclared_touches', ['core/bar.js']]);
+    assert.deepEqual(r.undeclaredTouches, ['core/foo.js', 'core/bar.js'], 'both stay listed');
+    assert.match(r.errors.join('\n'), /globs that the ### Co-commit justification section does not name: core\/bar\.js\. If they are intentional, name each one/);
+    assert.ok(!/core\/foo\.js/.test(r.errors.join('\n')), 'the named path is not in the error');
+    assert.ok(r.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: core/foo.js'), 'and is permitted with a warning');
+  });
+
+  it('AC2: a section naming every undeclared path clears them, in each form this repo\'s PR bodies use', () => {
+    const forms = {
+      'a bullet per file, in backticks': '- `core/foo.js`: the helper.\n- `core/bar.js`: its caller.',
+      'two code spans in one bullet': '- `core/foo.js`, `core/bar.js`: the helper and its caller.',
+      'a paragraph, backticks with trailing punctuation': '`core/foo.js` is outside the touches, and so is `core/bar.js`.',
+      'bare words with trailing punctuation': 'core/foo.js: the helper.\n\ncore/bar.js, its caller.',
+      'in parentheses and bold': 'The helper (`core/foo.js`) and **core/bar.js**.',
+      'in a fenced block inside the section': '```\ncore/foo.js\ncore/bar.js\n```',
+      'split across two sections': '- `core/foo.js`: the helper.\n\n## Other\n\nx\n\n#### Co-commit justification\n\n- `core/bar.js`: its caller.',
+    };
+    for (const [label, text] of Object.entries(forms)) {
+      const r = check(sec(text));
+      assert.deepEqual(verdict(r), [true, 'ok', []], label);
+      assert.ok(r.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: core/foo.js, core/bar.js'), label);
+    }
+    assert.deepEqual(verdict(check(sec('- `./core/foo.js` and `core\\bar.js`'))), [true, 'ok', []], 'a leading ./ and a backslash are normalized as the touches check does');
+  });
+
+  it('AC3: a section naming no path clears nothing', () => {
+    for (const text of ['Both files change with the fix.', 'needed', 'The workflow changes with the fix.', '- the helper and its caller']) {
+      const r = check(sec(text));
+      assert.deepEqual(verdict(r), [false, 'undeclared_touches', ['core/foo.js', 'core/bar.js']], text);
+      assert.equal(r.warnings.filter((w) => w.includes('permitted via')).length, 0, text);
+    }
+  });
+
+  it('a name only near the path, a glob, another case or a name outside the section clears nothing', () => {
+    const one = ['core/bar.js'];
+    const cases = {
+      'a glob that matches it': '- `core/**`: everything.',
+      'a star glob': '- `core/*.js`',
+      'a prefix of it': '- `core/bar`',
+      'a longer path containing it': '- `xcore/bar.js` and `core/bar.js.bak`',
+      'another letter case': '- `Core/bar.js`',
+      'joined to other text': '- core/bar.jsx',
+      'a zero-width space inside': '- `core/bar​.js`',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.deepEqual(verdict(check(sec(text), one)), [false, 'undeclared_touches', one], label);
+    assert.deepEqual(verdict(check('## Summary\n\n`core/bar.js` changed.\n\n### Co-commit justification\n\nThe caller.\n', one)), [false, 'undeclared_touches', one], 'named in another section');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\nThe caller.\n\n## Notes\n\n- `core/bar.js`\n', one)), [false, 'undeclared_touches', one], 'named after the section ends');
+  });
+
+  it('the four inputs from the #388 review, and comments GitHub does not render, are not a section that names the path', () => {
+    const one = ['core/bar.js'];
+    const cases = {
+      'the heading inside a fenced code block': '## Summary\n\n```md\n### Co-commit justification\n\n- `core/bar.js`\n```\n',
+      'the heading inside a tilde fence': '~~~\n### Co-commit justification\ncore/bar.js\n~~~\n',
+      '### and the title on two lines': '###\nCo-commit justification\n\n- `core/bar.js`\n',
+      'the heading after U+2028': 'Summary. ### Co-commit justification - `core/bar.js`\n',
+      'a section of a zero-width space only': '### Co-commit justification\n​\n\n## Notes\n\n`core/bar.js`\n',
+      'the heading inside an HTML comment': '<!--\n### Co-commit justification\n\n- `core/bar.js`\n-->\n',
+      'the name inside an HTML comment in the section': '### Co-commit justification\n\nThe caller. <!-- `core/bar.js` -->\n',
+      'the name inside an HTML comment block in the section': '### Co-commit justification\n\nThe caller.\n<!--\ncore/bar.js\n-->\n',
+      'the name after an unclosed comment': '### Co-commit justification\n\nThe caller. <!-- core/bar.js\n',
+    };
+    for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
+    // Controls: each rule, not the path, is what fails the cases above.
+    assert.deepEqual(verdict(check('## Summary\n\n```md\nx\n```\n\n### Co-commit justification\n\n- `core/bar.js`\n', one)), [true, 'ok', []], 'a closed fence before the heading');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js` <!-- note -->\n', one)), [true, 'ok', []], 'a comment beside the name');
+    assert.deepEqual(verdict(check('Summary.\r### Co-commit justification\r- `core/bar.js`\r', one)), [true, 'ok', []], 'a bare CR is a line break');
+  });
+
+  it('coCommitSections, coCommitNamedPaths and hasCoCommitJustification', () => {
+    assert.deepEqual(coCommitSections('## A\n\nx\n\n### Co-commit justification\n\none\n\n# B\n\ntwo\n'), ['\none\n']);
+    assert.deepEqual(coCommitSections('### Co-commit justification\n\n```\n# not a heading\n```\nafter\n'), ['\n```\n# not a heading\n```\nafter\n']);
+    assert.deepEqual([...coCommitNamedPaths('### Co-commit justification\n\n- `a b/c.md` (and **x/y.ts**).\n')].filter((n) => n.includes('/')), ['a b/c.md', 'x/y.ts'], 'a code span whole, and each word outside code spans');
+    assert.equal(hasCoCommitJustification('### Co-commit justification\n​ ⁠\n'), false, 'format characters and spaces only');
+    assert.equal(hasCoCommitJustification('### Co-commit justification\n\nWhy.\n'), true);
+    assert.equal(hasCoCommitJustification('### Co-commit justification\n<!-- hidden -->\n'), false, 'a comment only');
+    assert.deepEqual(justifyUndeclaredTouches(['a/x', 'b/y'], '### Co-commit justification\n`b/y`\n'), { cleared: ['b/y'], unjustified: ['a/x'], hints: [] });
+  });
+
+  it('the section parser is linear: a 64 KB body of unclosed comments, fences and headings is judged in well under a second', () => {
+    for (const unit of ['<!--', '```\n', '### Co-commit justification\n', '`', 'a/b ']) {
+      const body = `### Co-commit justification\n\n${unit.repeat(Math.floor(65536 / unit.length))}`;
+      const t0 = performance.now();
+      justifyUndeclaredTouches(['core/bar.js'], body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
+  });
+});
+
+// #387 review round 1 (PR #407): only text a reader of the rendered PR body sees can name a path; the start gate lists
+// a rename's two paths, as preflight does; and an unnamed file's error says what to write.
+describe('#387 review round 1: visible text only, renames at both gates, and errors that say what to write', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody, extra) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r1-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', ...extra], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const one = ['core/bar.js'];
+  const verdict = (r) => [r.ok, r.status, r.unjustifiedTouches];
+
+  it('I1a: a comment opened mid-line hides the rest of the body, the heading included', () => {
+    const cases = {
+      'a comment that reopens on the same line': 'Intro\n\n<!-- a --> <!-- b\n\n### Co-commit justification\n\n- `core/bar.js`\n',
+      'a comment opened after an HTML tag': '<div>x <!--\n\n### Co-commit justification\n\n- `core/bar.js`\n',
+      'a comment opened at the end of a paragraph': 'Intro text <!--\n### Co-commit justification\n- `core/bar.js`\n-->\n',
+      'a comment that splits the path': '### Co-commit justification\n\n- core/<!-- x -->bar.js\n',
+    };
+    for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
+    assert.deepEqual(verdict(check('Intro <!-- a -->\n\n### Co-commit justification\n\n- `core/bar.js`\n', one)), [true, 'ok', []], 'control: a closed comment before the heading');
+  });
+
+  it('I1b: link syntax with no visible text names nothing', () => {
+    const cases = {
+      'a link reference definition': '### Co-commit justification\n\nThe caller.\n\n[ref]: core/bar.js\n',
+      'an indented link reference definition': '### Co-commit justification\n\nThe caller.\n\n   [ref]: core/bar.js "t"\n',
+      'a link title': '### Co-commit justification\n\n[the caller](https://example.com "core/bar.js")\n',
+      'a link destination with spaces': '### Co-commit justification\n\n[the caller]( core/bar.js )\n',
+      'a link destination': '### Co-commit justification\n\n[the caller](core/bar.js)\n',
+      'image alt text': '### Co-commit justification\n\n![ core/bar.js ](https://example.com/x.png)\n',
+    };
+    for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
+    // Round 2: a link's visible text no longer counts either; a unit with link syntax names nothing (fails closed).
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n[`core/bar.js`](https://example.com/b)\n', one)), [false, 'undeclared_touches', one], 'a code span as link text');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js`: the caller.\n- [docs](https://example.com/b)\n', one)), [true, 'ok', []], 'control: the path in its own bullet');
+  });
+
+  it('a setext heading or a thematic break ends the section, as GitHub renders it', () => {
+    for (const under of ['-----', '=====', '---']) {
+      const body = `### Co-commit justification\n\n- \`core/foo.js\`: x\n\nNotes\n${under}\n\n- \`core/bar.js\`\n`;
+      assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], under);
+    }
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/foo.js`: x\n\n---\n\n`core/bar.js`\n', one)), [false, 'undeclared_touches', one], 'a thematic break');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js`: x\n- two\n', one)), [true, 'ok', []], 'control: a list item is not an underline');
+  });
+
+  it('I1b: link stripping is linear: 64 KB of unclosed [ and ]( is judged in well under a second', () => {
+    for (const unit of ['[', '](', '[a](', '![', '[x]: ']) {
+      const body = `### Co-commit justification\n\n${unit.repeat(Math.floor(65536 / unit.length))}`;
+      const t0 = performance.now();
+      justifyUndeclaredTouches(one, body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
+  });
+
+  it('M1: the start gate lists both paths of a rename, as preflight does', () => {
+    const sb = sandbox();
+    try {
+      commitOnBase(sb.repo, { 'outside/a.mjs': 'export const a = 1;\n' });
+      commitOnBranch(sb.repo, { 'outside/a.mjs': null, 'core/lib/a.mjs': 'export const a = 1;\n' });
+      const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE.replace('docs/specs/feat.md#Architecture', 'docs/specs/feat.md#Testing Strategy')], baseRef: 'refs/remotes/origin/trunk', prBody: '', checkTestIds: false });
+      assert.deepEqual([r.status, r.undeclaredTouches], ['undeclared_touches', ['outside/a.mjs']], 'the old path is a touch outside core/lib/**');
+      const named = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE.replace('docs/specs/feat.md#Architecture', 'docs/specs/feat.md#Testing Strategy')], baseRef: 'refs/remotes/origin/trunk', prBody: '### Co-commit justification\n\n- `outside/a.mjs`: moved into core/lib.\n', checkTestIds: false });
+      assert.deepEqual([named.ok, named.unjustifiedTouches], [true, []], 'naming the old path clears it');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('M2: each unnamed file\'s error gives the exact path to write, and says when the body used a short name or a sibling', () => {
+    const files = ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'core/lib2/issue-contract.mjs', 'docs/x.md'];
+    const r = check('### Co-commit justification\n\n- `SKILL.md` and `merge-monster/SKILL.md`: the docs.\n- `core/lib2/issue-contract.mjs` and its test: the fix.\n', files);
+    assert.deepEqual(r.unjustifiedTouches, ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'docs/x.md']);
+    const msg = r.errors.join('\n');
+    assert.match(msg, /Write these exact paths in the section: `core\/skills\/merge-monster\/SKILL\.md`, `core\/lib2\/issue-contract\.test\.mjs`, `docs\/x\.md`\./);
+    assert.match(msg, /core\/skills\/merge-monster\/SKILL\.md is named only as merge-monster\/SKILL\.md; write the full path\./, 'the longest short name');
+    assert.match(msg, /core\/lib2\/issue-contract\.test\.mjs is not named; the section names core\/lib2\/issue-contract\.mjs, and "and its test" or a sibling does not count\./);
+    assert.ok(!/docs\/x\.md is (not|named)/.test(msg), 'no hint for a path the body does not come near');
+  });
+});
+
+// #387 review round 2 (PR #407): CommonMark links and raw HTML are not regular, so the section is read in units and
+// fails closed per unit. A unit is a list item (a bullet line up to the next bullet line or blank line) or a paragraph
+// (lines between blank lines). After code spans are taken out, a unit holding `[`, `]`, a `<` before a letter, `/`, `!`
+// or `?`, or an escaped backtick names nothing. Raw-text HTML elements (`<script>`, `<style>`, `<template>`, ...),
+// processing instructions, declarations and CDATA hide the body up to their close, as comments do.
+describe('#387 review round 2: a unit with link or HTML syntax names nothing', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody, extra = ['core/bar.js']) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r2-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', ...extra], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const cleared = (body, extra) => check(body, extra).unjustifiedTouches.length === 0;
+  const sec = (text) => `### Co-commit justification\n\nThe caller.\n\n${text}\n`;
+
+  it('the eleven round-2 bodies (each checked against GitHub\'s renderer) clear nothing', () => {
+    const cases = {
+      'a nested bracket in link text': '[a [b] c]( core/bar.js )',
+      'a link destination on the next line': '[the caller](\ncore/bar.js\n)',
+      'link text split across lines': '[the\ncaller]( core/bar.js )',
+      'a ( inside a title': "[x](https://e 'core/bar.js (1)')",
+      'a definition with its destination on the next line': '[ref]:\ncore/bar.js',
+      'a definition with its title on the next line': '[ref]: https://e\n"core/bar.js"',
+      'a reference label': '[the caller][ core/bar.js ]\n\n[core/bar.js]: https://example.com',
+      'a nested bracket in image alt text': '![a [b] c]( core/bar.js )',
+      'an image inside a link': '[![x](https://example.com/i.png)]( core/bar.js )',
+      'a raw HTML title after = ': '<a href="https://example.com" title= "core/bar.js" >the caller</a>',
+      'a raw HTML alt after = ': '<img src="https://example.com/x.png" alt= "core/bar.js" >',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), false, label);
+  });
+
+  it('the earlier probe bodies, and the other raw HTML forms, clear nothing', () => {
+    const cases = {
+      'a link reference definition': '[ref]: core/bar.js',
+      'a link title': '[the caller](https://example.com "core/bar.js")',
+      'a destination with spaces': '[the caller]( core/bar.js )',
+      'image alt text': '![ core/bar.js ](https://example.com/x.png)',
+      'a footnote definition (fails closed)': 'See[^1].\n\n[^1]: core/bar.js',
+      'a full reference link': '[the caller][r]\n\n[r]: https://example.com/core/bar.js',
+      'an autolink-like tag': '<core/bar.js>',
+      'a hidden span': '<span hidden> core/bar.js </span>',
+      'a styled div': '<div style="display:none"> core/bar.js </div>',
+      'an empty comment <!--> (fails closed)': '<!--> core/bar.js',
+      'an empty comment <!---> (fails closed)': '<!---> core/bar.js',
+      'a style element across a blank line': 'Text <style>\n\ncore/bar.js\n\n</style>',
+      'a script element': '<script>\n\n- `core/bar.js`\n\n</script>',
+      'a template element': '<TEMPLATE>\n\n- `core/bar.js`\n',
+      'a collapsed details element': '<details><summary>files</summary>\n\ncore/bar.js\n\n</details>',
+      'a processing instruction': '<?php\n\n- `core/bar.js`\n\n?>',
+      'a CDATA section': '<![CDATA[\n\n- `core/bar.js`\n\n]]>',
+      'a declaration': '<!DOCTYPE x\n\n- `core/bar.js`\n\n>',
+      'an escaped backtick': '\\`[x]( core/bar.js )\\`',
+      'escaped backticks around a link whose title holds the path': "\\`[x](u '\\` core/bar.js \\`')\\`",
+      'a bullet indented four spaces continues the paragraph': 'Text [x](\n    - core/bar.js)',
+      'an ordered item other than 1 continues the paragraph': 'Text [x](\n2. core/bar.js)',
+      'an empty bullet continues the paragraph': 'Text [x](\n*\ncore/bar.js)',
+      'a lazy continuation line of a voided item': '- see [x](\ncore/bar.js)',
+      'an honest link (fails closed: write the path as text)': '- [core/bar.js](https://example.com)',
+      'a code span inside a link': '- [`core/bar.js`](https://example.com)',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), false, label);
+    // The error still says what to write.
+    assert.match(check(sec('- [core/bar.js](https://example.com)')).errors.join('\n'), /Write these exact paths in the section: `core\/bar\.js`\./);
+  });
+
+  it('a bullet or paragraph without link or HTML syntax still names its paths', () => {
+    const cases = {
+      'brackets inside a code span': '- `core/bar.js`: replaces `a[0]` and `[x](y)`.',
+      'a voided bullet next to a clean one': '- [x](https://example.com): context.\n- `core/bar.js`: the caller.',
+      'a clean bullet after a voided paragraph': 'See [x](https://example.com).\n- `core/bar.js`: the caller.',
+      'a clean paragraph after a blank line': 'See [x](https://example.com).\n\n`core/bar.js` is the caller.',
+      'a numbered list': '1. `core/foo.js`\n2. `core/bar.js`',
+      'a nested bullet': '- context [x](u)\n  - `core/bar.js`',
+      'a code span the link syntax only sits in': '`[x](` core/bar.js `)`',
+      'a double-backtick code span holding a backtick': '- ``a`[b]`` and `core/bar.js`',
+      'a closed comment before the name': '<!-- a --><!-- b --> core/bar.js',
+      'text after a comment that ends at its first -->, as in HTML': '<!-- a <!-- b --> core/bar.js -->',
+      'a fenced block (its text is literal, brackets included)': '```\n[x](u) core/bar.js\n```',
+      'a less-than sign before a space or digit': '- `core/bar.js`: n < 3 and 2<4.',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), true, label);
+  });
+
+  it('a double-backtick span is matched by run length, so an unmatched single backtick does not hide a link', () => {
+    // `` opens a span only an equal run closes; here none does, so both runs are literal and the link is live.
+    assert.equal(cleared(sec('``x`[y]( core/bar.js )')), false);
+  });
+
+  it('the unit reader is linear: 64 KB hostile bodies are judged in well under a second', () => {
+    const units = ['`', '``', '`a', '[', '- ', '<a', '\n- x', '\n\n', '<!--', '<script', '<?', '<![CDATA[', '- `x`\n'];
+    for (const unit of units) {
+      const body = `### Co-commit justification\n\n${unit.repeat(Math.floor(65536 / unit.length))}`;
+      const t0 = performance.now();
+      justifyUndeclaredTouches(['core/bar.js'], body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
+  });
+});
+
+// #387: the whole-body strip fails closed before code spans are read, so its cost is made visible: when it hides a
+// justification heading, or a strip that never closes starts inside a section, the error says where.
+describe('#387: the error says when hidden HTML hides the justification', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r3-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const msg = (r) => r.errors.join('\n');
+
+  it('a tag quoted in backticks above the section hides it, and the error names the opener and its line', () => {
+    const r = check('## Summary\n\nComments now open with `<!--` anywhere.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n');
+    assert.deepEqual([r.ok, r.unjustifiedTouches], [false, ['core/bar.js']]);
+    assert.match(msg(r), /The ### Co-commit justification section is hidden by an unclosed `<!--` at line 3; GitHub may show it, but the gate reads it as hidden\. Close it or remove it\./);
+    const s = check('## Summary\n\nThe `<script>` element is stripped.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n');
+    assert.match(msg(s), /hidden by an unclosed `<script` at line 3;/);
+  });
+
+  it('the reworded form, naming the element in words, passes', () => {
+    const r = check('## Summary\n\nComments now open with an HTML comment opener anywhere, and the script element is stripped.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n');
+    assert.deepEqual([r.ok, r.unjustifiedTouches], [true, []]);
+  });
+
+  it('a closed element around the heading, and an unclosed opener inside the section, are named too', () => {
+    const closed = check('<details>\n\n### Co-commit justification\n\n- `core/bar.js`\n\n</details>\n');
+    assert.match(msg(closed), /The ### Co-commit justification section is hidden by `<details` at line 1 \(closed at line 7\); GitHub may show it, but the gate reads it as hidden\. Close it or remove it\./);
+    const inside = check('### Co-commit justification\n\nSee `<!--` here.\n\n- `core/bar.js`\n');
+    assert.match(msg(inside), /Part of the ### Co-commit justification section is hidden by an unclosed `<!--` at line 3; GitHub may show it, but the gate reads it as hidden\. Close it or remove it\./);
+  });
+
+  it('the diagnostic is linear: 64 KB of headings and closed or unclosed openers', () => {
+    for (const unit of ['### Co-commit justification\n<!-- x -->\n', '<!--', '### Co-commit justification\n', '<details>\n']) {
+      const body = unit.repeat(Math.floor(65536 / unit.length));
+      const t0 = performance.now();
+      coCommitHiddenDiagnostic(body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
+  });
+
+  it('no hidden-HTML sentence when the strip hides nothing of the section', () => {
+    const r = check('Intro <!-- closed -->\n\n### Co-commit justification\n\n- `core/foo.js`\n');
+    assert.equal(r.ok, false);
+    assert.ok(!/hidden by/.test(msg(r)), msg(r));
+  });
+});
+
+// #387 review round 3 (PR #407): a section with any HTML line names nothing, a bullet opens a unit only where it can
+// interrupt a paragraph (inside a list item too), and the hidden-section diagnostic blames only what really hides it.
+describe('#387 review round 3: a section-wide HTML ban, the interruption test everywhere, and a precise diagnostic', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r4-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const cleared = (body) => check(body).unjustifiedTouches.length === 0;
+  const sec = (text) => `### Co-commit justification\n\nThe caller.\n\n${text}\n`;
+
+  it('the round-3 bodies clear nothing', () => {
+    const cases = {
+      'a pre title across blank lines': '<pre title="\n\ncore/bar.js\n\n">x</pre>',
+      'a pre title holding a fence': '<pre title="\n\n```\ncore/bar.js\n```\n\n">x</pre>',
+      'a div title holding a fence': '<div title="\n```\ncore/bar.js\n```\n">x</div>',
+      'a p title holding a tilde fence': '<p title="\n~~~\ncore/bar.js\n~~~\n">x</p>',
+      'a 2. line inside a list item\'s link title': "- [the caller](https://example.com '\n  2. core/bar.js')",
+      'a 2. sibling inside an ordered item\'s link title': "1. [the caller](https://example.com '\n2. core/bar.js')",
+      'a lazy 2. line inside a list item\'s link title': "- [the caller](https://example.com '\n2. core/bar.js')",
+      'an HTML block around a plain bullet': '<div>\n\n- core/bar.js\n\n</div>',
+      'a closing tag alone': '- `core/bar.js`\n\n</div>',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), false, label);
+    assert.equal(cleared('<pre>\n\n### Co-commit justification\n\n- `core/bar.js`\n'), false, 'a pre opened above the section hides it');
+  });
+
+  it('the error says the section contains HTML, and at which line', () => {
+    const r = check('## Summary\n\nx\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n<div>note</div>\n');
+    assert.match(r.errors.join('\n'), /The ### Co-commit justification section contains HTML at line 9; write it as plain bullets\./);
+    const after = check('<!--\nnote\n-->\n### Co-commit justification\n\n- `core/bar.js`\n\n<div>x</div>\n');
+    assert.match(after.errors.join('\n'), /contains HTML at line 8;/, 'a multi-line comment above keeps the line numbers');
+  });
+
+  it('an honest plain section passes next to HTML elsewhere in the body, and a numbered list still names its paths', () => {
+    assert.equal(cleared('<div align="center">Banner</div>\n\n## Summary\n\n<img src="https://example.com/x.png">\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n## Notes\n\n<sub>small print</sub>\n'), true);
+    assert.equal(cleared(sec('1. `core/foo.js`: the helper.\n2. `core/bar.js`: the caller.')), true, 'a 2. item joins the unit above it, which has no link');
+    assert.equal(cleared(sec('- see [x](https://example.com)\n- `core/bar.js`: a - bullet with text still opens a unit')), true);
+    assert.equal(cleared(sec('- `core/bar.js`: n < 3, and 2<4 is fine.')), true, 'a < before a space or digit is not HTML');
+  });
+
+  it('the diagnostic skips a closed template comment when a visible section follows, and blames a later section\'s comment on nobody', () => {
+    const S = '### Co-commit justification\n\n- `core/a.js`: x\n';
+    assert.equal(coCommitHiddenDiagnostic(`<!--\n### Co-commit justification\n(fill in)\n-->\n\n## Summary\n\n${S}`), null, 'a closed template comment, a visible section below');
+    assert.equal(coCommitHiddenDiagnostic(`${S}\n## Notes\n\nSee \`<!--\` handling.\n`), null, 'an unclosed opener under a later heading');
+    assert.match(coCommitHiddenDiagnostic(`<!-- old\n### Co-commit justification\n-->\n\n## Summary\n`), /hidden by `<!--` at line 1 \(closed at line 3\)/, 'a closed run, and no visible section: reported');
+    assert.match(coCommitHiddenDiagnostic(`${S}See \`<!--\` here.\n\n- \`core/b.js\`\n`), /Part of the ### Co-commit justification section is hidden by an unclosed `<!--` at line 4/);
+    assert.match(coCommitHiddenDiagnostic(`## A\r\n\r\nx \`<details>\`\r\n\r\n${S.replace(/\n/g, '\r\n')}`), /hidden by an unclosed `<details` at line 3/, 'CRLF lines count once');
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // contract-check.mjs — pre-PR and pre-merge contract verification gate.
-// Validates `<!-- engsys:issue-meta -->`, enforces `touches` globs (with `### Co-commit justification`
-// override), resolves `spec_refs` via `spec-slice.mjs`, and verifies `CT-*` Testing Strategy case IDs.
+// Validates `<!-- engsys:issue-meta -->`, enforces `touches` globs (a `### Co-commit justification` section clears
+// the paths it names, #387), resolves `spec_refs` via `spec-slice.mjs`, and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
 import { hermeticGit } from './git-env.mjs';
@@ -112,17 +112,329 @@ export function parseIssueMeta(body) {
   return { present: true, valid: true, meta, error: null };
 }
 
+/** A `## Co-commit justification` heading (levels 2 to 4), alone on its line, in any letter case. */
+const CO_COMMIT_HEADING_RE = /^#{2,4}[ \t]+Co-commit[ \t]+justification[ \t]*$/i;
+/** Any ATX heading (levels 1 to 6): it ends a section. */
+const ANY_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+/** A setext heading underline, or a thematic break made of `-` or `=`. */
+const SETEXT_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+/** A fenced code block's opening line: its fence character, its length, and the rest of the line. */
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/** What opens HTML that can hide text across lines and blank lines, and what closes it (#407 review rounds 1 and 2). */
+const HIDDEN_HTML_OPEN_RE = /<!--|<\?|<!\[CDATA\[|<![A-Za-z]|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext|template|details|pre)(?=[\s/>]|$)/gi;
+
 /**
- * Check whether a PR body contains a non-empty `### Co-commit justification` section (NA-SDD-4).
+ * `text` with the HTML that can hide text removed, without a backtracking pattern: a comment (`<!--` to `-->`), a
+ * processing instruction (`<?` to `?>`), CDATA (`<![CDATA[` to `]]>`), a declaration (`<!X` to `>`), and a raw-text or
+ * inert element (`<script>`, `<style>`, `<textarea>`, `<template>` and the rest, to its closing tag, any letter case),
+ * `<details>`, whose body GitHub shows collapsed, and `<pre>`, whose attributes can run across blank lines.
+ * One that does not close hides the rest of the text. Wherever it opens, mid-line too, GitHub may hide what follows, so
+ * this fails closed. Each removed run becomes one space, so it never joins two words, plus one line holding a NUL
+ * placeholder for each line break it held, so line numbers stay those of the body and no blank line appears where
+ * there was none (a blank line would split a unit). Linear: every search starts after the last close.
+ */
+function withoutHiddenHtml(text) {
+  return stripHiddenHtml(text).out;
+}
+
+/** withoutHiddenHtml's work, with each removed run: → { out, ranges: [{ start, end, opener, closed }] }, in order. */
+function stripHiddenHtml(text) {
+  const lower = text.toLowerCase();
+  const ranges = [];
+  let out = '';
+  let i = 0;
+  const gap = (a, b) => ' ' + '\n\0 '.repeat((text.slice(a, b).match(/\r\n|\r|\n/g) || []).length);
+  for (;;) {
+    HIDDEN_HTML_OPEN_RE.lastIndex = i;
+    const m = HIDDEN_HTML_OPEN_RE.exec(text);
+    if (!m) return { out: out + text.slice(i), ranges };
+    out += text.slice(i, m.index);
+    const o = m[0];
+    const opener = o.length > 12 ? o.slice(0, 12) : o;
+    const unclosed = () => { ranges.push({ start: m.index, end: text.length, opener, closed: false }); return { out: out + gap(m.index, text.length), ranges }; };
+    const [closer, from] = m[1] ? [`</${m[1].toLowerCase()}`, m.index + o.length]
+      : o === '<!--' ? ['-->', m.index + 4] : o === '<?' ? ['?>', m.index + 2] : o.startsWith('<![') ? [']]>', m.index + o.length] : ['>', m.index + 2];
+    const close = m[1] === undefined && closer !== '>' ? text.indexOf(closer, from) : lower.indexOf(closer, from);
+    if (close === -1 || m[1]?.toLowerCase() === 'plaintext') return unclosed();
+    i = close + closer.length;
+    if (m[1]) { const gt = text.indexOf('>', i); if (gt === -1) return unclosed(); i = gt + 1; }
+    ranges.push({ start: m.index, end: i, opener, closed: true });
+    out += gap(m.index, i);
+  }
+}
+
+/**
+ * Why hidden HTML costs a body its justification, or null (#387): the whole-body strip runs before code spans are
+ * read, so a tag quoted in backticks (`` `<!--` ``) can hide a section GitHub shows. Names a removed run that covers a
+ * raw `### Co-commit justification` heading line when the run never closes, or when no justification section survives
+ * the strip (a closed template comment holding a heading, above a visible section, is not blamed). Else names an
+ * unclosed run that starts inside a justification section: after its heading and before the next heading of any level.
+ * Linear: the lines and the runs are both in order.
+ */
+export function coCommitHiddenDiagnostic(prBody) {
+  const text = String(prBody ?? '');
+  const { ranges } = stripHiddenHtml(text);
+  if (!ranges.length) return null;
+  const visible = coCommitSections(text).length > 0;
+  const lines = []; // { start, co, heading }
+  const re = /\r\n|\r|\n/g;
+  let start = 0;
+  for (;;) {
+    const m = re.exec(text);
+    const line = text.slice(start, m ? m.index : text.length);
+    lines.push({ start, co: CO_COMMIT_HEADING_RE.test(line), heading: ANY_HEADING_RE.test(line) || CO_COMMIT_HEADING_RE.test(line) });
+    if (!m) break;
+    start = m.index + m[0].length;
+  }
+  const lineAt = (idx) => {
+    let lo = 0, hi = lines.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lines[mid].start <= idx) lo = mid; else hi = mid - 1; }
+    return lo + 1;
+  };
+  const say = (r) => (r.closed ? `\`${r.opener}\` at line ${lineAt(r.start)} (closed at line ${lineAt(r.end - 1)})` : `an unclosed \`${r.opener}\` at line ${lineAt(r.start)}`);
+  const tail = '; GitHub may show it, but the gate reads it as hidden. Close it or remove it.';
+  let q = 0;
+  for (const l of lines) {
+    if (!l.co) continue;
+    while (q < ranges.length && ranges[q].end <= l.start) q += 1;
+    if (q < ranges.length && ranges[q].start <= l.start && (!ranges[q].closed || !visible)) return `The ### Co-commit justification section is hidden by ${say(ranges[q])}${tail}`;
+  }
+  const last = ranges[ranges.length - 1];
+  if (!last.closed) {
+    let under = null; // the heading the run starts under
+    for (const l of lines) { if (l.start > last.start) break; if (l.heading) under = l; }
+    if (under?.co && under.start < last.start) return `Part of the ### Co-commit justification section is hidden by ${say(last)}${tail}`;
+  }
+  return null;
+}
+
+/**
+ * The text of each `### Co-commit justification` section of a PR body (NA-SDD-4, #387), as a reviewer sees it. HTML
+ * that can hide text is removed from the whole body first (withoutHiddenHtml), so a heading or a name after any `<!--`
+ * is not seen. Lines end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block is not a heading;
+ * the heading must start its line (no list marker, quote or BOM before it), and `###` and the title must be on one line.
+ * A section runs to the next heading of any level outside a fence, ATX or setext, or to a `---` thematic break.
+ * → [string]
+ */
+export function coCommitSections(prBody) {
+  return sectionsWithLines(prBody).map((x) => x.text);
+}
+
+/** coCommitSections with each section's first body line (1-based; the strip keeps line numbers). → [{ text, line }] */
+function sectionsWithLines(prBody) {
+  const lines = withoutHiddenHtml(String(prBody ?? '')).split(/\r\n|\r|\n/);
+  const sections = [];
+  let cur = null;
+  let fence = null; // { ch, len } while inside a fenced code block
+  for (const [n, line] of lines.entries()) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      if (cur) cur.push(line);
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = { ch: open[1][0], len: open[1].length };
+      if (cur) cur.push(line);
+      continue;
+    }
+    if (CO_COMMIT_HEADING_RE.test(line)) {
+      cur = [];
+      sections.push({ lines: cur, line: n + 2 });
+      continue;
+    }
+    if (ANY_HEADING_RE.test(line)) {
+      cur = null;
+      continue;
+    }
+    // A setext underline (`Notes` over `-----` or `=====`) makes the line above it a heading, so it ends the section
+    // and takes that line with it; a thematic break (`---` after a blank line) ends it too. Both fail closed.
+    if (SETEXT_RE.test(line)) {
+      if (cur && cur.length && cur[cur.length - 1].trim()) cur.pop();
+      cur = null;
+      continue;
+    }
+    if (cur) cur.push(line);
+  }
+  return sections.map((x) => ({ text: x.lines.join('\n'), line: x.line }));
+}
+
+/** An HTML line in a justification section: a `<` before a letter or `/`, after at most three spaces (#407 round 3). */
+const SECTION_HTML_RE = /^ {0,3}<[A-Za-z/]/;
+
+/**
+ * The body line of the first HTML line in a justification section, or null (#407 review round 3). A section holding
+ * one names nothing: an honest justification never needs HTML, and HTML blocks and attributes can hide text across
+ * blank lines and fences in ways the unit reader cannot follow.
+ */
+export function coCommitHtmlLine(prBody) {
+  for (const { text, line } of sectionsWithLines(prBody)) {
+    const i = text.split('\n').findIndex((l) => SECTION_HTML_RE.test(l));
+    if (i !== -1) return line + i;
+  }
+  return null;
+}
+
+/** A path as the touches check compares it: forward slashes, no leading `./`. */
+const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+
+/** A list item's first line: `-`, `*`, `+`, or a number with `.` or `)`, indented at most three spaces. → [, bullet, number, rest] */
+const BULLET_RE = /^ {0,3}(?:([-*+])|(\d{1,9})[.)])(?:[ \t]+(.*))?$/;
+
+/**
+ * A section's units (#407 review round 2): a list item (a bullet line up to the next bullet line or blank line, lazy
+ * continuation lines included) or a paragraph (lines between blank lines). A bullet line starts a unit only where
+ * CommonMark lets it interrupt a paragraph, inside a list item too (#407 review round 3): its item is not empty, and an
+ * ordered one starts at 1. Joining a real sibling item only fails closed. Any other line continues the unit, so a unit is never split where GitHub joins the lines. A
+ * fenced code block is a literal unit: GitHub shows its text as written. → [{ literal, text }]
+ */
+function sectionUnits(text) {
+  const units = [];
+  let cur = null;
+  let fence = null; // { ch, len, lines } while inside a fenced code block: its text is literal
+  for (const line of text.split('\n')) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      else fence.lines.push(line);
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = { ch: open[1][0], len: open[1].length, lines: [] };
+      units.push({ literal: true, lines: fence.lines });
+      cur = null;
+      continue;
+    }
+    if (!line.trim()) { cur = null; continue; }
+    const b = BULLET_RE.exec(line);
+    const opens = b && (cur === null || (Boolean(b[3]?.trim()) && (b[1] !== undefined || Number(b[2]) === 1)));
+    if (opens || cur === null) { cur = [line]; units.push({ literal: false, lines: cur }); continue; }
+    cur.push(line);
+  }
+  return units.map((u) => ({ literal: u.literal, text: u.lines.join('\n') }));
+}
+
+/**
+ * A unit's code spans, matched as CommonMark matches them: a backtick run opens a span that only the next run of the
+ * same length closes, and a run with no such partner is literal. → { rest: the unit with each span as a space, spans }.
+ * O(n log n): each opener finds its partner by binary search in the runs of its length.
+ */
+function splitCodeSpans(text) {
+  const runs = [];
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== '`') { i += 1; continue; }
+    let j = i;
+    while (j < text.length && text[j] === '`') j += 1;
+    runs.push([i, j - i]);
+    i = j;
+  }
+  const byLen = new Map();
+  runs.forEach(([, len], r) => { if (!byLen.has(len)) byLen.set(len, []); byLen.get(len).push(r); });
+  const spans = [];
+  let rest = '';
+  let from = 0;
+  for (let r = 0; r < runs.length; r++) {
+    const [start, len] = runs[r];
+    const same = byLen.get(len);
+    let lo = 0, hi = same.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (same[mid] <= r) lo = mid + 1; else hi = mid; }
+    if (lo === same.length) continue; // no partner: literal backticks
+    const q = same[lo];
+    spans.push(text.slice(start + len, runs[q][0]));
+    rest += `${text.slice(from, start)} `;
+    from = runs[q][0] + runs[q][1];
+    r = q;
+  }
+  return { rest: rest + text.slice(from), spans };
+}
+
+/** Link or raw-HTML syntax outside code spans, or an escaped backtick: such a unit names nothing (#407 review round 2). */
+const UNIT_VOID_RE = /[[\]]|<[A-Za-z/!?]|\\`/;
+
+/**
+ * The paths a PR body's `### Co-commit justification` sections name (#387): in each unit (sectionUnits) without link
+ * or HTML syntax, the content of each inline code span (`` `core/a.mjs` ``) and each word outside them with surrounding
+ * parentheses, braces, quotes, asterisks, tildes and trailing punctuation taken off (`core/a.mjs:`). Exact strings, case-sensitive,
+ * normalized as normPath; a glob, a short name or a relative name names only itself. A unit that holds `[`, `]`, a `<`
+ * before a letter, `/`, `!` or `?`, or an escaped backtick, outside its code spans, names nothing: CommonMark links and
+ * raw HTML are not regular, so a unit that could hide text fails closed rather than being parsed (#407 review round 2).
+ * → Set
+ */
+export function coCommitNamedPaths(prBody) {
+  const names = new Set();
+  for (const section of coCommitSections(prBody)) {
+    if (section.split('\n').some((l) => SECTION_HTML_RE.test(l))) continue; // the section-wide HTML ban
+    for (const { literal, text: unit } of sectionUnits(section)) {
+      let rest = unit;
+      let spans = [];
+      if (!literal) {
+        if (unit.includes('\\`')) continue;
+        ({ rest, spans } = splitCodeSpans(unit));
+        if (UNIT_VOID_RE.test(rest)) continue;
+      }
+      for (const sp of spans) {
+        const t = sp.replace(/\n/g, ' ').trim();
+        if (t) names.add(normPath(t));
+      }
+      for (const w of rest.replace(/\0/g, ' ').split(/\s+/)) {
+        const t = w.replace(/^[({"'*~]+/, '').replace(/[)}>"'*~,;:.!?]+$/, '');
+        if (t) names.add(normPath(t));
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether a PR body has a `### Co-commit justification` section with visible content (NA-SDD-4): whitespace and format
+ * characters such as a zero-width space do not count. A section clears only the paths it names (coCommitNamedPaths).
  */
 export function hasCoCommitJustification(prBody) {
-  const text = String(prBody ?? '');
-  const m = text.match(/^#{2,4}\s+Co-commit\s+justification\s*$/im);
-  if (!m) return false;
-  const after = text.slice(m.index + m[0].length);
-  const nextHeading = after.search(/^#{1,4}\s+/m);
-  const sectionBody = (nextHeading === -1 ? after : after.slice(0, nextHeading)).trim();
-  return sectionBody.length > 0;
+  return coCommitSections(prBody).some((t) => t.replace(/[\s\p{Cf}\0]/gu, '').length > 0);
+}
+
+/**
+ * Split undeclared touches by a PR body's co-commit justification (NA-SDD-4 as tightened by #387): a path is cleared
+ * only when a section names it exactly. → { cleared: [path], unjustified: [path] }
+ */
+export function justifyUndeclaredTouches(undeclared, prBody) {
+  const names = coCommitNamedPaths(prBody);
+  const cleared = [];
+  const unjustified = [];
+  for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
+  return { cleared, unjustified, hints: nearMissHints(unjustified, names) };
+}
+
+/** `dir/` and the name's stem (up to its first `.`): `core/lib/a.test.mjs` → `core/lib/` + `a`. */
+function siblingKey(p) {
+  const slash = p.lastIndexOf('/');
+  const base = p.slice(slash + 1);
+  const dot = base.indexOf('.');
+  return `${p.slice(0, slash + 1)}\0${dot > 0 ? base.slice(0, dot) : base}`;
+}
+
+/**
+ * For each unnamed path the section came near, one sentence saying what to write instead (#407 review M2): a shorter
+ * name that ends the path at a `/` (`SKILL.md`, `merge-monster/SKILL.md`), the longest one, or else a named sibling in
+ * the same directory with the same stem (`a.mjs` for `a.test.mjs`, as "and its test" leaves it). Linear in the paths'
+ * depth and the names. → [string]
+ */
+function nearMissHints(unjustified, names) {
+  const siblings = new Map();
+  for (const n of names) if (n.includes('/') && !siblings.has(siblingKey(n))) siblings.set(siblingKey(n), n);
+  const hints = [];
+  for (const f of unjustified) {
+    const p = normPath(f);
+    let short = null;
+    for (let i = p.indexOf('/'); i !== -1 && short === null; i = p.indexOf('/', i + 1)) if (names.has(p.slice(i + 1))) short = p.slice(i + 1);
+    if (short !== null) { hints.push(`${p} is named only as ${short}; write the full path.`); continue; }
+    const sib = siblings.get(siblingKey(p));
+    if (sib !== undefined && sib !== p) hints.push(`${p} is not named; the section names ${sib}, and "and its test" or a sibling does not count.`);
+  }
+  return hints;
 }
 
 /**
@@ -1019,6 +1331,7 @@ export function verifyContract({
       exitCode: ok ? 0 : own ? own[1] : 1,
       phase,
       undeclaredTouches: [],
+      unjustifiedTouches: [],
       implicitTouches: [],
       specEdits: [],
       missingCaseIds: [],
@@ -1107,7 +1420,7 @@ export function verifyContract({
   let files = [];
   let undeclaredTouches = [];
   const unboundedTouches = []; // changed files no touches glob covers and at least one could not be checked (#378)
-  let coCommitAllowed = false;
+  let unjustifiedTouches = []; // undeclared touches no co-commit justification section names (#387)
   if (!start) {
     files = changedFiles;
     if (!Array.isArray(files) && baseRefProblem(baseRef)) {
@@ -1116,7 +1429,8 @@ export function verifyContract({
       files = [];
     } else if (!Array.isArray(files)) {
       try {
-        const raw = hermeticGit(repoRoot, ['diff', '--name-only', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
+        // --no-renames: both paths of a rename, as preflight lists them (previous_filename), so the gates agree (#407 M1).
+        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
         files = raw
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -1161,15 +1475,21 @@ export function verifyContract({
         for (const h of pathEscalations(mine, sensitiveGlobs, { meter: meters.diff })) escalations.push({ issue: label, source: 'diff', ...h });
       }
     }
-    coCommitAllowed = hasCoCommitJustification(prBody);
-    if (undeclaredTouches.length > 0 && !coCommitAllowed) {
+    // NA-SDD-4 as tightened by #387: a co-commit justification clears only the paths it names.
+    const { cleared, unjustified, hints } = justifyUndeclaredTouches(undeclaredTouches, prBody);
+    unjustifiedTouches = unjustified;
+    if (unjustified.length > 0) {
+      const section = coCommitSections(prBody).length > 0;
+      // The paths to copy, in backticks, and what the body came near (#407 review M2); both capped, so the message stays bounded.
+      const copy = unjustified.slice(0, 50).map((f) => `\`${normPath(f)}\``).join(', ') + (unjustified.length > 50 ? `, and ${unjustified.length - 50} more` : '');
+      const hidden = coCommitHiddenDiagnostic(prBody);
+      const htmlLine = coCommitHtmlLine(prBody);
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')}. If they are intentional, explain them in a ### Co-commit justification section of the PR body and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}.${hidden ? ` ${hidden}` : ''}${htmlLine ? ` The ### Co-commit justification section contains HTML at line ${htmlLine}; write it as plain bullets.` : ''} If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
       );
-    } else if (undeclaredTouches.length > 0 && coCommitAllowed) {
-      warnings.push(
-        `Undeclared file touches permitted via ### Co-commit justification: ${undeclaredTouches.join(', ')}`,
-      );
+    }
+    if (cleared.length > 0) {
+      warnings.push(`Undeclared file touches permitted via ### Co-commit justification: ${cleared.join(', ')}`);
     }
   }
 
@@ -1315,7 +1635,7 @@ export function verifyContract({
   }
 
   const status =
-    undeclaredTouches.length > 0 && !coCommitAllowed
+    unjustifiedTouches.length > 0
       ? 'undeclared_touches'
       : unboundedTouches.length > 0
         ? 'glob_unbounded'
@@ -1331,6 +1651,7 @@ export function verifyContract({
 
   return result(status, {
     undeclaredTouches,
+    unjustifiedTouches,
     unboundedTouches,
     implicitTouches: start ? [] : implicitTouches,
     specEdits,

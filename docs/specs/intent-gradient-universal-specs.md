@@ -690,6 +690,33 @@ When several apply, the lowest exit code above 1 wins.
   `spec_not_shipped` unless the diff sets that spec to `shipped` with a non-empty Outcome.
 - **Bug regression test.** At `--phase pr`, the bug spec's `CT-*` id must appear in an added line of the
   diff, else `regression_test_missing`.
+- **Co-commit justification (NA-SDD-4, as tightened by #387).** At `--phase pr` a changed file outside every
+  issue's `touches` is cleared only when a `### Co-commit justification` section of the PR body names it.
+  The rule is the exact path, as the diff lists it: case-sensitive, compared after the touches check's
+  normalization (backslashes to `/`, no leading `./`). A name is the content of an inline code span (``
+  `core/lib/x.mjs` ``) or a word with surrounding parentheses, quotes, asterisks and trailing punctuation
+  removed. A glob names only itself, so `core/**` clears nothing, and a short or relative name (`SKILL.md`)
+  names only itself. Only visible text counts, and the rule fails closed rather than parse CommonMark links.
+  HTML that can hide text is removed from the whole body first: comments, processing instructions,
+  declarations, CDATA, and raw-text or collapsed elements (`<script>`, `<style>`, `<template>`, `<details>`
+  and the like) up to their close. One that does not close hides the rest of the body, wherever it opens;
+  `<pre>` is stripped too. A section with any line that starts, after up to three spaces, with `<` before a
+  letter or `/` names nothing, and the error gives that line. A section is then read in units: a list item
+  (a bullet line up to the next bullet line or blank line) or a paragraph. A bullet line opens a unit only
+  where it could interrupt a paragraph, inside a list item too: not empty, and an ordered item only from 1.
+  A unit that holds `[`, `]`, a `<` before a letter, `/`, `!` or `?`, or an escaped backtick, outside its
+  code spans, names nothing, so a path inside link text does not count either. Code spans are matched by
+  backtick run length, and a fenced code block is literal text. The heading is `##` to `####` and `Co-commit
+  justification` on one line that starts with `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside
+  a fenced code block is not one. A section runs to the next heading of any level, ATX or setext, or to a
+  `---` thematic break. A body may have several sections, and their names add up. Each unnamed file fails
+  `undeclared_touches`, is listed in `unjustifiedTouches`, and the error gives the exact path to write and
+  says when the body used a short name or a sibling instead. When the strip hides a justification heading
+  and the run never closes or no section survives, or an unclosed opener starts inside a section (before the
+  next heading), the error names the opener and its line. `verifyContract` applies the rule, and the start
+  gate lists a rename's two paths (`git diff --no-renames`) as preflight does (`previous_filename`), so the
+  start gate (`start-gate.mjs --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body)
+  agree.
 - **`core/lib/tripwire-paths.mjs`** (new) is the one shared path list: migrations and schema,
   `.github/**`, IaC and Docker, auth paths, prompt and model files, the § 5 control paths, dependency
   manifests and lockfiles. Used by bug escalation and by `/promote`'s pre-pass. Each entry names the
@@ -1318,6 +1345,17 @@ Decisions recorded before closeout:
     at both gates and accepts any non-empty section without requiring it to name the files. #377's criterion that "a
     body naming other files does not clear them" is held in its weak form: an empty section, or text outside the
     section, clears nothing. Its strict form (the section must name each undeclared path, at both gates) moved to #387.
+- **#387: a co-commit justification clears only the files it names, at both gates.**
+  - The matching rule is the exact path, never a glob (Architecture § 6). A glob in the section would let
+    `**` clear every file, which is the vague justification this rule removes.
+  - There is no grace period and no warning-first release. The merge gate applies only where Merge
+    Monster is active (§ 8); elsewhere the operator merges by hand. A PR that fails is fixed by editing
+    its body, with no new commit, and the error names each file to add. A warning-first release would
+    keep the weak rule at the one gate that has authority, behind a switch whose off state is that rule.
+  - The PR #407 review replayed the 13 recent merged PRs that have `touches` meta. Two would fail although
+    both explain their files: #399 ("`core/lib/issue-contract.mjs` and its test") and #375 (short names
+    such as `SKILL.md`). Exact paths stay. The error gives the exact path to write and says when the body
+    used a short name or a sibling, and the docs say both forms name nothing.
 
 ### Operator decisions, 2026-12-10 (P9 review, PR #391)
 
