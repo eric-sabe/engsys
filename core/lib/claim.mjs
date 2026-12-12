@@ -56,10 +56,9 @@
 // anchored grammar, never from free text, and a takeover always requires the caller's own
 // `--takeover` flag — nothing in the issue body can force one.
 
-import { fileURLToPath } from 'node:url';
-import fs from 'node:fs';
 import { ghApiClient } from './gate-check.mjs';
 import { FLEET_ID_RE, loadFederation, resolveFederationFile, checkFleetId } from '../fleet/lib/federation.mjs';
+import { isMainEntry } from './is-main.mjs';
 
 export { FLEET_ID_RE };
 
@@ -544,7 +543,7 @@ export async function main(argv, { api = ghApiClient(), env = process.env, cwd =
 }
 
 const isMain = () => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) {
   main(process.argv.slice(2)).then(
