@@ -690,6 +690,18 @@ When several apply, the lowest exit code above 1 wins.
   `spec_not_shipped` unless the diff sets that spec to `shipped` with a non-empty Outcome.
 - **Bug regression test.** At `--phase pr`, the bug spec's `CT-*` id must appear in an added line of the
   diff, else `regression_test_missing`.
+- **Co-commit justification (NA-SDD-4, as tightened by #387).** At `--phase pr` a changed file outside
+  every issue's `touches` is cleared only when a `### Co-commit justification` section of the PR body
+  names it. The rule is the exact path, as the diff lists it: case-sensitive, compared after the touches
+  check's normalization (backslashes to `/`, no leading `./`). A name is the content of an inline code
+  span (`` `core/lib/x.mjs` ``) or a word with surrounding brackets, quotes, asterisks, backticks and
+  trailing punctuation removed. A glob names only itself, so `core/**` clears nothing. The heading is
+  `##` to `####` and `Co-commit justification` on one line that starts with `#`; lines end only at
+  `\n`, `\r\n` or `\r`. A heading inside a fenced code block or an HTML comment block is not one. A
+  section runs to the next heading of any level, and an HTML comment inside it does not count. A body
+  may have several sections, and their names add up. Each unnamed file fails `undeclared_touches` and is
+  listed in `unjustifiedTouches` and in the error. `verifyContract` applies the rule, so the start gate
+  (`start-gate.mjs --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body) agree.
 - **`core/lib/tripwire-paths.mjs`** (new) is the one shared path list: migrations and schema,
   `.github/**`, IaC and Docker, auth paths, prompt and model files, the § 5 control paths, dependency
   manifests and lockfiles. Used by bug escalation and by `/promote`'s pre-pass. Each entry names the
@@ -1318,6 +1330,13 @@ Decisions recorded before closeout:
     at both gates and accepts any non-empty section without requiring it to name the files. #377's criterion that "a
     body naming other files does not clear them" is held in its weak form: an empty section, or text outside the
     section, clears nothing. Its strict form (the section must name each undeclared path, at both gates) moved to #387.
+- **#387: a co-commit justification clears only the files it names, at both gates.**
+  - The matching rule is the exact path, never a glob (Architecture § 6). A glob in the section would let
+    `**` clear every file, which is the vague justification this rule removes.
+  - There is no grace period and no warning-first release. The merge gate applies only where Merge
+    Monster is active (§ 8); elsewhere the operator merges by hand. A PR that fails is fixed by editing
+    its body, with no new commit, and the error names each file to add. A warning-first release would
+    keep the weak rule at the one gate that has authority, behind a switch whose off state is that rule.
 
 ### Operator decisions, 2026-12-10 (P9 review, PR #391)
 

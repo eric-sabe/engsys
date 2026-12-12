@@ -467,6 +467,18 @@ spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
 needs a trusted bug spec on the issue (`bug_spec_missing`, exit 6) and fails
 `bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path.
 
+**A co-commit justification names each file (NA-SDD-4, engsys#387).** Preflight
+passes the PR's own body to contract-check, which clears a changed file outside
+the closing issues' `touches` only when a `### Co-commit justification` section
+of that body names the file's exact path, as the diff lists it: in backticks
+(`` `core/lib/x.mjs` ``) or as a word, usually one bullet per file with the
+reason. A glob, a directory or a section that names no file clears nothing. The
+heading must start its line and is not seen inside a fenced code block or an
+HTML comment, and a name inside an HTML comment does not count. Each file left
+unnamed fails `undeclared_touches`, and the error names it; the fix is an edit
+of the PR body, and the next run judges the new body. The start gate
+(`start-gate.mjs --phase pr --pr-body-file`) runs the same function.
+
 **Bug rules at the merge gate (engsys#376, Architecture § 6).** Preflight is
 the authority for both P6 bug rules, which the start gate only previews. For
 a closing issue whose trusted meta is `track: bug`:

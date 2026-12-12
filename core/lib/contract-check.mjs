@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // contract-check.mjs — pre-PR and pre-merge contract verification gate.
-// Validates `<!-- engsys:issue-meta -->`, enforces `touches` globs (with `### Co-commit justification`
-// override), resolves `spec_refs` via `spec-slice.mjs`, and verifies `CT-*` Testing Strategy case IDs.
+// Validates `<!-- engsys:issue-meta -->`, enforces `touches` globs (a `### Co-commit justification` section clears
+// the paths it names, #387), resolves `spec_refs` via `spec-slice.mjs`, and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
 import { hermeticGit } from './git-env.mjs';
@@ -112,17 +112,118 @@ export function parseIssueMeta(body) {
   return { present: true, valid: true, meta, error: null };
 }
 
+/** A `## Co-commit justification` heading (levels 2 to 4), alone on its line, in any letter case. */
+const CO_COMMIT_HEADING_RE = /^#{2,4}[ \t]+Co-commit[ \t]+justification[ \t]*$/i;
+/** Any ATX heading (levels 1 to 6): it ends a section. */
+const ANY_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+/** A fenced code block's opening line: its fence character, its length, and the rest of the line. */
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/** `text` with each HTML comment removed (an unclosed one hides the rest), without a backtracking pattern. */
+function withoutHtmlComments(text) {
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const open = text.indexOf('<!--', i);
+    if (open === -1) return out + text.slice(i);
+    out += `${text.slice(i, open)} `;
+    const close = text.indexOf('-->', open + 4);
+    if (close === -1) return out;
+    i = close + 3;
+  }
+}
+
 /**
- * Check whether a PR body contains a non-empty `### Co-commit justification` section (NA-SDD-4).
+ * The text of each `### Co-commit justification` section of a PR body (NA-SDD-4, #387), as a reviewer sees it. Lines
+ * end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block or an HTML comment block is not
+ * a heading; the heading must start its line (no list marker, quote or BOM before it), and `###` and the title must be
+ * on one line. A section runs to the next heading of any level outside a fence or comment. HTML comments inside it,
+ * which GitHub does not render, are removed. → [string]
+ */
+export function coCommitSections(prBody) {
+  const lines = String(prBody ?? '').split(/\r\n|\r|\n/);
+  const sections = [];
+  let cur = null;
+  let fence = null; // { ch, len } while inside a fenced code block
+  let comment = false; // inside an HTML comment block
+  for (const line of lines) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      if (cur) cur.push(line);
+      continue;
+    }
+    if (comment) {
+      if (line.includes('-->')) comment = false;
+      if (cur) cur.push(line);
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = { ch: open[1][0], len: open[1].length };
+      if (cur) cur.push(line);
+      continue;
+    }
+    if (/^ {0,3}<!--/.test(line) && !line.slice(line.indexOf('<!--') + 4).includes('-->')) {
+      comment = true;
+      if (cur) cur.push(line);
+      continue;
+    }
+    if (CO_COMMIT_HEADING_RE.test(line)) {
+      cur = [];
+      sections.push(cur);
+      continue;
+    }
+    if (ANY_HEADING_RE.test(line)) {
+      cur = null;
+      continue;
+    }
+    if (cur) cur.push(line);
+  }
+  return sections.map((l) => withoutHtmlComments(l.join('\n')));
+}
+
+/** A path as the touches check compares it: forward slashes, no leading `./`. */
+const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+
+/**
+ * The paths a PR body's `### Co-commit justification` sections name (#387): the content of each inline code span
+ * (`` `core/a.mjs` ``), and each word with surrounding brackets, quotes, asterisks, backticks and trailing punctuation
+ * taken off (`core/a.mjs:`). Exact strings, case-sensitive, normalized as normPath; a glob names only itself. → Set
+ */
+export function coCommitNamedPaths(prBody) {
+  const names = new Set();
+  for (const text of coCommitSections(prBody)) {
+    for (const m of text.matchAll(/`([^`\n]+)`/g)) {
+      const t = m[1].trim();
+      if (t) names.add(normPath(t));
+    }
+    for (const w of text.split(/\s+/)) {
+      const t = w.replace(/^[(\[{<"'*`]+/, '').replace(/[)\]}>"'*`,;:.!?]+$/, '');
+      if (t) names.add(normPath(t));
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether a PR body has a `### Co-commit justification` section with visible content (NA-SDD-4): whitespace and format
+ * characters such as a zero-width space do not count. A section clears only the paths it names (coCommitNamedPaths).
  */
 export function hasCoCommitJustification(prBody) {
-  const text = String(prBody ?? '');
-  const m = text.match(/^#{2,4}\s+Co-commit\s+justification\s*$/im);
-  if (!m) return false;
-  const after = text.slice(m.index + m[0].length);
-  const nextHeading = after.search(/^#{1,4}\s+/m);
-  const sectionBody = (nextHeading === -1 ? after : after.slice(0, nextHeading)).trim();
-  return sectionBody.length > 0;
+  return coCommitSections(prBody).some((t) => t.replace(/[\s\p{Cf}]/gu, '').length > 0);
+}
+
+/**
+ * Split undeclared touches by a PR body's co-commit justification (NA-SDD-4 as tightened by #387): a path is cleared
+ * only when a section names it exactly. → { cleared: [path], unjustified: [path] }
+ */
+export function justifyUndeclaredTouches(undeclared, prBody) {
+  const names = coCommitNamedPaths(prBody);
+  const cleared = [];
+  const unjustified = [];
+  for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
+  return { cleared, unjustified };
 }
 
 /**
@@ -1018,6 +1119,7 @@ export function verifyContract({
       exitCode: ok ? 0 : own ? own[1] : 1,
       phase,
       undeclaredTouches: [],
+      unjustifiedTouches: [],
       implicitTouches: [],
       specEdits: [],
       missingCaseIds: [],
@@ -1106,7 +1208,7 @@ export function verifyContract({
   let files = [];
   let undeclaredTouches = [];
   const unboundedTouches = []; // changed files no touches glob covers and at least one could not be checked (#378)
-  let coCommitAllowed = false;
+  let unjustifiedTouches = []; // undeclared touches no co-commit justification section names (#387)
   if (!start) {
     files = changedFiles;
     if (!Array.isArray(files) && baseRefProblem(baseRef)) {
@@ -1160,15 +1262,17 @@ export function verifyContract({
         for (const h of pathEscalations(mine, sensitiveGlobs, { meter: meters.diff })) escalations.push({ issue: label, source: 'diff', ...h });
       }
     }
-    coCommitAllowed = hasCoCommitJustification(prBody);
-    if (undeclaredTouches.length > 0 && !coCommitAllowed) {
+    // NA-SDD-4 as tightened by #387: a co-commit justification clears only the paths it names.
+    const { cleared, unjustified } = justifyUndeclaredTouches(undeclaredTouches, prBody);
+    unjustifiedTouches = unjustified;
+    if (unjustified.length > 0) {
+      const section = coCommitSections(prBody).length > 0;
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs: ${undeclaredTouches.join(', ')}. If they are intentional, explain them in a ### Co-commit justification section of the PR body and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}. If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared.`,
       );
-    } else if (undeclaredTouches.length > 0 && coCommitAllowed) {
-      warnings.push(
-        `Undeclared file touches permitted via ### Co-commit justification: ${undeclaredTouches.join(', ')}`,
-      );
+    }
+    if (cleared.length > 0) {
+      warnings.push(`Undeclared file touches permitted via ### Co-commit justification: ${cleared.join(', ')}`);
     }
   }
 
@@ -1314,7 +1418,7 @@ export function verifyContract({
   }
 
   const status =
-    undeclaredTouches.length > 0 && !coCommitAllowed
+    unjustifiedTouches.length > 0
       ? 'undeclared_touches'
       : unboundedTouches.length > 0
         ? 'glob_unbounded'
@@ -1330,6 +1434,7 @@ export function verifyContract({
 
   return result(status, {
     undeclaredTouches,
+    unjustifiedTouches,
     unboundedTouches,
     implicitTouches: start ? [] : implicitTouches,
     specEdits,
