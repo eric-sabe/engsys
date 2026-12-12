@@ -379,10 +379,11 @@ export const MAX_SENSITIVE_GLOBS = 1000;
 export const MAX_GLOB_LENGTH = 500;
 
 /**
- * A `security_sensitive_globs` entry as an anchored RegExp, in the fleet's glob dialect (security-sensitive.mjs
- * `compileGlob`, which mm-preflight uses; it is not importable here because it loads mm-config.mjs, which copy mode does
- * not install, so contract-check.test.mjs checks the two agree): `*` and `?` stay in one segment, `**` crosses segments,
- * a leading `**` followed by a slash also matches at the root, and every other character is literal.
+ * A `security_sensitive_globs` entry as an anchored RegExp, in the fleet's glob dialect: `*` and `?` stay in one segment,
+ * `**` crosses segments, a leading `**` followed by a slash also matches at the root, and every other character is
+ * literal. No gate runs it: it backtracks on hostile input (#378, engsys#389). It is the reference the tests compare
+ * sensitiveGlobMatcher with, and it is the RegExp security-sensitive.mjs's compileGlob built before engsys#389. Both
+ * gates now match with sensitiveGlobMatcher (security-sensitive.mjs imports it), so they cannot disagree.
  */
 export function sensitiveGlobRegExp(glob) {
   let re = '';

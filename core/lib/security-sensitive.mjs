@@ -27,7 +27,7 @@
 //
 // Matching is bounded (engsys#389): a glob is matched by contract-check.mjs's sensitiveGlobMatcher, the start gate's own
 // matcher, so the two gates cannot disagree, and it runs in time linear in the path. decide() fails closed past a bound:
-// more than MAX_SENSITIVE_GLOBS entries, an entry longer than MAX_GLOB_LENGTH, or matching work past one globBudget()
+// more than MAX_SENSITIVE_GLOBS entries, an entry longer than MAX_GLOB_LENGTH, or matching work past DECIDE_BUDGET units
 // makes the PR require the verdict, with a reason. It never skips a file.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +47,13 @@ export const DEFAULT_LABEL = 'security';
 export const DEFAULT_REVIEW_LABEL = 'security-review-requested';
 
 export { MAX_SENSITIVE_GLOBS, MAX_GLOB_LENGTH };
+/**
+ * The work budget of one decide() call, in meter units (engsys#389): one per (path, entry) test plus the entry's length,
+ * and one per live matcher position per path character. 100 entries that start and end with a double star (`sec0`
+ * between them, and so on) over a 3,000-file PR with renames spend about 6e7, so ordinary configs fit. Full spend takes
+ * about 1 s on an idle machine.
+ */
+export const DECIDE_BUDGET = 5e8;
 
 /**
  * A glob → a matcher `{ glob, test(path, meter?) }` (see the dialect above): contract-check.mjs's sensitiveGlobMatcher,
@@ -81,8 +88,11 @@ export function loadPolicy(text) {
   };
 }
 
-/** → { required, reasons, matched }. Throws Error('security_file_list_unreadable: ...') when the list can't be trusted. */
-export function decide(policy, { files, changedFiles, labels }) {
+/**
+ * → { required, reasons, matched }. Throws Error('security_file_list_unreadable: ...') when the list can't be trusted.
+ * `meter` (default: a fresh DECIDE_BUDGET meter) is charged for glob matching; tests pass a smaller one.
+ */
+export function decide(policy, { files, changedFiles, labels }, { meter = globBudget(DECIDE_BUDGET) } = {}) {
   const reasons = [];
   const matched = [];
   const labelWant = policy.label.toLowerCase();
@@ -100,7 +110,6 @@ export function decide(policy, { files, changedFiles, labels }) {
     else {
       // One meter for the whole decision. Each (path, glob) test is charged the glob's length first, for the literal
       // prefix and suffix compare the matcher does unmetered, and then one unit per live position per path code unit.
-      const meter = globBudget();
       const res = policy.globs.map((g) => [g, compileGlob(g)]);
       const seen = new Set();
       const matchOf = (p) => {
