@@ -8,13 +8,15 @@
 // environment (--norc does not cover that variable; engsys#420), in two passes:
 //   1. each file as it is: any SC2337 fails, and so does a file ShellCheck cannot parse (SC1072, SC1073 or SC1089), since
 //      it was not checked; a *.tmpl file is exempt from the parse rule, because its {{PLACEHOLDERS}} are not shell until
-//      the installer renders them;
+//      the installer renders them. A unicode space ShellCheck reads as a space (SC1018) fails too: ShellCheck honours a
+//      directive spelled with one, such as a zero-width space after the `#` (review of #421);
 //   2. every file, as a copy with `set -o pipefail` added after its first line (the shebang or a `# shellcheck shell=`
 //      directive; before it otherwise), checked as bash: a library sourced into a script that sets pipefail
 //      (lib/harness/antigravity.sh, review of #405) is flagged too, and so is a file whose only pipefail is text in a heredoc
 //      (engsys#420). In the copy every `# shellcheck` directive is made inert (`# SHELLCHECK`, which ShellCheck ignores), so
-//      no disable of any form (disable=all, a rule range, a trailing directive) can hide a site. Line numbers are those of
-//      the real file.
+//      no disable of any form (disable=all, a rule range, a trailing directive) can hide a site. The rewrite stays within a
+//      line, but it can still change a heredoc whose terminator looks like a directive, so a copy ShellCheck cannot parse
+//      counts as unparsed too. Line numbers are those of the real file.
 // A `# shellcheck disable=` naming SC2337 in a tracked file fails as well.
 //
 // ShellCheck 0.12 added SC2337. Without ShellCheck, or with an older one, the check skips and says so. In GitHub Actions,
@@ -31,10 +33,13 @@ import { scrubbedGitEnv } from '../core/lib/git-env.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHEBANG = /^#!\s*(?:\S*\/)?(?:env\s+(?:-\S+\s+)*)?(?:ba)?sh(?:\s|$)/;
 const PARSE_FAILURES = new Set([1072, 1073, 1089]);
-// a ShellCheck directive (`# shellcheck disable=…`, also `#shellcheck` and trailing ones); pass 2 upper-cases the keyword,
-// which keeps every column and makes ShellCheck read the line as a plain comment
-const DIRECTIVE = /#(\s*)shellcheck\b/gi;
-const DISABLE_2337 = /#\s*shellcheck\s+disable=[^\n]*\b(?:SC)?2337\b/;
+const UNICODE_SPACE = 1018;
+// Between `#` and `shellcheck`, ShellCheck 0.12 accepts any space but a newline (JS \s covers the unicode ones) and a
+// zero-width space (U+200B, which \s does not), so both expressions use `(?:[^\S\n]|\u200B)`. It never takes a newline,
+// so a rewrite stays within its line. DIRECTIVE finds a directive (`# shellcheck disable=…`, also `#shellcheck` and
+// trailing ones); pass 2 upper-cases the keyword, which keeps every column and makes ShellCheck read a plain comment.
+const DIRECTIVE = /#((?:[^\S\n]|\u200B)*)shellcheck\b/gi;
+const DISABLE_2337 = /#(?:[^\S\n]|\u200B)*shellcheck(?:[^\S\n]|\u200B)+disable=[^\n]*\b(?:SC)?2337\b/;
 // a git hook's GIT_DIR must not steer these calls to another repo (core/skills/hermetic-git-tests)
 const GIT_ENV = scrubbedGitEnv(process.env, { isolateConfig: true });
 
@@ -95,12 +100,13 @@ const fmt = (file, line, column) => `${file}:${line}:${column}: SC2337 grep -q/-
 async function scan(root) {
   const files = trackedShellScripts(root);
   const errors = [];
-  const hits = new Set(), unparsed = new Set(), templates = new Set();
+  const hits = new Set(), unparsed = new Set(), templates = new Set(), unicodeSpaces = new Set();
   // pass 1: every file as it is
   const p1 = await shellcheck(root, files.map((f) => f.rel));
   errors.push(...p1.errors);
   for (const c of p1.comments) {
     if (c.code === 2337) hits.add(fmt(c.file, c.line, c.column));
+    else if (c.code === UNICODE_SPACE) unicodeSpaces.add(c.file);
     else if (PARSE_FAILURES.has(c.code)) (c.file.endsWith('.tmpl') ? templates : unparsed).add(c.file);
   }
   // pass 2: every file, with pipefail set after the first line and its ShellCheck directives made inert
@@ -119,6 +125,8 @@ async function scan(root) {
       const p2 = await shellcheck(tmp, [...shift.keys()], ['--shell=bash']);
       errors.push(...p2.errors);
       for (const c of p2.comments) {
+        // a copy that does not parse has drifted from the file pass 1 checked: report the file (once, if pass 1 did too)
+        if (PARSE_FAILURES.has(c.code) && !c.file.endsWith('.tmpl')) unparsed.add(c.file);
         if (c.code !== 2337) continue;
         const at = shift.get(c.file);
         hits.add(fmt(c.file, c.line > at ? c.line - 1 : c.line, c.column));
@@ -128,7 +136,10 @@ async function scan(root) {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   const disables = files.filter((f) => DISABLE_2337.test(f.text)).map((f) => f.rel);
-  return { files: files.map((f) => f.rel), hits: [...hits].sort(), unparsed: [...unparsed].sort(), templates: [...templates].sort(), disables, errors };
+  return {
+    files: files.map((f) => f.rel), hits: [...hits].sort(), unparsed: [...unparsed].sort(), templates: [...templates].sort(),
+    unicodeSpaces: [...unicodeSpaces].sort(), disables, errors,
+  };
 }
 
 const version = shellcheckVersion();
@@ -229,12 +240,49 @@ test('SHELLCHECK_OPTS in the environment cannot turn SC2337 off', { skip: tooOld
   }
 });
 
+// engsys#420 review of #421: a zero-width space, a rewrite that crossed a line, and SHELLCHECK_OPTS on the version probe
+test('a zero-width space between # and shellcheck neither hides a site nor slips past the disable ban', { skip: tooOld && why }, async () => {
+  const r = await scanPlanted({
+    // ShellCheck 0.12 honours this directive (it only notes SC1018, a unicode space)
+    'zw.sh': '#!/usr/bin/env bash\nset -euo pipefail\n#\u200Bshellcheck disable=SC2337\nls | grep -q foo\n',
+  });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(lines(r), ['zw.sh:4']);
+  assert.deepEqual(r.disables, ['zw.sh']);
+  assert.deepEqual(r.unicodeSpaces, ['zw.sh'], 'SC1018, a unicode space ShellCheck reads as a space, fails on its own');
+});
+
+test('the pass-2 rewrite never crosses a line, and a copy that no longer parses counts as unparsed', { skip: tooOld && why }, async () => {
+  const r = await scanPlanted({
+    // `#` ends one heredoc line and the next is its terminator `shellcheck`: a rewrite across the newline would turn the
+    // terminator into SHELLCHECK, and the heredoc would swallow the rest of the file
+    'lib/x.sh': '#!/usr/bin/env bash\nmk() {\n  cat <<shellcheck\nbody #\nshellcheck\n}\nls | grep -q foo\n',
+    // a terminator that is itself a directive-looking line, under a delimiter spelled \#\shellcheck: the copy rewrites the
+    // terminator but not the delimiter, so it no longer parses, and the file is reported, not skipped
+    'lib/q.sh': '#!/usr/bin/env bash\nmk() {\n  cat <<\\#\\shellcheck\nbody\n#shellcheck\n}\nls | grep -q foo\n',
+  });
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.hits.some((h) => h.startsWith('lib/x.sh:7:6:')), `lib/x.sh:7:6 is a site; got ${JSON.stringify(r.hits)}`);
+  assert.deepEqual(r.unparsed, ['lib/q.sh'], 'pass 2 could not parse its copy, so the file was not fully checked');
+});
+
+test('SHELLCHECK_OPTS in the environment cannot make the version probe fail, and so the check skip', { skip: tooOld && why }, () => {
+  const saved = process.env.SHELLCHECK_OPTS;
+  process.env.SHELLCHECK_OPTS = '--bogus';
+  try {
+    assert.deepEqual(shellcheckVersion(), version);
+  } finally {
+    if (saved === undefined) delete process.env.SHELLCHECK_OPTS; else process.env.SHELLCHECK_OPTS = saved;
+  }
+});
+
 test('no tracked shell script has an SC2337 site, with or without pipefail, every one parses, and none disables SC2337', { skip: tooOld && why }, async () => {
   const r = await scan(ROOT);
   assert.ok(r.files.length > 100, `expected the repo's shell scripts, found ${r.files.length}`);
   assert.deepEqual(r.errors, []);
   assert.deepEqual(r.hits, [], 'grep -q, -m or -L at the end of a pipe under pipefail: capture the input and use <<<, or use < <(cmd)');
   assert.deepEqual(r.unparsed, [], 'ShellCheck could not parse these, so they were not checked');
+  assert.deepEqual(r.unicodeSpaces, [], 'a unicode space (SC1018): retype it as a plain space');
   assert.deepEqual(r.disables, [], 'fix the pipe instead of disabling SC2337');
   if (r.templates.length) console.log(`# not parsed (templates with placeholders): ${r.templates.join(', ')}`);
 });
