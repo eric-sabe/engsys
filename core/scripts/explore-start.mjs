@@ -187,11 +187,15 @@ const MAX_LINK_HOPS = 40;
  * Does following the symlink at `linkPath` leave the worktree? `targets` maps every symlink path in the commit to its
  * target. The target is walked a component at a time from the link's directory, and a component that is itself a
  * symlink in the commit is replaced by its target, as the kernel would; `..` above the root, an absolute target on the
- * way, a target holding a non-ASCII character, or more than 40 hops (a loop) leaves. Run with exact and with folded
+ * way, a target holding a non-ASCII character, any symlink of the commit whose own path holds one, or more than 40
+ * hops (a loop) leaves. Run with exact and with folded
  * lookups (foldPath, the same key for the walked path and the map), and leaving under either counts, because a
  * case-insensitive disk resolves `D/..` or `ſ/..` through a link named `d` or `s`. Pure.
  */
 export function symlinkLeaves(linkPath, targets) {
+  // Any symlink of the commit whose own path holds a non-ASCII character: a folding disk may resolve an ASCII component
+  // through it (`a/ss` through a link named `a/ẞ`), and no fold here is certain to agree with the disk's, so fail closed.
+  if ([...targets.keys()].some((p) => /[^\x00-\x7f]/.test(p))) return true;
   return [false, true].some((fold) => {
     const key = fold ? foldPath : (s) => s;
     const map = new Map([...targets].map(([p, t]) => [key(p), t]));

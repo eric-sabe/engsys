@@ -686,7 +686,8 @@ t_hooks() { # <runner> <tag>
       .gitlab-ci.yml .circleci/config.yml .GitHub/workflows/y.yml .HUSKY/x Claude.md .circleci \
       .pre-commit-config.yaml lefthook.yml .lefthook.yml lefthook-local.yml Lefthook.YML .lefthook/pre-commit/x.sh .lefthook-local/x \
       src/CLAUDE.md docs/deep/AGENTS.md CLAUDE.local.md .vscode/tasks.json .VSCode/Tasks.json .vscode \
-      lefthook.yaml .lefthook.yaml lefthook.json Lefthook.toml .config/lefthook.yml .config; do
+      lefthook.yaml .lefthook.yaml lefthook.json Lefthook.toml .config/lefthook.yml .config \
+      lefthook.jsonc lefthook-local.json .config/lefthook.yaml .config/lefthook-local.toml; do
     h_branch spike/x
     git -C "$HR" update-index --add --cacheinfo "100644,$(echo x | git -C "$HR" hash-object -w --stdin),$cp"
     git -C "$HR" commit -q -m add
@@ -733,9 +734,10 @@ t_hooks() { # <runner> <tag>
   h_branch spike/x; mkdir -p "$HR/docs/.github" "$HR/src/.husky" "$HR/lefthook" "$HR/.vscode"; echo x >"$HR/docs/.github/x.yml"; echo x >"$HR/src/.husky/y"
   echo x >"$HR/CLAUDE.md.bak"; echo x >"$HR/src/lefthook.yml"; echo x >"$HR/lefthook/x.yml"; echo x >"$HR/src/.pre-commit-config.yaml"
   echo x >"$HR/docs/CLAUDE.local.md"; echo '{}' >"$HR/.vscode/settings.json"; mkdir -p "$HR/.config"; echo x >"$HR/.config/other.yml"
-  echo x >"$HR/src/lefthook.json"; commit "$HR" nested
+  echo x >"$HR/src/lefthook.json"; mkdir -p "$HR/.config/lefthookx" "$HR/lefthook"; echo x >"$HR/.config/lefthookx/y"; echo x >"$HR/lefthook/x.json"
+  commit "$HR" nested
   run_hook "$H" "refs/heads/spike/x $(sha_of HEAD) refs/heads/spike/x $ZERO${NL}"
-  h_passed "CT-IG-55 control [$tag]: nested docs/.github, src/.husky, src/lefthook.yml, lefthook/x.yml, src/.pre-commit-config.yaml, docs/CLAUDE.local.md, .vscode/settings.json, .config/other.yml, src/lefthook.json and CLAUDE.md.bak are not control paths"
+  h_passed "CT-IG-55 control [$tag]: nested docs/.github, src/.husky, src/lefthook.yml, lefthook/x.yml, src/.pre-commit-config.yaml, docs/CLAUDE.local.md, .vscode/settings.json, .config/other.yml, src/lefthook.json, .config/lefthookx/y, lefthook/x.json and CLAUDE.md.bak are not control paths"
   # Hostile paths: printed escaped, never executed or taken as options.
   h_branch proto/x; mkdir -p "$HR/.claude"; echo x >"$HR/.claude/a${NL}b.json"; echo x >"$HR/--output=pwned"; commit "$HR" hostile
   run_hook "$H" "refs/heads/proto/x $(sha_of HEAD) refs/heads/proto/x $ZERO${NL}"

@@ -142,6 +142,7 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     withSandbox((sb) => {
       for (const p of ['.pre-commit-config.yaml', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml', '.lefthook/pre-commit/x.sh', 'src/CLAUDE.md', 'docs/AGENTS.md', 'CLAUDE.local.md',
         '.vscode/tasks.json', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml',
+        'lefthook.jsonc', 'lefthook-local.json', '.config/lefthook.yaml', '.config/lefthook-local.toml',
         '.envrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'keys/id_ecdsa_sk', 'keys/id_ed25519_sk', '.npmrc', '.aws/credentials', 'config/.env/prod']) {
         const before = sb.remote();
         sb.write(p, 'x\n');
@@ -251,6 +252,7 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
         ['u2', [['a/\u00e9', '.'], ['a/e', 'e\u0301/../..']], 'a/e'],
         ['u3', [['a/s', '.'], ['fixtures/settings.txt', '../a/\u017F/\u017F/../../../clone/.env']], 'fixtures/settings.txt'],
         ['u4', [['a/\u017F', '.'], ['a/e', 's/../..']], 'a/e'],
+        ['u5', [['a/\u1E9E', '.'], ['fixtures/settings.txt', '../a/ss/ss/../../../clone/.env']], 'fixtures/settings.txt'],
       ]) {
         const before = sb.remote();
         for (const [p, t] of links) {

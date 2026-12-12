@@ -1544,7 +1544,7 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
     assert.ok(listed.length >= 16, listed.join(', '));
     assert.deepEqual(controlPathList().sort(), listed);
     for (const p of ['.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', '.lefthook*/**', '**/claude.md', '**/agents.md', 'claude.local.md', '.vscode/tasks.json',
-      'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml']) {
+      'lefthook*.yaml', '.lefthook.yaml', 'lefthook*.json', 'lefthook*.jsonc', 'lefthook*.toml', '.config/lefthook*']) {
       assert.ok(listed.includes(p), `§ 5 lists ${p} (#395)`);
     }
     assert.equal(exploreStart.CONTROL_PATHS, CONTROL_PATHS, 'explore-start re-exports the one list');
@@ -1567,8 +1567,10 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
    *   - every letter sits in a bracket of its own two cases, `[Xx]`: a bracket such as `[HX]`, or a bare letter, is
    *     refused (a bare letter would make that position case-sensitive);
    *   - every directory has both its bare-name pattern and its `<dir>/*` pattern;
-   *   - in the file block, the one `*` + `/` + `*` arm (no action) splits the arms: patterns before it hold no `*` (a shell `*`
-   *     crosses `/`), patterns after it hold no `/` (no path with a `/` reaches them);
+   *   - in the file block, guard arms made only of `*` and `/` (no action) stop every path with at least as many `/`,
+   *     in decreasing order (`*`, `/`, `*`, `/`, `*`, then `*`, `/`, `*`). A pattern must be reachable (fewer `/` than the
+   *     last guard), and a pattern with a `*` must sit right under the guard with one `/` more than it holds, so a path
+   *     that reaches it has exactly the pattern's `/` and the shell `*` (which crosses `/`) cannot take one;
    *   - every other arm returns 0, and the basename block has neither `/` nor `*`.
    */
   function hookControlPaths(hook) {
@@ -1592,19 +1594,24 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
     for (const d of dirs) {
       assert.ok(dirPats.includes(d) && dirPats.includes(`${d}/*`), `directory ${d} has both its bare name and ${d}/*`);
     }
-    const fileArms = arms(blocks[1]);
-    const split = fileArms.findIndex((a) => a.pats.length === 1 && a.pats[0] === '*/*');
-    assert.ok(split > 0 && !fileArms[split].ret && fileArms.filter((a) => a.pats.includes('*/*')).length === 1, 'one */* arm, with no action, after the plain files');
     const files = [];
-    fileArms.forEach((a, i) => {
-      if (i === split) return;
-      assert.ok(a.ret, `file arm ${i} returns 0`);
+    const slashes = (p) => p.split('/').length - 1;
+    let limit = Infinity;
+    for (const a of arms(blocks[1])) {
+      if (a.pats.length === 1 && /^\*(\/\*)+$/.test(a.pats[0])) {
+        assert.ok(!a.ret, `guard ${a.pats[0]} has no action`);
+        assert.ok(slashes(a.pats[0]) < limit, `guard ${a.pats[0]} after a narrower one is never reached`);
+        limit = slashes(a.pats[0]);
+        continue;
+      }
+      assert.ok(a.ret, `file arm ${a.pats.join(' | ')} returns 0`);
       for (const p of a.pats.map(unbracket)) {
-        if (i < split) assert.ok(!p.includes('*'), `${p}: a * before the */* arm would cross a /`);
-        else assert.ok(!p.includes('/'), `${p}: after the */* arm no path with a / can reach it`);
+        assert.ok(slashes(p) < limit, `${p}: no path with ${slashes(p)} / reaches it after the guard with ${limit}`);
+        if (p.includes('*')) assert.equal(limit, slashes(p) + 1, `${p}: its * would cross a / unless it sits under the guard with ${slashes(p) + 1} /`);
         files.push(p);
       }
-    });
+    }
+    assert.equal(limit, 1, 'the */* guard comes last');
     const anyArms = arms(blocks[2]);
     assert.ok(anyArms.every((a) => a.ret), 'every basename arm returns 0');
     const anyDepth = anyArms.flatMap((a) => a.pats).map(unbracket);
@@ -1666,6 +1673,9 @@ describe('SPEC-2026-INTENT-GRADIENT containment path lists (#350)', () => {
       ['an arm after */* that a path with a / can never reach', '    */*) ;;\n', '    */*) ;;\n    .[Vv][Ss][Cc][Oo][Dd][Ee]/[Tt][Aa][Ss][Kk][Ss].[Jj][Ss][Oo][Nn]) return 0 ;;\n'],
       ['a * before the */* arm', ' | .[Cc][Oo][Nn][Ff][Ii][Gg]) return 0 ;;', ' | .[Cc][Oo][Nn][Ff][Ii][Gg] | [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll]) return 0 ;;'],
       ['the */* arm removed', '    */*) ;;\n', ''],
+      ['the */*/* guard removed (.config/lefthook* would match .config/lefthookx/y)', '    */*/*) ;;\n', ''],
+      ['.config/lefthook* moved under */* (a / after it is unreachable)', '    .[Cc][Oo][Nn][Ff][Ii][Gg]/[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*) return 0 ;;\n    */*) ;;\n', '    */*) ;;\n    .[Cc][Oo][Nn][Ff][Ii][Gg]/[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*) return 0 ;;\n'],
+      ['the guards in the wrong order', '    */*/*) ;;\n', '    */*) ;;\n    */*/*) ;;\n'],
     ]) {
       assert.ok(hook.includes(from), `${label}: the mutation applies`);
       assert.equal(differs(hook.replace(from, to)), true, label);

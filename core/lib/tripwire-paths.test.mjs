@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRIPWIRE_PROBES, TRIPWIRE_RULES, matchTripwires, normalizeRepoPath, tripwiresOf } from './tripwire-paths.mjs';
+import { TRIPWIRE_PROBES, TRIPWIRE_RULES, foldPath, matchTripwires, normalizeRepoPath, tripwiresOf } from './tripwire-paths.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -40,6 +40,11 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     ['lefthook.json', 'TW-3'],
     ['lefthook.toml', 'TW-3'],
     ['.config/lefthook.yml', 'TW-3'],
+    // #398 re-review I2: every config name lefthook loads.
+    ['lefthook.jsonc', 'TW-3'],
+    ['lefthook-local.json', 'TW-3'],
+    ['.config/lefthook.yaml', 'TW-3'],
+    ['.config/lefthook-local.toml', 'TW-3'],
   ];
   for (const [p, tw] of hits) {
     test(`CT-IG-42: ${p} hits with ${tw}`, () => {
@@ -66,7 +71,7 @@ describe('CT-IG-42: one shared tripwire path list', () => {
     const list = /add, modify or delete([\s\S]*?)\.\s/.exec(bullet[1]);
     assert.ok(list, 'the control-path sentence');
     const paths = [...list[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-    assert.equal(paths.length, 21, paths.join(', '));
+    assert.equal(paths.length, 22, paths.join(', '));
     const tw = { '.github/**': 'TW-6', '.gitlab-ci.yml': 'TW-6', '.circleci/**': 'TW-6', '**/CLAUDE.md': 'TW-5', '**/AGENTS.md': 'TW-5', 'CLAUDE.local.md': 'TW-5' };
     for (const p of paths) {
       // A sample path for the pattern: a file under a directory, a nested file for `**/`, a name for each `*`.
@@ -146,6 +151,13 @@ describe('tripwire-paths: matching cannot be fooled by the shape of a path', () 
     assert.deepEqual(normalizeRepoPath('  '), { empty: true });
     assert.deepEqual(normalizeRepoPath('./A//B/'), { path: 'a/b' });
     assert.deepEqual(normalizeRepoPath('Croche\u0301s/\u212A\u017F'), { path: 'croch\u00e9s/ks' }, 'NFC, then the long s and the Kelvin sign folded (#398 review I1)');
+  });
+
+  test('foldPath folds as APFS does: \u00df and \u1E9E to ss, \u017F to s, the Kelvin sign to k, the five ligatures to ASCII (#398 re-review I1)', () => {
+    const want = { '\u00df': 'ss', '\u1E9E': 'ss', '\u017F': 's', '\u212A': 'k', '\uFB00': 'ff', '\uFB01': 'fi', '\uFB02': 'fl', '\uFB05': 'st', '\uFB06': 'st' };
+    for (const [c, f] of Object.entries(want)) assert.equal(foldPath(c), f, `U+${c.codePointAt(0).toString(16).toUpperCase()}`);
+    assert.equal(foldPath('a/\u1E9E'), foldPath('a/ss'), 'a link named a/\u1E9E is a/ss on APFS');
+    assert.equal(foldPath('.GitHub'), '.github');
   });
 
   test('every probe is itself a hit (a probe that missed would let a glob reaching it through)', () => {

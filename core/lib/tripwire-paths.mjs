@@ -13,8 +13,8 @@
 //   TW-6  CI (.github, .gitlab-ci.yml, .circleci, ...), IaC and Docker
 //
 // Matching is on the path's segments, case-insensitively (a case-insensitive file system makes `.GitHub/` the same
-// directory), with foldPath(): NFC, then upper case, then lower case, so the long s `ſ` reads as `s` and the Kelvin sign
-// as `k`, as APFS folds them (toLowerCase alone leaves `ſ`). Then a lexical normalization: backslashes read as `/`,
+// directory), with foldPath(): NFC, then lower, upper and lower case, so the long s `ſ` reads as `s`, the Kelvin sign as
+// `k` and `ẞ` as `ss`, as APFS folds them (toLowerCase alone leaves `ſ`). Then a lexical normalization: backslashes read as `/`,
 // leading `./` and `/` dropped, `.` and `..` segments resolved, trailing `/` dropped. A path that climbs above the repository root cannot be judged and is a
 // hit (fail closed). A directory rule matches any segment, the last one included, so `.github/` and `.github/**`
 // both hit; it is a name or a pattern with at most one `*` (`.lefthook*`). A file rule is a basename pattern with at
@@ -64,7 +64,7 @@ export const TRIPWIRE_RULES = Object.freeze([
   {
     tw: 'TW-3', what: 'hook and agent config',
     dirs: ['.husky', '.githooks', '.claude', '.agents', '.lefthook*'],
-    files: ['.mcp.json', '.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml', '.vscode/tasks.json'],
+    files: ['.mcp.json', '.pre-commit-config.yaml', 'lefthook*.yml', '.lefthook*.yml', 'lefthook*.yaml', '.lefthook.yaml', 'lefthook*.json', 'lefthook*.jsonc', 'lefthook*.toml', '.config/lefthook*', '.vscode/tasks.json'],
   },
   {
     tw: 'TW-3', what: 'dependency manifests, lockfiles and registry config',
@@ -143,12 +143,14 @@ export function normalizeRepoPath(p) {
 
 /**
  * `s` folded for a case-insensitive comparison: NFC first (APFS ignores the normalization form, so an NFD name is the
- * same file), then upper case, then lower case. The round trip folds what APFS folds and toLowerCase() alone does not:
- * the long s `ſ` (U+017F) becomes `s`, the Kelvin sign `K` (U+212A) becomes `k`. A few extra characters fold too
- * (a dotless `ı` reads as `i`), which can only make a match stricter.
+ * same file), then lower, upper and lower case again. The round trip folds what APFS folds and toLowerCase() alone does
+ * not: the long s `ſ` (U+017F) becomes `s`, the Kelvin sign `K` (U+212A) `k`, `ß` and the capital `ẞ` (U+1E9E) `ss`, and
+ * the ligatures `ﬀ ﬁ ﬂ ﬅ ﬆ` their ASCII letters. The first lower-casing matters for `ẞ`, whose upper case is itself
+ * (upper then lower would leave `ß`). A few extra characters fold too (a dotless `ı` reads as `i`), which can only make
+ * a match stricter.
  */
 export function foldPath(s) {
-  return String(s ?? '').normalize('NFC').toUpperCase().toLowerCase();
+  return String(s ?? '').normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
 }
 
 /** Does `name` (lowercase) match a basename pattern with at most one `*`? Prefix and suffix tests only. */
@@ -210,7 +212,7 @@ export function matchTripwires(paths) {
  *   dirs      the first path segment, a name or a pattern with at most one `*`; the bare name counts too (a file or a
  *             symlink named `.github` replaces the directory);
  *   files     a root-relative path, a pattern with at most one `*`, which never matches a `/`; a directory above one
- *             (`.vscode` for `.vscode/tasks.json`, `.config` for `.config/lefthook.yml`) counts too, since a symlink by
+ *             (`.vscode` for `.vscode/tasks.json`, `.config` for `.config/lefthook*`) counts too, since a symlink by
  *             that name would supply the file;
  *   anyDepth  a basename at any depth (CLAUDE.md in any directory).
  * Compared after foldPath(), because a case-insensitive disk makes `.Husky/` and `.huſky/` the same directory as
@@ -222,7 +224,7 @@ export const CONTROL_PATHS = Object.freeze({
   dirs: Object.freeze(['.github', '.husky', '.githooks', '.claude', '.agents', '.circleci', '.lefthook*']),
   files: Object.freeze([
     '.mcp.json', 'claude.local.md', '.gitlab-ci.yml', '.pre-commit-config.yaml',
-    'lefthook*.yml', '.lefthook*.yml', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml', '.vscode/tasks.json',
+    'lefthook*.yml', '.lefthook*.yml', 'lefthook*.yaml', '.lefthook.yaml', 'lefthook*.json', 'lefthook*.jsonc', 'lefthook*.toml', '.config/lefthook*', '.vscode/tasks.json',
   ]),
   anyDepth: Object.freeze(['claude.md', 'agents.md']),
 });

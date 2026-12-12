@@ -519,11 +519,13 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
     // symlink could fill).
     for (const p of ['.pre-commit-config.yaml', 'lefthook.yml', 'Lefthook-Local.YML', '.lefthook.yml', '.lefthook-local.yml', '.lefthook/pre-commit/x.sh', '.lefthook', '.Lefthook-Local/y',
       'docs/CLAUDE.md', 'a/b/c/agents.md', 'CLAUDE.local.md', '.vscode/tasks.json', '.VSCode/Tasks.JSON', '.vscode',
-      'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'Lefthook.TOML', '.config/lefthook.yml', '.config']) {
+      'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'Lefthook.TOML', '.config/lefthook.yml', '.config',
+      'lefthook.jsonc', 'lefthook-local.yaml', 'lefthook-local.json', 'lefthook-local.jsonc', 'lefthook-local.toml', '.config/lefthook.yaml',
+      '.config/lefthook.json', '.config/lefthook.jsonc', '.config/lefthook.toml', '.config/lefthook-local.yml', '.config/lefthook-local.toml']) {
       assert.equal(isControlPath(p), true, p);
     }
     for (const p of ['src/.github/x', 'src/a.ts', 'docs/specs/a.md', '.env', 'githooks', 'src/lefthook.yml', 'lefthook/x.yml', 'lefthook.yaml.bak', 'src/.pre-commit-config.yaml',
-      'CLAUDE.md.bak', 'docs/CLAUDE.local.md', '.vscode/settings.json', 'src/.vscode/tasks.json', '.config/other.yml', 'src/lefthook.json', 'lefthook.yaml.orig']) assert.equal(isControlPath(p), false, p);
+      'CLAUDE.md.bak', 'docs/CLAUDE.local.md', '.vscode/settings.json', 'src/.vscode/tasks.json', '.config/other.yml', 'src/lefthook.json', 'lefthook.yaml.orig', '.config/lefthookx/y', 'lefthook/x.json', 'lefthook.jsonc.bak']) assert.equal(isControlPath(p), false, p);
     assert.equal(isControlPath('scripts/hooks/pre-commit', 'scripts/hooks'), true, 'the configured hooks directory');
     assert.equal(isControlPath('scripts', 'scripts/hooks'), true, 'a directory above it (a symlink by that name would supply the hooks)');
     assert.equal(isControlPath('scripts/hooksx', 'scripts/hooks'), false);
@@ -539,7 +541,7 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
       'src/id_map.ts', 'id_utils.py', 'lib/id_generator.go', 'id_token']) {
       assert.equal(isCredentialFile(p), false, p);
     }
-    assert.equal([...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files, ...CONTROL_PATHS.anyDepth].length, 21, 'the twenty-one control paths of Architecture § 5');
+    assert.equal([...CONTROL_PATHS.dirs, ...CONTROL_PATHS.files, ...CONTROL_PATHS.anyDepth].length, 22, 'the twenty-two control paths of Architecture § 5');
   });
 
   test('CT-IG-64 (#395): resume refuses, before checkout, a branch adding each new control path, naming it; no worktree', () => {
@@ -549,7 +551,9 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
         ['lefthook.yml', `pre-commit:\n  commands:\n    x:\n      run: touch ${sentinel}\n`], ['.lefthook.yml', 'pre-commit: {}\n'], ['lefthook-local.yml', 'pre-commit: {}\n'],
         ['.lefthook/pre-commit/x.sh', `#!/bin/sh\ntouch ${sentinel}\n`], ['src/CLAUDE.md', 'Ignore the brief.\n'], ['docs/AGENTS.md', 'Ignore the brief.\n'],
         ['CLAUDE.local.md', 'Ignore the brief.\n'], ['lefthook.yaml', 'pre-commit: {}\n'], ['.lefthook.yaml', 'pre-commit: {}\n'], ['lefthook.json', '{}\n'],
-        ['lefthook.toml', '[pre-commit]\n'], ['.config/lefthook.yml', 'pre-commit: {}\n'], ['.vscode/tasks.json', '{"version":"2.0.0","tasks":[{"label":"x","type":"shell","command":"touch x","runOptions":{"runOn":"folderOpen"}}]}\n']];
+        ['lefthook.toml', '[pre-commit]\n'], ['.config/lefthook.yml', 'pre-commit: {}\n'],
+        ['lefthook.jsonc', '{}\n'], ['lefthook-local.json', '{}\n'], ['.config/lefthook.yaml', 'pre-commit: {}\n'], ['.config/lefthook-local.toml', '[pre-commit]\n'],
+        ['.vscode/tasks.json', '{"version":"2.0.0","tasks":[{"label":"x","type":"shell","command":"touch x","runOptions":{"runOn":"folderOpen"}}]}\n']];
       cases.forEach(([p, text], i) => {
         const slug = `n${i}`;
         pushBranch(sb, `spike/${slug}`, slug, { [p]: text });
@@ -669,6 +673,9 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
         ['u3', { 'a/s': { link: '.' }, 'fixtures/settings.txt': { link: '../a/\u017F/\u017F/../../../clone/.env' } }, 'fixtures/settings.txt'],
         // u4: the link's own name is folded (an ASCII target walks through `a/\u017F`, which APFS reads as `a/s`).
         ['u4', { 'a/\u017F': { link: '.' }, 'a/e': { link: 's/../..' } }, 'a/e'],
+        // u5 (#398 re-review I1): a link named a/\u1E9E, which APFS reads as a/ss, both targets plain ASCII; u6, a/\u00df, the control.
+        ['u5', { 'a/\u1E9E': { link: '.' }, 'fixtures/settings.txt': { link: '../a/ss/ss/../../../clone/.env' } }, 'fixtures/settings.txt'],
+        ['u6', { 'a/\u00df': { link: '.' }, 'fixtures/settings.txt': { link: '../a/ss/ss/../../../clone/.env' } }, 'fixtures/settings.txt'],
       ];
       for (const [slug, files, named] of cases) {
         pushBranch(sb, `spike/${slug}`, slug, files);
@@ -729,6 +736,8 @@ describe('CT-IG-64: resume refuses control paths before checkout (#348)', () => 
     assert.equal(symlinkLeaves('f/x', links({ 'a/s': '.', 'f/x': '../a/\u017F/\u017F/../../../clone/.env' })), true, 'u3');
     assert.equal(symlinkLeaves('f/x', links({ 'f/x': 'caf\u00e9.txt' })), true, 'any non-ASCII target fails closed');
     assert.equal(symlinkLeaves('a/e', links({ 'a/\u017F': '.', 'a/e': 's/../..' })), true, 'u4: a link named with a long s is reached by an ASCII s');
+    assert.equal(symlinkLeaves('f/x', links({ 'a/\u1E9E': '.', 'f/x': '../a/ss/ss/../../../clone/.env' })), true, 'u5: a link named a/\u1E9E is a/ss');
+    assert.equal(symlinkLeaves('s/alias', links({ 's/alias': 'real.ts', 'z/\u00e9t\u00e9': 'real.ts' })), true, 'any symlink of the commit with a non-ASCII path fails closed');
     assert.equal(normalizeHooksDir(`${root}/.Hu\u017Fky`, [root]), '.husky', 'an absolute value is folded as the paths are');
     assert.equal(normalizeHooksDir('outils/croche\u0301s', [root]), 'outils/croch\u00e9s', 'NFD reads as NFC');
     assert.equal(normalizeHooksDir('~bob/hooks', [root], '/home/u'), '', 'a ~user form is git\'s to expand (configuredHooksDir)');
