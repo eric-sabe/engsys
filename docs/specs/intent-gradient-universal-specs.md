@@ -705,18 +705,20 @@ When several apply, the lowest exit code above 1 wins.
   (a bullet line up to the next bullet line or blank line) or a paragraph. A bullet line opens a unit only
   where it could interrupt a paragraph, inside a list item too: not empty, and an ordered item only from 1.
   A unit that holds `[`, `]`, a `<` before a letter, `/`, `!` or `?`, or an escaped backtick, outside its
-  code spans, names nothing, so a path inside link text does not count either. Code spans are matched by
-  backtick run length. A fenced code block is one unit and gets the same check, because a comment opened
-  inside it can strip its closing line. The heading is `##` to `####` and `Co-commit justification` on one
-  line that starts with `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside a fenced code block is
-  not one. A section runs to the next heading of any level, ATX or setext, or to a `---` thematic break. A
-  body may have several sections, and their names add up. Each unnamed file fails `undeclared_touches`, is
-  listed in `unjustifiedTouches`, and the error gives the exact path to write and says when the body used a
-  short name or a sibling instead. When the strip hides a justification heading and the run never closes or
-  no section survives, or an unclosed opener starts inside a section (before the next heading), the error
-  names the opener and its line. `verifyContract` applies the rule, and the start gate lists a rename's two
-  paths (`git diff --no-renames`) as preflight does (`previous_filename`), so the start gate
-  (`start-gate.mjs --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body) agree.
+  code spans, names nothing, so a path inside link text does not count either. A unit that held hidden HTML
+  the strip removed also names nothing, since the removal can take visible link syntax with it when the
+  opener is literal on GitHub (in a code span or a fence). Code spans are matched by backtick run length. A
+  fenced code block is one unit and gets the same check, because a comment opened inside it can strip its
+  closing line. The heading is `##` to `####` and `Co-commit justification` on one line that starts with
+  `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside a fenced code block is not one. A section
+  runs to the next heading of any level, ATX or setext, or to a `---` thematic break. A body may have
+  several sections, and their names add up. Each unnamed file fails `undeclared_touches`, is listed in
+  `unjustifiedTouches`, and the error gives the exact path to write and says when the body used a short name
+  or a sibling instead. When the strip hides a justification heading and the run never closes or no section
+  survives, or an unclosed opener starts inside a section (before the next heading), the error names the
+  opener and its line. `verifyContract` applies the rule, and the start gate lists a rename's two paths
+  (`git diff --no-renames`) as preflight does (`previous_filename`), so the start gate (`start-gate.mjs
+  --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body) agree.
 - **`core/lib/tripwire-paths.mjs`** (new) is the one shared path list: migrations and schema,
   `.github/**`, IaC and Docker, auth paths, prompt and model files, the § 5 control paths, dependency
   manifests and lockfiles. Used by bug escalation and by `/promote`'s pre-pass. Each entry names the

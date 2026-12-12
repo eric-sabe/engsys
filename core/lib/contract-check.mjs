@@ -354,8 +354,12 @@ function splitCodeSpans(text) {
   return { rest: rest + text.slice(from), spans };
 }
 
-/** Link or raw-HTML syntax outside code spans, or an escaped backtick: such a unit names nothing (#407 review round 2). */
-const UNIT_VOID_RE = /[[\]]|<[A-Za-z/!?]|\\`/;
+/**
+ * Link or raw-HTML syntax outside code spans, an escaped backtick, or a strip placeholder (NUL): such a unit names
+ * nothing (#407 review rounds 2 and 6). A placeholder means hidden HTML was removed from the unit, and the removal can
+ * take visible link syntax with it when the opener is literal on GitHub (in a code span or a fence).
+ */
+const UNIT_VOID_RE = /[[\]]|<[A-Za-z/!?]|\\`|\0/;
 
 /**
  * The paths a PR body's `### Co-commit justification` sections name (#387): in each unit (sectionUnits) without link

@@ -2218,7 +2218,8 @@ describe('#387 a co-commit justification clears only the files it names', () => 
     for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
     // Controls: each rule, not the path, is what fails the cases above.
     assert.deepEqual(verdict(check('## Summary\n\n```md\nx\n```\n\n### Co-commit justification\n\n- `core/bar.js`\n', one)), [true, 'ok', []], 'a closed fence before the heading');
-    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js` <!-- note -->\n', one)), [true, 'ok', []], 'a comment beside the name');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js` <!-- note -->\n', one)), [false, 'undeclared_touches', one], 'round 6: a comment beside the name voids its unit');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n<!-- note -->\n\n- `core/bar.js`\n', one)), [true, 'ok', []], 'a comment in its own paragraph');
     assert.deepEqual(verdict(check('Summary.\r### Co-commit justification\r- `core/bar.js`\r', one)), [true, 'ok', []], 'a bare CR is a line break');
   });
 
@@ -2410,8 +2411,7 @@ describe('#387 review round 2: a unit with link or HTML syntax names nothing', (
       'a nested bullet': '- context [x](u)\n  - `core/bar.js`',
       'a code span the link syntax only sits in': '`[x](` core/bar.js `)`',
       'a double-backtick code span holding a backtick': '- ``a`[b]`` and `core/bar.js`',
-      'a closed comment before the name': '<!-- a --><!-- b --> core/bar.js',
-      'text after a comment that ends at its first -->, as in HTML': '<!-- a <!-- b --> core/bar.js -->',
+      'a closed comment in the paragraph before the name': '<!-- a --><!-- b -->\n\n- `core/bar.js`',
       'a fenced block of plain paths': '```\ncore/foo.js core/bar.js\n```',
       'a less-than sign before a space or digit': '- `core/bar.js`: n < 3 and 2<4.',
     };
@@ -2570,7 +2570,7 @@ describe('#387 review round 4: a stripped line never becomes blank', () => {
   it('controls: a real blank line still ends a unit, and a comment between words still never joins them', () => {
     assert.equal(cleared(sec("See [the caller](https://example.com).\n\n- `core/bar.js`: the caller.")), true, 'a blank line');
     assert.equal(cleared(sec('- core/<!-- x -->bar.js')), false, 'core/ and bar.js stay two words');
-    assert.equal(cleared(sec('- `core/bar.js` <!-- note -->')), true, 'a comment after the name');
+    assert.equal(cleared(sec('- `core/bar.js` <!-- note -->')), false, 'round 6: a comment after the name voids its unit');
   });
 
   it('a NUL in the body is U+FFFD, as GitHub renders it, so it never splits a word the way a placeholder does', () => {
@@ -2609,5 +2609,47 @@ describe('#387 review round 5: fenced units get the void check too', () => {
 
   it('a fenced block with link or HTML syntax names nothing (fails closed)', () => {
     assert.equal(cleared(`${HEAD}\`\`\`\n[x](u) core/bar.js\n\`\`\`\n`), false);
+  });
+});
+
+// #387 review round 6 (PR #407): when an opener is literal on GitHub (in a code span, in a fence, or a mid-line
+// details tag) and its closer sits in a link title, the strip removes the visible link syntax and leaves the title's
+// tail as a clean unit. A unit that holds a strip placeholder therefore names nothing.
+describe('#387 review round 6: a unit holding hidden HTML names nothing', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const cleared = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r8-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false }).unjustifiedTouches.length === 0;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const H = '### Co-commit justification\n\nThe caller.\n\n';
+  const T = '```';
+
+  it('the probe7 bodies, whose strip removes visible link syntax, clear nothing', () => {
+    const cases = {
+      'a comment opener in a code span, its closer in a link title': "`<!--` [the caller](https://example.com '--> core/bar.js')",
+      'a processing-instruction opener in a code span': "`<?` [the caller](https://example.com '?> core/bar.js')",
+      'a CDATA opener in a code span': "`<![CDATA[` [the caller](https://example.com ']]> core/bar.js')",
+      'a declaration opener in a code span': "`<!x` [the caller](https://example.com '> core/bar.js')",
+      'a mid-line details tag': "x <details>[the caller](https://example.com '</details> core/bar.js')",
+      'a fenced comment opener, its closer in a later link title': `${T}\n<!--\n${T}\n[the caller](https://example.com '-->\ncore/bar.js')`,
+      'a longer fence': `\`\`\`\`text\n<!--\n\`\`\`\`\n-->\n[the caller](https://example.com '\ncore/bar.js')`,
+      'a tilde fence': `~~~\n<!--\n${T}\n~~~\n-->\n[the caller](https://example.com '\ncore/bar.js')`,
+      'an indented closer': `${T}\n<!--\n   ${T}\n-->\n[the caller](https://example.com '\ncore/bar.js')`,
+      'a fence in a list item': `- x\n  ${T}\n  <!--\n  ${T}\n  -->\n  [the caller](https://example.com '\n  core/bar.js')`,
+      'a fence in a block quote': `> ${T}\n> <!--\n> ${T}\n> -->\n> [the caller](https://example.com '\n> core/bar.js')`,
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(`${H}${text}\n`), false, label);
+  });
+
+  it('a unit next to hidden HTML names nothing, and a clean unit beside it still counts', () => {
+    assert.equal(cleared(`${H}- \`core/bar.js\` <!-- note -->\n`), false, 'a comment beside the name voids its unit');
+    assert.equal(cleared(`${H}<!-- note -->\n\n- \`core/bar.js\`: the caller.\n`), true, 'a comment in its own paragraph');
+    assert.equal(cleared(`${H}${T}\ncore/bar.js\n`), true, 'an honest unclosed fence still names its path');
   });
 });
