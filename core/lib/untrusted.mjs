@@ -52,8 +52,27 @@ export function createMarkerRe(label = DEFAULT_LABEL) {
     throw new TypeError(`untrusted: label must be ASCII words separated by single spaces, got ${JSON.stringify(label)}`);
   }
   const words = label.split(' ').map(escapeRe).join('[\\s\\W]{1,3}');
-  return new RegExp(`\\b(?:BEGIN|END)\\b[\\s\\W]{0,5}(?:OF[\\s\\W]{0,3})?${words}\\b`, 'gim');
+  const re = new RegExp(`\\b(?:BEGIN|END)\\b[\\s\\W]{0,5}(?:OF[\\s\\W]{0,3})?${words}\\b`, 'gim');
+  // A separator: not a letter or digit, and not a line break. Modifier letters (\p{Lm}: `ˍ`, `ー`) and the click
+  // letters U+01C0-U+01C3 (`ǀ`) read as punctuation, so they count as separators too.
+  const sep = '(?:[^\\p{Lu}\\p{Ll}\\p{Lt}\\p{Lo}\\p{N}\\r\\n\\v\\f\\u0085\\u2028\\u2029]|[\\u01C0-\\u01C3]){0,64}';
+  const squeezedWords = label.split(' ').map(escapeRe).join(sep);
+  SQUEEZED.set(re, new RegExp(`(?<![A-Za-z])(?:BEGIN|END)${sep}(?:OF${sep})?${squeezedWords}(?![A-Za-z])`, 'giu'));
+  return re;
 }
+
+/**
+ * The loose form of each marker regexp createMarkerRe builds (#396): the keyword, an optional OF and the label words
+ * with up to 64 separator characters between them, where a separator is anything but a letter, a digit or a line
+ * break (so `_`, `-`, runs of spaces or tabs, or nothing). defang() matches it against the folded detection buffer, so
+ * `END UNTRUSTED    DATA`, `END_UNTRUSTED_DATA` and `ENDUNTRUSTEDDATA` are found. The bound and the excluded
+ * classes keep a match on one line and out of prose: `end` at the end of a Ruby method and `untrusted_data` on a later
+ * line, or `END` and `UNTRUSTED DATA` with words of any script between them, never join. A match counts only when the
+ * characters just outside it are not ASCII letters (`weekend untrusted data` and `END UNTRUSTED DATABASE` stay prose; a
+ * digit does not shield a marker, so `END UNTRUSTED DATA2` is caught). A regexp the caller built by hand has no loose
+ * form.
+ */
+const SQUEEZED = new WeakMap();
 
 /** The default marker regexp. Shared and stateful (`g` flag); defang() never relies on its lastIndex. */
 export const MARKER_RE = createMarkerRe(DEFAULT_LABEL);
@@ -216,6 +235,8 @@ function toText(s) {
  *   - the original catches BETWEEN-word obfuscation: a zero-width character used as the word
  *     SEPARATOR (`UNTRUSTED<ZWSP>DATA`), which the buffer would strip into `UNTRUSTEDDATA` (no
  *     separator, no match). The format character is itself a `\W` separator the regexp accepts.
+ * A third pass matches the loose form (SQUEEZED) against the buffer, for markers whose separators are longer, are `_`,
+ * or are missing (#396).
  *
  * Returns the ORIGINAL text with only the matched spans replaced by `REDACTION` (override with
  * `opts.redaction`). `opts.markerRe` or `opts.label` selects a non-default marker. Non-strings are
@@ -227,9 +248,11 @@ export function defang(s, opts = {}) {
   const redaction = opts.redaction ?? REDACTION;
   const { detection, map } = buildDetectionBuffer(text);
 
+  const squeezedRe = SQUEEZED.get(re);
   const spans = [
     ...findMarkerSpans(re, text),
     ...findMarkerSpans(re, detection).map(({ start, end }) => ({ start: map[start], end: map[end] })),
+    ...(squeezedRe ? findMarkerSpans(squeezedRe, detection) : []).map(({ start, end }) => ({ start: map[start], end: map[end] })),
   ].sort((a, b) => a.start - b.start || a.end - b.end);
   if (spans.length === 0) return text;
 
