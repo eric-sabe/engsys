@@ -59,7 +59,7 @@ describe('isMainEntry', () => {
 });
 
 // engsys#412: CLIs that had a hand-written `argv[1]` guard exited 0 silently when run through a symlinked path (macOS
-// /tmp and /var are symlinks, and so can be a plugin cache). Each one below runs through a symlink to core/ and must do
+// /tmp and /var are symlinks, and so can be a plugin cache). Each one below runs through a symlink to the repo and must do
 // its work: its normal output and exit code, never a silent exit 0.
 describe('engsys#412: CLIs run through a symlinked path do their work', () => {
 	const CORE = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -70,16 +70,17 @@ describe('engsys#412: CLIs run through a symlinked path do their work', () => {
 		{ file: 'fleet/lib/plugin-list-from-files.mjs', args: [], code: 2, err: /^usage: plugin-list-from-files\.mjs/ },
 		{ file: 'scripts/review-bakeoff.mjs', args: ['--help'], code: 0, out: /^usage:/ },
 		{ file: 'fleet/notify.mjs', args: [], code: 2, err: /--level is required/ },
+		{ file: '../scripts/run-tests.mjs', args: ['--list', 'is-main'], code: 0, out: /core\/lib\/is-main\.test\.mjs/ },
 	];
 	for (const c of CLIS) {
 		test(`${c.file} ${c.args.join(' ')}`.trim(), () => {
 			const dir = mkdtempSync(join(tmpdir(), 'ismain-412-'));
 			try {
-				symlinkSync(CORE, join(dir, 'core'));
+				symlinkSync(join(CORE, '..'), join(dir, 'repo'));
 				const args = c.args.map((a) => (a === '<none>' ? join(dir, 'none') : a));
 				const env = { ...process.env };
 				delete env.FLEET_STATE;
-				const r = spawnSync(process.execPath, [join(dir, 'core', c.file), ...args], { encoding: 'utf8', env, cwd: dir, timeout: 30000 });
+				const r = spawnSync(process.execPath, [join(dir, 'repo', 'core', c.file), ...args], { encoding: 'utf8', env, cwd: dir, timeout: 30000 });
 				assert.equal(r.status, c.code, `exit ${r.status}; stdout ${JSON.stringify(r.stdout.slice(0, 200))}; stderr ${JSON.stringify(r.stderr.slice(0, 200))}`);
 				if (c.out) assert.match(r.stdout, c.out);
 				if (c.err) assert.match(r.stderr, c.err);
@@ -90,8 +91,9 @@ describe('engsys#412: CLIs run through a symlinked path do their work', () => {
 	}
 });
 
-describe('engsys#412: no hand-written argv[1] main guard remains in core/', () => {
+describe('engsys#412: no hand-written argv[1] main guard remains in core/ or scripts/', () => {
 	const CORE = join(dirname(fileURLToPath(import.meta.url)), '..');
+	const ROOTS = [CORE, join(CORE, '..', 'scripts')];
 	/** Lines that read process.argv[1] for another reason than "am I the entry point". */
 	const OTHER_USES = new Map([
 		['lib/is-main.mjs', ['The common `path.resolve(process.argv[1])', 'names the script actually invoked (`process.argv[1]`)']],
@@ -100,6 +102,8 @@ describe('engsys#412: no hand-written argv[1] main guard remains in core/', () =
 		// Self-contained on purpose: the identity setup copies it alone next to the gh shim (gh-shim.test.sh), where
 		// core/lib is not there to import. Its guard realpaths both sides, so a symlinked path still runs main().
 		['fleet/identity/gh-app-token.mjs', ['fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))']],
+		// Inside the shell text of generated hooks (`node -e '...'`), not this file's own entry point.
+		['../scripts/build-plugins.mjs', ['readFileSync(process.argv[1],"utf8")', 'const m=process.argv[1];']],
 	]);
 	const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => {
 		const p = join(d, e.name);
@@ -109,11 +113,11 @@ describe('engsys#412: no hand-written argv[1] main guard remains in core/', () =
 
 	test('every line that reads process.argv[1] is a known non-guard use; entry points call isMainEntry', () => {
 		const unexpected = [];
-		for (const file of walk(CORE)) {
+		for (const file of ROOTS.flatMap(walk)) {
 			const rel = relative(CORE, file);
 			const allowed = OTHER_USES.get(rel) ?? [];
 			readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-				if (line.includes('process.argv[1]') && !allowed.some((a) => line.includes(a))) unexpected.push(`core/${rel}:${i + 1}: ${line.trim().slice(0, 120)}`);
+				if (line.includes('process.argv[1]') && !allowed.some((a) => line.includes(a))) unexpected.push(`${rel}:${i + 1}: ${line.trim().slice(0, 120)}`);
 			});
 		}
 		assert.deepEqual(unexpected, [], 'use isMainEntry(import.meta.url) from core/lib/is-main.mjs');
@@ -121,11 +125,11 @@ describe('engsys#412: no hand-written argv[1] main guard remains in core/', () =
 
 	test('every file that calls isMainEntry imports it from core/lib/is-main.mjs', () => {
 		const missing = [];
-		for (const file of walk(CORE)) {
+		for (const file of ROOTS.flatMap(walk)) {
 			const text = readFileSync(file, 'utf8');
 			if (!/isMainEntry\(import\.meta\.url\)/.test(text) || file.endsWith('is-main.mjs')) continue;
-			const m = /import \{[^}]*\bisMainEntry\b[^}]*\} from '([^']+is-main\.mjs)'/.exec(text);
-			if (!m || realpathSync(join(dirname(file), m[1])) !== realpathSync(join(CORE, 'lib', 'is-main.mjs'))) missing.push(relative(CORE, file));
+			const m = /import \{[^}]*\bisMainEntry\b[^}]*\} from (['"])([^'"]+is-main\.mjs)\1/.exec(text);
+			if (!m || realpathSync(join(dirname(file), m[2])) !== realpathSync(join(CORE, 'lib', 'is-main.mjs'))) missing.push(relative(CORE, file));
 		}
 		assert.deepEqual(missing, []);
 	});
