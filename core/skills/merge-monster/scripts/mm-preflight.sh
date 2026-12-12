@@ -946,7 +946,8 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
     case "/$p/" in */../*|*/./*) continue ;; esac
     # a file the PR adds is not "on the base", whatever the base's answer
     ADDED="$(jq -r --arg p "$p" 'any(.[]; .filename == $p and (.status == "added" or .status == "renamed" or .status == "copied"))' "$CC_WORK/files.json")"
-    CITED_HERE="$(printf '%s\n' "$CITED" | grep -Fxq -- "$p" && echo 1 || echo 0)"
+    # a here-string, not a pipe: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337)
+    if grep -Fxq -- "$p" <<<"$CITED"; then CITED_HERE=1; else CITED_HERE=0; fi
     for side in base head; do
       # an uncited changed spec is only asked whether it exists at the base
       [ "$side" = base ] || [ "$CITED_HERE" = 1 ] || continue

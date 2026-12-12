@@ -126,6 +126,8 @@ export const SUITES = [
   ["node --test tests/monster-skill-rules.test.mjs"],
   ["node --test tests/monster-skill-sentinel.test.mjs"],
   ["node --test tests/model-policy.test.mjs"],
+  ["node --test tests/shell-sc2337.test.mjs"],
+  ["bash tests/pre-push-hooks.test.sh"],
   ["bash core/skills/agent-sessions/scripts/launch-agent-sessions.test.sh"],
   ["bash core/skills/agent-sessions/scripts/launch-golden.test.sh", { slow: true }],
 ];

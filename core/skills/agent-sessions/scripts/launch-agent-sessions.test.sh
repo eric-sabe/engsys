@@ -51,6 +51,10 @@ cat >"$T/bin/agy" <<'SH'
 if [ "${1:-}" = remote-control ]; then
   echo "agy-rc $*" >>"$FAKE/actions"
   [ "${2:-}" = status ] && [ -n "${FAKE_AGY_RC_STATUS:-}" ] && printf 'Daemon status: %s\n' "$FAKE_AGY_RC_STATUS"
+  # FAKE_AGY_RC_FILLER=N: N more status lines from a writer that dies of SIGPIPE when its reader stops early (engsys#385)
+  if [ "${2:-}" = status ] && [ -n "${FAKE_AGY_RC_FILLER:-}" ]; then
+    exec awk -v n="$FAKE_AGY_RC_FILLER" 'BEGIN { for (i = 0; i < n; i++) print "remote-control detail line" }'
+  fi
 fi
 exit 0
 SH
@@ -258,6 +262,8 @@ run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=1
 has "antigravity: AGY_REMOTE_CONTROL_AUTOSTART=1 starts the daemon (opt-in)" "$acts" "agy-rc remote-control start --name acme-"
 run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=1 FAKE_AGY_RC_STATUS=active
 lacks "antigravity: Daemon status: active does not restart the daemon (#279)" "$acts" "agy-rc remote-control start"
+run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=1 FAKE_AGY_RC_STATUS=running FAKE_AGY_RC_FILLER=20000
+lacks "antigravity: …nor does a running daemon whose status runs on for 20,000 lines (engsys#385)" "$acts" "agy-rc remote-control start"
 run antigravity "acme-build|$W||--model haiku" AGY_REMOTE_CONTROL_AUTOSTART=1
 lacks "antigravity: opt-in alone, with no --remote-control session, starts nothing" "$acts" "agy-rc remote-control start"
 has "antigravity: haiku → gemini-3.8-flash" "$acts" "--model gemini-3.8-flash"
