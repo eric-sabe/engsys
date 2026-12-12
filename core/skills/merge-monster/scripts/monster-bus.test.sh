@@ -855,7 +855,7 @@ hb_line() { printf '{"run":"%s","agent_type":"t","agent_id":"%s","remains":"r"}\
 for i in 1 2 3 4 5 6 7 8; do hb_line r1 "c$i" >>"$PL"; done
 for i in $(seq 1 12); do monster_handback_events "$T/state" >"$T/par.$i" & done; wait
 [ "$(cat "$T"/par.* | grep -c HANDBACK_INCOMPLETE)" = 8 ] && ok "bus and tick reading at once (12 readers): every line relayed exactly once" || bad "concurrent relay" "$(cat "$T"/par.* | sort | uniq -c)"
-{ ls "$T/state/.watch" "$T/hb-sessions"; } | grep -q 'handbacks.chunk\|\.lock' && bad "  …no chunk or lock left behind" "$(ls "$T/state/.watch" "$T/hb-sessions")" || ok "  …no chunk or lock left behind"
+grep -q 'handbacks.chunk\|\.lock' < <(ls "$T/state/.watch" "$T/hb-sessions") && bad "  …no chunk or lock left behind" "$(ls "$T/state/.watch" "$T/hb-sessions")" || ok "  …no chunk or lock left behind"
 rm -f "$T"/par.*
 : >"$PL"; rm -rf "$T/state/.watch"
 { hb_line r0 old1; hb_line r1 a; hb_line r0 old2; hb_line r1 b; } >>"$PL"
