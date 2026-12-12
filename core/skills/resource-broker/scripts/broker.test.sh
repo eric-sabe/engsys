@@ -850,13 +850,14 @@ command -v shellcheck >/dev/null 2>&1 || echo "  skip shellcheck (not installed)
 echo "== cleanup signals a waiter only while its pid has the recorded start time (engsys#409)"
 cat >"$T/victim.sh" <<'SH'
 #!/usr/bin/env bash
-# victim.sh <log> [child]: logs each TERM and USR1 it gets; the parent also starts a child that does the same
+# victim.sh <log> [child]: logs each TERM and USR1 it gets; the parent also starts a child that does the same.
+# It lives about 60 s at most, so a failing case cannot leak it for good (engsys#409 review).
 who="${2:-parent}"
 trap 'echo "$who term" >>"$1"; exit' TERM
 trap 'echo "$who usr1" >>"$1"' USR1
 if [ "$who" = parent ]; then bash "$0" "$1" child & fi # a simple command, so its pid is the child itself
 echo "$who ready" >>"$1"
-while :; do sleep 1 & wait $!; done
+for _ in $(seq 1 60); do sleep 1 & wait $!; done
 SH
 until_log() { # until_log <log> <extended regex>…: wait until the log has a line matching each regex, at most 30 s
   local log="$1" re deadline=$(( $(date +%s) + 30 )); shift
@@ -865,14 +866,17 @@ until_log() { # until_log <log> <extended regex>…: wait until the log has a li
   done
 }
 # A detached process stands in for one that took over a recorded waiter's pid: the record carries another start time.
+# The negative case shadows kill and records what waiter_kill would send: a real TERM followed by a USR1 probe was
+# not reliable, because bash runs pending traps in its own order, not in the order the signals were sent.
 : >"$T/other.log"
 other="$(sh -c 'bash "$1" "$2" child >/dev/null 2>&1 & echo $!' sh "$T/victim.sh" "$T/other.log")" # the child role starts no process of its own
 until_log "$T/other.log" '^child ready$'
+sent=""
+kill() { sent="$sent kill $*"; }
 waiter_kill "$other|Thu Jan  1 00:00:00 2026"
-kill -USR1 "$other" 2>/dev/null || true
-until_log "$T/other.log" '^child (usr1|term)$'
-if grep -qx 'child term' "$T/other.log"; then bad "a recorded pid with another start time is left alone" "$(cat "$T/other.log")"
-else ok "a recorded pid with another start time is left alone"; fi
+unset -f kill
+if [ -z "$sent" ]; then ok "a recorded pid with another start time is left alone"
+else bad "a recorded pid with another start time is left alone" "waiter_kill sent:$sent"; fi
 waiter_kill "$other|$(pstart "$other")"
 until_log "$T/other.log" '^child term$'
 if grep -qx 'child term' "$T/other.log"; then ok "  …and the same pid with its own start time is stopped"

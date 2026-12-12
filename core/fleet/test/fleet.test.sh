@@ -2047,13 +2047,14 @@ cp "$T/flc.bak" "$LC"; rm -rf "$SESS" "$FAKE/tmux" "$FAKE/claude-cfg"; : >"$FAKE
 echo "== the suite's cleanup signals only its own children (engsys#409)"
 cat >"$T/victim.sh" <<'SH'
 #!/usr/bin/env bash
-# victim.sh <log> [child]: logs each TERM and USR1 it gets; the parent also starts a child that does the same
+# victim.sh <log> [child]: logs each TERM and USR1 it gets; the parent also starts a child that does the same.
+# It lives about 60 s at most, so a failing case cannot leak it for good (engsys#409 review).
 who="${2:-parent}"
 trap 'echo "$who term" >>"$1"; exit' TERM
 trap 'echo "$who usr1" >>"$1"' USR1
 if [ "$who" = parent ]; then bash "$0" "$1" child & fi # a simple command, so its pid is the child itself
 echo "$who ready" >>"$1"
-while :; do sleep 1 & wait $!; done
+for _ in $(seq 1 60); do sleep 1 & wait $!; done
 SH
 until_log() { # until_log <log> <extended regex>…: wait until the log has a line matching each regex, at most 30 s
   local log="$1" re deadline=$(( $(date +%s) + 30 )); shift
