@@ -1054,8 +1054,8 @@ Gated here:
    - exit **0** approved → record it (below), clear `mm:blocked`, continue
      the pipeline. Resolve the nudge too: `fleet notify --resolve --incident
      mm-gate-<id>`. For `merge`, re-check right before merging and merge with
-     `mm-act.sh merge … --sha <approved sha> --gate <id> --requester
-     <author>` (§ Merging).
+     `mm-act.sh merge … --sha <approved sha>` (§ Merging). Pass the gate's
+     `--gate <id> --requester <author>` too: mm-act checks it again.
    - exit **3** waiting → keep waiting; do not re-nudge more than once a day.
      When the verdict carries `early_approvals` (qualifying operators
      approved this exact head before the request or the latest push), post
