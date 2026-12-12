@@ -37,8 +37,8 @@
 
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 const execFileP = promisify(execFile);
 
@@ -812,6 +812,6 @@ export async function main(argv, { gh = defaultGh, stdout = process.stdout, stde
 	}
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainEntry(import.meta.url)) {
 	main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }

@@ -50,11 +50,10 @@
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { wrapUntrusted } from './untrusted.mjs';
 import { formatFromEnv, isConfigured } from './operator-time.mjs';
+import { isMainEntry } from './is-main.mjs';
 
 export const EXIT = Object.freeze({ APPROVED: 0, ERROR: 1, WAITING: 3, DENIED: 4 });
 
@@ -857,7 +856,7 @@ export async function main(argv, { api = ghApiClient(), out = process.stdout, er
 }
 
 const isMain = () => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) {
   main(process.argv.slice(2)).then(

@@ -68,6 +68,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { humanizeText, resolveSettings } from '../lib/operator-time.mjs';
 import { fleetForBot, loadFederation, recipientFor, slackOperators } from './lib/federation.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 const LEVELS = ['info', 'action', 'alert'];
 const EMOJI = { info: 'ℹ️', action: '👋', alert: '⚠️' };
@@ -573,6 +574,6 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainEntry(import.meta.url)) {
   main();
 }
