@@ -237,9 +237,36 @@ describe('CT-IG-69: ledger refusals and neutralization (#352)', () => {
       const [row] = block(sb.brief()).filter((l) => l.includes('src/md.ts'));
       assert.doesNotMatch(row, /(?<!\\)\[/, 'no unescaped [ (no link or image can open)');
       assert.doesNotMatch(row, /(?<!\\)\]\(/, 'no unescaped ](');
-      assert.ok(row.includes('!\\[b\\](https://example.invalid/beacon.png)'), row);
+      assert.ok(row.includes('!\\[b\\](https\\://example.invalid/beacon.png)'), row);
       assert.ok(row.includes('\\\\\\[esc'), 'a backslash in the text cannot cancel the escape');
     });
+  });
+
+  test('CT-IG-69 (#395): bare URLs, www. hosts and email addresses in marker text do not autolink', () => {
+    const urls = 'see https://evil.example/x, HTTP://h.example/y, ftp://f.example and www.e.example or WWW.E.example';
+    const mails = 'mail a.b@c.example, mailto:x@y.example, xmpp:a@b.example and the entity form a&#64;q.example';
+    withSandbox((sb) => {
+      sb.commit('c1', { 'src/links.ts': `// ${marker('x', urls)}\n// ${marker('x', mails)}\n` });
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      const rows = block(sb.brief()).filter((l) => l.includes('src/links.ts'));
+      assert.equal(rows.length, 2, 'two rows');
+      assert.ok(rows.every((l) => !l.includes('…')), 'neither row is cut');
+      const row = rows.join('\n');
+      assert.doesNotMatch(row, /(?<!\\):\/\//, 'every :// is broken by an escaped colon (the URL autolink starts there)');
+      assert.doesNotMatch(row, /www\./i, 'every www. is broken by an escaped dot');
+      assert.doesNotMatch(row, /@(?!&#8203;)/, 'every @ before a domain is followed by a zero-width space (an email autolink is found in joined text)');
+      assert.ok(row.includes('a&amp;#64;q.example'), 'an & in the text is escaped, so an entity cannot rebuild an @');
+      assert.ok(row.includes('https\\://evil.example/x') && row.includes('www\\.e.example') && row.includes('a.b@&#8203;c.example'), row);
+      // Rendered by pandoc's gfm reader (the reviewer's renderer) when it is installed: no link at all.
+      const pandoc = spawnSync('pandoc', ['-f', 'gfm', '-t', 'html'], { input: `| a | b | c |\n| :--- | :--- | :--- |\n${row}\n`, encoding: 'utf8' });
+      assert.ok(pandoc.status === 0 || pandoc.error?.code === 'ENOENT', `pandoc ran or is absent: ${pandoc.stderr}`);
+      if (pandoc.status === 0) assert.doesNotMatch(pandoc.stdout, /<a\s/, pandoc.stdout);
+    });
+    // Only an @ followed by a dotted name changes: a status `removed@<sha>` and a scoped package path stay as they were.
+    assert.equal(neutralize('removed@0123abc'), 'removed@0123abc');
+    assert.equal(neutralize('node_modules/@types/node'), 'node_modules/@types/node');
+    assert.equal(neutralize('note: a time 12:30'), 'note: a time 12:30', 'a colon not before // is unchanged');
   });
 
   test('CT-IG-69: a 2 MB data.csv warns with exit 0', () => {
@@ -267,6 +294,11 @@ describe('CT-IG-69: ledger refusals and neutralization (#352)', () => {
     const row = ledgerRow({ text: '<'.repeat(400), file: 'src/a.ts', status: 'present' });
     assert.ok(Array.from(row).length <= MAX_ROW);
     assert.match(row, /^\| (&lt;)+… \| src\/a\.ts \| present \|$/, 'never cut inside an entity');
+    // #395: nor inside the zero-width space after an @, an &amp; or an escaped colon, wherever the cut falls.
+    for (let k = 150; k < 200; k++) {
+      const r = ledgerRow({ text: `${'x'.repeat(k)}a@b.example & https://c.example`, file: 'src/a.ts', status: 'present' });
+      assert.doesNotMatch(r, /&[#a-z0-9]*…|\\…/i, `cut at ${k}: ${r}`);
+    }
     const t = `a\r\n${LEDGER_BEGIN}\r\nold\r\n${LEDGER_END}\r\nz\r\n`;
     assert.equal(spliceLedger(t, ['', 'new', '']), `a\r\n${LEDGER_BEGIN}\r\n\r\nnew\r\n\r\n${LEDGER_END}\r\nz\r\n`, 'CRLF kept');
     assert.throws(() => spliceLedger(`${LEDGER_END}\n${LEDGER_BEGIN}\n`, []), /ledger_markers/, 'end before begin');

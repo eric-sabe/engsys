@@ -18,8 +18,9 @@
 //   - a near-miss (a line the Architecture § 5 marker pattern matches, after removing Unicode format characters, that
 //     is not in canonical form `PROTO(<slug>): <text>`) in a file the branch changed is exit 2, naming file:line;
 //   - a file the branch changed that is over 1 MB is not scanned and gets a warning, exit 0.
-// Rows are neutralized before they are written: defang(), `<` and `>` escaped as entities, `|` escaped, control
-// characters dropped, each row at most 200 characters. The brief (the worktree's docs/specs/<slug>.md, never a
+// Rows are neutralized before they are written: defang(), `&`, `<` and `>` escaped as entities, `|`, `[` and `]`
+// escaped, bare URLs, `www.` hosts and email addresses kept from autolinking, control characters dropped, each row at
+// most 200 characters. The brief (the worktree's docs/specs/<slug>.md, never a
 // symlink) must hold exactly one begin line and one end line (`<!-- proto-ledger:begin -->`, `<!-- proto-ledger:end -->`,
 // begin first), else exit 2. Only the lines between them change, written to a temporary file and renamed over the brief.
 // Control-path and credential checks are explore-checkpoint.mjs's, not this script's.
@@ -120,28 +121,44 @@ export function nearMisses(text, slug) {
   return out;
 }
 
-/** Keep at most `n` code points of `s`, never ending inside an escape (`&lt;`, `&gt;`, `\|`); mark a cut with `…`. */
+/**
+ * Keep at most `n` code points of `s`, never ending inside an escape (an entity such as `&lt;` or `&#8203;`, or a
+ * backslash escape); mark a cut with `…`. Every `&` in a neutralized cell starts an entity, so a trailing `&` with no
+ * `;` after it is a cut entity.
+ */
 function cut(s, n) {
   const cps = Array.from(s);
   if (cps.length <= n) return s;
   let t = cps.slice(0, Math.max(0, n - 1)).join('');
-  t = t.replace(/&(?:l|g|lt|gt)?$/, '').replace(/\\$/, '');
+  t = t.replace(/&[#a-z0-9]*$/i, '').replace(/\\$/, '');
   return `${t}…`;
 }
 
+/** A zero-width space, as an entity: after an `@` it ends the domain GitHub's email autolink would take. */
+const ZWSP = '&#8203;';
+
 /**
- * One table cell from untrusted text: defanged, control characters dropped, `<` `>` as entities, and `\`, `|`, `[`
- * and `]` escaped, so nothing renders as a link or an image (GitHub fetches images through its proxy) and no cell ends.
+ * One table cell from untrusted text: defanged, control characters dropped, `&`, `<` and `>` as entities, and `\`,
+ * `|`, `[` and `]` escaped, so nothing renders as a link or an image (GitHub fetches images through its proxy) and no
+ * cell ends. Bare autolinks are broken too, so a cell links nowhere on GitHub or under pandoc's gfm: the `:` of
+ * `scheme://` and the `.` after `www` are escaped (the escape stops the autolink at parse time), and an `@` followed by
+ * something with a dot gets a zero-width space after it (email autolinks are found after the text is joined, where an
+ * escape no longer shows, so the domain itself has to be broken). `&` is escaped first, so an entity in the text
+ * (`&#64;` for `@`) cannot rebuild an address.
  */
 export function neutralize(s) {
   return defang(String(s ?? ''))
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
     .replace(/\\/g, '\\\\')
+    .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\|/g, '\\|')
     .replace(/\[/g, '\\[')
     .replace(/\]/g, '\\]')
+    .replace(/@(?=[\p{L}\p{N}._+-]*\.)/gu, `@${ZWSP}`)
+    .replace(/:(?=\/\/)/g, '\\:')
+    .replace(/(www)\./gi, '$1\\.')
     .trim();
 }
 

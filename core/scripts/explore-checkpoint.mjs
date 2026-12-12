@@ -19,9 +19,10 @@
 //      (the project's commit hooks included), unless nothing changed;
 //   3. checks the tree difference between the merge base with origin's default branch (read live with `git ls-remote
 //      --symref origin HEAD`, never a local ref) and the new tip: no control path added, changed or deleted, no
-//      credential file added or changed (.env.example is allowed; the repository's relative core.hooksPath counts as a
-//      control path too). On a failure it exits 6 naming the paths and leaves the commit local: restore or remove them
-//      and re-run, and because the check compares trees, the next commit passes;
+//      credential file added or changed (.env.example and id_*.pub are allowed; the repository's core.hooksPath counts
+//      as a control path too, when it names a directory inside the worktree), and no symlink added or changed whose
+//      target is absolute or resolves outside the worktree. On a failure it exits 6 naming the paths and leaves the
+//      commit local: restore or remove them and re-run. The tip then passes, and step 4 folds away the refused commit;
 //   4. checks every unpushed commit the same way: history is pushed, not only the tip. When the tip is clean but an
 //      unpushed commit held a refused path, the unpushed commits are folded into one (same tree) before the push, so
 //      that path never reaches origin in any commit; a prototype's ledger is regenerated on the folded history first,
@@ -32,8 +33,8 @@
 //
 // Exit codes: 0 pushed, within the timebox; 3 pushed, timebox reached (spec-slice's code); 1 refused before anything was
 // committed; 2 usage; 4 a git failure; 5 the prototype ledger refused (proto-ledger.mjs exit 2: a near-miss marker or not
-// exactly one begin and end line), nothing committed; 6 the control-path or credential check failed (the commit stays
-// local). Exits 1, 4 and 5 that report fold_ledger_failed come after step 1's local commit: nothing was pushed, and the
+// exactly one begin and end line), nothing committed; 6 the control-path, credential or symlink check failed (the commit
+// stays local). Exits 1, 4 and 5 that report fold_ledger_failed come after step 1's local commit: nothing was pushed, and the
 // branch is back on that commit.
 //
 // NA-IG-10: every git spawn is execFile with an argument array and scrubbedGitEnv() (explore-start.mjs runGit).
@@ -44,7 +45,8 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { KINDS, configuredHooksDir, isControlPath, isCredentialFile, isEnvName, pushError, runGit, worktreeFor } from './explore-start.mjs';
+import { isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
+import { KINDS, configuredHooksDir, isEnvName, outwardSymlinks, pushError, runGit, worktreeFor } from './explore-start.mjs';
 import { FLEET_ID_RE, readSpecFile } from './land-spec.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, TIMEBOX: 3, FAILED: 4, LEDGER: 5, CHECK_FAILED: 6 });
@@ -54,14 +56,15 @@ const MAX_MESSAGE = 200;
 const USAGE = `usage:
   explore-checkpoint.mjs <slug> [-m <message>]
       Run in (or beside) the contained worktree of spike/<slug> or proto/<slug>. Commits everything in it, checks the
-      branch's tree against its merge base with origin's default branch (no control path, no credential file), pushes,
-      then prints the timebox (spec-slice.mjs --timebox). The default message is "<spike|proto>(<slug>): checkpoint".
+      branch's tree against its merge base with origin's default branch (no control path, no credential file, no symlink
+      leaving the worktree), pushes, then prints the timebox (spec-slice.mjs --timebox). The default message is
+      "<spike|proto>(<slug>): checkpoint".
       For a prototype it first regenerates the brief's shortcut ledger (proto-ledger.mjs) into the same commit.
   explore-checkpoint.mjs --help
 
 exit codes: 0 pushed; 3 pushed and the timebox is reached (T1 or T2 printed); 1 refused, nothing committed;
-2 usage; 4 a git failure; 5 the prototype ledger refused (a near-miss marker), nothing committed; 6 a control path or
-credential file: the commit stays local, nothing is pushed.
+2 usage; 4 a git failure; 5 the prototype ledger refused (a near-miss marker), nothing committed; 6 a control path,
+credential file or outward symlink: the commit stays local, nothing is pushed.
 `;
 
 const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
@@ -139,6 +142,15 @@ export function containmentFindings(changes, hooksDir = '') {
   const control = changes.filter((c) => isControlPath(c.path, hooksDir)).map((c) => c.path);
   const credential = changes.filter((c) => c.status !== 'D' && (isCredentialFile(c.path) || (isEnvName(c.path) && c.mode === '120000'))).map((c) => c.path);
   return { control, credential };
+}
+
+/**
+ * The symlinks among `changes` (added or changed at `commit`, mode 120000) whose target is absolute or resolves
+ * outside the worktree (explore-start.mjs outwardSymlinks), less those already named as credential files. → [path].
+ */
+export async function symlinkFindings(cwd, env, commit, changes, credential = []) {
+  const links = changes.filter((c) => c.status !== 'D' && c.mode === '120000' && !credential.includes(c.path)).map((c) => c.path);
+  return links.length ? outwardSymlinks(cwd, env, commit, links) : [];
 }
 
 /** The contained worktree, branch and kind for `slug`, found from the worktrees of the repository `cwd` is in. */
@@ -253,14 +265,16 @@ async function checkpoint(ctx, slug, message) {
 
   // --- 2. the check, on trees: merge base with origin's default branch against the new tip ---
   await ensureCommit(worktree, ctx.env, defTip, `the tip of ${def}`);
-  const hooksDir = await configuredHooksDir(worktree, ctx.env);
+  const hooksDir = await configuredHooksDir(worktree, ctx.env, [worktree]);
   const changes = await changesSinceMergeBase(worktree, ctx.env, defTip, tip);
   const { control, credential } = containmentFindings(changes, hooksDir);
-  if (control.length || credential.length) {
+  const outward = await symlinkFindings(worktree, ctx.env, tip, changes, credential);
+  if (control.length || credential.length || outward.length) {
     const q = (list) => list.map((p) => JSON.stringify(oneLine(p, 200))).join(', ');
     if (control.length) ctx.err.write(`control_path: ${branch} changes control paths (NA-IG-8): ${q(control)}\n`);
     if (credential.length) ctx.err.write(`credential_file: ${branch} adds credential files (NA-IG-4): ${q(credential)}\n`);
-    ctx.err.write(`Nothing was pushed; the commit ${tip.slice(0, 12)} stays local. Restore or remove ${control.length + credential.length === 1 ? 'that path' : 'those paths'} in ${worktree} and re-run the checkpoint.\n`);
+    if (outward.length) ctx.err.write(`outward_symlink: ${branch} adds symlinks whose target is absolute or leaves the worktree (NA-IG-4): ${q(outward)}\n`);
+    ctx.err.write(`Nothing was pushed; the commit ${tip.slice(0, 12)} stays local. Restore or remove ${control.length + credential.length + outward.length === 1 ? 'that path' : 'those paths'} in ${worktree} and re-run the checkpoint.\n`);
     return EXIT.CHECK_FAILED;
   }
 
@@ -280,8 +294,9 @@ async function checkpoint(ctx, slug, message) {
   const unpushed = unpushedR.stdout.split('\n').map((x) => x.trim()).filter(Boolean);
   const tainted = [];
   for (const c of unpushed) {
-    const f = containmentFindings(await changesSinceMergeBase(worktree, ctx.env, defTip, c), hooksDir);
-    if (f.control.length || f.credential.length) tainted.push(c);
+    const ch = await changesSinceMergeBase(worktree, ctx.env, defTip, c);
+    const f = containmentFindings(ch, hooksDir);
+    if (f.control.length || f.credential.length || (await symlinkFindings(worktree, ctx.env, c, ch, f.credential)).length) tainted.push(c);
   }
   let pushTip = tip;
   if (tainted.length) {

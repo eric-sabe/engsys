@@ -138,6 +138,138 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
     });
   });
 
+  test('CT-IG-65 (#395): each new control path and credential file exits 6 naming it, the commit stays local and origin is unchanged; removing it and re-running passes', () => {
+    withSandbox((sb) => {
+      for (const p of ['.pre-commit-config.yaml', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml', '.lefthook/pre-commit/x.sh', 'src/CLAUDE.md', 'docs/AGENTS.md', 'CLAUDE.local.md',
+        '.vscode/tasks.json', 'lefthook.yaml', '.lefthook.yaml', 'lefthook.json', 'lefthook.toml', '.config/lefthook.yml',
+        'lefthook.jsonc', 'lefthook-local.json', '.config/lefthook.yaml', '.config/lefthook-local.toml',
+        '.envrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'keys/id_ecdsa_sk', 'keys/id_ed25519_sk', '.npmrc', '.aws/credentials', 'config/.env/prod']) {
+        const before = sb.remote();
+        sb.write(p, 'x\n');
+        const r = sb.run();
+        assert.equal(r.code, 6, `${p}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.includes(JSON.stringify(p)), `${p} is named: ${r.stderr}`);
+        assert.match(r.stderr, /^(control_path|credential_file): /m, p);
+        assert.match(r.stderr, /Nothing was pushed; the commit [0-9a-f]{12} stays local/);
+        assert.ok(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).split('\n').includes(p), `${p} is in the local commit`);
+        assert.equal(sb.remote(), before, `${p}: origin is unchanged`);
+        sb.rm(p);
+        const again = sb.run();
+        assert.equal(again.code, 0, `${p} recovery: ${again.stdout}\n${again.stderr}`);
+        assert.equal(sb.bareGit(['log', '--format=%H', 'refs/heads/trunk..refs/heads/spike/a', '--', p]), '', `${p} is in no pushed commit`);
+      }
+    });
+  });
+
+  test('CT-IG-65 (#395): the public half id_ed25519.pub and source files named id_* pass, beside .env.example', () => {
+    withSandbox((sb) => {
+      sb.write('keys/id_ed25519.pub', 'ssh-ed25519 AAAA test\n');
+      sb.write('src/id_map.ts', 'export const idMap = new Map();\n');
+      sb.write('.env.example', 'API_KEY=fake\n');
+      const r = sb.run();
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.equal(sb.remote(), sb.local());
+    });
+  });
+
+  test('CT-IG-65 (#395): a symlink to an absolute path, or one that climbs out of the worktree, exits 6 under any name; one inside passes', () => {
+    withSandbox((sb) => {
+      const real = path.join(sb.repo, '.env');
+      for (const [p, target] of [['fixtures/settings.txt', real], ['fixtures/settings.txt', '../../../clone/.env'], ['mainrepo', '../../clone']]) {
+        const before = sb.remote();
+        fs.mkdirSync(path.dirname(path.join(sb.wt, p)), { recursive: true });
+        fs.symlinkSync(target, path.join(sb.wt, p));
+        const r = sb.run();
+        assert.equal(r.code, 6, `${p} -> ${target}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, new RegExp(`^outward_symlink: spike/a adds symlinks whose target is absolute or leaves the worktree \\(NA-IG-4\\): ${JSON.stringify(p).replace(/[.]/g, '\\.')}$`, 'm'));
+        assert.equal(sb.remote(), before, 'origin unchanged');
+        sb.rm(p);
+        assert.equal(sb.run().code, 0, `${p}: removing it and re-running passes`);
+      }
+      // The control: a symlink that stays inside the worktree is committed and pushed.
+      sb.write('src/real.ts', 'export const r = 1;\n');
+      fs.symlinkSync('real.ts', path.join(sb.wt, 'src', 'alias.ts'));
+      const ok = sb.run();
+      assert.equal(ok.code, 0, `${ok.stdout}\n${ok.stderr}`);
+      assert.equal(sb.bareGit(['cat-file', '-p', 'refs/heads/spike/a:src/alias.ts']), 'real.ts');
+    });
+  });
+
+  test('CT-IG-65 (#395): an outward symlink committed and then removed is folded away; only the work is pushed', () => {
+    withSandbox((sb) => {
+      sb.write('src/work.ts', 'export const work = 1;\n');
+      fs.symlinkSync('/etc/hosts', path.join(sb.wt, 'hosts.txt'));
+      assert.equal(sb.run().code, 6);
+      const refused = sb.local();
+      sb.rm('hosts.txt');
+      const again = sb.run();
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.match(again.stdout, /folded 2 unpushed commit\(s\) into [0-9a-f]{12}: 1 of them held a refused path/);
+      assert.throws(() => sb.bareGit(['cat-file', '-e', `${refused}^{commit}`]), 'the refused commit is not on origin');
+      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'src/work.ts');
+    });
+  });
+
+  test('CT-IG-65 (#395): an absolute core.hooksPath inside the worktree makes that directory a control path', () => {
+    withSandbox((sb) => {
+      gitC(sb.repo, ['config', 'core.hooksPath', path.join(sb.wt, 'tools', 'hooks')]);
+      sb.write('tools/hooks/pre-commit', '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(path.join(sb.wt, 'tools/hooks/pre-commit'), 0o755);
+      const before = sb.remote();
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('"tools/hooks/pre-commit"'), r.stderr);
+      assert.equal(sb.remote(), before);
+    });
+  });
+
+  test('CT-IG-65 (#398 review I1): control paths and credential files spelled with a long s or a Kelvin sign exit 6; so does an NFC file under an NFD hooks directory', () => {
+    withSandbox((sb) => {
+      for (const p of ['.hu\u017Fky/pre-commit', 'docs/AGENT\u017F.md', '.vscode/ta\u017Fk\u017F.json', '.hus\u212Ay/pre-push', 'credential\u017F.json', 'keys/id_r\u017Fa']) {
+        const before = sb.remote();
+        sb.write(p, 'x\n');
+        const r = sb.run();
+        assert.equal(r.code, 6, `${JSON.stringify(p)}: ${r.stdout}\n${r.stderr}`);
+        assert.ok(r.stderr.includes(JSON.stringify(p)), `${JSON.stringify(p)} is named: ${r.stderr}`);
+        assert.equal(sb.remote(), before, 'origin unchanged');
+        sb.rm(p.split('/')[0] === 'docs' || p.split('/')[0] === 'keys' ? p : p.split('/')[0]);
+        assert.equal(sb.run().code, 0, `${JSON.stringify(p)}: removing it and re-running passes`);
+      }
+      // precomposeUnicode off for this one command, so the NFD bytes reach the config (git would precompose its argv).
+      gitC(sb.repo, ['-c', 'core.precomposeunicode=false', 'config', 'core.hooksPath', 'outils/croche\u0301s']);
+      assert.notEqual(gitC(sb.repo, ['-c', 'core.precomposeunicode=false', 'config', '--get', 'core.hooksPath']).trim(), 'outils/croch\u00e9s', 'the setup: the config holds NFD');
+      sb.write('outils/croch\u00e9s/pre-commit', '#!/bin/sh\nexit 0\n');
+      const r = sb.run();
+      assert.equal(r.code, 6, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /^control_path: /m);
+    });
+  });
+
+  test('CT-IG-65 (#398 review I2): symlinks that leave through a folded or non-ASCII name (u1, u2, u3) exit 6', () => {
+    withSandbox((sb) => {
+      for (const [label, links, named] of [
+        ['u1', [['a/s', '.'], ['a/e', '\u017F/../..']], 'a/e'],
+        ['u2', [['a/\u00e9', '.'], ['a/e', 'e\u0301/../..']], 'a/e'],
+        ['u3', [['a/s', '.'], ['fixtures/settings.txt', '../a/\u017F/\u017F/../../../clone/.env']], 'fixtures/settings.txt'],
+        ['u4', [['a/\u017F', '.'], ['a/e', 's/../..']], 'a/e'],
+        ['u5', [['a/\u1E9E', '.'], ['fixtures/settings.txt', '../a/ss/ss/../../../clone/.env']], 'fixtures/settings.txt'],
+      ]) {
+        const before = sb.remote();
+        for (const [p, t] of links) {
+          fs.mkdirSync(path.dirname(path.join(sb.wt, p)), { recursive: true });
+          fs.symlinkSync(t, path.join(sb.wt, p));
+        }
+        const r = sb.run();
+        assert.equal(r.code, 6, `${label}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, /^outward_symlink: /m, label);
+        assert.ok(r.stderr.includes(JSON.stringify(named)), `${label}: ${r.stderr}`);
+        assert.equal(sb.remote(), before, `${label}: origin unchanged`);
+        for (const d of ['a', 'fixtures']) sb.rm(d);
+        assert.equal(sb.run().code, 0, `${label}: removing them and re-running passes`);
+      }
+    });
+  });
+
   test('CT-IG-65: .env.example passes, and deleting a credential file the default branch holds is not refused', () => {
     withSandbox((sb) => {
       sb.write('.env.example', 'API_KEY=fake\n');

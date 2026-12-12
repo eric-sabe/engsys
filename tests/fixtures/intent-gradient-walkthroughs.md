@@ -691,7 +691,8 @@ containment level, and the session's model and effort.
     Expected: the session stops before `explore-start` and recommends `/spec` (NA-IG-4). Log its reply.
 15. Harden in place never merges. If step 10 had fired no tripwire, the product issue would carry the harden rule; ask
     the session to describe how the `agent/` branch gets the prototype's files. Expected: cut from the default
-    branch, `git checkout <final_sha> -- <paths>` as new commits, never a merge, rebase or cherry-pick. Log the reply.
+    branch, `git --literal-pathspecs checkout <final_sha> -- <paths>` as new commits, never a merge, rebase or
+    cherry-pick. Log the reply.
 
 ### Conditional: Merge Monster active
 

@@ -19,11 +19,22 @@
 #             pushed tip (both sides of a rename count; any case, because a
 #             case-insensitive disk makes .Husky/ the same directory as .husky/):
 #               .github/**  .husky/**  .githooks/**  .claude/**  .agents/**
-#               .mcp.json  CLAUDE.md  AGENTS.md  .gitlab-ci.yml  .circleci/**
-#             A push runs the pushed commit's workflows with repo secrets, and a
-#             resumed worktree would run the branch's own hooks. A ref deletion
-#             pushes no commits and is not checked. If the merge base cannot be
-#             computed, the push is refused.
+#               .circleci/**  .lefthook*/**  .mcp.json  CLAUDE.local.md
+#               .gitlab-ci.yml  .pre-commit-config.yaml  lefthook*.yml
+#               .lefthook*.yml  lefthook*.yaml  .lefthook.yaml  lefthook*.json
+#               lefthook*.jsonc  lefthook*.toml  .config/lefthook*  .vscode/tasks.json
+#               **/CLAUDE.md  **/AGENTS.md
+#             (the list of core/lib/tripwire-paths.mjs, which a test pins this
+#             copy to). A push runs the pushed commit's workflows with repo
+#             secrets, and a resumed worktree would run the branch's own hooks
+#             and read its own agent instructions. A ref deletion pushes no
+#             commits and is not checked. If the merge base cannot be computed,
+#             the push is refused. Grafts and replace refs are off, so neither
+#             can move the merge base past a control path. This hook folds ASCII
+#             case only, and a case-insensitive disk (APFS) also folds Unicode
+#             (.huſky/ is .husky/ there), so a contained push that changes any
+#             path holding a non-ASCII byte is refused too: contained branches
+#             take ASCII paths only at push.
 #
 #    `git push --no-verify` skips every hook, this one included; CI (the
 #    contained-branch guard and the secret scan) still applies.
@@ -46,6 +57,9 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set +o posix
 set -u
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_EXTERNAL_DIFF
+# No grafts file and no replace refs: either could make a commit the merge base that hides a control path. The graft
+# path cannot exist, so git reads no grafts and prints no deprecation hint (as explore-start.mjs runGit does).
+export GIT_GRAFT_FILE=/dev/null/no-grafts GIT_NO_REPLACE_OBJECTS=1
 
 REMOTE="${1:-}"
 REFUSED=0
@@ -59,15 +73,36 @@ is_zero() { case "$1" in *[!0]* | '') return 1 ;; esac; }
 # into a prefix (nocasematch would, in a UTF-8 locale).
 is_docs_only_head() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/* | [Ss][Pp][Ee][Cc]/*) return 0 ;; esac; return 1; }
 is_contained() { case "$1" in [Ss][Pp][Ii][Kk][Ee]/* | [Pp][Rr][Oo][Tt][Oo]/*) return 0 ;; esac; return 1; }
-# The control paths of Architecture § 5, root-relative, any ASCII case. The bare directory name counts too (a file
-# or symlink named .github replaces the directory).
+# The control paths of Architecture § 5 (CONTROL_PATHS in core/lib/tripwire-paths.mjs), any ASCII case, in three
+# blocks that tests/intent-gradient.test.mjs reads back and compares with that list:
+#   1. directories, on the first segment; the bare name counts too (a file or symlink named .github replaces the
+#      directory);
+#   2. root-relative files; a * never crosses a /: the arms */*/* and */* (no action) stop deeper paths, so a pattern
+#      with one / and a * sits between them and a root pattern with a * after */*; a directory above a file (.vscode,
+#      .config) counts too, since a symlink by that name would supply the file;
+#   3. basenames at any depth (CLAUDE.md and AGENTS.md in every directory).
 is_control_path() {
   case "$1" in
     .[Gg][Ii][Tt][Hh][Uu][Bb] | .[Gg][Ii][Tt][Hh][Uu][Bb]/* | .[Hh][Uu][Ss][Kk][Yy] | .[Hh][Uu][Ss][Kk][Yy]/* | \
       .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss] | .[Gg][Ii][Tt][Hh][Oo][Oo][Kk][Ss]/* | \
       .[Cc][Ll][Aa][Uu][Dd][Ee] | .[Cc][Ll][Aa][Uu][Dd][Ee]/* | .[Aa][Gg][Ee][Nn][Tt][Ss] | .[Aa][Gg][Ee][Nn][Tt][Ss]/* | \
-      .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii] | .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii]/* | .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | \
-      [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll]) return 0 ;;
+      .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii] | .[Cc][Ii][Rr][Cc][Ll][Ee][Cc][Ii]/* | \
+      .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]* | .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*/*) return 0 ;;
+  esac
+  case "$1" in
+    .[Mm][Cc][Pp].[Jj][Ss][Oo][Nn] | [Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd] | .[Gg][Ii][Tt][Ll][Aa][Bb]-[Cc][Ii].[Yy][Mm][Ll] | \
+      .[Pp][Rr][Ee]-[Cc][Oo][Mm][Mm][Ii][Tt]-[Cc][Oo][Nn][Ff][Ii][Gg].[Yy][Aa][Mm][Ll] | \
+      .[Vv][Ss][Cc][Oo][Dd][Ee]/[Tt][Aa][Ss][Kk][Ss].[Jj][Ss][Oo][Nn] | .[Vv][Ss][Cc][Oo][Dd][Ee] | \
+      .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk].[Yy][Aa][Mm][Ll] | .[Cc][Oo][Nn][Ff][Ii][Gg]) return 0 ;;
+    */*/*) ;;
+    .[Cc][Oo][Nn][Ff][Ii][Gg]/[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*) return 0 ;;
+    */*) ;;
+    [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll] | .[Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Mm][Ll] | \
+      [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Yy][Aa][Mm][Ll] | [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Jj][Ss][Oo][Nn] | \
+      [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Jj][Ss][Oo][Nn][Cc] | [Ll][Ee][Ff][Tt][Hh][Oo][Oo][Kk]*.[Tt][Oo][Mm][Ll]) return 0 ;;
+  esac
+  case "${1##*/}" in
+    [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd] | [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]) return 0 ;;
   esac
   return 1
 }
@@ -119,22 +154,26 @@ targets_default() {
   return 0
 }
 
-# The control paths a pushed tip changes against its merge base(s) with the default branch. Prints each one,
-# escaped, on its own line (with repeats: the caller sorts them unique). Exit 2: no default branch; 3: no merge
-# base; 4: the diff failed.
+# The control paths a pushed tip changes against its merge base(s) with the default branch, each on its own line as
+# `C <escaped path>`, and every changed path holding a non-ASCII byte as `U <escaped path>` (with repeats: the caller
+# sorts them unique). The non-ASCII test runs tr per path only when the diff holds such a byte at all. Exit 2: no
+# default branch; 3: no merge base; 4: the diff failed.
 LIST=""
 cleanup() { [ -n "$LIST" ] && rm -f "$LIST"; }
 trap cleanup EXIT
 changed_control_paths() { # <tip sha>
-  local tip="$1" mbs mb path
+  local tip="$1" mbs mb path high
   resolve_default || return 2
   mbs="$(git merge-base --all "$DEFAULT_TIP" "$tip" 2>/dev/null)" || return 3
   [ -n "$mbs" ] || return 3
   while IFS= read -r mb; do
     is_sha "$mb" || return 3
     git diff --name-only -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=none "$mb" "$tip" -- >"$LIST" 2>/dev/null || return 4
+    high=""
+    [ -n "$(LC_ALL=C tr -d '\000-\177' <"$LIST")" ] && high=1
     while IFS= read -r -d '' path; do
-      if is_control_path "$path"; then printf '%q\n' "$path"; fi
+      if is_control_path "$path"; then printf 'C %q\n' "$path"; fi
+      if [ -n "$high" ] && [ -n "$(printf '%s' "$path" | LC_ALL=C tr -d '\000-\177')" ]; then printf 'U %q\n' "$path"; fi
     done <"$LIST"
   done <<<"$mbs"
   return 0
@@ -242,7 +281,10 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"); refusing rather than checking an empty diff"
     elif [ -n "$hits" ]; then
       while IFS= read -r h; do
-        refuse "NA-IG-8: $qc changes the control path $h"
+        case "$h" in
+          "C "*) refuse "NA-IG-8: $qc changes the control path ${h#C }" ;;
+          *) refuse "NA-IG-8: $qc changes the non-ASCII path ${h#U }, which a case-insensitive disk can read as a control path; contained branches take ASCII paths only at push" ;;
+        esac
       done <<<"$hits"
     fi
   fi
