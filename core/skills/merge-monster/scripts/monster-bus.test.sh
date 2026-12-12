@@ -9,11 +9,21 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 MNT="$HERE/../../maintenance-monster/scripts"
 T="$(cd "$(mktemp -d)" && pwd -P)"
-BUSES=()
+BUSES=() BUS_PID=""
 cleanup() {
   local p
-  for p in ${BUSES[@]+"${BUSES[@]}"}; do kill "$p" 2>/dev/null || true; done
+  [ -z "$BUS_PID" ] || bus_stop "$BUS_PID" # a bus the suite was interrupted in
+  own_kill ${BUSES[@]+"${BUSES[@]}"}
   rm -rf "$T"
+}
+# own_kill <pid>…: kill each pid that is still this shell's child (engsys#365). A child reaped long ago left its
+# pid free, and a loaded host hands it to another process (another suite's, under npm test) that a plain kill hits.
+own_kill() {
+  local p self
+  self="$(exec sh -c 'echo "$PPID"')" # this shell's pid, also in a subshell (bash 3.2 has no BASHPID)
+  for p in "$@"; do
+    [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" != "$self" ] || kill "$p" 2>/dev/null || true
+  done
 }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/resp" "$T/state"
@@ -28,6 +38,8 @@ key="${1:-}-${2:-}" all="$*"
 case "$key" in api-rate_limit) echo 5000; exit 0 ;; esac
 # mm-watch's one read of the mm:ready / mm:blocked lists (engsys#272) answers from resp/api-graphql-lists
 case "$all" in *"query mmLists"*) key=api-graphql-lists ;; esac
+# $FAKE/lists-delay: seconds each mmLists read takes (a slow host, engsys#365)
+[ "$key" != api-graphql-lists ] || [ ! -s "$FAKE/lists-delay" ] || sleep "$(cat "$FAKE/lists-delay")"
 # mm-preflight reads the PR's REST facts on every run (engsys#331): the file list and the issue-contract GETs (`api -i -X GET <path>`)
 case "$all" in
   "api repos/"*"/pulls/"*"/files"*) key=api-pull-files ;;
@@ -73,13 +85,57 @@ rc_is() { [ "$RC" = "$2" ] && ok "$1" || bad "$1 (exit $RC, want $2)" "$OUT"; }
 has() { case "$OUT" in *"$2"*) ok "$1" ;; *) bad "$1" "$OUT" ;; esac; }
 hasnt() { case "$OUT" in *"$2"*) bad "$1" "$OUT" ;; *) ok "$1" ;; esac; }
 count_of() { printf '%s\n' "$OUT" | grep -c -- "$1" || true; }
-# bus <seconds> <script> <args…>: run a watch bus for a few seconds, then stop it; OUT = what it printed.
+# bus <cycles> <script> <args…>: run a watch bus until it has finished <cycles> poll cycles (or exited), then
+# stop it; OUT = what it printed. engsys#365: a bus given a fixed number of seconds finished fewer cycles on a
+# loaded host than its assertions needed, and killing only the bus's own pid left its in-flight children (a gh
+# call, the agent scan) running, to write into the next case's bus.out and gh.log. So a cycle is counted when
+# the watcher itself calls `sleep <interval>` at the end of its loop (the shim in $T/busbin logs the caller's
+# pid and argument), the bus is stopped right then, between cycles, and bus_stop takes its whole process tree
+# down and waits until it is gone. BUS_DEADLINE (seconds) only bounds a bus that hangs.
+BUS_DEADLINE="${BUS_DEADLINE:-120}"
+REAL_SLEEP="$(command -v sleep)"; export REAL_SLEEP
+mkdir -p "$T/busbin"
+cat >"$T/busbin/sleep" <<'SH'
+#!/usr/bin/env bash
+echo "$PPID $*" >>"$FAKE/bus.ticks"
+exec "$REAL_SLEEP" "$@"
+SH
+chmod +x "$T/busbin/sleep"
+bus_tree() { # bus_tree <pid> <parent>: the pid and all its descendants, parents first; nothing unless <parent> started <pid>
+  ps -A -o pid= -o ppid= | awk -v root="$1" -v parent="$2" '{ kids[$2] = kids[$2] " " $1; up[$1] = $2 }
+    END { if (up[root] != parent) exit; n = 1; q[1] = root; for (i = 1; i <= n; i++) { print q[i]; m = split(kids[q[i]], k, " "); for (j = 1; j <= m; j++) q[++n] = k[j] } }'
+}
+# bus_stop <pid>: freeze the tree until a walk finds nothing new (a frozen process cannot fork past the walk),
+# then kill every process in it and wait until each one is gone. No process group is needed: under load macOS
+# can hand out a pid that is still some other session's process group id, and setpgid then fails. A bus that
+# exited by itself was reaped already and its pid may be someone else's now, hence the parent check.
+bus_stop() {
+  local p all="" now deadline self
+  self="$(exec sh -c 'echo "$PPID"')" # this shell's pid, also in a subshell (bash 3.2 has no BASHPID)
+  while now="$(bus_tree "$1" "$self")" && [ "$now" != "$all" ]; do
+    all="$now"
+    for p in $all; do kill -STOP "$p" 2>/dev/null || true; done
+  done
+  for p in $all; do kill -KILL "$p" 2>/dev/null || true; done
+  wait "$1" 2>/dev/null || true
+  deadline=$(( $(date +%s) + 10 ))
+  for p in $all; do
+    while kill -0 "$p" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do "$REAL_SLEEP" 0.05; done
+  done
+}
 bus() {
-  local secs="$1"; shift
-  : >"$T/bus.out"; : >"$T/gh.log"
-  bash "$@" >"$T/bus.out" 2>&1 &
-  local pid=$!; BUSES+=("$pid")
-  sleep "$secs"; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  local cycles="$1"; shift
+  local interval=30 prev="" a pid deadline
+  for a in "$@"; do [ "$prev" != --interval ] || interval="$a"; prev="$a"; done
+  : >"$T/bus.out"; : >"$T/gh.log"; : >"$T/bus.ticks"
+  PATH="$T/busbin:$PATH" bash "$@" >"$T/bus.out" 2>&1 &
+  pid=$!; BUS_PID="$pid"
+  deadline=$(( $(date +%s) + BUS_DEADLINE ))
+  while kill -0 "$pid" 2>/dev/null && [ "$(grep -cx -- "$pid $interval" "$T/bus.ticks" || true)" -lt "$cycles" ]; do
+    [ "$(date +%s)" -lt "$deadline" ] || { bad "bus $* finished $cycles cycles within ${BUS_DEADLINE} s" "$(cat "$T/bus.out")"; break; }
+    "$REAL_SLEEP" 0.05
+  done
+  bus_stop "$pid"; BUS_PID=""
   OUT="$(cat "$T/bus.out")"
 }
 overdue_row() { # overdue_row <name> <task>: a running registry row whose deadline passed a minute ago
@@ -125,6 +181,14 @@ wbus 5
 [ "$(count_of 'UNREADY #4694')" = 1 ] && ok "case B, two empty reads in a row: UNREADY once (the label is really gone for two polls)" || bad "case B: UNREADY once" "$OUT"
 [ "$(count_of '^READY #4694')" = 1 ] && ok "  …and READY once when it is back" || bad "case B: READY once" "$OUT"
 [ "$(count_of GATE_REVIEW)" = 0 ] && ok "  …and its gate record was not reset into a GATE_REVIEW" || bad "case B: no GATE_REVIEW" "$OUT"
+# engsys#365: case B again on a slow host, where each read takes 2 s. The bus counts cycles, so it still sees
+# all three reads; a bus timed in seconds stopped before the third one and missed READY.
+rm -f "$LISTS.seqn"; echo 2 >"$T/lists-delay"
+wbus 3
+rm -f "$T/lists-delay"
+if [ "$(count_of 'UNREADY #4694')" = 1 ] && [ "$(count_of '^READY #4694')" = 1 ]; then
+  ok "  …and on a slow host (2 s per read): UNREADY once, then READY once"
+else bad "case B, slow host: UNREADY once, then READY once" "$OUT"; fi
 rm -rf "$LISTS.seq" "$LISTS.seqn"
 # case C: the approval lands while one mm:blocked poll misses the PR
 lists "$(rnode 4694)" "$(bnode 4694 BLOCKED 0 -)" >"$LISTS"; wbus 2
@@ -140,6 +204,47 @@ lists "$(rnode 4695)" "$(bnode 4695 CLEAN 0 -)" >"$LISTS"; wbus 3
 lists "" "" >"$LISTS"; wbus 4
 [ -s "$T/state/.watch/gate.tsv" ] && bad "a PR gone from two polls in a row is dropped from the gate record" "$(cat "$T/state/.watch/gate.tsv")" || ok "a PR gone from two polls in a row is dropped from the gate record"
 rm -rf "$T/state/.watch" "$LISTS"
+
+echo "a stopped bus leaves no process behind (engsys#365)"
+# a watcher whose child outlives the cycle, as the agent scan or a gh call did when a bus was killed mid-cycle
+cat >"$T/bin/late-watch.sh" <<'SH'
+#!/usr/bin/env bash
+( "$REAL_SLEEP" 30; echo LATE ) &
+echo $! >"$FAKE/late.pid"
+while true; do echo CYCLE; sleep 1; done
+SH
+bus 1 "$T/bin/late-watch.sh" --interval 1
+if kill -0 "$(cat "$T/late.pid")" 2>/dev/null; then bad "the watcher's child is stopped with it" "pid $(cat "$T/late.pid") still runs"
+else ok "the watcher's child is stopped with it"; fi
+rm -f "$T/late.pid" "$T/bin/late-watch.sh"
+
+echo "the suite's cleanup kills only its own children (engsys#365)"
+# the other process logs each TERM and USR1 it gets. It is not this shell's child, like a process that reused
+# a reaped pid. USR1 goes after own_kill: once the log answers it, a TERM sent before it would be there too.
+cat >"$T/bin/other.sh" <<'SH'
+#!/usr/bin/env bash
+trap 'echo term >>"$1"; exit' TERM
+trap 'echo usr1 >>"$1"' USR1
+echo ready >>"$1"
+while :; do "$REAL_SLEEP" 1 & wait $!; done
+SH
+: >"$T/other.log"
+other="$(sh -c 'bash "$1" "$2" >/dev/null 2>&1 & echo $!' sh "$T/bin/other.sh" "$T/other.log")"
+until_log() { # until_log <regex>: wait until other.log has a matching line, at most 30 s
+  local deadline=$(( $(date +%s) + 30 ))
+  until grep -qE -- "$1" "$T/other.log" || [ "$(date +%s)" -ge "$deadline" ]; do "$REAL_SLEEP" 0.05; done
+}
+until_log '^ready$'
+own_kill "$other"
+kill -USR1 "$other" 2>/dev/null || true
+until_log '^(usr1|term)$'
+if grep -qx term "$T/other.log"; then bad "a pid that is not this shell's child is left alone" "$(cat "$T/other.log")"
+else ok "a pid that is not this shell's child is left alone"; fi
+kill -KILL "$other" 2>/dev/null || true
+rm -f "$T/bin/other.sh" "$T/other.log"
+"$REAL_SLEEP" 30 & mine=$!
+own_kill "$mine"; krc=0; wait "$mine" 2>/dev/null || krc=$?
+if [ "$krc" = 143 ]; then ok "  …and a child of this shell is stopped"; else bad "  …and a child of this shell is stopped" "wait returned $krc"; fi
 
 echo "one watcher per monster (engsys#122)"
 overdue_row rebase-12 "PR#12" >"$T/state/agents.tsv"
@@ -631,8 +736,8 @@ bus 6 "$HERE/mm-watch.sh" --repo acme/app --state-dir "$T/state" --interval 1 --
 hasnt "  …alternating full and empty reads: no label_removed" "label_removed"
 rm -f "$LISTS.flap" "$LISTS.flapn"
 lists "" "" "" >"$LISTS"
-# 6 s, not 3: the removal needs two consecutive 1 s polls, which a loaded host can stretch past 3 s
-bus 6 "$HERE/mm-watch.sh" --repo acme/app --state-dir "$T/state" --interval 1 --no-agents
+# the removal needs two consecutive polls without the PR; 3 cycles hold them however slow each one is
+bus 3 "$HERE/mm-watch.sh" --repo acme/app --state-dir "$T/state" --interval 1 --no-agents
 has "  …and so is the label's removal (missing two polls in a row)" "VERDICT_WAKE #20 label_removed"
 [ "$(count_of 'VERDICT_WAKE #20 label_removed')" = 1 ] && ok "  …once" || bad "  …once" "$OUT"
 lists "" "" "$(vnode 21)" >"$LISTS"; nyx_gql IC_old
