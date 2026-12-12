@@ -496,7 +496,7 @@ if (cmd === "validate") {
   // does any discovered merge config (the API copy on the default branch, and the files named) set ready_requirements.sdd_contract: true?
   const [repo, ...files] = args;
   const { ic, client } = await api();
-  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.js`);
+  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.cjs`);
   const texts = [];
   try {
     for (const f of files) texts.push({ source: f, text: fs.readFileSync(f, "utf8") });
@@ -558,7 +558,7 @@ if (cmd === "validate") {
   // security_sensitive_globs for bug escalation: the reader start-gate.mjs uses (the same sources), united with the files
   // named (--config and the in-repo copy). Every entry is kept as written; a source that cannot be read is an error, never [].
   const [repo, ...files] = args;
-  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.js`);
+  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.cjs`);
   let sg;
   try { sg = await (await load("../scripts/start-gate.mjs")).sensitiveGlobsOf({ repo, env: process.env }); } catch (e) { die("sensitive_globs_unreadable", e?.message ?? e); }
   if (!sg || sg.error) die("sensitive_globs_unreadable", sg?.error ?? "no answer");

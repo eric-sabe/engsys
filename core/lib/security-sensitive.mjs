@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve as resolveFleetConfig, defaultConfigDirs } from './mm-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { parseYaml } = require('./yaml.js');
+const { parseYaml } = require('./yaml.cjs');
 
 export const GITHUB_FILE_LIMIT = 3000;
 export const DEFAULT_LABEL = 'security';

@@ -22,7 +22,7 @@ import {
   signTip,
   verifyTipSignature,
 } from './signing.mjs';
-import { parseYaml } from '../yaml.js';
+import { parseYaml } from '../yaml.cjs';
 
 const dirs = [];
 after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });

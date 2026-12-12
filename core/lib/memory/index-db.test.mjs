@@ -125,7 +125,7 @@ describe('readFrontmatter', () => {
 		assert.deepEqual(fm.globs, ['**/*.{ts,tsx}', 'plain.md']);
 	});
 
-	test('matches lib/yaml.js (the same parser validate-lessons.mjs validates with) on every real bundled lesson', () => {
+	test('matches lib/yaml.cjs (the same parser validate-lessons.mjs validates with) on every real bundled lesson', () => {
 		const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'lessons-library');
 		for (const f of fs.readdirSync(dir)) {
 			if (!f.endsWith('.md') || f === 'README.md') continue;

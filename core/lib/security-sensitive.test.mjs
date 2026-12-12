@@ -97,7 +97,7 @@ describe('decide', () => {
 });
 
 describe('config.example.yml', () => {
-  const { parseYaml } = createRequire(import.meta.url)('./yaml.js');
+  const { parseYaml } = createRequire(import.meta.url)('./yaml.cjs');
   const text = fs.readFileSync(new URL('../skills/merge-monster/config.example.yml', import.meta.url), 'utf8');
   it('keeps every ready_requirements key under it, and the security keys at the top level', () => {
     const cfg = parseYaml(text);
