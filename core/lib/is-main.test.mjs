@@ -49,6 +49,20 @@ describe('isMainEntry', () => {
 		}
 	});
 
+	test('true when metaUrl keeps the symlinked path, as under --preserve-symlinks-main (engsys#412 review I1)', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'ismain-'));
+		try {
+			const real = join(dir, 'real.mjs');
+			const link = join(dir, 'link.mjs');
+			writeFileSync(real, '');
+			symlinkSync(real, link);
+			assert.ok(isMainEntry(pathToFileURL(link).href, [process.execPath, link]));
+			assert.ok(isMainEntry(pathToFileURL(link).href, [process.execPath, real]));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('false when there is no argv[1] (e.g. a REPL), never throws', () => {
 		assert.equal(isMainEntry('file:///whatever.mjs', [process.execPath]), false);
 	});
@@ -71,16 +85,27 @@ describe('engsys#412: CLIs run through a symlinked path do their work', () => {
 		{ file: 'scripts/review-bakeoff.mjs', args: ['--help'], code: 0, out: /^usage:/ },
 		{ file: 'fleet/notify.mjs', args: [], code: 2, err: /--level is required/ },
 		{ file: '../scripts/run-tests.mjs', args: ['--list', 'is-main'], code: 0, out: /core\/lib\/is-main\.test\.mjs/ },
+		// Review I1: an operator-approval gate must never answer 0 because its main() did not run. A malformed operator
+		// token is an error verdict (exit 1) before any network read.
+		{ file: 'lib/gate-check.mjs', args: ['check', '--repo', 'a/b', '--pr', '1', '--gate', 'g1', '--operators', 'not a login!', '--requester', 'r', '--target', 't', '--kind', 'k'], code: 1, out: /"status": "error"/ },
 	];
-	for (const c of CLIS) {
-		test(`${c.file} ${c.args.join(' ')}`.trim(), () => {
+	// Each case runs three ways (review I1): plainly, with --preserve-symlinks-main (import.meta.url then keeps the
+	// symlinked path), and with that flag in NODE_OPTIONS.
+	const WAYS = [
+		{ name: '', flags: [], nodeOptions: undefined },
+		{ name: ' (--preserve-symlinks-main)', flags: ['--preserve-symlinks-main'], nodeOptions: undefined },
+		{ name: ' (NODE_OPTIONS=--preserve-symlinks-main)', flags: [], nodeOptions: '--preserve-symlinks-main' },
+	];
+	for (const c of CLIS) for (const way of WAYS) {
+		test(`${c.file} ${c.args.join(' ')}`.trim() + way.name, () => {
 			const dir = mkdtempSync(join(tmpdir(), 'ismain-412-'));
 			try {
 				symlinkSync(join(CORE, '..'), join(dir, 'repo'));
 				const args = c.args.map((a) => (a === '<none>' ? join(dir, 'none') : a));
 				const env = { ...process.env };
 				delete env.FLEET_STATE;
-				const r = spawnSync(process.execPath, [join(dir, 'repo', 'core', c.file), ...args], { encoding: 'utf8', env, cwd: dir, timeout: 30000 });
+				if (way.nodeOptions) env.NODE_OPTIONS = way.nodeOptions; else delete env.NODE_OPTIONS;
+				const r = spawnSync(process.execPath, [...way.flags, join(dir, 'repo', 'core', c.file), ...args], { encoding: 'utf8', env, cwd: dir, timeout: 30000 });
 				assert.equal(r.status, c.code, `exit ${r.status}; stdout ${JSON.stringify(r.stdout.slice(0, 200))}; stderr ${JSON.stringify(r.stderr.slice(0, 200))}`);
 				if (c.out) assert.match(r.stdout, c.out);
 				if (c.err) assert.match(r.stderr, c.err);
@@ -111,16 +136,30 @@ describe('engsys#412: no hand-written argv[1] main guard remains in core/ or scr
 		return /\.(mjs|cjs|js)$/.test(e.name) && !/\.test\.(mjs|cjs|js)$/.test(e.name) ? [p] : [];
 	});
 
-	test('every line that reads process.argv[1] is a known non-guard use; entry points call isMainEntry', () => {
+	/** The ways a file can read its own entry path (review M1): argv[1] by index or .at(1), a destructuring that skips argv[0], and import.meta.main. */
+	const GUARD_RES = [/process\.argv\s*\[\s*1\s*\]/, /process\.argv\s*\.\s*at\s*\(\s*1\s*\)/, /\[\s*,[^\]]*\]\s*=\s*process\.argv\b/, /import\.meta\.main\b/];
+	const hits = (text, allowed = []) => text.split('\n').flatMap((line, i) => (GUARD_RES.some((re) => re.test(line)) && !allowed.some((a) => line.includes(a)) ? [`${i + 1}: ${line.trim().slice(0, 120)}`] : []));
+
+	test('every line that reads the entry path is a known non-guard use; entry points call isMainEntry', () => {
 		const unexpected = [];
 		for (const file of ROOTS.flatMap(walk)) {
 			const rel = relative(CORE, file);
-			const allowed = OTHER_USES.get(rel) ?? [];
-			readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-				if (line.includes('process.argv[1]') && !allowed.some((a) => line.includes(a))) unexpected.push(`${rel}:${i + 1}: ${line.trim().slice(0, 120)}`);
-			});
+			for (const h of hits(readFileSync(file, 'utf8'), OTHER_USES.get(rel) ?? [])) unexpected.push(`${rel}:${h}`);
 		}
 		assert.deepEqual(unexpected, [], 'use isMainEntry(import.meta.url) from core/lib/is-main.mjs');
+	});
+
+	test('the audit catches each form of a hand-written guard (a mutant file)', () => {
+		const forms = [
+			"if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();",
+			"if (process.argv [ 1 ] === fileURLToPath(import.meta.url)) main();",
+			"if (process.argv.at(1) === fileURLToPath(import.meta.url)) main();",
+			"const [, entry] = process.argv; if (entry === fileURLToPath(import.meta.url)) main();",
+			"const [ , entry, ...rest ] = process.argv;",
+			"if (import.meta.main) main();",
+		];
+		for (const f of forms) assert.equal(hits(`// a CLI\n${f}\n`).length, 1, f);
+		assert.deepEqual(hits("if (isMainEntry(import.meta.url)) main(process.argv.slice(2));\nconst [cmd, ...rest] = argv;\n"), [], 'the right form and an unrelated destructuring are not flagged');
 	});
 
 	test('every file that calls isMainEntry imports it from core/lib/is-main.mjs', () => {
