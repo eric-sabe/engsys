@@ -889,12 +889,12 @@ f8_pr; jq --arg o "$OLD_SHA" '.base.sha = $o' "$T/pull.json" >"$T/pull.next.json
 runj
 rc_is "a base that moved between the first read and the end is rc 1" 1
 has "  …as base_moved" 'base_moved'
-[ -z "$JOUT" ] && ok "  …and no snapshot is printed" || bad "  …and no snapshot is printed" "$JOUT"
+if [ -z "$JOUT" ]; then ok "  …and no snapshot is printed"; else bad "  …and no snapshot is printed" "$JOUT"; fi
 f8_pr 2026-12-11T10:00:00Z; jq -c '.updated_at = "2026-12-11T10:00:07Z"' "$T/pull.json" >"$T/pull.next.json"
 runj
 rc_is "a head pushed away and back (same head.sha, updated_at moved) is rc 1" 1
 has "  …as pr_changed" 'pr_changed'
-[ -z "$JOUT" ] && ok "  …and no snapshot is printed" || bad "  …and no snapshot is printed" "$JOUT"
+if [ -z "$JOUT" ]; then ok "  …and no snapshot is printed"; else bad "  …and no snapshot is printed" "$JOUT"; fi
 VIEW_UPDATED="2026-12-11T09:59:58Z" f8_pr 2026-12-11T10:00:00Z
 runj
 rc_is "a change between the view and the first read of pulls/N (the view's updatedAt is older) is rc 1" 1

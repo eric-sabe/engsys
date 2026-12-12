@@ -129,8 +129,8 @@ pf "$UNGATED"; gh_fixture "$HEAD"
 merge
 rc_is "an ungated PR passes the gates and goes to the fence" 0
 put_was "  …the merge sent is the validated head, without this script's own flags" "merge --role merge --repo acme/app --state-dir $T/state --pr 12 --sha $HEAD --method squash"
-[ "$(cat "$T/preflight.log")" = "--repo acme/app --pr 12" ] && ok "  …after a fresh preflight of that PR" || bad "  …after a fresh preflight of that PR" "$(cat "$T/preflight.log")"
-[ ! -s "$T/gh.log" ] && ok "  …and no gate-check (no gate holds it, none was passed)" || bad "  …and no gate-check" "$(cat "$T/gh.log")"
+if [ "$(cat "$T/preflight.log")" = "--repo acme/app --pr 12" ]; then ok "  …after a fresh preflight of that PR"; else bad "  …after a fresh preflight of that PR" "$(cat "$T/preflight.log")"; fi
+if [ ! -s "$T/gh.log" ]; then ok "  …and no gate-check (no gate holds it, none was passed)"; else bad "  …and no gate-check" "$(cat "$T/gh.log")"; fi
 
 echo "the spec gate (engsys#369 test rows)"
 pf "$SPEC_GATED"; gh_fixture "$HEAD"
@@ -147,7 +147,7 @@ gh_fixture "$HEAD" op:42 "$HEAD"
 merge "${GATE[@]}"
 rc_is "the same PR with an operator's approval of its head: merges" 0
 put_was "  …pinned to that head" "merge --role merge --repo acme/app --state-dir $T/state --pr 12 --sha $HEAD --method squash"
-grep -q 'api -i -X GET /repos/acme/app/pulls/12/reviews' "$T/gh.log" && ok "  …after gate-check read the reviews" || bad "  …after gate-check read the reviews" "$(cat "$T/gh.log")"
+if grep -q 'api -i -X GET /repos/acme/app/pulls/12/reviews' "$T/gh.log"; then ok "  …after gate-check read the reviews"; else bad "  …after gate-check read the reviews" "$(cat "$T/gh.log")"; fi
 merge --gate merge-1
 rc_is "  …but not without --requester" 1
 has "  …gate_required" '"code":"gate_required"'
