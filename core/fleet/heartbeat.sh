@@ -91,7 +91,9 @@ while :; do
   gh issue edit "$ISSUE" -R "$REPO" --body-file "$TMP" >/dev/null 2>&1 || exit 0
   # Read back: the broker's own read-modify-write of the same issue can land after ours and drop
   # our line (or vice versa for its block, which this script never touches either way).
-  if gh issue view "$ISSUE" -R "$REPO" --json body --jq .body 2>/dev/null | tr -d '\r' | grep -Fxq -- "$LINE"; then
+  # The body is captured first: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337).
+  BACK="$(gh issue view "$ISSUE" -R "$REPO" --json body --jq .body 2>/dev/null | tr -d '\r')" || BACK=""
+  if grep -Fxq -- "$LINE" <<<"$BACK"; then
     exit 0
   fi
   if [ "$attempt" -ge 3 ]; then

@@ -89,7 +89,7 @@ harness_run_cmd() { # harness_run_cmd <name> <prompt> <translated flags>
 # away from live tmux sessions. Reads the launcher's SESSIONS and NAMESPACE.
 harness_prelaunch() {
   [ "${AGY_REMOTE_CONTROL_AUTOSTART:-0}" = 1 ] || return 0
-  local agy_needs_rc=0 spec agy_rc_name
+  local agy_needs_rc=0 spec agy_rc_name agy_rc_status
   if [ "${AGY_REMOTE_CONTROL:-0}" = 1 ]; then
     agy_needs_rc=1
   else
@@ -98,7 +98,10 @@ harness_prelaunch() {
     done
   fi
   [ "$agy_needs_rc" = 1 ] || return 0
-  if ! agy remote-control status 2>/dev/null | grep -Eqi 'Daemon status:[[:space:]]*(running|active)'; then
+  # The status is captured first: the launcher runs this under pipefail, where grep -q at the end of a pipe can fail on the
+  # writer's SIGPIPE after its match and start a second daemon (SC2337, engsys#385).
+  agy_rc_status="$(agy remote-control status 2>/dev/null)" || agy_rc_status=""
+  if ! grep -Eqi 'Daemon status:[[:space:]]*(running|active)' <<<"$agy_rc_status"; then
     agy_rc_name="${FLEET_ID:-$NAMESPACE}-$(hostname -s 2>/dev/null || echo host)"
     if agy remote-control start --name "$agy_rc_name" >/dev/null 2>&1; then
       echo "started Antigravity remote-control daemon: $agy_rc_name"

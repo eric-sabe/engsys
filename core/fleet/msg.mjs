@@ -46,6 +46,7 @@ import { authoritativeHandoff } from './lib/handoff.mjs';
 import { readInbox, inboxSessions, markDelivered, trustedEntries, inboxLine, COMMENT_URL_RE, SESSION_NAME_RE } from './lib/inbox.mjs';
 import { loadContext, ghApi, commentLocation, checkComment, sha256 } from './relay.mjs';
 import { wrapUntrusted } from '../lib/untrusted.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, ERROR: 1, USAGE: 2, SAME_FLEET: 3, NO_HANDOFF: 4 });
 const USAGE = `usage: fleet msg route <address> [--repo owner/repo --role merge|maintain]
@@ -328,10 +329,6 @@ export function main(argv, { env = process.env, out = process.stdout, err = proc
 }
 
 const isMain = () => {
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) process.exitCode = main(process.argv.slice(2));

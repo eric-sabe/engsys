@@ -58,7 +58,7 @@ import { isMainEntry } from '../lib/is-main.mjs';
 import { ISSUE_NUMBER_RE, REPO_RE, contractRecord, discoverMergeConfigs, fetchIssue, ghRunner, readCommittedConfig, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
 import { defang } from '../lib/untrusted.mjs';
 
-const { parseYaml } = createRequire(import.meta.url)('../lib/yaml.js');
+const { parseYaml } = createRequire(import.meta.url)('../lib/yaml.cjs');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ISSUE_CONTRACT = path.join(HERE, '..', 'lib', 'issue-contract.mjs');

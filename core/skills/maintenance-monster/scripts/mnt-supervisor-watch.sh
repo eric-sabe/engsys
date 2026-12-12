@@ -89,8 +89,9 @@ bounded() { # bounded <secs> <cmd...> → the command's status, or 124 once it r
   "$@" &
   pid=$!
   # Still one of this shell's RUNNING jobs, not just a live pid: once the job ends its pid can be reused, and
-  # `jobs -r` drops it even before it is reaped (kill -0 would follow the reused pid).
-  while jobs -rp | grep -qx "$pid"; do
+  # `jobs -r` drops it even before it is reaped (kill -0 would follow the reused pid). Read through process substitution, not
+  # a pipe: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337) and end the watch early.
+  while grep -qx "$pid" < <(jobs -rp); do
     if [ "$ticks" -ge $((secs * 5)) ]; then
       pids="$(tree_pids "$pid")"
       # shellcheck disable=SC2086 # one pid per word
