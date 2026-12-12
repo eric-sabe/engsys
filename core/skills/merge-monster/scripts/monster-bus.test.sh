@@ -27,7 +27,9 @@ own_kill() {
 }
 trap cleanup EXIT
 mkdir -p "$T/bin" "$T/resp" "$T/state"
-pass=0 fail=0
+# Results are counted in files, so an ok or a FAIL inside a subshell (a bus in ( … ), as the fhd cases run it)
+# counts too (engsys#365 review).
+: >"$T/pass.log"; : >"$T/fail.log"
 
 # The fake gh: `gh <a> <b> …` prints $FAKE/resp/<a>-<b> when it exists (run through --jq when given,
 # as gh does), else nothing. `api rate_limit` (the auth probe) always succeeds.
@@ -78,8 +80,9 @@ chmod +x "$T/bin/lane-stub.sh" "$T/bin/notify-stub.sh"
 export MM_LANE_STATUS_CMD="bash $T/bin/lane-stub.sh" BATON_NOTIFY_CMD="bash $T/bin/notify-stub.sh"
 unset FLEET_ID FEDERATION_FILE GH_TOKEN GITHUB_TOKEN GH_APP_ENV_FILE FLEET_INBOX_DIR CLAUDE_CODE_AUTO_COMPACT_WINDOW ANTHROPIC_MODEL CLAUDE_MODEL
 
-ok() { pass=$((pass + 1)); echo "  ok   $1"; }
-bad() { fail=$((fail + 1)); echo "  FAIL $1"; [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/       /'; }
+ok() { echo . >>"$T/pass.log"; echo "  ok   $1"; }
+bad() { echo . >>"$T/fail.log"; echo "  FAIL $1"; [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/       /'; }
+fails() { wc -l <"$T/fail.log" | tr -d ' '; }
 run() { : >"$T/gh.log"; RC=0; OUT="$("$@" 2>&1)" || RC=$?; }
 rc_is() { [ "$RC" = "$2" ] && ok "$1" || bad "$1 (exit $RC, want $2)" "$OUT"; }
 has() { case "$OUT" in *"$2"*) ok "$1" ;; *) bad "$1" "$OUT" ;; esac; }
@@ -234,7 +237,7 @@ cat >"$T/bin/tree-watch.sh" <<'SH'
 echo $$ >>"$FAKE/tree.pids"
 ( echo "$(exec sh -c 'echo "$PPID"')" >>"$FAKE/tree.pids"; "$REAL_SLEEP" 300 & echo $! >>"$FAKE/tree.pids"; wait ) &
 until [ "$(wc -l <"$FAKE/tree.pids")" -ge 3 ]; do "$REAL_SLEEP" 0.05; done
-while true; do sleep 1; done
+while true; do sleep 1 & echo $! >>"$FAKE/tree.pids"; wait $!; done # the interval sleep is logged too
 SH
 : >"$T/tree.pids"; rm -f "$T/interrupted"
 (
@@ -257,13 +260,17 @@ cat >"$T/bin/abs-sleep-watch.sh" <<'SH'
 #!/usr/bin/env bash
 while true; do echo CYCLE; "$REAL_SLEEP" 1; done
 SH
-t0=$(date +%s)
+t0=$(date +%s); f0="$(fails)"
 ff="$(BUS_FIRST_CYCLE=2 BUS_DEADLINE=10; bus 1 "$T/bin/abs-sleep-watch.sh" --interval 1)"
-t1=$(date +%s)
+t1=$(date +%s); f1="$(fails)"
+# the expected FAIL came from a subshell: it must reach the suite's count, and is then taken back out of it
+awk -v n="$f0" 'NR <= n' "$T/fail.log" >"$T/fail.keep" && mv "$T/fail.keep" "$T/fail.log"
 case "$ff" in
   *"the watcher's sleep is not reaching the shim"*) ok "a watcher whose sleep bypasses the shim fails fast ($((t1 - t0)) s, BUS_FIRST_CYCLE=2)" ;;
   *) bad "a watcher whose sleep bypasses the shim fails fast" "$ff" ;;
 esac
+if [ "$f1" = $((f0 + 1)) ]; then ok "  …and that FAIL, reported in a subshell, reached the suite's count"
+else bad "  …and that FAIL, reported in a subshell, reached the suite's count" "fail count $f0 before, $f1 after"; fi
 rm -f "$T/bin/abs-sleep-watch.sh"
 
 echo "the suite's cleanup kills only its own children (engsys#365)"
@@ -1258,6 +1265,7 @@ case "$(cat "$T/fhd-calls.log")" in *"--file $(cd "$T/fhd-fs" && pwd -P)/fleet-h
   *) bad "  …the FLEET_STATE registry was not used" "$(cat "$T/fhd-calls.log")" ;; esac
 case "$(cat "$T/fhd-calls.log")" in *repo-fhd.yml* | *fhdstate/fleet-health.yml*) bad "  …and never the repo's" "$(cat "$T/fhd-calls.log")" ;; *) ok "  …and never the repo's or the state dir's" ;; esac
 
+pass="$(wc -l <"$T/pass.log" | tr -d ' ')" fail="$(fails)"
 echo "monster-bus.test: $pass passed, $fail failed"
 [ "$fail" = 0 ]
 
