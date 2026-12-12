@@ -2405,7 +2405,7 @@ describe('#387 review round 2: a unit with link or HTML syntax names nothing', (
       'brackets inside a code span': '- `core/bar.js`: replaces `a[0]` and `[x](y)`.',
       'a voided bullet next to a clean one': '- [x](https://example.com): context.\n- `core/bar.js`: the caller.',
       'a clean bullet after a voided paragraph': 'See [x](https://example.com).\n- `core/bar.js`: the caller.',
-      'a clean paragraph after a blank line': '<span>x</span>\n\n`core/bar.js` is the caller.',
+      'a clean paragraph after a blank line': 'See [x](https://example.com).\n\n`core/bar.js` is the caller.',
       'a numbered list': '1. `core/foo.js`\n2. `core/bar.js`',
       'a nested bullet': '- context [x](u)\n  - `core/bar.js`',
       'a code span the link syntax only sits in': '`[x](` core/bar.js `)`',
@@ -2483,5 +2483,62 @@ describe('#387: the error says when hidden HTML hides the justification', () => 
     const r = check('Intro <!-- closed -->\n\n### Co-commit justification\n\n- `core/foo.js`\n');
     assert.equal(r.ok, false);
     assert.ok(!/hidden by/.test(msg(r)), msg(r));
+  });
+});
+
+// #387 review round 3 (PR #407): a section with any HTML line names nothing, a bullet opens a unit only where it can
+// interrupt a paragraph (inside a list item too), and the hidden-section diagnostic blames only what really hides it.
+describe('#387 review round 3: a section-wide HTML ban, the interruption test everywhere, and a precise diagnostic', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r4-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const cleared = (body) => check(body).unjustifiedTouches.length === 0;
+  const sec = (text) => `### Co-commit justification\n\nThe caller.\n\n${text}\n`;
+
+  it('the round-3 bodies clear nothing', () => {
+    const cases = {
+      'a pre title across blank lines': '<pre title="\n\ncore/bar.js\n\n">x</pre>',
+      'a pre title holding a fence': '<pre title="\n\n```\ncore/bar.js\n```\n\n">x</pre>',
+      'a div title holding a fence': '<div title="\n```\ncore/bar.js\n```\n">x</div>',
+      'a p title holding a tilde fence': '<p title="\n~~~\ncore/bar.js\n~~~\n">x</p>',
+      'a 2. line inside a list item\'s link title': "- [the caller](https://example.com '\n  2. core/bar.js')",
+      'a 2. sibling inside an ordered item\'s link title': "1. [the caller](https://example.com '\n2. core/bar.js')",
+      'a lazy 2. line inside a list item\'s link title': "- [the caller](https://example.com '\n2. core/bar.js')",
+      'an HTML block around a plain bullet': '<div>\n\n- core/bar.js\n\n</div>',
+      'a closing tag alone': '- `core/bar.js`\n\n</div>',
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), false, label);
+    assert.equal(cleared('<pre>\n\n### Co-commit justification\n\n- `core/bar.js`\n'), false, 'a pre opened above the section hides it');
+  });
+
+  it('the error says the section contains HTML, and at which line', () => {
+    const r = check('## Summary\n\nx\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n<div>note</div>\n');
+    assert.match(r.errors.join('\n'), /The ### Co-commit justification section contains HTML at line 9; write it as plain bullets\./);
+    const after = check('<!--\nnote\n-->\n### Co-commit justification\n\n- `core/bar.js`\n\n<div>x</div>\n');
+    assert.match(after.errors.join('\n'), /contains HTML at line 8;/, 'a multi-line comment above keeps the line numbers');
+  });
+
+  it('an honest plain section passes next to HTML elsewhere in the body, and a numbered list still names its paths', () => {
+    assert.equal(cleared('<div align="center">Banner</div>\n\n## Summary\n\n<img src="https://example.com/x.png">\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n## Notes\n\n<sub>small print</sub>\n'), true);
+    assert.equal(cleared(sec('1. `core/foo.js`: the helper.\n2. `core/bar.js`: the caller.')), true, 'a 2. item joins the unit above it, which has no link');
+    assert.equal(cleared(sec('- see [x](https://example.com)\n- `core/bar.js`: a - bullet with text still opens a unit')), true);
+    assert.equal(cleared(sec('- `core/bar.js`: n < 3, and 2<4 is fine.')), true, 'a < before a space or digit is not HTML');
+  });
+
+  it('the diagnostic skips a closed template comment when a visible section follows, and blames a later section\'s comment on nobody', () => {
+    const S = '### Co-commit justification\n\n- `core/a.js`: x\n';
+    assert.equal(coCommitHiddenDiagnostic(`<!--\n### Co-commit justification\n(fill in)\n-->\n\n## Summary\n\n${S}`), null, 'a closed template comment, a visible section below');
+    assert.equal(coCommitHiddenDiagnostic(`${S}\n## Notes\n\nSee \`<!--\` handling.\n`), null, 'an unclosed opener under a later heading');
+    assert.match(coCommitHiddenDiagnostic(`<!-- old\n### Co-commit justification\n-->\n\n## Summary\n`), /hidden by `<!--` at line 1 \(closed at line 3\)/, 'a closed run, and no visible section: reported');
+    assert.match(coCommitHiddenDiagnostic(`${S}See \`<!--\` here.\n\n- \`core/b.js\`\n`), /Part of the ### Co-commit justification section is hidden by an unclosed `<!--` at line 4/);
+    assert.match(coCommitHiddenDiagnostic(`## A\r\n\r\nx \`<details>\`\r\n\r\n${S.replace(/\n/g, '\r\n')}`), /hidden by an unclosed `<details` at line 3/, 'CRLF lines count once');
   });
 });

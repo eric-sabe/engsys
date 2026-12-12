@@ -478,7 +478,9 @@ and so do a short or relative name (`SKILL.md` for
 file needs its own full path. Write paths as plain text or in backticks, in a
 bullet with no links: a bullet or paragraph that holds a link, an image, a
 footnote or an HTML tag (`[`, `]`, or `<` before a letter, outside backticks)
-names nothing, even a path in the link text. The heading is not seen inside a
+names nothing, even a path in the link text. A section with any line that
+starts with an HTML tag (`<` before a letter or `/`) names nothing at all, and
+the error gives that line. The heading is not seen inside a
 fenced code block or after any `<!--` up to its `-->` (or an unclosed
 `<script>`, `<style>`, `<details>` and similar). That strip runs before code
 spans are read, so a tag quoted in backticks anywhere above the section, such
