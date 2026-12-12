@@ -1953,8 +1953,14 @@ describe('#378 the bounded matchers agree with the old ones on ordinary input, a
     assert.deepEqual(differences, []);
   });
 
-  it('sensitiveGlobMatcher still agrees with security-sensitive.mjs (mm-preflight\'s compiler) on the shared corpus', () => {
-    for (const g of ORDINARY_SENSITIVE) for (const p of ORDINARY_PATHS) assert.equal(sensitiveGlobMatcher(g).test(p), compileGlob(g).test(p), `${g} vs ${p}`);
+  it('security-sensitive.mjs\'s compileGlob (mm-preflight\'s matcher) is sensitiveGlobMatcher: the same answers and the same meter charges (engsys#389)', () => {
+    for (const g of ORDINARY_SENSITIVE) {
+      for (const p of ORDINARY_PATHS) {
+        const a = globBudget();
+        const b = globBudget();
+        assert.deepEqual([compileGlob(g).test(p, a), a.left], [sensitiveGlobMatcher(g).test(p, b), b.left], `${g} vs ${p}`);
+      }
+    }
   });
 
   it('a run of ? and * is simulated as its ?s then one *, so 248 ?* pairs cost a few live positions per character, not 500', () => {

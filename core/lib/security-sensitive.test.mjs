@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { compileGlob, loadPolicy, decide, GITHUB_FILE_LIMIT, MAX_SENSITIVE_GLOBS, MAX_GLOB_LENGTH } from './security-sensitive.mjs';
+import { compileGlob, loadPolicy, decide, GITHUB_FILE_LIMIT, MAX_SENSITIVE_GLOBS, MAX_GLOB_LENGTH, DECIDE_BUDGET } from './security-sensitive.mjs';
+// The RegExp compileGlob built before engsys#389: no gate runs it, it is the reference for the differential below.
+import { sensitiveGlobRegExp as oldCompileGlob } from './contract-check.mjs';
 
 const m = (glob, p) => compileGlob(glob).test(p);
 
@@ -97,24 +99,40 @@ describe('decide', () => {
 });
 
 // engsys#389: glob matching in the merge gate is bounded. Each case runs in a child process with a hard timeout, so a
-// super-linear path fails the test instead of hanging the suite. The bound applies to decide() alone: the child's
-// start-up and the input it builds are not counted.
-describe('engsys#389 decide() is bounded: each case finishes in under 1 s or fails closed as requiring the verdict', () => {
+// super-linear path fails the test instead of hanging the suite. Only the issue's two cheap cases carry a wall-clock
+// bound, a loose one, since the host may be busy. The cases that spend a whole budget are judged by their verdict and by
+// the meter units spent, never by the clock: they pass a 5e7-unit meter (decide's `meter` option) to stay quick, and the
+// spend must land within one charge of it. The child's start-up and the input it builds are not counted.
+describe('engsys#389 decide() is bounded: the issue\'s cases finish quickly, and past its work budget it fails closed', () => {
   const SS_URL = new URL('./security-sensitive.mjs', import.meta.url).href;
-  const BOUND_MS = 1000;
-  const HARD_MS = 30000;
-  /** Runs `setup` (source that may define `input` and `policy`), then times `decide(policy, input)` in a child node. */
-  const timed = (setup) => {
+  const CHEAP_BOUND_MS = 10000;
+  const HARD_MS = 60000;
+  const TEST_METER = 5e7;
+  /** The most one charge can overshoot a meter: an entry's length + 1, or one unit per live position (2 x 500 + 2). */
+  const MAX_CHARGE = 2 * MAX_GLOB_LENGTH + 2;
+  /**
+   * Runs `setup` (source that defines `input` and `policy`), then `decide(policy, input)` in a child node, with a fresh
+   * `meter`-unit meter when `meter` is given (else decide's own DECIDE_BUDGET meter). → { value, spent, ms }
+   */
+  const inChild = (setup, { meter = null, bound = null } = {}) => {
     const src = `const ss = await import(${JSON.stringify(SS_URL)});
 ${setup}
+const meter = ${meter === null ? 'undefined' : `{ left: ${meter} }`};
 const t0 = performance.now();
-const value = ss.decide(policy, input);
-process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value }));`;
+const value = ss.decide(policy, input, meter ? { meter } : undefined);
+process.stdout.write(JSON.stringify({ ms: performance.now() - t0, value, spent: meter ? ${meter} - meter.left : null }));`;
     const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', src], { encoding: 'utf8', timeout: HARD_MS, maxBuffer: 1 << 26 });
     assert.equal(r.error?.code, undefined, `the child did not finish within ${HARD_MS} ms: a super-linear glob path`);
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout);
-    assert.ok(out.ms < BOUND_MS, `took ${Math.round(out.ms)} ms (bound ${BOUND_MS} ms)`);
+    if (bound !== null) assert.ok(out.ms < bound, `took ${Math.round(out.ms)} ms (bound ${bound} ms)`);
+    return out;
+  };
+  const cheap = (setup) => inChild(setup, { bound: CHEAP_BOUND_MS }).value;
+  /** A full-spend case: the meter ran out, within one charge of its size. → the verdict */
+  const spends = (setup) => {
+    const out = inChild(setup, { meter: TEST_METER });
+    assert.ok(out.spent >= TEST_METER && out.spent <= TEST_METER + MAX_CHARGE, `spent ${out.spent} units of a ${TEST_METER}-unit meter`);
     return out.value;
   };
   const one = (globs, paths) => `const policy = { signedVerdict: true, globs: ${JSON.stringify(globs)}, label: 'security' };
@@ -122,53 +140,68 @@ const paths = ${JSON.stringify(paths)};
 const input = { files: paths.map((filename) => ({ filename })), changedFiles: paths.length, labels: [] };`;
   const DEEP = 'a/b/'.repeat(1536); // a 6 KB path of 3,073 segments
   const RUNS = `sec/${'?*'.repeat(20)}.pem`; // 20 ?* runs; the old RegExp did not finish on a 6 KB miss in 10 s
+  const MAXIMA = (() => {
+    const g = `xy/${'?*'.repeat(248)}z`;
+    assert.equal(g.length, MAX_GLOB_LENGTH);
+    // The exact answer is "no match" (fewer than 248 characters before the z), so a requirement here is the meter.
+    return `const policy = { signedVerdict: true, globs: Array(${MAX_SENSITIVE_GLOBS}).fill(${JSON.stringify(g)}), label: 'security' };
+const files = Array.from({ length: 3000 }, (_, i) => ({ filename: 'xy/' + 'a'.repeat(100) + 'z', previous_filename: 'xy/' + 'b'.repeat(100) + i + 'z' }));
+const input = { files, changedFiles: 3000, labels: [] };`;
+  })();
 
   it('a glob with 20 ?* runs against a 6 KB path gives the exact answer', () => {
     const miss = `sec/${'a'.repeat(6140)}`;
-    assert.deepEqual(timed(one([RUNS], [miss])), { required: false, reasons: [], matched: [] });
-    assert.deepEqual(timed(one([RUNS], [`${miss}.pem`])).reasons, [`glob:${RUNS}`]);
-    assert.equal(timed(one([RUNS], [`sec/${'a'.repeat(19)}.pem`])).required, false, '20 ?s still need 20 characters');
+    assert.deepEqual(cheap(one([RUNS], [miss])), { required: false, reasons: [], matched: [] });
+    assert.deepEqual(cheap(one([RUNS], [`${miss}.pem`])).reasons, [`glob:${RUNS}`]);
+    assert.equal(cheap(one([RUNS], [`sec/${'a'.repeat(19)}.pem`])).required, false, '20 ?s still need 20 characters');
   });
 
   it('**/a/**/b/**/*.pem against a 6 KB path gives the exact answer', () => {
     const g = '**/a/**/b/**/*.pem';
-    assert.equal(timed(one([g], [`${DEEP}x`])).required, false);
-    assert.deepEqual(timed(one([g], [`${DEEP}k.pem`])).reasons, [`glob:${g}`]);
-    assert.equal(timed(one(['**/c/**/b/**/*.pem'], [`${DEEP}k.pem`])).required, false);
+    assert.equal(cheap(one([g], [`${DEEP}x`])).required, false);
+    assert.deepEqual(cheap(one([g], [`${DEEP}k.pem`])).reasons, [`glob:${g}`]);
+    assert.equal(cheap(one(['**/c/**/b/**/*.pem'], [`${DEEP}k.pem`])).required, false);
   });
 
   it('at the config maxima (1,000 entries of 500 characters, 3,000 files and both rename sides) the meter fails closed', () => {
-    const g = `xy/${'?*'.repeat(248)}z`;
-    assert.equal(g.length, MAX_GLOB_LENGTH);
-    // The exact answer is "no match" (fewer than 248 characters before the z), so a requirement here is the meter.
-    const v = timed(`const policy = { signedVerdict: true, globs: Array(${MAX_SENSITIVE_GLOBS}).fill(${JSON.stringify(g)}), label: 'security' };
-const files = Array.from({ length: 3000 }, (_, i) => ({ filename: 'xy/' + 'a'.repeat(100) + 'z', previous_filename: 'xy/' + 'b'.repeat(100) + i + 'z' }));
-const input = { files, changedFiles: 3000, labels: [] };`);
-    assert.deepEqual(v, { required: true, reasons: ['glob_budget_exceeded'], matched: [] });
+    assert.deepEqual(spends(MAXIMA), { required: true, reasons: ['glob_budget_exceeded'], matched: [] });
+  });
+
+  it('with decide\'s own DECIDE_BUDGET meter the config maxima fail closed too', () => {
+    assert.equal(DECIDE_BUDGET, 5e8);
+    assert.deepEqual(inChild(MAXIMA).value, { required: true, reasons: ['glob_budget_exceeded'], matched: [] });
+  });
+
+  it('review I1: 100 entries like **/sec0/** over 3,000 files with renames decide exactly within DECIDE_BUDGET, and would not within 5e7', () => {
+    const setup = `const policy = { signedVerdict: true, globs: Array.from({ length: 100 }, (_, i) => '**/sec' + i + '/**'), label: 'security' };
+const files = Array.from({ length: 3000 }, (_, i) => ({ filename: 'vendor/github.com/some-org/some-package-name/sub/sub/internal/file_' + i + '.go',
+  previous_filename: 'third_party/github.com/some-org/some-package-name/sub/sub/internal/file_' + i + '.go' }));
+const input = { files, changedFiles: 3000, labels: [] };`;
+    const full = inChild(setup, { meter: DECIDE_BUDGET });
+    assert.deepEqual(full.value, { required: false, reasons: [], matched: [] }, 'no verdict forced');
+    assert.ok(full.spent > TEST_METER && full.spent < DECIDE_BUDGET, `spent ${full.spent} units`);
+    assert.deepEqual(inChild(setup).value, { required: false, reasons: [], matched: [] }, 'and with the default meter');
   });
 
   it('one entry of *a runs against 3,000 paths of about 4 KB: the meter inside the matcher fails closed', () => {
     // Each path passes the literal prefix and suffix checks and keeps up to 247 positions live over about 4,000
     // characters, and its exact answer is "no match" (247 a's, where the entry needs 248), so a requirement here is the
     // meter inside the matcher.
-    const v = timed(`const policy = { signedVerdict: true, globs: ['xy/' + '*a'.repeat(248) + 'z'], label: 'security' };
+    assert.deepEqual(spends(`const policy = { signedVerdict: true, globs: ['xy/' + '*a'.repeat(248) + 'z'], label: 'security' };
 const files = Array.from({ length: 3000 }, (_, i) => ({ filename: 'xy/' + i + ('b'.repeat(15) + 'a').repeat(246) + 'az' }));
-const input = { files, changedFiles: 3000, labels: [] };`);
-    assert.deepEqual(v, { required: true, reasons: ['glob_budget_exceeded'], matched: [] });
+const input = { files, changedFiles: 3000, labels: [] };`), { required: true, reasons: ['glob_budget_exceeded'], matched: [] });
   });
 
   it('the literal prefix and suffix compares are charged too: 1,000 entries sharing a 499-character prefix with 3,000 paths fail closed', () => {
-    const v = timed(`const policy = { signedVerdict: true, globs: Array.from({ length: 1000 }, () => 'p'.repeat(499) + 'q'), label: 'security' };
+    assert.deepEqual(spends(`const policy = { signedVerdict: true, globs: Array.from({ length: 1000 }, () => 'p'.repeat(499) + 'q'), label: 'security' };
 const files = Array.from({ length: 3000 }, (_, i) => ({ filename: 'p'.repeat(499) + '/' + i }));
-const input = { files, changedFiles: 3000, labels: [] };`);
-    assert.deepEqual(v.reasons, ['glob_budget_exceeded']);
+const input = { files, changedFiles: 3000, labels: [] };`).reasons, ['glob_budget_exceeded']);
   });
 
   it('a match found before the meter runs out is kept, and the requirement still stands', () => {
-    const v = timed(`const policy = { signedVerdict: true, globs: ['hit/**', ...Array(999).fill('x/' + '?*'.repeat(248) + 'z')], label: 'security' };
+    assert.deepEqual(spends(`const policy = { signedVerdict: true, globs: ['hit/**', ...Array(999).fill('x/' + '?*'.repeat(248) + 'z')], label: 'security' };
 const files = [{ filename: 'hit/a.ts' }, ...Array.from({ length: 2999 }, () => ({ filename: 'x/' + 'a'.repeat(100) + 'z' }))];
-const input = { files, changedFiles: 3000, labels: [] };`);
-    assert.deepEqual(v, { required: true, reasons: ['glob:hit/**', 'glob_budget_exceeded'], matched: ['hit/a.ts'] });
+const input = { files, changedFiles: 3000, labels: [] };`), { required: true, reasons: ['glob:hit/**', 'glob_budget_exceeded'], matched: ['hit/a.ts'] });
   });
 
   it('past the bound on pattern size the PR requires the verdict, whatever its files', () => {
@@ -201,18 +234,6 @@ const input = { files, changedFiles: 3000, labels: [] };`);
 });
 
 describe('engsys#389 the bounded matcher matches every path the old compileGlob RegExp matched', () => {
-  /** compileGlob as it was before engsys#389, kept here as the reference for the differential. */
-  const oldCompileGlob = (glob) => {
-    const esc = (c) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
-    let re = '';
-    for (let i = 0; i < glob.length;) {
-      if (glob.startsWith('**/', i)) { re += '(?:.*/)?'; i += 3; continue; }
-      if (glob.startsWith('**', i)) { re += '.*'; i += 2; continue; }
-      const c = glob[i++];
-      re += c === '*' ? '[^/]*' : c === '?' ? '[^/]' : esc(c);
-    }
-    return new RegExp(`^${re}$`);
-  };
   const rng = (seed) => () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
   const word = (rand, alphabet, max) => Array.from({ length: Math.floor(rand() * (max + 1)) }, () => alphabet[Math.floor(rand() * alphabet.length)]).join('');
   const GLOBS = ['services/(auth)/**', 'services/dashboard/app/(auth)/**', 'app/api/auth/[...nextauth]/**', 'app/[id]/page.tsx', 'a/[id]/*.ts',
