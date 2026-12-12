@@ -1529,7 +1529,7 @@ describe('issue-contract render: trusted fields first, the issue text in one env
       const line = head.split('\n').find((l) => l.startsWith('meta: '));
       const m = JSON.parse(line.slice('meta: '.length));
       assert.deepEqual(m.verify, ['run to the end', 'untrusted_data.mjs'], 'two entries stay two');
-      if ('notes' in m) assert.equal(m.notes, '[redacted-marker]', 'a forged marker inside one string is still defanged');
+      assert.equal(m.notes, '[redacted-marker]', 'a forged marker inside one string is still defanged');
     } finally {
       sb.done();
     }

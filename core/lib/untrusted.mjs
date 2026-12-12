@@ -53,7 +53,9 @@ export function createMarkerRe(label = DEFAULT_LABEL) {
   }
   const words = label.split(' ').map(escapeRe).join('[\\s\\W]{1,3}');
   const re = new RegExp(`\\b(?:BEGIN|END)\\b[\\s\\W]{0,5}(?:OF[\\s\\W]{0,3})?${words}\\b`, 'gim');
-  const sep = '[^\\p{L}\\p{N}\\r\\n]{0,8}';
+  // A separator: not a letter or digit, and not a line break. Modifier letters (\p{Lm}: `ˍ`, `ー`) and the click
+  // letters U+01C0-U+01C3 (`ǀ`) read as punctuation, so they count as separators too.
+  const sep = '(?:[^\\p{Lu}\\p{Ll}\\p{Lt}\\p{Lo}\\p{N}\\r\\n\\v\\f\\u0085\\u2028\\u2029]|[\\u01C0-\\u01C3]){0,64}';
   const squeezedWords = label.split(' ').map(escapeRe).join(sep);
   SQUEEZED.set(re, new RegExp(`(?<![A-Za-z])(?:BEGIN|END)${sep}(?:OF${sep})?${squeezedWords}(?![A-Za-z])`, 'giu'));
   return re;
@@ -61,8 +63,8 @@ export function createMarkerRe(label = DEFAULT_LABEL) {
 
 /**
  * The loose form of each marker regexp createMarkerRe builds (#396): the keyword, an optional OF and the label words
- * with up to 8 separator characters between them, where a separator is anything but a letter, a digit or a line break
- * (so `_`, `-`, runs of spaces or tabs, or nothing). defang() matches it against the folded detection buffer, so
+ * with up to 64 separator characters between them, where a separator is anything but a letter, a digit or a line
+ * break (so `_`, `-`, runs of spaces or tabs, or nothing). defang() matches it against the folded detection buffer, so
  * `END UNTRUSTED    DATA`, `END_UNTRUSTED_DATA` and `ENDUNTRUSTEDDATA` are found. The bound and the excluded
  * classes keep a match on one line and out of prose: `end` at the end of a Ruby method and `untrusted_data` on a later
  * line, or `END` and `UNTRUSTED DATA` with words of any script between them, never join. A match counts only when the
