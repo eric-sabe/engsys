@@ -1109,7 +1109,14 @@ const oneLine = (s, max = 200) => defang(inert(s)).replace(/[\r\n\u2028\u2029]+/
  */
 export function renderIssue(n, repo, doc, config) {
   const r = resolveIssueContract(doc, config);
-  const safe = (v) => JSON.parse(defang(JSON.stringify(v, (k, x) => (typeof x === 'string' ? inert(x) : x))));
+  // Each key and string is defanged on its own: defanging the serialized JSON could join text across a `","` and
+  // redact the quotes, which breaks the parse or merges two entries (#396).
+  const safe = (v) => {
+    if (typeof v === 'string') return defang(inert(v));
+    if (Array.isArray(v)) return v.map(safe);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [safe(k), safe(x)]));
+    return v;
+  };
   const head = [
     `# Issue #${n} (${repo})`,
     '',

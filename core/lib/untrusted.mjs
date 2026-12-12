@@ -53,17 +53,22 @@ export function createMarkerRe(label = DEFAULT_LABEL) {
   }
   const words = label.split(' ').map(escapeRe).join('[\\s\\W]{1,3}');
   const re = new RegExp(`\\b(?:BEGIN|END)\\b[\\s\\W]{0,5}(?:OF[\\s\\W]{0,3})?${words}\\b`, 'gim');
-  SQUEEZED.set(re, new RegExp(`(?:BEGIN|END)(?:OF)?${label.replace(/[ _]/g, '')}`, 'gi'));
+  const sep = '[^\\p{L}\\p{N}\\r\\n]{0,8}';
+  const squeezedWords = label.split(' ').map(escapeRe).join(sep);
+  SQUEEZED.set(re, new RegExp(`(?<![A-Za-z])(?:BEGIN|END)${sep}(?:OF${sep})?${squeezedWords}(?![A-Za-z])`, 'giu'));
   return re;
 }
 
 /**
- * The squeezed form of each marker regexp createMarkerRe builds: the keyword, an optional OF and the label words with
- * nothing between them. defang() matches it against the detection buffer with every character that is not an ASCII
- * letter or digit removed, so a near-delimiter that differs only in its separators (`END UNTRUSTED    DATA`,
- * `END_UNTRUSTED_DATA`, `ENDUNTRUSTEDDATA`, tabs, mixed `-`/`_`/space) is found too (#396). A match counts only when
- * the characters just outside it in the detection buffer are not ASCII letters or digits, so `weekend untrusted data`
- * and `END UNTRUSTED DATABASE` stay prose. A regexp the caller built by hand has no squeezed form.
+ * The loose form of each marker regexp createMarkerRe builds (#396): the keyword, an optional OF and the label words
+ * with up to 8 separator characters between them, where a separator is anything but a letter, a digit or a line break
+ * (so `_`, `-`, runs of spaces or tabs, or nothing). defang() matches it against the folded detection buffer, so
+ * `END UNTRUSTED    DATA`, `END_UNTRUSTED_DATA` and `ENDUNTRUSTEDDATA` are found. The bound and the excluded
+ * classes keep a match on one line and out of prose: `end` at the end of a Ruby method and `untrusted_data` on a later
+ * line, or `END` and `UNTRUSTED DATA` with words of any script between them, never join. A match counts only when the
+ * characters just outside it are not ASCII letters (`weekend untrusted data` and `END UNTRUSTED DATABASE` stay prose; a
+ * digit does not shield a marker, so `END UNTRUSTED DATA2` is caught). A regexp the caller built by hand has no loose
+ * form.
  */
 const SQUEEZED = new WeakMap();
 
@@ -212,45 +217,6 @@ function findMarkerSpans(re, haystack) {
   return spans;
 }
 
-/** The ASCII letters and digits of `detection`, and for each one its code-unit offset in `detection`. */
-function squeezeDetection(detection) {
-  let squeezed = '';
-  const at = [];
-  for (let i = 0; i < detection.length; i++) {
-    if (ALNUM_RE.test(detection[i])) {
-      squeezed += detection[i];
-      at.push(i);
-    }
-  }
-  return { squeezed, at };
-}
-
-const ALNUM_RE = /[A-Za-z0-9]/;
-
-/**
- * Squeezed-marker spans in `detection` coordinates: each `re` match in the squeezed buffer whose neighbours in
- * `detection` (the character before its first letter and after its last) are not ASCII letters or digits. A rejected
- * match is retried one letter on, so it never hides a valid one that overlaps it.
- */
-function findSqueezedSpans(re, detection) {
-  const { squeezed, at } = squeezeDetection(detection);
-  const local = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
-  const spans = [];
-  let m;
-  while ((m = local.exec(squeezed)) !== null) {
-    const start = at[m.index];
-    const end = at[m.index + m[0].length - 1] + 1;
-    const before = start > 0 ? detection[start - 1] : '';
-    const after = end < detection.length ? detection[end] : '';
-    if (ALNUM_RE.test(before) || ALNUM_RE.test(after)) {
-      local.lastIndex = m.index + 1;
-      continue;
-    }
-    spans.push({ start, end });
-  }
-  return spans;
-}
-
 function toText(s) {
   if (typeof s === 'string') return s;
   return s === null || s === undefined ? '' : String(s);
@@ -267,8 +233,8 @@ function toText(s) {
  *   - the original catches BETWEEN-word obfuscation: a zero-width character used as the word
  *     SEPARATOR (`UNTRUSTED<ZWSP>DATA`), which the buffer would strip into `UNTRUSTEDDATA` (no
  *     separator, no match). The format character is itself a `\W` separator the regexp accepts.
- * A third pass matches the squeezed form (SQUEEZED) against the buffer's ASCII letters and digits, for markers whose
- * separators are too long, are `_`, or are missing (#396).
+ * A third pass matches the loose form (SQUEEZED) against the buffer, for markers whose separators are longer, are `_`,
+ * or are missing (#396).
  *
  * Returns the ORIGINAL text with only the matched spans replaced by `REDACTION` (override with
  * `opts.redaction`). `opts.markerRe` or `opts.label` selects a non-default marker. Non-strings are
@@ -284,7 +250,7 @@ export function defang(s, opts = {}) {
   const spans = [
     ...findMarkerSpans(re, text),
     ...findMarkerSpans(re, detection).map(({ start, end }) => ({ start: map[start], end: map[end] })),
-    ...(squeezedRe ? findSqueezedSpans(squeezedRe, detection) : []).map(({ start, end }) => ({ start: map[start], end: map[end] })),
+    ...(squeezedRe ? findMarkerSpans(squeezedRe, detection) : []).map(({ start, end }) => ({ start: map[start], end: map[end] })),
   ].sort((a, b) => a.start - b.start || a.end - b.end);
   if (spans.length === 0) return text;
 
