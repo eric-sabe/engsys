@@ -287,7 +287,7 @@ node -e "const c=JSON.parse(require('fs').readFileSync('tmp/worker-package/t7b/c
 OUT="$(wp 46 --role implement --provider test --run-id t7c 2>&1)" || { echo "$OUT"; exit 1; }
 F=tmp/worker-package/t7c/contract/issue-46.md
 B="$(grep -n "^$BEGIN_LINE" "$F" | cut -d: -f1)"
-! grep -q '^Trusted bug spec' "$F" && ! sed -n "1,$((B-1))p" "$F" | grep -q 'CT-FOO-01' && sed -n "$((B+1)),\$p" "$F" | grep -q 'untrusted_author' \
+! grep -q '^Trusted bug spec' "$F" && ! grep -q 'CT-FOO-01' < <(sed -n "1,$((B-1))p" "$F") && grep -q 'untrusted_author' < <(sed -n "$((B+1)),\$p" "$F") \
   && say ok "CT-IG-44 control: an outsider's bug-spec block is never rendered as trusted; it stays inside the envelope" || say no "CT-IG-44 control: outsider bug spec rendered as trusted"
 
 # 7. no_external is restrict-only (review H1/C1): every row refuses an outside-boundary

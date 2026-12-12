@@ -139,7 +139,7 @@ for ck in ckC ckD; do sed 's/engsys-fleet-gh-shim:/unmarked:/g' "$SHIM" >"$T/$ck
 sed -i.bak 's/^is_shim_copy() .*/is_shim_copy() { return 1; }/' "$T/ckC/identity/bin/gh" "$T/ckD/identity/bin/gh"; rm -f "$T"/ck?/identity/bin/gh.bak
 loop_out="$(cd "$T/norepo" && env -u GH_APP_OWNER -u ENGSYS_GH_SHIM_HOPS PATH="$T/ckC/identity/bin:$T/ckD/identity/bin:$T/realbin:$PATH" GH_APP_ENV_FILE="$T/gh-app.env" "$T/ckC/identity/bin/gh" pr list 2>&1; echo "rc=$?")"
 check "190: unmarked shim copies are stopped by the hop guard (exit 126)" "rc=126" "$(printf '%s\n' "$loop_out" | tail -n 1)"
-check "190: ...with an exec-loop message" "yes" "$(printf '%s' "$loop_out" | grep -q 'exec loop detected' && echo yes || echo no)"
+check "190: ...with an exec-loop message" "yes" "$(grep -q 'exec loop detected' <<<"$loop_out" && echo yes || echo no)"
 
 # Mixed versions: a shim from before the marker (identified by its header) beside the new one.
 mkdir -p "$T/ckOld/identity/bin"

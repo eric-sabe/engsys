@@ -169,11 +169,11 @@ verdict_lines() {
   # a latch outlives neither the label nor the wait: a PR asked again later is judged afresh
   for f in "$W"/verdict.[0-9]* "$W"/verdict-fail.[0-9]*; do
     [ -f "$f" ] || continue
-    printf '%s\n' "$cands" | grep -qx "${f##*.}" || rm -f "$f"
+    grep -qx -- "${f##*.}" <<<"$cands" || rm -f "$f"
   done
   for n in $cands; do
     case "$n" in '' | *[!0-9]*) continue ;; esac
-    printf '%s\n' "$open" | grep -qx "$n" || { rm -f "$W/verdict.$n"; continue; } # closed or merged: forget it
+    grep -qx -- "$n" <<<"$open" || { rm -f "$W/verdict.$n"; continue; } # closed or merged: forget it
     labeled=$(printf '%s' "$SNAP" | jq -r --argjson n "$n" '[.[] | select(.number == $n and .securityReview == true)] | length' 2>/dev/null)
     # a remembered PR that left the pipeline (no mm: label: bounced, or withdrawn) is no longer parked
     if [ "$labeled" = 0 ] && [ "$(printf '%s' "$SNAP" | jq -r --argjson n "$n" '[.[] | select(.number == $n) | (.mm // [])[]] | length' 2>/dev/null)" = 0 ]; then

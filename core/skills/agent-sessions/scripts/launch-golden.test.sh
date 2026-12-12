@@ -349,11 +349,11 @@ HARNESS_CMP_RE='\$\{?HARNESS(:-[^}]*)?\}?"?[[:space:]]*(!=|==?)[[:space:]]|[[:sp
 lint_ok=1
 # shellcheck disable=SC2016 # the samples are launcher source text
 for sample in 'if [ "$HARNESS" != "claude" ]; then' '[ "${HARNESS:-claude}" = copilot ]' '[[ claude == $HARNESS ]]' 'case "$HARNESS" in'; do
-  printf '%s\n' "$sample" | grep -Eq "$HARNESS_CMP_RE" || { lint_ok=0; no "lint: the pattern misses: $sample"; }
+  grep -Eq "$HARNESS_CMP_RE" <<<"$sample" || { lint_ok=0; no "lint: the pattern misses: $sample"; }
 done
 # shellcheck disable=SC2016 # the samples are launcher source text
 for sample in '    HARNESS=*) HARNESS="${line#HARNESS=}" ;;' 'echo "on HARNESS=$HARNESS: refused"' 'HARNESS="${HARNESS:-${FLEET_HARNESS:-claude}}"'; do
-  if printf '%s\n' "$sample" | grep -Eq "$HARNESS_CMP_RE"; then lint_ok=0; no "lint: the pattern flags a non-comparison: $sample"; fi
+  if grep -Eq "$HARNESS_CMP_RE" <<<"$sample"; then lint_ok=0; no "lint: the pattern flags a non-comparison: $sample"; fi
 done
 [ "$lint_ok" = 0 ] || ok "lint: the pattern catches comparisons and only comparisons (controls)"
 hits="$(cd "$HERE" && grep -nE "$HARNESS_CMP_RE" launch-agent-sessions.sh lib/*.sh || true)"
