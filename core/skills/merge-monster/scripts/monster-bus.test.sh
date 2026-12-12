@@ -91,8 +91,9 @@ count_of() { printf '%s\n' "$OUT" | grep -c -- "$1" || true; }
 # call, the agent scan) running, to write into the next case's bus.out and gh.log. So a cycle is counted when
 # the watcher itself calls `sleep <interval>` at the end of its loop (the shim in $T/busbin logs the caller's
 # pid and argument), the bus is stopped right then, between cycles, and bus_stop takes its whole process tree
-# down and waits until it is gone. BUS_DEADLINE (seconds) only bounds a bus that hangs.
-BUS_DEADLINE="${BUS_DEADLINE:-120}"
+# down and waits until it is gone. BUS_DEADLINE (seconds) only bounds a bus that hangs; a bus that has counted
+# no cycle after BUS_FIRST_CYCLE seconds fails at once (its watcher's sleep does not reach the shim).
+BUS_DEADLINE="${BUS_DEADLINE:-120}" BUS_FIRST_CYCLE="${BUS_FIRST_CYCLE:-30}"
 REAL_SLEEP="$(command -v sleep)"; export REAL_SLEEP
 mkdir -p "$T/busbin"
 cat >"$T/busbin/sleep" <<'SH'
@@ -106,17 +107,21 @@ bus_tree() { # bus_tree <pid> <parent>: the pid and all its descendants, parents
     END { if (up[root] != parent) exit; n = 1; q[1] = root; for (i = 1; i <= n; i++) { print q[i]; m = split(kids[q[i]], k, " "); for (j = 1; j <= m; j++) q[++n] = k[j] } }'
 }
 # bus_stop <pid>: freeze the tree until a walk finds nothing new (a frozen process cannot fork past the walk),
-# then kill every process in it and wait until each one is gone. No process group is needed: under load macOS
-# can hand out a pid that is still some other session's process group id, and setpgid then fails. A bus that
-# exited by itself was reaped already and its pid may be someone else's now, hence the parent check.
+# then kill every process in it, leaves first and the bus last, and wait until each one is gone. If the suite
+# is interrupted partway through, the bus and whatever it still holds stay linked, so cleanup's walk from the
+# bus finds them; a parent killed first would leave its frozen children with PID 1, stopped for good.
+# No process group is needed: under load macOS can hand out a pid that is still some other session's process
+# group id, and setpgid then fails. A bus that exited by itself was reaped already and its pid may be someone
+# else's now, hence the parent check.
 bus_stop() {
-  local p all="" now deadline self
+  local p all="" now deadline self leaves_first=""
   self="$(exec sh -c 'echo "$PPID"')" # this shell's pid, also in a subshell (bash 3.2 has no BASHPID)
   while now="$(bus_tree "$1" "$self")" && [ "$now" != "$all" ]; do
     all="$now"
     for p in $all; do kill -STOP "$p" 2>/dev/null || true; done
   done
-  for p in $all; do kill -KILL "$p" 2>/dev/null || true; done
+  for p in $all; do leaves_first="$p $leaves_first"; done
+  for p in $leaves_first; do kill -KILL "$p" 2>/dev/null || true; done
   wait "$1" 2>/dev/null || true
   deadline=$(( $(date +%s) + 10 ))
   for p in $all; do
@@ -125,13 +130,18 @@ bus_stop() {
 }
 bus() {
   local cycles="$1"; shift
-  local interval=30 prev="" a pid deadline
+  local interval=30 prev="" a pid start deadline done_cycles
   for a in "$@"; do [ "$prev" != --interval ] || interval="$a"; prev="$a"; done
   : >"$T/bus.out"; : >"$T/gh.log"; : >"$T/bus.ticks"
+  # in a subshell, which runs none of the suite's EXIT trap, an interruption must still stop the bus
+  [ "$(exec sh -c 'echo "$PPID"')" = "$$" ] || trap '[ -z "$BUS_PID" ] || bus_stop "$BUS_PID"' EXIT
   PATH="$T/busbin:$PATH" bash "$@" >"$T/bus.out" 2>&1 &
   pid=$!; BUS_PID="$pid"
-  deadline=$(( $(date +%s) + BUS_DEADLINE ))
-  while kill -0 "$pid" 2>/dev/null && [ "$(grep -cx -- "$pid $interval" "$T/bus.ticks" || true)" -lt "$cycles" ]; do
+  start=$(date +%s); deadline=$(( start + BUS_DEADLINE ))
+  while kill -0 "$pid" 2>/dev/null && done_cycles="$(grep -cx -- "$pid $interval" "$T/bus.ticks" || true)" && [ "$done_cycles" -lt "$cycles" ]; do
+    if [ "$done_cycles" = 0 ] && [ "$(date +%s)" -ge $(( start + BUS_FIRST_CYCLE )) ]; then
+      bad "bus $*: no cycle in ${BUS_FIRST_CYCLE} s, the watcher's sleep is not reaching the shim" "$(cat "$T/bus.out")"; break
+    fi
     [ "$(date +%s)" -lt "$deadline" ] || { bad "bus $* finished $cycles cycles within ${BUS_DEADLINE} s" "$(cat "$T/bus.out")"; break; }
     "$REAL_SLEEP" 0.05
   done
@@ -217,6 +227,44 @@ bus 1 "$T/bin/late-watch.sh" --interval 1
 if kill -0 "$(cat "$T/late.pid")" 2>/dev/null; then bad "the watcher's child is stopped with it" "pid $(cat "$T/late.pid") still runs"
 else ok "the watcher's child is stopped with it"; fi
 rm -f "$T/late.pid" "$T/bin/late-watch.sh"
+# engsys#365 review: the suite is interrupted (TERM) right after bus_stop's first KILL, with the bus started in
+# a subshell, as the fhd cases do. Nothing of the bus may stay behind, least of all frozen.
+cat >"$T/bin/tree-watch.sh" <<'SH'
+#!/usr/bin/env bash
+echo $$ >>"$FAKE/tree.pids"
+( echo "$(exec sh -c 'echo "$PPID"')" >>"$FAKE/tree.pids"; "$REAL_SLEEP" 300 & echo $! >>"$FAKE/tree.pids"; wait ) &
+until [ "$(wc -l <"$FAKE/tree.pids")" -ge 3 ]; do "$REAL_SLEEP" 0.05; done
+while true; do sleep 1; done
+SH
+: >"$T/tree.pids"; rm -f "$T/interrupted"
+(
+  kill() {
+    builtin kill "$@" || return
+    if [ "$1" = -KILL ] && [ ! -e "$T/interrupted" ]; then : >"$T/interrupted"; builtin kill -TERM "$(exec sh -c 'echo "$PPID"')"; fi
+  }
+  bus 1 "$T/bin/tree-watch.sh" --interval 1
+) & wait $! || true # in the background, so the parent shell prints no "Terminated" line for it
+left=""
+while read -r p; do
+  case "$(ps -o stat= -p "$p" 2>/dev/null)" in *T*) left="$left $p"; kill -KILL "$p" 2>/dev/null || true ;; esac
+done <"$T/tree.pids"
+if [ ! -e "$T/interrupted" ]; then bad "an interrupted stop leaves nothing behind" "the interruption was not injected"
+elif [ -n "$left" ]; then bad "an interrupted stop leaves nothing behind" "still stopped:$left"
+else ok "an interrupted stop leaves nothing behind (bus in a subshell, TERM after the first KILL)"; fi
+rm -f "$T/tree.pids" "$T/interrupted" "$T/bin/tree-watch.sh"
+# engsys#365 review: a watcher whose sleep bypasses the shim fails fast, not after BUS_DEADLINE
+cat >"$T/bin/abs-sleep-watch.sh" <<'SH'
+#!/usr/bin/env bash
+while true; do echo CYCLE; "$REAL_SLEEP" 1; done
+SH
+t0=$(date +%s)
+ff="$(BUS_FIRST_CYCLE=2 BUS_DEADLINE=10; bus 1 "$T/bin/abs-sleep-watch.sh" --interval 1)"
+t1=$(date +%s)
+case "$ff" in
+  *"the watcher's sleep is not reaching the shim"*) ok "a watcher whose sleep bypasses the shim fails fast ($((t1 - t0)) s, BUS_FIRST_CYCLE=2)" ;;
+  *) bad "a watcher whose sleep bypasses the shim fails fast" "$ff" ;;
+esac
+rm -f "$T/bin/abs-sleep-watch.sh"
 
 echo "the suite's cleanup kills only its own children (engsys#365)"
 # the other process logs each TERM and USR1 it gets. It is not this shell's child, like a process that reused
