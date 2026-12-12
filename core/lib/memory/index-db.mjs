@@ -44,6 +44,7 @@ import { splitFrontmatter } from '../../scripts/validate-lessons.mjs';
 import { isConsumedRef, loadVerifiedRefEvents, pubkeysFingerprint } from './ref-consumer.mjs';
 import { FLEET_ID_RE } from './signing.mjs';
 import { parseYaml } from '../yaml.cjs';
+import { isMainEntry } from '../is-main.mjs';
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1502,7 +1503,7 @@ export function listEvents(db) {
 
 // `node index-db.mjs --rebuild --repo-root=… --cache-dir=… [--plugin-root=…] [--version=…]`: the detached rebuild that
 // spawnDetachedRebuild starts (engsys#288).
-if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)) && process.argv.includes('--rebuild')) {
+if (isMainEntry(import.meta.url) && process.argv.includes('--rebuild')) {
 	const arg = (k) => { const a = process.argv.find((x) => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : undefined; };
 	const repoRoot = arg('repo-root');
 	const cacheDir = arg('cache-dir');

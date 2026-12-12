@@ -19,8 +19,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { recordHookTelemetry } from '../lib/harness-io.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 const NAME = /^[A-Za-z0-9._-]{1,128}$/;
 
@@ -71,7 +71,7 @@ async function main() {
 }
 
 const isMain = (() => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 })();
 if (isMain) {
   main().catch(() => {}).finally(() => process.exit(0));
