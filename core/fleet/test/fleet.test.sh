@@ -105,7 +105,7 @@ add_window() { grep -Fxq "$1" "$F/windows" || echo "$1" >>"$F/windows"; echo nod
 # what the launch-line assertions read) and remove it, as its own last step before the harness does
 run_launch_line() { local f; case "$1" in ". "*) eval "f=${1#. }"; [ -f "$f" ] || return 0; { printf 'tmux [script] [%s] ' "$t"; cat "$f"; } >>"$FAKE/tmux.log"; rm -f "$f" ;; esac; }
 case "$sub" in
-  list-windows) cat "$F/windows" ;;
+  list-windows) exec cat "$F/windows" ;;   # exec: dies of SIGPIPE when its reader stops early, as tmux does (engsys#385)
   list-panes)
     # $F/flip-<w> = N: the window's claude "starts" (cmd node) after N more list-panes calls (a session coming up mid-run)
     for ff in "$F"/flip-*; do
@@ -932,6 +932,18 @@ eq "launch: a fresh cached login answer is reused (no auth status for the dir)" 
 rm -f "$STATE"/auth-ok.*; run fleet launch; : >"$FAKE/claude.log"
 run fleet launch
 eq "launch: sessions already running are not asked about" "$(grep -c '^auth status.*CFG='"$SESS" "$FAKE/claude.log" || true)" 0
+# engsys#385: a long window list after the running names. Piped into grep -q under pipefail, tmux's SIGPIPE after the
+# match read as "not running", and launch ran a claude on the credential the running session is refreshing (SC2337).
+awk 'BEGIN { for (i = 0; i < 5000; i++) print "another-window-on-this-tmux-server-with-a-long-name-of-sixty-chars" }' >>"$FAKE/tmux/windows"
+rm -f "$STATE"/auth-ok.*; : >"$FAKE/claude.log"
+run fleet launch
+eq "…even when the tmux window list runs long after their names" "$(grep -c '^auth status.*CFG='"$SESS" "$FAKE/claude.log" || true)" 0
+# …and the single-session path, where session_dir_problem's own window check is the only one: a running session is left alone
+# even when its config dir is gone, so a race that read it as stopped would refuse it for the missing dir
+mv "$SESS/acme-mm" "$SESS/acme-mm.away"
+run fleet launch acme-mm
+hasnt "…and a single-session launch of a running session, with the same long list, never checks its config dir" "$OUT" "not launching acme-mm: its Claude config dir"
+mv "$SESS/acme-mm.away" "$SESS/acme-mm"
 # plugin list is not asked on every tick: reused within --max-age while nothing it depends on changed
 pl_calls() { grep -c "^plugin list --json.*CFG=$SESS/acme-mm" "$FAKE/claude.log" || true; }
 rm -rf "$FAKE/tmux"; : >"$FAKE/tmux.log"   # the launches above started windows: acme-mm is not running for this check

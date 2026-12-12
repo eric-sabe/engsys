@@ -10,12 +10,15 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+// Both sides are realpathed (engsys#412 review I1): under `--preserve-symlinks-main` (or NODE_OPTIONS carrying it) the
+// loader keeps the symlinked path in `import.meta.url`, so realpathing only argv[1] would bring the silent exit 0 back.
+
 /** True iff `metaUrl` (pass `import.meta.url`) names the script actually invoked (`process.argv[1]`). */
 export function isMainEntry(metaUrl, argv = process.argv) {
 	const invoked = argv[1];
 	if (!invoked) return false;
 	try {
-		return realpathSync(invoked) === fileURLToPath(metaUrl);
+		return realpathSync(invoked) === realpathSync(fileURLToPath(metaUrl));
 	} catch {
 		// `invoked` doesn't exist as a file (unusual, but not this check's job to diagnose) — fall
 		// back to the plain comparison rather than silently reporting "not main".

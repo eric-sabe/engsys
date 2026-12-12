@@ -585,7 +585,9 @@ Details: fleet verify" && printf '%s\n' "$fp|$auto_sync|$sync_why" >"$LATCH"
         # engsys#248: when every mismatch is a release tag off its repo's default branch, reinstalling fixes nothing: the
         # recovery is a release on that branch
         fix="for plugin files, reinstall (claude plugin uninstall --scope user engsys@$ENGSYS_MARKETPLACE from outside any project, delete its cache directory, fleet sync); for the pin checkout, restore it to GitHub's main and check who changed it; for a user-scope item, remove it or allowlist it (VERIFY_ALLOWED_USER_PLUGINS / _HOOKS / _FILES)"
-        if sed -n 's/^  \(.*\)$/\1/p' <<<"$out" | grep -q . && ! sed -n 's/^  \(.*\)$/\1/p' <<<"$out" | grep -qv '^release '; then
+        # the mismatch lines are captured first: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337)
+        mismatch_lines="$(sed -n 's/^  \(.*\)$/\1/p' <<<"$out")"
+        if grep -q . <<<"$mismatch_lines" && ! grep -qv '^release ' <<<"$mismatch_lines"; then
           fix="the release tag must be a commit on its repo's default branch, and reinstalling won't change that. For the instance plugin, cut a release on its default branch (fleet pin --release next, merge its release PR, then run it again); for engsys, pin a release tagged on main (fleet pin --engsys vX.Y.Z), or re-tag this one on main if it was cut off main by mistake, and check who tagged it"
         fi
         notify --level alert --incident "wrapper-integrity$INC" "Plugin check on $host${session:+ (session $session)}: ${summary:-a mismatch}. What the merge and maintain monsters load does not match $repo@$ref (the engsys plugin and host kit), $PIN_REPO's default branch on GitHub (the pin checkout), or the allowed Claude settings in $claude_cfg. Merge and maintain sessions will not be launched or relaunched here until it matches; running sessions and their batons were left as they are.$unote${hint:+ For the user-scope items: $hint.} To fix: $fix. First of them:

@@ -29,6 +29,7 @@ import { exitAfterFlush } from '../../lib/exit-after-flush.mjs';
 import { hookTelemetryPath } from '../../lib/harness-io.mjs';
 import { fleetIdProblems, loadFederation, registryWarnings } from './federation.mjs';
 import { checkSettingsDetailed, ENGSYS_HOST_FILES, ENGSYS_HOST_PATHS, ENGSYS_HOST_TREES, parseAllowedHooks, parseAllowedPlugins } from './verify-wrappers.mjs';
+import { isMainEntry } from '../../lib/is-main.mjs';
 
 export const DEFAULT_CLAUDE_TIERS = Object.freeze({
   opus: 'claude-opus-5-5',
@@ -2522,11 +2523,7 @@ async function main() {
 }
 
 const isMain = (() => {
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
-  } catch {
-    return false;
-  }
+  return isMainEntry(import.meta.url);
 })();
 
 if (isMain) {

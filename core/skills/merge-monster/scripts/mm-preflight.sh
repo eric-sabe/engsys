@@ -496,7 +496,7 @@ if (cmd === "validate") {
   // does any discovered merge config (the API copy on the default branch, and the files named) set ready_requirements.sdd_contract: true?
   const [repo, ...files] = args;
   const { ic, client } = await api();
-  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.js`);
+  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.cjs`);
   const texts = [];
   try {
     for (const f of files) texts.push({ source: f, text: fs.readFileSync(f, "utf8") });
@@ -558,7 +558,7 @@ if (cmd === "validate") {
   // security_sensitive_globs for bug escalation: the reader start-gate.mjs uses (the same sources), united with the files
   // named (--config and the in-repo copy). Every entry is kept as written; a source that cannot be read is an error, never [].
   const [repo, ...files] = args;
-  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.js`);
+  const { parseYaml } = createRequire(import.meta.url)(`${lib}/yaml.cjs`);
   let sg;
   try { sg = await (await load("../scripts/start-gate.mjs")).sensitiveGlobsOf({ repo, env: process.env }); } catch (e) { die("sensitive_globs_unreadable", e?.message ?? e); }
   if (!sg || sg.error) die("sensitive_globs_unreadable", sg?.error ?? "no answer");
@@ -946,7 +946,8 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
     case "/$p/" in */../*|*/./*) continue ;; esac
     # a file the PR adds is not "on the base", whatever the base's answer
     ADDED="$(jq -r --arg p "$p" 'any(.[]; .filename == $p and (.status == "added" or .status == "renamed" or .status == "copied"))' "$CC_WORK/files.json")"
-    CITED_HERE="$(printf '%s\n' "$CITED" | grep -Fxq -- "$p" && echo 1 || echo 0)"
+    # a here-string, not a pipe: grep -q at the end of a pipe under pipefail can fail on the writer's SIGPIPE (SC2337)
+    if grep -Fxq -- "$p" <<<"$CITED"; then CITED_HERE=1; else CITED_HERE=0; fi
     for side in base head; do
       # an uncited changed spec is only asked whether it exists at the base
       [ "$side" = base ] || [ "$CITED_HERE" = 1 ] || continue

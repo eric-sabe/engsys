@@ -36,7 +36,6 @@
 // The comment URL is built from API fields (the polled repo, the issue number from issue_url, the
 // comment id), never copied from the comment. State lives under $FLEET_STATE (0700 dirs, 0600 files).
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -47,6 +46,7 @@ import {
   appendInbox, inboxSessions, pruneInbox, trustedEntries, ensureDir, writeFileAtomic, readJson, withLock, SESSION_NAME_RE,
 } from './lib/inbox.mjs';
 import { parseIncluded } from '../lib/gate-check.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 export const DEFAULTS = Object.freeze({
   capPerHour: 30,
@@ -358,10 +358,6 @@ export function main(argv, { env = process.env, out = process.stdout, err = proc
 }
 
 const isMain = () => {
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) process.exitCode = main(process.argv.slice(2));
