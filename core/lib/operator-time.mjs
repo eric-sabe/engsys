@@ -14,8 +14,8 @@
 // Output shapes:  `Oct 5, 3:44 PM EDT` (12h)   `5 Oct 15:44 CEST` (24h)
 // Intl.DateTimeFormat only; zero dependencies.
 
-import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { isMainEntry } from './is-main.mjs';
 
 export const DEFAULT_TIMEZONE = 'UTC';
 export const DEFAULT_CLOCK = '24h';
@@ -223,6 +223,6 @@ export function main(argv, { env = process.env, out = process.stdout, err = proc
 }
 
 const isMain = () => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) process.exitCode = main(process.argv.slice(2));

@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMainEntry } from './is-main.mjs';
 
 /**
  * Inspect the host OS, architecture, userland, and standard toolchain directories.
@@ -148,7 +148,7 @@ export function contextLine(env = process.env, opts = {}) {
   return `Host toolchain: ${parts.join(' — ')}.`;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainEntry(import.meta.url)) {
   const mode = process.argv[2] || 'context-line';
   if (mode === '--json' || mode === 'json') {
     process.stdout.write(`${JSON.stringify(detectHostToolchain(process.env), null, 2)}\n`);

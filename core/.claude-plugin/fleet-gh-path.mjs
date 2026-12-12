@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { recordHookTelemetry } from '../lib/harness-io.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 export function shimDir(env = process.env) {
   if (!env.GH_APP_ENV_FILE) return null;
@@ -57,5 +58,5 @@ export function apply(env = process.env) {
 }
 
 try {
-  if (process.argv[1] && import.meta.url.endsWith(path.basename(process.argv[1]))) apply();
+  if (isMainEntry(import.meta.url)) apply();
 } catch { /* fail-open */ }

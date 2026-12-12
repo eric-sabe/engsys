@@ -65,7 +65,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   emitPostToolContext,
   emitPreToolDeny,
@@ -75,6 +74,7 @@ import {
   resolvePluginRoot,
   writeHookResult,
 } from '../lib/harness-io.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 export const ROLES = new Set(['merge', 'maintain']);
 
@@ -1070,7 +1070,7 @@ async function main() {
 }
 
 const isMain = (() => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 })();
 if (isMain) {
   main()

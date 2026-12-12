@@ -24,7 +24,7 @@
 //        plugin-list-from-files.mjs --config-dir <dir> --marketplaces
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMainEntry } from '../../lib/is-main.mjs';
 
 function readJson(file) {
   let raw;
@@ -100,7 +100,7 @@ export function marketplaceListFromFiles({ configDir }) {
   return out;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+if (isMainEntry(import.meta.url)) {
   const a = process.argv.slice(2);
   const arg = (n) => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : undefined; };
   const configDir = arg('--config-dir');

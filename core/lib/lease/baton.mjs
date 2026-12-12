@@ -86,6 +86,7 @@ import { fileURLToPath } from "node:url";
 
 import { GIT_LOCATION_VARS } from "../git-env.mjs";
 import { EXIT as LEASE_EXIT, HOLDER_PATTERN, LeaseUsageError, PROTOCOL, createGithubLease, githubFetchClient, resolveToken } from "./github-backend.mjs";
+import { isMainEntry } from '../is-main.mjs';
 
 export const ROLES = Object.freeze(["merge", "maintain"]);
 export const TTL_MINUTES = 10;
@@ -1840,6 +1841,6 @@ function nullStore() {
   return { load: () => null, lost: () => null, notice: () => null, setNotice() {}, save() {}, update() { return null; }, markLost() { return false; }, archive() { return []; } };
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isMainEntry(import.meta.url)) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }

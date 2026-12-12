@@ -87,10 +87,10 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../../lib/git-env.mjs';
 import { exitAfterFlush } from '../../lib/exit-after-flush.mjs';
 import { parseYaml } from '../../lib/yaml.cjs';
+import { isMainEntry } from '../../lib/is-main.mjs';
 
 /** The repo directory the engsys core plugin is built from (its marketplace `source`). */
 export const PLUGIN_SUBDIR = 'core';
@@ -1913,7 +1913,7 @@ export async function run(argv, {
 }
 
 const isMain = (() => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 })();
 if (isMain) {
   // Exit only once stdout has drained: process.exit() right after a big write to a pipe (the `$(...)` in

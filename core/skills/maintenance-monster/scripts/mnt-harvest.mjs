@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { readTopLevel } from './mnt-fp.mjs';
 import { harvest, aggregateFamilies, renderProposal, renderLessonProposal, uniqueSlugs, defaultGh } from '../../../scripts/harvest-findings.mjs';
 import { loadConfig } from '../../../scripts/memory-brief.mjs';
+import { isMainEntry } from '../../../lib/is-main.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DAY = 86_400_000;
@@ -301,6 +302,6 @@ export async function main(argv, deps = {}) {
 }
 
 const isMain = (() => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 })();
 if (isMain) main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`mnt-harvest: ${e?.message ?? e}\n`); process.exitCode = 3; });

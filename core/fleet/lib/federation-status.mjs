@@ -13,15 +13,14 @@
 //
 // Read-only: only GET requests, issued through `gh api` (the fleet's gh identity), never a write.
 // Every per-row failure is shown on its row and never aborts the table.
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ghApiClient } from '../../lib/gate-check.mjs';
 import { formatFromEnv, isConfigured } from '../../lib/operator-time.mjs';
 import { createGithubLease, fleetOf, RELEASED_HOLDER } from '../../lib/lease/github-backend.mjs';
 import {
   ROLES, FederationError, checkFleetId, instanceRepo, loadFederation, resolveFederationFile,
 } from './federation.mjs';
+import { isMainEntry } from '../../lib/is-main.mjs';
 
 const BLOCK_RE = (name) => new RegExp(`<!--\\s*${name}\\s*-->\\s*\\nlast:\\s*([^\\s—-]\\S*)`);
 const MARKERS = { fleet: 'fleet-heartbeat', broker: 'broker-heartbeat' };
@@ -207,6 +206,6 @@ export async function main(argv, { env = process.env, out = process.stdout, err 
 }
 
 const isMain = () => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) main(process.argv.slice(2)).then((c) => { process.exitCode = c; });

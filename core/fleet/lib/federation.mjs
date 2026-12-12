@@ -30,11 +30,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { operatorSource } from '../../lib/gate-check.mjs';
 import { hermeticGit } from '../../lib/git-env.mjs';
 import { CLOCKS, isValidTimeZone } from '../../lib/operator-time.mjs';
+import { isMainEntry } from '../../lib/is-main.mjs';
 
 /** A fleet id: lowercase, starts with a letter, 2-21 characters. Same rule as fleet-env.sh. */
 export const FLEET_ID_RE = /^[a-z][a-z0-9-]{1,20}$/;
@@ -826,6 +826,6 @@ export function main(argv, { env = process.env, out = process.stdout, err = proc
 }
 
 const isMain = () => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 };
 if (isMain()) process.exitCode = main(process.argv.slice(2));
