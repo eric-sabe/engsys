@@ -23,7 +23,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { detectHarness, recordHookTelemetry } from '../lib/harness-io.mjs';
 import { formatFromEnv, isConfigured as isOperatorTimeConfigured } from '../lib/operator-time.mjs';
 import {
@@ -35,6 +34,7 @@ import {
   SAFE_SERVICE_ID_RE,
   BOARD_STATES,
 } from '../fleet/health/board.mjs';
+import { isMainEntry } from '../lib/is-main.mjs';
 
 /**
  * Path to the weather cache: `<FLEET_STATE>/fhd/board-cache.json`, or `null` outside a fleet session
@@ -263,11 +263,7 @@ export function run(event = 'session-start', env = process.env, { now = new Date
 }
 
 const isMain = () => {
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
+  return isMainEntry(import.meta.url);
 };
 
 if (isMain()) {

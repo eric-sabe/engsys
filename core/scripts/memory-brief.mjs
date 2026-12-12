@@ -61,7 +61,7 @@ import {
 } from '../lib/memory/index-db.mjs';
 import { isEventTrusted } from '../lib/memory/trust.mjs';
 import { peerFleetWeight } from '../lib/memory/ref-consumer.mjs';
-import { parseYaml } from '../lib/yaml.js';
+import { parseYaml } from '../lib/yaml.cjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT_DEFAULT = path.resolve(HERE, '..', '..');
