@@ -2044,5 +2044,43 @@ done
 rm -rf "$HOME/tmp" "$HOME/.claude/settings.json" "$T/homelink" "$T/bin235"
 cp "$T/flc.bak" "$LC"; rm -rf "$SESS" "$FAKE/tmux" "$FAKE/claude-cfg"; : >"$FAKE/tmux.log"
 
+echo "== the suite's cleanup signals only its own children (engsys#409)"
+cat >"$T/victim.sh" <<'SH'
+#!/usr/bin/env bash
+# victim.sh <log> [child]: logs each TERM and USR1 it gets; the parent also starts a child that does the same.
+# It lives about 60 s at most, so a failing case cannot leak it for good (engsys#409 review).
+who="${2:-parent}"
+trap 'echo "$who term" >>"$1"; exit' TERM
+trap 'echo "$who usr1" >>"$1"' USR1
+if [ "$who" = parent ]; then bash "$0" "$1" child & fi # a simple command, so its pid is the child itself
+echo "$who ready" >>"$1"
+for _ in $(seq 1 60); do sleep 1 & wait $!; done
+SH
+until_log() { # until_log <log> <extended regex>…: wait until the log has a line matching each regex, at most 30 s
+  local log="$1" re deadline=$(( $(date +%s) + 30 )); shift
+  for re in "$@"; do
+    until grep -qE -- "$re" "$log" || [ "$(date +%s)" -ge "$deadline" ]; do sleep 0.05; done
+  done
+}
+# A process that is not this shell's child stands in for one that took over a reaped pid. USR1 goes to it and
+# its child after own_kill: once the log answers both, a TERM sent before would be there too.
+: >"$T/other.log"
+other="$(sh -c 'bash "$1" "$2" >/dev/null 2>&1 & echo $!' sh "$T/victim.sh" "$T/other.log")"
+until_log "$T/other.log" '^parent ready$' '^child ready$'
+own_kill "$other"
+kill -USR1 "$other" 2>/dev/null || true; pkill -USR1 -P "$other" 2>/dev/null || true
+until_log "$T/other.log" '^parent (usr1|term)$' '^child (usr1|term)$'
+if grep -q ' term$' "$T/other.log"; then bad "own_kill leaves a pid that is not this shell's child alone, and its children" "$(cat "$T/other.log")"
+else ok "own_kill leaves a pid that is not this shell's child alone, and its children"; fi
+pkill -KILL -P "$other" 2>/dev/null || true; kill -KILL "$other" 2>/dev/null || true
+: >"$T/mine.log"
+bash "$T/victim.sh" "$T/mine.log" >/dev/null 2>&1 & mine=$!
+until_log "$T/mine.log" '^parent ready$' '^child ready$'
+own_kill "$mine"; wait "$mine" 2>/dev/null || true
+until_log "$T/mine.log" '^parent term$' '^child term$'
+if grep -qx 'parent term' "$T/mine.log" && grep -qx 'child term' "$T/mine.log"; then ok "  …and stops a child of this shell, its children first"
+else bad "  …and stops a child of this shell, its children first" "$(cat "$T/mine.log")"; fi
+rm -f "$T/victim.sh" "$T/other.log" "$T/mine.log"
+
 # =============================================================================================
 finish fleet.test
