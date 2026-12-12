@@ -75,7 +75,7 @@ Fence before EVERY mutating act (marking ready, merging, any `mm:*` label, close
 
 | Act | Command |
 | --- | --- |
-| merge | `<skill-dir>/scripts/mm-act.sh merge --repo <repo> --state-dir <state_dir> --pr N --sha <validated head> --method merge\|squash` |
+| merge | `<skill-dir>/scripts/mm-act.sh merge --repo <repo> --state-dir <state_dir> --pr N --sha <validated head> --method merge\|squash [--gate <id> --requester <author>]` |
 | any other `gh` write | `<skill-dir>/scripts/mm-act.sh guard --repo <repo> --state-dir <state_dir> -- gh <args…>` |
 | gate request | `<skill-dir>/scripts/mm-act.sh guard --repo <repo> --state-dir <state_dir> -- <skill-dir>/scripts/gate-request.sh --repo <repo> --pr N --kind <kind> --target <repo>#N@<full head sha> --what "<one line>" <operator flag>` |
 | gate check | `<skill-dir>/scripts/gate-check.sh --repo <repo> --pr N --gate <id> <operator flag> --requester <author> --target <repo>#N@<sha> --kind <kind>` |
@@ -95,7 +95,8 @@ Fence before EVERY mutating act (marking ready, merging, any `mm:*` label, close
 ## Merging
 
 - **Every merge goes through the fence:** `mm-act.sh merge … --pr N --sha <validated head> --method merge|squash`. Merge method mapping: **`multi_commit` → `merge`, `single_commit` → `squash`** (from `merge_method:`). `<validated head>` is the head SHA whose checks you saw green. Never `gh pr merge`, never `--admin`. Exit 0 merged; 1 refused (read `code`); 3 `unknown` → re-snapshot the PR (it may have merged) and never resend without a new fence.
-- **Gated PR — the gated-merge step:** immediately before the merge call, **re-run `gate-check.sh` for its gate; proceed only on exit 0**, then merge pinned to the approved SHA: `mm-act.sh merge … --sha <approval.commit>` (the `approval.commit` from the verdict). A `head_moved` refusal or a `"stale": true` verdict → post a new gate request for the new head; **never merge without the pin**.
+- **Gated PR — the gated-merge step:** immediately before the merge call, **re-run `gate-check.sh` for its gate; proceed only on exit 0**, then merge pinned to the approved SHA: `mm-act.sh merge … --sha <approval.commit> --gate <id> --requester <author>` (the `approval.commit` from the verdict; the gate's id and requester as for gate-check). A `head_moved` refusal or a `"stale": true` verdict → post a new gate request for the new head; **never merge without the pin**.
+- **mm-act merge checks the gates itself (engsys#369).** It runs a fresh preflight first and refuses (exit 1, nothing sent) on: preflight not exit 0 (`preflight_failed`), a head that is not `--sha` (`head_moved`), `specGate.mergeBy: "operator"` (`merge_by_operator`, always), and a PR that `specGate` or `rulesetGate` holds without `--gate`/`--requester` (`gate_required`) or whose gate-check is not exit 0 (`gate_not_approved`). It builds the target and the kind itself and reads the operator source as preflight does. Its refusal never replaces your own gate-check: read `code`, fix the cause, never route around it.
 - Post-merge: remove all `mm:*` labels, clear `<state_dir>/active`, verify intended issues auto-closed, digest comment, nudge the author, re-evaluate the queue, journal it. Read runbook § Merging before branch/worktree cleanup (never remove the main checkout, your cwd, or a dirty tree).
 
 ## Operator gates (approval happens in GitHub)

@@ -152,7 +152,9 @@ view() {
   # headRefName (default agent/1-x) and closingIssuesReferences (default: issue 1) are what the contract path reads (engsys#330)
   jq -n --argjson c "$arr" --arg h "$HEAD_SHA" --argjson LBL "${LABELS:-[]}" --arg br "${HEAD_REF:-agent/1-x}" \
     --argjson cl "${CLOSING:-$DEFAULT_CLOSING}" \
-    '{isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",baseRefName:"main",headRefName:$br,headRefOid:$h,body:"Closes #1",comments:$c,files:[],commits:[],labels:$LBL,closingIssuesReferences:$cl}' >"$T/view.json"
+    --arg u "${VIEW_UPDATED:-}" \
+    '{isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",baseRefName:"main",headRefName:$br,headRefOid:$h,body:"Closes #1",comments:$c,files:[],commits:[],labels:$LBL,closingIssuesReferences:$cl}
+     + (if $u == "" then {} else {updatedAt: $u} end)' >"$T/view.json"
 }
 run() { RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 "$@" 2>&1)" || RC=$?; }
 
@@ -877,6 +879,31 @@ has "  …as head_moved" 'head_moved'
 [ -z "$JOUT" ] && ok "  …and no snapshot is printed at all" || bad "  …and no snapshot is printed at all" "$JOUT"
 hasnt "  …whatever the output says" "\"head\": \"$HEAD_SHA\""
 rm -f "$T/pull.next.json"
+# engsys#369 (Nyx F8): the end read compares the base and updated_at too. f8_pr: the spec PR above, set up afresh (the head_moved row
+# left its second document in place), with updated_at $1 on both reads of pulls/7 when given.
+f8_pr() {
+  spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"
+  [ -z "${1:-}" ] || { jq -c --arg u "$1" '.updated_at = $u' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; }
+}
+f8_pr; jq --arg o "$OLD_SHA" '.base.sha = $o' "$T/pull.json" >"$T/pull.next.json"
+runj
+rc_is "a base that moved between the first read and the end is rc 1" 1
+has "  …as base_moved" 'base_moved'
+[ -z "$JOUT" ] && ok "  …and no snapshot is printed" || bad "  …and no snapshot is printed" "$JOUT"
+f8_pr 2026-12-11T10:00:00Z; jq -c '.updated_at = "2026-12-11T10:00:07Z"' "$T/pull.json" >"$T/pull.next.json"
+runj
+rc_is "a head pushed away and back (same head.sha, updated_at moved) is rc 1" 1
+has "  …as pr_changed" 'pr_changed'
+[ -z "$JOUT" ] && ok "  …and no snapshot is printed" || bad "  …and no snapshot is printed" "$JOUT"
+VIEW_UPDATED="2026-12-11T09:59:58Z" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "a change between the view and the first read of pulls/N (the view's updatedAt is older) is rc 1" 1
+has "  …as pr_changed, since the view" 'since the view was read'
+VIEW_UPDATED="2026-12-11T10:00:00Z" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "the view and both reads of pulls/N state the same updated_at: ok" 0
+jq_is "  …and the snapshot carries it" '.updatedAt' "2026-12-11T10:00:00Z"
+rm -f "$T/pull.next.json"; f8_pr
 
 echo "  edits of existing specs on a PR that closes an issue (spec_edit)"
 CLOSING="$ISSUE_1_CLOSING"

@@ -111,8 +111,10 @@
 # specEdits (an edit beyond a cited spec's closeout, any uncited spec, any added spec); with it off, every changed docs/specs path; a file list that
 # is not the whole PR fails closed (file_list_unreadable). Every changed spec is validated at the head the same way. mergeBy is "operator" when the PR's author (id and type from the API) is an operator under issue-contract's operator
 # source (never the working directory's config, never a flag): Merge Monster holds it and never merges it. Preflight classifies
-# and never reads reviews: the gate opens on gate-check exit 0 for the head, decided by the merge session. The head is read once at
-# the start and once at the end; if it moved, head_moved. A spec/ head of this repository that closes an issue is
+# and never reads reviews: the gate opens on gate-check exit 0 for the head, decided by the merge session, and mm-act.sh merge
+# refuses a gated PR without it (engsys#369). pulls/N is read once at the start and once at the end: a head that moved is head_moved,
+# a base that moved is base_moved, and an updated_at that moved since the view or the first read is pr_changed (a head pushed
+# away and back). A spec/ head of this repository that closes an issue is
 # spec_pr_closes_issue.
 #
 # Containment (Architecture § 5, the "Merge Monster" row; NA-IG-2). Merge Monster runs from the plugin, so a PR cannot edit
@@ -307,7 +309,7 @@ OWNER="${REPO%%/*}"
 NAME="${REPO##*/}"
 
 VIEW=$("$FLEET_GH" pr view "$PR" -R "$REPO" \
-  --json isDraft,mergeable,mergeStateStatus,baseRefName,headRefName,headRefOid,body,comments,files,commits,labels,closingIssuesReferences)
+  --json isDraft,mergeable,mergeStateStatus,baseRefName,headRefName,headRefOid,body,comments,files,commits,labels,closingIssuesReferences,updatedAt)
 
 THREADS=$("$FLEET_GH" api graphql -f owner="$OWNER" -f name="$NAME" -F number="$PR" -f query='
   query($owner: String!, $name: String!, $number: Int!) {
@@ -1066,12 +1068,26 @@ else
   validate_specs < <(jq -r "$SPEC_PATH_JQ"' .[] | select(.filename | specpath) | [(.status // ""), .filename] | @tsv' "$CC_WORK/files.json")
 fi
 
-# One head for the whole decision: every read above used head.sha and base.sha from the first read of pulls/N. If the head moved
-# since, the decision describes a commit that is no longer the PR; the next tick sees the new one.
+# One PR state for the whole decision: every read above used head.sha and base.sha from the first read of pulls/N. If the head or
+# the base moved since, the decision describes commits that are no longer the PR; the next tick sees the new ones (engsys#369).
+# A head pushed away and back (A, then B, then A again) leaves head.sha as it was, but the reads in between (the file list, the
+# view's comments) may describe B. Any push, comment, label or review sets the PR's updated_at, so the run also fails when
+# updated_at changed after the view (the first read) or after the first read of pulls/N: pr_changed, which a retry can pass.
 "$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/pull-end.json" 2>"$CC_WORK/err" \
   || contract_fail pull_unreadable "re-reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
 [ "$(jq -r '.head.sha // ""' "$CC_WORK/pull-end.json" 2>/dev/null)" = "$PR_HEAD_SHA" ] \
   || contract_fail head_moved "the PR head moved while it was read; it was $PR_HEAD_SHA"
+END_BASE_SHA="$(jq -r '.base.sha // ""' "$CC_WORK/pull-end.json" 2>/dev/null)" || END_BASE_SHA=""
+[ "$END_BASE_SHA" = "$BASE_SHA" ] \
+  || contract_fail base_moved "the PR base moved while it was read; it was $BASE_SHA, now ${END_BASE_SHA:-unreadable}"
+[ "$(jq -c '.updated_at' "$CC_WORK/pull.json" 2>/dev/null)" = "$(jq -c '.updated_at' "$CC_WORK/pull-end.json" 2>/dev/null)" ] \
+  || contract_fail pr_changed "the PR changed while it was read (updated_at moved since the first read of pulls/$PR): run preflight again"
+VIEW_UPDATED="$(jq -r '.updatedAt // ""' <<<"$VIEW")"
+if [ -n "$VIEW_UPDATED" ]; then
+  # the view and the REST read state the same instant in ISO 8601; compared as times, so a format difference never reads as a change
+  [ "$(jq -n -r --arg a "$VIEW_UPDATED" --arg b "$(jq -r '.updated_at // ""' "$CC_WORK/pull-end.json")" '($a | fromdateiso8601) == ($b | fromdateiso8601)' 2>/dev/null)" = true ] \
+    || contract_fail pr_changed "the PR changed while it was read (updated_at moved since the view was read): run preflight again"
+fi
 
 SPEC_GATE_JSON='{"gated":false}'
 if [ -n "$SPEC_GATE_KIND" ]; then

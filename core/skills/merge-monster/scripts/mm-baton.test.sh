@@ -57,7 +57,9 @@ no_gh "  …and the command never ran"
 lost merge
 run bash "$HERE/mm-act.sh" merge --repo acme/app --state-dir "$T/state" --pr 12 --sha "$(printf 'a%.0s' $(seq 40))" --method squash
 rc_is "merge after a lost baton → exit 1" 1
-has "  …refused before any request" '"code":"lost_earlier"'
+# engsys#369: mm-act merge runs a fresh preflight before the fence, and this gh answers nothing, so the gate refuses first. The
+# lost baton's own refusal once the gates pass is tested in mm-act.test.sh.
+has "  …refused before the fence, nothing sent" '"sent":false'
 run bash "$HERE/mm-act.sh" guard --repo acme/app --state-dir "$T/state" -- gh pr merge 12
 rc_is "gh pr merge is never run under guard" 2
 run bash "$HERE/mm-act.sh" guard --repo acme/app --state-dir "$T/state" -- rm -rf /

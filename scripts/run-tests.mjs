@@ -115,6 +115,7 @@ export const SUITES = [
   ["node --test core/skills/maintenance-monster/scripts/mnt-security-review.test.mjs"],
   ["node --test core/skills/maintenance-monster/scripts/mnt-harvest.test.mjs"],
   ["bash core/skills/merge-monster/scripts/mm-baton.test.sh"],
+  ["bash core/skills/merge-monster/scripts/mm-act.test.sh"],
   ["bash core/skills/merge-monster/scripts/mm-preflight.test.sh"],
   ["node --test core/skills/merge-monster/scripts/mm-security-stale.test.mjs"],
   ["bash core/skills/merge-monster/scripts/monster-bus.test.sh", { slow: true }],
