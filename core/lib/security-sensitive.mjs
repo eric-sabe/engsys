@@ -32,11 +32,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { resolve as resolveFleetConfig, defaultConfigDirs } from './mm-config.mjs';
 // One matcher for both gates (engsys#389). contract-check.mjs cannot import this file (copy mode does not install
 // mm-config.mjs), so the shared code lives there.
 import { sensitiveGlobMatcher, globBudget, MAX_SENSITIVE_GLOBS, MAX_GLOB_LENGTH } from './contract-check.mjs';
+import { isMainEntry } from './is-main.mjs';
 
 const require = createRequire(import.meta.url);
 const { parseYaml } = require('./yaml.cjs');
@@ -235,4 +235,4 @@ function main(argv) {
   fail('usage: security-sensitive.mjs policy|decide [--config FILE] | review-label --repo owner/name [--config FILE]...');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
+if (isMainEntry(import.meta.url)) main(process.argv.slice(2));

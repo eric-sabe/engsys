@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainEntry } from '../../../lib/is-main.mjs';
 
 // ---------------------------------------------------------------------------------------------
 // A small YAML-subset reader. The monster's scripts otherwise take flags and never read the config;
@@ -1189,6 +1190,6 @@ function main(argv) {
 
 // Run only when executed directly, so the readers above stay importable.
 const isMain = (() => {
-  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+  return isMainEntry(import.meta.url);
 })();
 if (isMain) process.exitCode = main(process.argv.slice(2));

@@ -136,7 +136,7 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { isMainEntry } from '../is-main.mjs';
 
 /** The baton commit format this code writes and the highest it will take over or renew. */
 export const PROTOCOL = 1;
@@ -1183,6 +1183,6 @@ export async function main(argv, { api, env = process.env, out = process.stdout,
 }
 
 // Run only when executed directly, so tests can import without side effects.
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isMainEntry(import.meta.url)) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
