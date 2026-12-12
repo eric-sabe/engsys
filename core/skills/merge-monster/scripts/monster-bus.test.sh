@@ -136,8 +136,13 @@ bus() {
   local interval=30 prev="" a pid start deadline done_cycles
   for a in "$@"; do [ "$prev" != --interval ] || interval="$a"; prev="$a"; done
   : >"$T/bus.out"; : >"$T/gh.log"; : >"$T/bus.ticks"
-  # in a subshell, which runs none of the suite's EXIT trap, an interruption must still stop the bus
-  [ "$(exec sh -c 'echo "$PPID"')" = "$$" ] || trap '[ -z "$BUS_PID" ] || bus_stop "$BUS_PID"' EXIT
+  # In a subshell, which runs none of the suite's EXIT trap, an interruption must still stop the bus. bash 3.2
+  # (macOS /bin/bash, and CI) runs no EXIT trap a subshell set when the subshell dies of a signal while its parent
+  # has an EXIT trap of its own, so the signals are trapped too: they exit normally, and the EXIT trap then runs.
+  if [ "$(exec sh -c 'echo "$PPID"')" != "$$" ]; then
+    trap '[ -z "$BUS_PID" ] || bus_stop "$BUS_PID"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+  fi
   PATH="$T/busbin:$PATH" bash "$@" >"$T/bus.out" 2>&1 &
   pid=$!; BUS_PID="$pid"
   start=$(date +%s); deadline=$(( start + BUS_DEADLINE ))
@@ -248,11 +253,14 @@ SH
   bus 1 "$T/bin/tree-watch.sh" --interval 1
 ) & wait $! || true # in the background, so the parent shell prints no "Terminated" line for it
 left=""
-while read -r p; do
-  case "$(ps -o stat= -p "$p" 2>/dev/null)" in *T*) left="$left $p"; kill -KILL "$p" 2>/dev/null || true ;; esac
+while read -r p; do # stopped, or still running as part of the tree (a pid reaped and reused by another process is neither)
+  st="$(ps -o stat=,command= -p "$p" 2>/dev/null | sed 's/^ *//' || true)"
+  case "$st" in
+    T* | *tree-watch.sh* | *"sleep 300" | *"sleep 1") left="$left $p (${st%% *})"; kill -KILL "$p" 2>/dev/null || true ;;
+  esac
 done <"$T/tree.pids"
 if [ ! -e "$T/interrupted" ]; then bad "an interrupted stop leaves nothing behind" "the interruption was not injected"
-elif [ -n "$left" ]; then bad "an interrupted stop leaves nothing behind" "still stopped:$left"
+elif [ -n "$left" ]; then bad "an interrupted stop leaves nothing behind" "still there:$left"
 else ok "an interrupted stop leaves nothing behind (bus in a subshell, TERM after the first KILL)"; fi
 rm -f "$T/tree.pids" "$T/interrupted" "$T/bin/tree-watch.sh"
 # engsys#365 review: a watcher whose sleep bypasses the shim fails fast, not after BUS_DEADLINE
