@@ -385,6 +385,24 @@ SENS_LABELS=()
 # trusted from, and the clone is the session's to write.
 CFG_KEY_FILE="" CFG_KEY_FROM=""
 YAML_JS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../lib/yaml.cjs"
+# KF_JS <yaml parser> <config>: prints the key file ('' when unset). Exit 3: the key is not a string. Exit 1: the parser or the file
+# could not be read, with the error's own first line on stderr (never node's stack location). mm-preflight.test.sh runs it directly.
+KF_JS='
+let v;
+try {
+  const fs = require("fs");
+  const { parseYaml } = require(process.argv[1]);
+  const cfg = parseYaml(fs.readFileSync(process.argv[2], "utf8")) || {};
+  const rr = cfg.ready_requirements;
+  v = rr && typeof rr === "object" ? rr.security_verdict_key_file : undefined;
+} catch (e) {
+  process.stderr.write(String(e?.message ?? e).split("\n")[0] + "\n");
+  process.exit(1);
+}
+if (v === undefined || v === null || v === "") process.exit(0);
+if (typeof v !== "string") process.exit(3);
+process.stdout.write(v);
+'
 if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
   command -v node >/dev/null && [ -f "$SS_SCRIPT" ] || sec_fail "security_config_unreadable: node or security-sensitive.mjs not found"
   SS_LIST=("${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"}"); [ "${#SS_LIST[@]}" -gt 0 ] || SS_LIST=("")
@@ -395,14 +413,7 @@ if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
     if [ "$(jq -r '.signedVerdict' <<<"$SS_POLICY")" = true ]; then SEC_VERDICT=1; fi
     SENS_LABELS+=("$(jq -r '.label' <<<"$SS_POLICY")")
     if [ -n "$c" ] && { [ "$c" != .claude/merge-monster.yml ] || [ "$c" = "$MM_CONFIG_FILE" ]; }; then
-      KF="$(node -e '
-const fs = require("fs"); const { parseYaml } = require(process.argv[1]);
-const cfg = parseYaml(fs.readFileSync(process.argv[2], "utf8")) || {};
-const rr = cfg.ready_requirements;
-const v = rr && typeof rr === "object" ? rr.security_verdict_key_file : undefined;
-if (v === undefined || v === null || v === "") process.exit(0);
-if (typeof v !== "string") process.exit(3);
-process.stdout.write(v);' "$YAML_JS" "$c" 2>"$CC_WORK/kf.err")" || {
+      KF="$(node -e "$KF_JS" "$YAML_JS" "$c" 2>"$CC_WORK/kf.err")" || {
         # exit 3: the key is there and is not a string; anything else (the parser missing, an unreadable file) says why
         if [ "$?" -eq 3 ]; then sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c is not a path"; fi
         sec_fail "security_config_unreadable: ready_requirements.security_verdict_key_file in $c could not be read: $(head -n 1 "$CC_WORK/kf.err" | head -c 300)"

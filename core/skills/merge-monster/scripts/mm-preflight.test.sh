@@ -312,6 +312,22 @@ printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  
 view "$GOOD"; run --config "$T/mm-key4.yml"
 rc_is "a key file that is not a string: rc 1" 1
 has "  …not a path" "security_verdict_key_file in $T/mm-key4.yml is not a path"
+# the reader itself (KF_JS, run directly): a failure names its cause, never node's stack location
+KF_JS="$(awk "/^KF_JS='\$/ { f = 1; next } f && /^'\$/ { exit } f" "$HERE/mm-preflight.sh")"
+if [ -n "$KF_JS" ]; then ok "the key reader is found in mm-preflight.sh"; else bad "the key reader is found in mm-preflight.sh"; fi
+RC=0; OUT="$(node -e "$KF_JS" "$T/no-such-dir/yaml.cjs" "$KCFG" 2>&1 >/dev/null)" || RC=$?
+rc_is "  …a missing parser: exit 1" 1
+has "  …saying Cannot find module" "Cannot find module"
+hasnt "  …not node's stack location" "node:internal"
+RC=0; OUT="$(node -e "$KF_JS" "$HERE/../../../lib/yaml.cjs" "$T/no-such.yml" 2>&1 >/dev/null)" || RC=$?
+rc_is "  …a config it cannot read: exit 1" 1
+has "  …saying ENOENT" "ENOENT"
+hasnt "  …not node's stack location" "node:fs"
+RC=0; OUT="$(node -e "$KF_JS" "$HERE/../../../lib/yaml.cjs" "$T/mm-key4.yml" 2>&1)" || RC=$?
+rc_is "  …a key that is not a string: exit 3, outside the catch" 3
+RC=0; OUT="$(node -e "$KF_JS" "$HERE/../../../lib/yaml.cjs" "$KCFG" 2>&1)" || RC=$?
+rc_is "  …a key that is set: exit 0" 0
+if [ "$OUT" = "$KEY" ]; then ok "  …printing the path"; else bad "  …printing the path" "$OUT"; fi
 view
 view
 # a large PR: patch bodies of several MB per page must not reach an argument list (E2BIG)
