@@ -938,6 +938,12 @@ awk 'BEGIN { for (i = 0; i < 5000; i++) print "another-window-on-this-tmux-serve
 rm -f "$STATE"/auth-ok.*; : >"$FAKE/claude.log"
 run fleet launch
 eq "…even when the tmux window list runs long after their names" "$(grep -c '^auth status.*CFG='"$SESS" "$FAKE/claude.log" || true)" 0
+# …and the single-session path, where session_dir_problem's own window check is the only one: a running session is left alone
+# even when its config dir is gone, so a race that read it as stopped would refuse it for the missing dir
+mv "$SESS/acme-mm" "$SESS/acme-mm.away"
+run fleet launch acme-mm
+hasnt "…and a single-session launch of a running session, with the same long list, never checks its config dir" "$OUT" "not launching acme-mm: its Claude config dir"
+mv "$SESS/acme-mm.away" "$SESS/acme-mm"
 # plugin list is not asked on every tick: reused within --max-age while nothing it depends on changed
 pl_calls() { grep -c "^plugin list --json.*CFG=$SESS/acme-mm" "$FAKE/claude.log" || true; }
 rm -rf "$FAKE/tmux"; : >"$FAKE/tmux.log"   # the launches above started windows: acme-mm is not running for this check
