@@ -2542,3 +2542,39 @@ describe('#387 review round 3: a section-wide HTML ban, the interruption test ev
     assert.match(coCommitHiddenDiagnostic(`## A\r\n\r\nx \`<details>\`\r\n\r\n${S.replace(/\n/g, '\r\n')}`), /hidden by an unclosed `<details` at line 3/, 'CRLF lines count once');
   });
 });
+
+// #387 review round 4 (PR #407): the strip must never turn a line into a blank one. A line holding only an indented
+// hidden run (four or more spaces, or a tab) is paragraph continuation on GitHub, since an HTML block allows at most
+// three spaces of indent, so a blank line there would split a unit GitHub joins.
+describe('#387 review round 4: a stripped line never becomes blank', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const cleared = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r6-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false }).unjustifiedTouches.length === 0;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const sec = (text) => `### Co-commit justification\n\nThe caller.\n\n${text}\n`;
+
+  it('an indented hidden run on its own line inside a link title does not split the unit', () => {
+    const runs = { 'four spaces and a comment': '    <!-- x -->', 'a tab and a comment': '\t<!-- x -->', 'four spaces and a processing instruction': '    <?x?>', 'four spaces and an empty pre': '    <pre></pre>' };
+    for (const [label, run] of Object.entries(runs)) {
+      assert.equal(cleared(sec(`[the caller](https://example.com '\n${run}\ncore/bar.js')`)), false, label);
+    }
+  });
+
+  it('controls: a real blank line still ends a unit, and a comment between words still never joins them', () => {
+    assert.equal(cleared(sec("See [the caller](https://example.com).\n\n- `core/bar.js`: the caller.")), true, 'a blank line');
+    assert.equal(cleared(sec('- core/<!-- x -->bar.js')), false, 'core/ and bar.js stay two words');
+    assert.equal(cleared(sec('- `core/bar.js` <!-- note -->')), true, 'a comment after the name');
+  });
+
+  it('a NUL in the body is U+FFFD, as GitHub renders it, so it never splits a word the way a placeholder does', () => {
+    assert.equal(cleared(sec('core/bar.js\0x')), false, 'one word on GitHub');
+    assert.equal(cleared(sec('- `core/bar.js`: the caller.\0')), true, 'a NUL elsewhere changes nothing else');
+  });
+});

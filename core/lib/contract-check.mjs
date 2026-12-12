@@ -130,9 +130,10 @@ const HIDDEN_HTML_OPEN_RE = /<!--|<\?|<!\[CDATA\[|<![A-Za-z]|<(script|style|text
  * inert element (`<script>`, `<style>`, `<textarea>`, `<template>` and the rest, to its closing tag, any letter case),
  * `<details>`, whose body GitHub shows collapsed, and `<pre>`, whose attributes can run across blank lines.
  * One that does not close hides the rest of the text. Wherever it opens, mid-line too, GitHub may hide what follows, so
- * this fails closed. Each removed run becomes one space, so it never joins two words, plus one line holding a NUL
- * placeholder for each line break it held, so line numbers stay those of the body and no blank line appears where
- * there was none (a blank line would split a unit). Linear: every search starts after the last close.
+ * this fails closed. Each removed run becomes a NUL, which word splitting reads as a space, so it never joins two words
+ * and never leaves a line blank (#407 review round 4: an indented run alone on a line is paragraph continuation on
+ * GitHub). Each line break it held becomes a line holding a NUL placeholder, so line numbers stay those of the body
+ * and no blank line appears where there was none (a blank line would split a unit). Linear: every search starts after the last close.
  */
 function withoutHiddenHtml(text) {
   return stripHiddenHtml(text).out;
@@ -144,7 +145,7 @@ function stripHiddenHtml(text) {
   const ranges = [];
   let out = '';
   let i = 0;
-  const gap = (a, b) => ' ' + '\n\0 '.repeat((text.slice(a, b).match(/\r\n|\r|\n/g) || []).length);
+  const gap = (a, b) => '\0' + '\n\0 '.repeat((text.slice(a, b).match(/\r\n|\r|\n/g) || []).length);
   for (;;) {
     HIDDEN_HTML_OPEN_RE.lastIndex = i;
     const m = HIDDEN_HTML_OPEN_RE.exec(text);
@@ -223,7 +224,8 @@ export function coCommitSections(prBody) {
 
 /** coCommitSections with each section's first body line (1-based; the strip keeps line numbers). → [{ text, line }] */
 function sectionsWithLines(prBody) {
-  const lines = withoutHiddenHtml(String(prBody ?? '')).split(/\r\n|\r|\n/);
+  // A NUL in the body is U+FFFD, as CommonMark and GitHub render it, so only the strip's placeholders are NULs.
+  const lines = withoutHiddenHtml(String(prBody ?? '').replace(/\0/g, '\uFFFD')).split(/\r\n|\r|\n/);
   const sections = [];
   let cur = null;
   let fence = null; // { ch, len } while inside a fenced code block
