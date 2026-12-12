@@ -132,6 +132,17 @@ twin() { (cd "$T/norepo" && env -u GH_APP_OWNER -u ENGSYS_GH_SHIM_HOPS PATH="$T/
 check "190: shim copy A (B also on PATH) reaches the real gh"  tok_default "$(twin "$T/ckA/identity/bin/gh" pr list)"
 check "190: shim copy B (A first on PATH) reaches the real gh" tok_default "$(twin "$T/ckB/identity/bin/gh" pr list)"
 check "190: the in-tree shim with both copies ahead of the real gh" tok_default "$(twin "$SHIM" pr list)"
+# engsys#385: is_shim_copy reads the first 4 KB through `head -c 4096`. A head that keeps writing after the marker (here a stub
+# that prints the real answer, then 500 KB more, and dies of SIGPIPE when its reader stops) must still mark the copy as a shim:
+# read through a pipe into grep -q under pipefail, the SIGPIPE read as "not a shim", and the copies exec'd each other (exit 126).
+mkdir -p "$T/headbin"
+FILLER_AWK='BEGIN { for (i = 0; i < 10000; i++) print "a line written after the first 4 KB, long enough to fill the pipe" }'
+# shellcheck disable=SC2016 # the stub's own text: its "$@" and ${1:-} expand when the stub runs, not here
+printf '#!/usr/bin/env bash\n%q "$@" || exit $?\n[ "${1:-}" = -c ] && [ "${2:-}" = 4096 ] || exit 0\nexec awk %q\n' \
+  "$(command -v head)" "$FILLER_AWK" >"$T/headbin/head"
+chmod +x "$T/headbin/head"
+check "385: a head that writes on after the marker: shim copy A still reaches the real gh" tok_default \
+  "$(cd "$T/norepo" && env -u GH_APP_OWNER -u ENGSYS_GH_SHIM_HOPS PATH="$T/headbin:$T/ckA/identity/bin:$T/ckB/identity/bin:$T/realbin:$PATH" GH_APP_ENV_FILE="$T/gh-app.env" "$T/ckA/identity/bin/gh" pr list 2>&1)"
 check "190: only shim copies on PATH: no real gh found, exit 127 (never a hang)" "127" "$(cd "$T/norepo" && env -u GH_APP_OWNER PATH="$T/ckA/identity/bin:$T/ckB/identity/bin:/usr/bin:/bin" GH_APP_ENV_FILE="$T/gh-app.env" "$T/ckA/identity/bin/gh" pr list >/dev/null 2>&1; echo $?)"
 # Backstop: a wrapper that is not marked (here a copy with the marker stripped) is still bounded by the hop count.
 mkdir -p "$T/ckC/identity/bin" "$T/ckD/identity/bin"
