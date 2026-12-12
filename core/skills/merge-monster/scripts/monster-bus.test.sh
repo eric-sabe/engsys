@@ -254,8 +254,9 @@ SH
   }
   bus 1 "$T/bin/tree-watch.sh" --interval 1
 ) & wait $! || true # in the background, so the parent shell prints no "Terminated" line for it
-# a live process logged with another start time stands in for a tree pid reaped and reused: it is not counted
-"$REAL_SLEEP" 30 & reused=$!
+# a live process logged with another start time stands in for a tree pid reaped and reused: it is not counted, though its
+# command (sleep 300) is one the tree also runs
+"$REAL_SLEEP" 300 & reused=$!
 echo "$reused|Thu Jan  1 00:00:00 2026" >>"$T/tree.pids"
 left=""
 while IFS='|' read -r p started; do # still there with its own start time, stopped or not; a pid reaped and reused has another
