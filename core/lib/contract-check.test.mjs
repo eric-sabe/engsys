@@ -2229,7 +2229,7 @@ describe('#387 a co-commit justification clears only the files it names', () => 
     assert.equal(hasCoCommitJustification('### Co-commit justification\n​ ⁠\n'), false, 'format characters and spaces only');
     assert.equal(hasCoCommitJustification('### Co-commit justification\n\nWhy.\n'), true);
     assert.equal(hasCoCommitJustification('### Co-commit justification\n<!-- hidden -->\n'), false, 'a comment only');
-    assert.deepEqual(justifyUndeclaredTouches(['a/x', 'b/y'], '### Co-commit justification\n`b/y`\n'), { cleared: ['b/y'], unjustified: ['a/x'] });
+    assert.deepEqual(justifyUndeclaredTouches(['a/x', 'b/y'], '### Co-commit justification\n`b/y`\n'), { cleared: ['b/y'], unjustified: ['a/x'], hints: [] });
   });
 
   it('the section parser is linear: a 64 KB body of unclosed comments, fences and headings is judged in well under a second', () => {
@@ -2239,5 +2239,92 @@ describe('#387 a co-commit justification clears only the files it names', () => 
       justifyUndeclaredTouches(['core/bar.js'], body);
       assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
     }
+  });
+});
+
+// #387 review round 1 (PR #407): only text a reader of the rendered PR body sees can name a path; the start gate lists
+// a rename's two paths, as preflight does; and an unnamed file's error says what to write.
+describe('#387 review round 1: visible text only, renames at both gates, and errors that say what to write', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const check = (prBody, extra) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r1-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', ...extra], prBody, checkTestIds: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const one = ['core/bar.js'];
+  const verdict = (r) => [r.ok, r.status, r.unjustifiedTouches];
+
+  it('I1a: a comment opened mid-line hides the rest of the body, the heading included', () => {
+    const cases = {
+      'a comment that reopens on the same line': 'Intro\n\n<!-- a --> <!-- b\n\n### Co-commit justification\n\n- `core/bar.js`\n',
+      'a comment opened after an HTML tag': '<div>x <!--\n\n### Co-commit justification\n\n- `core/bar.js`\n',
+      'a comment opened at the end of a paragraph': 'Intro text <!--\n### Co-commit justification\n- `core/bar.js`\n-->\n',
+      'a comment that splits the path': '### Co-commit justification\n\n- core/<!-- x -->bar.js\n',
+    };
+    for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
+    assert.deepEqual(verdict(check('Intro <!-- a -->\n\n### Co-commit justification\n\n- `core/bar.js`\n', one)), [true, 'ok', []], 'control: a closed comment before the heading');
+  });
+
+  it('I1b: link syntax with no visible text names nothing', () => {
+    const cases = {
+      'a link reference definition': '### Co-commit justification\n\nThe caller.\n\n[ref]: core/bar.js\n',
+      'an indented link reference definition': '### Co-commit justification\n\nThe caller.\n\n   [ref]: core/bar.js "t"\n',
+      'a link title': '### Co-commit justification\n\n[the caller](https://example.com "core/bar.js")\n',
+      'a link destination with spaces': '### Co-commit justification\n\n[the caller]( core/bar.js )\n',
+      'a link destination': '### Co-commit justification\n\n[the caller](core/bar.js)\n',
+      'image alt text': '### Co-commit justification\n\n![ core/bar.js ](https://example.com/x.png)\n',
+    };
+    for (const [label, body] of Object.entries(cases)) assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], label);
+    // Controls: a link's visible text names the path, in a code span or as a word.
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n[`core/bar.js`](https://example.com/b)\n', one)), [true, 'ok', []], 'a code span as link text');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n[core/bar.js](https://example.com/b "t"): the caller.\n', one)), [true, 'ok', []], 'a word as link text');
+  });
+
+  it('a setext heading or a thematic break ends the section, as GitHub renders it', () => {
+    for (const under of ['-----', '=====', '---']) {
+      const body = `### Co-commit justification\n\n- \`core/foo.js\`: x\n\nNotes\n${under}\n\n- \`core/bar.js\`\n`;
+      assert.deepEqual(verdict(check(body, one)), [false, 'undeclared_touches', one], under);
+    }
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/foo.js`: x\n\n---\n\n`core/bar.js`\n', one)), [false, 'undeclared_touches', one], 'a thematic break');
+    assert.deepEqual(verdict(check('### Co-commit justification\n\n- `core/bar.js`: x\n- two\n', one)), [true, 'ok', []], 'control: a list item is not an underline');
+  });
+
+  it('I1b: link stripping is linear: 64 KB of unclosed [ and ]( is judged in well under a second', () => {
+    for (const unit of ['[', '](', '[a](', '![', '[x]: ']) {
+      const body = `### Co-commit justification\n\n${unit.repeat(Math.floor(65536 / unit.length))}`;
+      const t0 = performance.now();
+      justifyUndeclaredTouches(one, body);
+      assert.ok(performance.now() - t0 < 500, JSON.stringify(unit));
+    }
+  });
+
+  it('M1: the start gate lists both paths of a rename, as preflight does', () => {
+    const sb = sandbox();
+    try {
+      commitOnBase(sb.repo, { 'outside/a.mjs': 'export const a = 1;\n' });
+      commitOnBranch(sb.repo, { 'outside/a.mjs': null, 'core/lib/a.mjs': 'export const a = 1;\n' });
+      const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE.replace('docs/specs/feat.md#Architecture', 'docs/specs/feat.md#Testing Strategy')], baseRef: 'refs/remotes/origin/trunk', prBody: '', checkTestIds: false });
+      assert.deepEqual([r.status, r.undeclaredTouches], ['undeclared_touches', ['outside/a.mjs']], 'the old path is a touch outside core/lib/**');
+      const named = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE.replace('docs/specs/feat.md#Architecture', 'docs/specs/feat.md#Testing Strategy')], baseRef: 'refs/remotes/origin/trunk', prBody: '### Co-commit justification\n\n- `outside/a.mjs`: moved into core/lib.\n', checkTestIds: false });
+      assert.deepEqual([named.ok, named.unjustifiedTouches], [true, []], 'naming the old path clears it');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('M2: each unnamed file\'s error gives the exact path to write, and says when the body used a short name or a sibling', () => {
+    const files = ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'core/lib2/issue-contract.mjs', 'docs/x.md'];
+    const r = check('### Co-commit justification\n\n- `SKILL.md` and `merge-monster/SKILL.md`: the docs.\n- `core/lib2/issue-contract.mjs` and its test: the fix.\n', files);
+    assert.deepEqual(r.unjustifiedTouches, ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'docs/x.md']);
+    const msg = r.errors.join('\n');
+    assert.match(msg, /Write these exact paths in the section: `core\/skills\/merge-monster\/SKILL\.md`, `core\/lib2\/issue-contract\.test\.mjs`, `docs\/x\.md`\./);
+    assert.match(msg, /core\/skills\/merge-monster\/SKILL\.md is named only as merge-monster\/SKILL\.md; write the full path\./, 'the longest short name');
+    assert.match(msg, /core\/lib2\/issue-contract\.test\.mjs is not named; the section names core\/lib2\/issue-contract\.mjs, and "and its test" or a sibling does not count\./);
+    assert.ok(!/docs\/x\.md is (not|named)/.test(msg), 'no hint for a path the body does not come near');
   });
 });

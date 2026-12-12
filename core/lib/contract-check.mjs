@@ -116,10 +116,16 @@ export function parseIssueMeta(body) {
 const CO_COMMIT_HEADING_RE = /^#{2,4}[ \t]+Co-commit[ \t]+justification[ \t]*$/i;
 /** Any ATX heading (levels 1 to 6): it ends a section. */
 const ANY_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+/** A setext heading underline, or a thematic break made of `-` or `=`. */
+const SETEXT_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 /** A fenced code block's opening line: its fence character, its length, and the rest of the line. */
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-/** `text` with each HTML comment removed (an unclosed one hides the rest), without a backtracking pattern. */
+/**
+ * `text` with each HTML comment removed, without a backtracking pattern. A comment is `<!--` up to the next `-->`, and
+ * an unclosed one hides the rest of the text: wherever `<!--` opens, at a line start or mid-line, GitHub may hide what
+ * follows, so this fails closed (#407 review I1). Each comment becomes one space, so it never joins two words.
+ */
 function withoutHtmlComments(text) {
   let out = '';
   let i = 0;
@@ -134,18 +140,18 @@ function withoutHtmlComments(text) {
 }
 
 /**
- * The text of each `### Co-commit justification` section of a PR body (NA-SDD-4, #387), as a reviewer sees it. Lines
- * end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block or an HTML comment block is not
- * a heading; the heading must start its line (no list marker, quote or BOM before it), and `###` and the title must be
- * on one line. A section runs to the next heading of any level outside a fence or comment. HTML comments inside it,
- * which GitHub does not render, are removed. → [string]
+ * The text of each `### Co-commit justification` section of a PR body (NA-SDD-4, #387), as a reviewer sees it. HTML
+ * comments are removed from the whole body first (withoutHtmlComments), so a heading or a name after any `<!--` is
+ * not seen. Lines end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block is not a heading;
+ * the heading must start its line (no list marker, quote or BOM before it), and `###` and the title must be on one line.
+ * A section runs to the next heading of any level outside a fence, ATX or setext, or to a `---` thematic break.
+ * → [string]
  */
 export function coCommitSections(prBody) {
-  const lines = String(prBody ?? '').split(/\r\n|\r|\n/);
+  const lines = withoutHtmlComments(String(prBody ?? '')).split(/\r\n|\r|\n/);
   const sections = [];
   let cur = null;
   let fence = null; // { ch, len } while inside a fenced code block
-  let comment = false; // inside an HTML comment block
   for (const line of lines) {
     if (fence) {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
@@ -153,19 +159,9 @@ export function coCommitSections(prBody) {
       if (cur) cur.push(line);
       continue;
     }
-    if (comment) {
-      if (line.includes('-->')) comment = false;
-      if (cur) cur.push(line);
-      continue;
-    }
     const open = FENCE_OPEN_RE.exec(line);
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       fence = { ch: open[1][0], len: open[1].length };
-      if (cur) cur.push(line);
-      continue;
-    }
-    if (/^ {0,3}<!--/.test(line) && !line.slice(line.indexOf('<!--') + 4).includes('-->')) {
-      comment = true;
       if (cur) cur.push(line);
       continue;
     }
@@ -178,9 +174,58 @@ export function coCommitSections(prBody) {
       cur = null;
       continue;
     }
+    // A setext underline (`Notes` over `-----` or `=====`) makes the line above it a heading, so it ends the section
+    // and takes that line with it; a thematic break (`---` after a blank line) ends it too. Both fail closed.
+    if (SETEXT_RE.test(line)) {
+      if (cur && cur.length && cur[cur.length - 1].trim()) cur.pop();
+      cur = null;
+      continue;
+    }
     if (cur) cur.push(line);
   }
-  return sections.map((l) => withoutHtmlComments(l.join('\n')));
+  return sections.map((l) => l.join('\n'));
+}
+
+/** A link reference definition line (`[ref]: dest "title"`): GitHub shows none of it. */
+const LINK_REF_DEF_RE = /^ {0,3}\[[^\]\n]+\]:.*$/gm;
+
+/**
+ * `text` with link syntax reduced to what a reader sees (#407 review I1): `[text](dest "title")` becomes its text, an
+ * image `![alt](src)` becomes nothing, and the destination and title are dropped. One pass with precomputed next-`]`,
+ * next-`)` and next-line-break positions, so a body full of unclosed brackets stays linear. A destination holding `(`
+ * is left as written (its words then fail to match a path cleanly, which fails closed).
+ */
+function visibleLinkText(text) {
+  const n = text.length;
+  const nextOf = (ch) => {
+    const a = new Int32Array(n + 1);
+    a[n] = n;
+    for (let i = n - 1; i >= 0; i--) a[i] = text[i] === ch ? i : a[i + 1];
+    return a;
+  };
+  const close = nextOf(']');
+  const paren = nextOf(')');
+  const openP = nextOf('(');
+  const nl = nextOf('\n');
+  let out = '';
+  let i = 0;
+  let from = 0;
+  while (i < n) {
+    if (text[i] !== '[') { i += 1; continue; }
+    const j = close[i + 1];
+    if (j < nl[i] && text[j + 1] === '(') {
+      const k = paren[j + 2]; // j + 1 < n here, so j + 2 <= n
+      if (k < nl[j] && openP[j + 2] > k) {
+        const image = i > 0 && text[i - 1] === '!';
+        out += text.slice(from, image ? i - 1 : i) + (image ? ' ' : ` ${text.slice(i + 1, j)} `);
+        i = k + 1;
+        from = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out + text.slice(from);
 }
 
 /** A path as the touches check compares it: forward slashes, no leading `./`. */
@@ -189,11 +234,14 @@ const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
 /**
  * The paths a PR body's `### Co-commit justification` sections name (#387): the content of each inline code span
  * (`` `core/a.mjs` ``), and each word with surrounding brackets, quotes, asterisks, backticks and trailing punctuation
- * taken off (`core/a.mjs:`). Exact strings, case-sensitive, normalized as normPath; a glob names only itself. → Set
+ * taken off (`core/a.mjs:`). Exact strings, case-sensitive, normalized as normPath; a glob names only itself. Only
+ * visible text counts: link reference definitions, link destinations and titles, and image alt text name nothing.
+ * → Set
  */
 export function coCommitNamedPaths(prBody) {
   const names = new Set();
-  for (const text of coCommitSections(prBody)) {
+  for (const raw of coCommitSections(prBody)) {
+    const text = visibleLinkText(raw.replace(LINK_REF_DEF_RE, ' '));
     for (const m of text.matchAll(/`([^`\n]+)`/g)) {
       const t = m[1].trim();
       if (t) names.add(normPath(t));
@@ -223,7 +271,36 @@ export function justifyUndeclaredTouches(undeclared, prBody) {
   const cleared = [];
   const unjustified = [];
   for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
-  return { cleared, unjustified };
+  return { cleared, unjustified, hints: nearMissHints(unjustified, names) };
+}
+
+/** `dir/` and the name's stem (up to its first `.`): `core/lib/a.test.mjs` → `core/lib/` + `a`. */
+function siblingKey(p) {
+  const slash = p.lastIndexOf('/');
+  const base = p.slice(slash + 1);
+  const dot = base.indexOf('.');
+  return `${p.slice(0, slash + 1)}\0${dot > 0 ? base.slice(0, dot) : base}`;
+}
+
+/**
+ * For each unnamed path the section came near, one sentence saying what to write instead (#407 review M2): a shorter
+ * name that ends the path at a `/` (`SKILL.md`, `merge-monster/SKILL.md`), the longest one, or else a named sibling in
+ * the same directory with the same stem (`a.mjs` for `a.test.mjs`, as "and its test" leaves it). Linear in the paths'
+ * depth and the names. → [string]
+ */
+function nearMissHints(unjustified, names) {
+  const siblings = new Map();
+  for (const n of names) if (n.includes('/') && !siblings.has(siblingKey(n))) siblings.set(siblingKey(n), n);
+  const hints = [];
+  for (const f of unjustified) {
+    const p = normPath(f);
+    let short = null;
+    for (let i = p.indexOf('/'); i !== -1 && short === null; i = p.indexOf('/', i + 1)) if (names.has(p.slice(i + 1))) short = p.slice(i + 1);
+    if (short !== null) { hints.push(`${p} is named only as ${short}; write the full path.`); continue; }
+    const sib = siblings.get(siblingKey(p));
+    if (sib !== undefined && sib !== p) hints.push(`${p} is not named; the section names ${sib}, and "and its test" or a sibling does not count.`);
+  }
+  return hints;
 }
 
 /**
@@ -1218,7 +1295,8 @@ export function verifyContract({
       files = [];
     } else if (!Array.isArray(files)) {
       try {
-        const raw = hermeticGit(repoRoot, ['diff', '--name-only', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
+        // --no-renames: both paths of a rename, as preflight lists them (previous_filename), so the gates agree (#407 M1).
+        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
         files = raw
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -1264,12 +1342,14 @@ export function verifyContract({
       }
     }
     // NA-SDD-4 as tightened by #387: a co-commit justification clears only the paths it names.
-    const { cleared, unjustified } = justifyUndeclaredTouches(undeclaredTouches, prBody);
+    const { cleared, unjustified, hints } = justifyUndeclaredTouches(undeclaredTouches, prBody);
     unjustifiedTouches = unjustified;
     if (unjustified.length > 0) {
       const section = coCommitSections(prBody).length > 0;
+      // The paths to copy, in backticks, and what the body came near (#407 review M2); both capped, so the message stays bounded.
+      const copy = unjustified.slice(0, 50).map((f) => `\`${normPath(f)}\``).join(', ') + (unjustified.length > 50 ? `, and ${unjustified.length - 50} more` : '');
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}. If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}. If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
       );
     }
     if (cleared.length > 0) {

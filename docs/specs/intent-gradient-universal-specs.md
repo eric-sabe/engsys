@@ -695,13 +695,19 @@ When several apply, the lowest exit code above 1 wins.
   names it. The rule is the exact path, as the diff lists it: case-sensitive, compared after the touches
   check's normalization (backslashes to `/`, no leading `./`). A name is the content of an inline code
   span (`` `core/lib/x.mjs` ``) or a word with surrounding brackets, quotes, asterisks, backticks and
-  trailing punctuation removed. A glob names only itself, so `core/**` clears nothing. The heading is
-  `##` to `####` and `Co-commit justification` on one line that starts with `#`; lines end only at
-  `\n`, `\r\n` or `\r`. A heading inside a fenced code block or an HTML comment block is not one. A
-  section runs to the next heading of any level, and an HTML comment inside it does not count. A body
-  may have several sections, and their names add up. Each unnamed file fails `undeclared_touches` and is
-  listed in `unjustifiedTouches` and in the error. `verifyContract` applies the rule, so the start gate
-  (`start-gate.mjs --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body) agree.
+  trailing punctuation removed. A glob names only itself, so `core/**` clears nothing, and a short or
+  relative name (`SKILL.md`) names only itself. Only visible text counts. Every HTML comment is removed
+  from the whole body first, and an unclosed `<!--` hides the rest of it, wherever it opens. A link
+  counts by its text only: its destination and title, a link reference definition and an image's alt
+  text name nothing. The heading is `##` to `####` and `Co-commit justification` on one line that
+  starts with `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside a fenced code block is not
+  one. A section runs to the next heading of any level, ATX or setext, or to a `---` thematic break. A
+  body may have several sections, and their names add up. Each unnamed file fails `undeclared_touches`,
+  is listed in `unjustifiedTouches`, and the error gives the exact path to write and says when the body
+  used a short name or a sibling instead. `verifyContract` applies the rule, and the start gate lists a
+  rename's two paths (`git diff --no-renames`) as preflight does (`previous_filename`), so the start
+  gate (`start-gate.mjs --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body)
+  agree.
 - **`core/lib/tripwire-paths.mjs`** (new) is the one shared path list: migrations and schema,
   `.github/**`, IaC and Docker, auth paths, prompt and model files, the § 5 control paths, dependency
   manifests and lockfiles. Used by bug escalation and by `/promote`'s pre-pass. Each entry names the
@@ -1337,6 +1343,10 @@ Decisions recorded before closeout:
     Monster is active (§ 8); elsewhere the operator merges by hand. A PR that fails is fixed by editing
     its body, with no new commit, and the error names each file to add. A warning-first release would
     keep the weak rule at the one gate that has authority, behind a switch whose off state is that rule.
+  - The PR #407 review replayed the 13 recent merged PRs that have `touches` meta. Two would fail although
+    both explain their files: #399 ("`core/lib/issue-contract.mjs` and its test") and #375 (short names
+    such as `SKILL.md`). Exact paths stay. The error gives the exact path to write and says when the body
+    used a short name or a sibling, and the docs say both forms name nothing.
 
 ### Operator decisions, 2026-12-10 (P9 review, PR #391)
 

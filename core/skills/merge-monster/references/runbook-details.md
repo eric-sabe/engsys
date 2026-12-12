@@ -472,12 +472,18 @@ passes the PR's own body to contract-check, which clears a changed file outside
 the closing issues' `touches` only when a `### Co-commit justification` section
 of that body names the file's exact path, as the diff lists it: in backticks
 (`` `core/lib/x.mjs` ``) or as a word, usually one bullet per file with the
-reason. A glob, a directory or a section that names no file clears nothing. The
-heading must start its line and is not seen inside a fenced code block or an
-HTML comment, and a name inside an HTML comment does not count. Each file left
-unnamed fails `undeclared_touches`, and the error names it; the fix is an edit
-of the PR body, and the next run judges the new body. The start gate
-(`start-gate.mjs --phase pr --pr-body-file`) runs the same function.
+reason. A glob, a directory or a section that names no file clears nothing,
+and so do a short or relative name (`SKILL.md` for
+`core/skills/merge-monster/SKILL.md`) and "`a.mjs` and its test": the test
+file needs its own full path. Only visible text counts: the heading is not seen
+inside a fenced code block or after any `<!--` up to its `-->`, and a link's
+destination or title, a link reference definition and image alt text name
+nothing. A rename needs both paths when both are outside the touches. Each file
+left unnamed fails `undeclared_touches`; the error lists the exact paths to
+write and says when the body used a short name or a sibling instead. The fix is
+an edit of the PR body, and the next run judges the new body. The start gate
+(`start-gate.mjs --phase pr --pr-body-file`) runs the same function on the same
+paths.
 
 **Bug rules at the merge gate (engsys#376, Architecture § 6).** Preflight is
 the authority for both P6 bug rules, which the start gate only previews. For
