@@ -25,10 +25,12 @@
 #           the issue contract's (the default branch's config and the host files, never the working
 #           directory's). A --gate given for a PR no gate holds must exit 0 too (engsys#369). A ruleset gate
 #           preflight could not read (rulesetGate.unreadable) is refused too: whether it holds the PR is unknown.
-#           The environment is trusted the way a flag is: ENGSYS_MM_CONFIG and CLAUDE_CONFIG_DIR choose merge
-#           configs (and with them the operator source), FLEET_GH chooses the gh binary every read goes through.
-#           This stops a session that misreads the skill, not one that sets its own environment; the boundary
-#           for that is a separate GitHub identity (engsys#220). The PUT pins the head only: the base, or an
+#           The environment is host-level and trusted the way a flag is: ENGSYS_MM_CONFIG and CLAUDE_CONFIG_DIR
+#           choose merge configs (and with them the operator source; a merge config's operators win over
+#           .claude/engsys-operators.yml, as the spec's CT-IG-18 says), FLEET_GH chooses the gh binary every read
+#           goes through. So ENGSYS_MM_CONFIG naming an outsider as an operator lets that outsider's approval
+#           open a gated PR: a known residual. This stops a session that misreads the skill, not one that sets
+#           its own environment; the boundary for that is a separate GitHub identity (engsys#220). The PUT pins the head only: the base, or an
 #           approval, can still change in the seconds between these checks and the send.
 #   guard   gh mutations (pr ready, labels, comments, close, api) and gate requests; never `gh pr merge`
 #           or --admin; a git push only in the two shapes above (checked against the PR / origin, run with

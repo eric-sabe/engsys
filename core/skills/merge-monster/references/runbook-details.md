@@ -945,10 +945,13 @@ silent, never double-acts):
   The PUT pins the head only. The base, or an approval, can still change in
   the seconds between these checks and the send; a required review is then
   GitHub's own ruleset to enforce.
-  mm-act trusts its environment the way it trusts a flag: `ENGSYS_MM_CONFIG`
-  and `CLAUDE_CONFIG_DIR` choose the merge configs, and with them the
-  operator source, and `FLEET_GH` chooses the gh binary every read goes
-  through. The checks stop a session that misreads this runbook, not one
+  mm-act treats its environment as host-level and trusts it the way it
+  trusts a flag: `ENGSYS_MM_CONFIG` and `CLAUDE_CONFIG_DIR` choose the merge
+  configs, and with them the operator source (a merge config's operators
+  win over `.claude/engsys-operators.yml`), and `FLEET_GH` chooses the gh
+  binary every read goes through. An `ENGSYS_MM_CONFIG` that names an
+  outsider as an operator lets that outsider's approval open a gated PR:
+  a known residual. The checks stop a session that misreads this runbook, not one
   that sets its own environment (the boundary for that is a separate GitHub
   identity, engsys#220). Never set those variables to get a merge through.
 - Post-merge: **remove all `mm:*` labels** (`mm-act.sh guard … -- gh pr
