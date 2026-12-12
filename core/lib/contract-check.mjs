@@ -377,7 +377,9 @@ export function coCommitNamedPaths(prBody) {
     // Fenced units get the same void check (#407 review round 5): a comment opened inside a fence can strip the fence's
     // closing line, so the reader cannot trust where a fence ends. An honest fenced path list holds no link syntax.
     for (const { text: unit } of sectionUnits(section)) {
-      if (unit.includes('\\`')) continue;
+      // The whole unit, before code spans are split out (#407 review round 7): a strip can take a span's closing
+      // backtick, so its placeholder may land inside a re-paired span and leave `rest` clean.
+      if (unit.includes('\\`') || unit.includes('\0')) continue;
       const { rest, spans } = splitCodeSpans(unit);
       if (UNIT_VOID_RE.test(rest)) continue;
       for (const sp of spans) {

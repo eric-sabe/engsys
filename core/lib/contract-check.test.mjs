@@ -2653,3 +2653,30 @@ describe('#387 review round 6: a unit holding hidden HTML names nothing', () => 
     assert.equal(cleared(`${H}${T}\ncore/bar.js\n`), true, 'an honest unclosed fence still names its path');
   });
 });
+
+// #387 review round 7 (PR #407): when the strip takes a code span's closing backtick, the opening one pairs with a later
+// backtick and the placeholder lands inside a span, so the check must read the whole unit, not what code spans leave.
+describe('#387 review round 7: the placeholder check reads the whole unit', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const cleared = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r9-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false }).unjustifiedTouches.length === 0;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const H = '### Co-commit justification\n\nThe caller.\n\n';
+
+  it('a placeholder that lands inside a re-paired code span still voids the unit', () => {
+    const cases = {
+      'a comment opener in a code span, then a span in the title': "`<!--` [the caller](https://example.com '--> `x` core/bar.js')",
+      'a processing-instruction opener in a code span': "`<?` [the caller](https://example.com '?> `x` core/bar.js')",
+      'double-backtick spans': "``<!--`` [the caller](https://example.com '--> ``x`` core/bar.js')",
+    };
+    for (const [label, text] of Object.entries(cases)) assert.equal(cleared(`${H}${text}\n`), false, label);
+    assert.equal(cleared(`${H}- \`core/bar.js\`: replaces \`a[0]\`.\n`), true, 'control: a plain unit with code spans');
+  });
+});
