@@ -289,13 +289,14 @@ const BULLET_RE = /^ {0,3}(?:([-*+])|(\d{1,9})[.)])(?:[ \t]+(.*))?$/;
  * A section's units (#407 review round 2): a list item (a bullet line up to the next bullet line or blank line, lazy
  * continuation lines included) or a paragraph (lines between blank lines). A bullet line starts a unit only where
  * CommonMark lets it interrupt a paragraph, inside a list item too (#407 review round 3): its item is not empty, and an
- * ordered one starts at 1. Joining a real sibling item only fails closed. Any other line continues the unit, so a unit is never split where GitHub joins the lines. A
- * fenced code block is a literal unit: GitHub shows its text as written. → [{ literal, text }]
+ * ordered one starts at 1. Joining a real sibling item only fails closed. Any other line continues the unit, so a
+ * unit is never split where GitHub joins the lines. A fenced code block is its own unit, read like any other (#407
+ * review round 5). → [{ text }]
  */
 function sectionUnits(text) {
   const units = [];
   let cur = null;
-  let fence = null; // { ch, len, lines } while inside a fenced code block: its text is literal
+  let fence = null; // { ch, len, lines } while inside a fenced code block, which is one unit
   for (const line of text.split('\n')) {
     if (fence) {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
@@ -306,17 +307,17 @@ function sectionUnits(text) {
     const open = FENCE_OPEN_RE.exec(line);
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       fence = { ch: open[1][0], len: open[1].length, lines: [] };
-      units.push({ literal: true, lines: fence.lines });
+      units.push({ lines: fence.lines });
       cur = null;
       continue;
     }
     if (!line.trim()) { cur = null; continue; }
     const b = BULLET_RE.exec(line);
     const opens = b && (cur === null || (Boolean(b[3]?.trim()) && (b[1] !== undefined || Number(b[2]) === 1)));
-    if (opens || cur === null) { cur = [line]; units.push({ literal: false, lines: cur }); continue; }
+    if (opens || cur === null) { cur = [line]; units.push({ lines: cur }); continue; }
     cur.push(line);
   }
-  return units.map((u) => ({ literal: u.literal, text: u.lines.join('\n') }));
+  return units.map((u) => ({ text: u.lines.join('\n') }));
 }
 
 /**
@@ -369,14 +370,12 @@ export function coCommitNamedPaths(prBody) {
   const names = new Set();
   for (const section of coCommitSections(prBody)) {
     if (section.split('\n').some((l) => SECTION_HTML_RE.test(l))) continue; // the section-wide HTML ban
-    for (const { literal, text: unit } of sectionUnits(section)) {
-      let rest = unit;
-      let spans = [];
-      if (!literal) {
-        if (unit.includes('\\`')) continue;
-        ({ rest, spans } = splitCodeSpans(unit));
-        if (UNIT_VOID_RE.test(rest)) continue;
-      }
+    // Fenced units get the same void check (#407 review round 5): a comment opened inside a fence can strip the fence's
+    // closing line, so the reader cannot trust where a fence ends. An honest fenced path list holds no link syntax.
+    for (const { text: unit } of sectionUnits(section)) {
+      if (unit.includes('\\`')) continue;
+      const { rest, spans } = splitCodeSpans(unit);
+      if (UNIT_VOID_RE.test(rest)) continue;
       for (const sp of spans) {
         const t = sp.replace(/\n/g, ' ').trim();
         if (t) names.add(normPath(t));

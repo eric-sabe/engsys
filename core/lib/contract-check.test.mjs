@@ -2412,7 +2412,7 @@ describe('#387 review round 2: a unit with link or HTML syntax names nothing', (
       'a double-backtick code span holding a backtick': '- ``a`[b]`` and `core/bar.js`',
       'a closed comment before the name': '<!-- a --><!-- b --> core/bar.js',
       'text after a comment that ends at its first -->, as in HTML': '<!-- a <!-- b --> core/bar.js -->',
-      'a fenced block (its text is literal, brackets included)': '```\n[x](u) core/bar.js\n```',
+      'a fenced block of plain paths': '```\ncore/foo.js core/bar.js\n```',
       'a less-than sign before a space or digit': '- `core/bar.js`: n < 3 and 2<4.',
     };
     for (const [label, text] of Object.entries(cases)) assert.equal(cleared(sec(text)), true, label);
@@ -2576,5 +2576,38 @@ describe('#387 review round 4: a stripped line never becomes blank', () => {
   it('a NUL in the body is U+FFFD, as GitHub renders it, so it never splits a word the way a placeholder does', () => {
     assert.equal(cleared(sec('core/bar.js\0x')), false, 'one word on GitHub');
     assert.equal(cleared(sec('- `core/bar.js`: the caller.\0')), true, 'a NUL elsewhere changes nothing else');
+  });
+});
+
+// #387 review round 5 (PR #407): a comment that opens inside a fence can strip the fence's closing line, so the
+// reader cannot trust where a fence ends. Fenced units get the same void check as every other unit.
+describe('#387 review round 5: fenced units get the void check too', () => {
+  const ISSUE = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+  const cleared = (prBody) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc387r7-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+      return verifyContract({ repoRoot: dir, issueBodies: [ISSUE], changedFiles: ['core/lib/x.mjs', 'core/bar.js'], prBody, checkTestIds: false }).unjustifiedTouches.length === 0;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const HEAD = '### Co-commit justification\n\nThe caller.\n\n';
+
+  it('a comment opened inside a fence that strips its closer does not make a link title literal', () => {
+    const body = "```text\n<!--\n```\n-->\n[the caller](https://example.com '\ncore/bar.js')\n";
+    assert.equal(cleared(`${HEAD}${body}`), false, 'with the trailing fence line');
+    assert.equal(cleared(`${HEAD}${body}\`\`\`\n`), false, 'with a fence after it');
+    assert.equal(cleared(`${HEAD}${body.replace('```text\n<!--\n```\n-->\n', '```text\n<!--\n```\n-->\n\n')}`), false, 'with a blank line after the comment');
+  });
+
+  it('an honest fenced path list still names its paths', () => {
+    assert.equal(cleared(`${HEAD}\`\`\`text\ncore/foo.js\ncore/bar.js\n\`\`\`\n`), true);
+    assert.equal(cleared(`${HEAD}~~~\n- core/bar.js: the caller\n~~~\n`), true, 'a tilde fence');
+  });
+
+  it('a fenced block with link or HTML syntax names nothing (fails closed)', () => {
+    assert.equal(cleared(`${HEAD}\`\`\`\n[x](u) core/bar.js\n\`\`\`\n`), false);
   });
 });
