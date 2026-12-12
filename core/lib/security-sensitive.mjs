@@ -24,11 +24,19 @@
 // Glob dialect (fleet contract): `*` and `?` stay inside one path segment; `**` crosses segments; `**/x` also matches a
 // root-level `x`; `x/**` matches everything under `x/`; every other character is LITERAL (parentheses, brackets, dots,
 // so Next.js route groups `(auth)` and dynamic segments `[id]` or `[...nextauth]` match themselves). No braces.
+//
+// Matching is bounded (engsys#389): a glob is matched by contract-check.mjs's sensitiveGlobMatcher, the start gate's own
+// matcher, so the two gates cannot disagree, and it runs in time linear in the path. decide() fails closed past a bound:
+// more than MAX_SENSITIVE_GLOBS entries, an entry longer than MAX_GLOB_LENGTH, or matching work past DECIDE_BUDGET units
+// makes the PR require the verdict, with a reason. It never skips a file.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolve as resolveFleetConfig, defaultConfigDirs } from './mm-config.mjs';
+// One matcher for both gates (engsys#389). contract-check.mjs cannot import this file (copy mode does not install
+// mm-config.mjs), so the shared code lives there.
+import { sensitiveGlobMatcher, globBudget, MAX_SENSITIVE_GLOBS, MAX_GLOB_LENGTH } from './contract-check.mjs';
 
 const require = createRequire(import.meta.url);
 const { parseYaml } = require('./yaml.cjs');
@@ -38,18 +46,28 @@ export const DEFAULT_LABEL = 'security';
 /** The label that asks the security lane for a signed verdict (engsys#231): merge-monster adds it, maintenance removes it. */
 export const DEFAULT_REVIEW_LABEL = 'security-review-requested';
 
-const esc = (c) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+export { MAX_SENSITIVE_GLOBS, MAX_GLOB_LENGTH };
+/**
+ * The work budget of one decide() call, in meter units (engsys#389): one per (path, entry) test plus the entry's length,
+ * and one per live matcher position per path character. 100 entries that start and end with a double star (`sec0`
+ * between them, and so on) over a 3,000-file PR with renames spend about 6e7, so ordinary configs fit. Full spend takes
+ * about 1 s on an idle machine.
+ */
+export const DECIDE_BUDGET = 5e8;
 
-/** A glob → anchored RegExp (see the dialect above). */
+/**
+ * A glob → a matcher `{ glob, test(path, meter?) }` (see the dialect above): contract-check.mjs's sensitiveGlobMatcher,
+ * linear in the path, never a RegExp that can backtrack (engsys#389). It matches what the old RegExp matched, and
+ * more in one case only: `**` also matches a line terminator.
+ */
 export function compileGlob(glob) {
-  let re = '';
-  for (let i = 0; i < glob.length;) {
-    if (glob.startsWith('**/', i)) { re += '(?:.*/)?'; i += 3; continue; }
-    if (glob.startsWith('**', i)) { re += '.*'; i += 2; continue; }
-    const c = glob[i++];
-    re += c === '*' ? '[^/]*' : c === '?' ? '[^/]' : esc(c);
-  }
-  return new RegExp(`^${re}$`);
+  return sensitiveGlobMatcher(glob);
+}
+
+/** Charge a work meter; false once it is spent. */
+function charge(meter, units) {
+  meter.left -= units;
+  return meter.left >= 0;
 }
 
 /** → { signedVerdict, globs: [string], label, reviewLabel, reviewLabelSet }. Throws on a config that cannot be read or has malformed keys. */
@@ -70,8 +88,11 @@ export function loadPolicy(text) {
   };
 }
 
-/** → { required, reasons, matched }. Throws Error('security_file_list_unreadable: ...') when the list can't be trusted. */
-export function decide(policy, { files, changedFiles, labels }) {
+/**
+ * → { required, reasons, matched }. Throws Error('security_file_list_unreadable: ...') when the list can't be trusted.
+ * `meter` (default: a fresh DECIDE_BUDGET meter) is charged for glob matching; tests pass a smaller one.
+ */
+export function decide(policy, { files, changedFiles, labels }, { meter = globBudget(DECIDE_BUDGET) } = {}) {
   const reasons = [];
   const matched = [];
   const labelWant = policy.label.toLowerCase();
@@ -81,12 +102,30 @@ export function decide(policy, { files, changedFiles, labels }) {
     if (!Array.isArray(files)) throw new Error('security_file_list_unreadable: no file list');
     if (changedFiles > GITHUB_FILE_LIMIT) reasons.push(`changed_files_over_${GITHUB_FILE_LIMIT}`);
     else if (files.length < changedFiles) throw new Error(`security_file_list_unreadable: ${files.length} of ${changedFiles} changed files listed`);
-    const res = policy.globs.map((g) => [g, compileGlob(g)]);
-    for (const f of files) {
-      for (const p of [f?.filename, f?.previous_filename]) {
-        if (typeof p !== 'string' || !p) continue;
-        const hit = res.find(([, re]) => re.test(p));
-        if (hit && !matched.includes(p)) { matched.push(p); if (!reasons.includes(`glob:${hit[0]}`)) reasons.push(`glob:${hit[0]}`); }
+    // Bounded matching (engsys#389). Past a bound the PR requires the verdict; a file is never skipped as unmatched.
+    const short = (g) => (g.length > 80 ? `${g.slice(0, 80)}...` : g);
+    const long = policy.globs.filter((g) => g.length > MAX_GLOB_LENGTH);
+    if (policy.globs.length > MAX_SENSITIVE_GLOBS) reasons.push(`glob_unbounded:more than ${MAX_SENSITIVE_GLOBS} security_sensitive_globs`);
+    else if (long.length) reasons.push(`glob_unbounded:${short(long[0])} is longer than ${MAX_GLOB_LENGTH} characters`);
+    else {
+      // One meter for the whole decision. Each (path, glob) test is charged the glob's length first, for the literal
+      // prefix and suffix compare the matcher does unmetered, and then one unit per live position per path code unit.
+      const res = policy.globs.map((g) => [g, compileGlob(g)]);
+      const seen = new Set();
+      const matchOf = (p) => {
+        for (const [g, mt] of res) {
+          if (!charge(meter, g.length + 1)) return null;
+          try { if (mt.test(p, meter)) return g; } catch (e) { if (e?.code === 'glob_budget_exceeded') return null; throw e; }
+        }
+        return undefined;
+      };
+      scan: for (const f of files) {
+        for (const p of [f?.filename, f?.previous_filename]) {
+          if (typeof p !== 'string' || !p) continue;
+          const hit = matchOf(p);
+          if (hit === null) { reasons.push('glob_budget_exceeded'); break scan; }
+          if (hit !== undefined && !seen.has(p)) { seen.add(p); matched.push(p); if (!reasons.includes(`glob:${hit}`)) reasons.push(`glob:${hit}`); }
+        }
       }
     }
   }
