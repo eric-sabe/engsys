@@ -531,7 +531,7 @@ set +e
 OUT="$(cd "$T/repo" && node "$T/scripts/worker-run.mjs" --package "$PKG" 2>&1)"; got=$?
 set -e
 N=$((N+1))
-if [ "$got" -eq 2 ] && echo "$OUT" | grep -q "twice in a row"; then
+if [ "$got" -eq 2 ] && grep -q "twice in a row" <<<"$OUT"; then
   PASS=$((PASS+1)); echo "  ok  (2) anti-thrash refuses the third dispatch"
 else
   FAIL=$((FAIL+1)); echo "  FAIL want=2+refusal got=$got  anti-thrash"; echo "$OUT" | head -6
@@ -556,7 +556,7 @@ OUT_COPILOT="$(PATH="$T/bin:$PATH" node "$T/scripts/worker-run.mjs" --check --pr
 OUT_AGY="$(PATH="$T/bin:$PATH" node "$T/scripts/worker-run.mjs" --check --provider agy 2>&1)"; GOT_AGY=$?
 set -e
 N=$((N+1))
-if [ "$GOT_COPILOT" -eq 0 ] && [ "$GOT_AGY" -eq 0 ] && echo "$OUT_COPILOT" | grep -q "READY" && echo "$OUT_AGY" | grep -q "READY"; then
+if [ "$GOT_COPILOT" -eq 0 ] && [ "$GOT_AGY" -eq 0 ] && grep -q "READY" <<<"$OUT_COPILOT" && grep -q "READY" <<<"$OUT_AGY"; then
   PASS=$((PASS+1)); echo "  ok  (0) CT-15: --check --provider copilot and --provider agy report READY"
 else
   FAIL=$((FAIL+1)); echo "  FAIL CT-15: got copilot=$GOT_COPILOT agy=$GOT_AGY"

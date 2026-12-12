@@ -30,7 +30,8 @@ case "$1" in
     fi
     [ -f "$FAKE/pane-$w" ] || exit 1
     case "$*" in *pane_id*) echo "%$w" ;; *) cat "$FAKE/pane-$w" ;; esac ;;
-  capture-pane) cat "$FAKE/capture-$w" 2>/dev/null || true ;;
+  # exec: the fake dies of SIGPIPE when its reader stops early, the way tmux does (engsys#385)
+  capture-pane) [ -f "$FAKE/capture-$w" ] || exit 0; exec cat "$FAKE/capture-$w" ;;
   kill-window) echo "kill $w" >>"$FAKE/actions"; rm -f "$FAKE/pane-$w" ;;
   send-keys) shift; shift; shift; shift; echo "sendkeys $w $*" >>"$FAKE/actions" ;;
 esac
@@ -81,6 +82,10 @@ expect "alive + rotation 1m ago (grace 3m) → wait" "!^launch"
 
 reset; ledger 10 "rotation requested"; pane busy; run
 expect "alive + rotation but mid-turn → wait" "!^launch"
+# engsys#385: the busy marker followed by a long capture. Piped into grep -q under pipefail, tmux's SIGPIPE after the
+# match read as "idle", and the session was relaunched mid-turn (SC2337).
+reset; ledger 10 "rotation requested"; pane busy; awk 'BEGIN { for (i = 0; i < 200000; i++) print "a long line of pane output" }' >>"$T/capture-acme-mm"; run
+expect "  …even when the pane capture runs long after the busy marker" "!^launch"
 
 reset; ledger 2 "ok — merging #12"; pane idle; run
 expect "alive + fresh ordinary heartbeat → nothing" "!^launch"

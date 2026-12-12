@@ -307,7 +307,7 @@ dispatching an agent that will push.
 
 | Act | How |
 | --- | --- |
-| merge | `<skill-dir>/scripts/mm-act.sh merge --repo <repo> --state-dir <state_dir> --pr N --sha <validated head> --method merge\|squash` |
+| merge | `<skill-dir>/scripts/mm-act.sh merge --repo <repo> --state-dir <state_dir> --pr N --sha <validated head> --method merge\|squash [--gate <id> --requester <author>]` |
 | any other `gh` write | `<skill-dir>/scripts/mm-act.sh guard --repo <repo> --state-dir <state_dir> -- gh <args…>` |
 | gate request | `<skill-dir>/scripts/mm-act.sh guard --repo <repo> --state-dir <state_dir> -- <skill-dir>/scripts/gate-request.sh <args…>` |
 | CI re-run | `<skill-dir>/scripts/mm-act.sh guard --repo <repo> --state-dir <state_dir> -- gh run rerun <run-id> --failed` |
@@ -540,6 +540,7 @@ flag). A fleet App or `trusted_apps` bot is not an operator here.
 - `mergeBy: "operator"` (the author is an operator): label `mm:blocked
   (operator gate)`, comment once "operator merges by hand", post no gate
   request, and never merge. Merge Monster has no second operator to approve it.
+  `mm-act.sh merge` refuses it (`merge_by_operator`) whatever you pass.
 
 **Reasons preflight can print** (exit 1 unless noted; remove `mm:ready`,
 comment, nudge): the containment bounces `contained_branch_non_spec_paths`,
@@ -549,7 +550,11 @@ comment, nudge): the containment bounces `contained_branch_non_spec_paths`,
 bounce, retry on the next run); `added_lines_unreadable` and
 `sensitive_globs_unreadable` (a bug's inputs could not be read; § Bug rules at
 the merge gate); `issue_file_not_accepted`; `pull_unreadable`;
-`pr_head_moved` and `head_moved`; `file_list_unreadable` (the list could not be
+`pr_head_moved` and `head_moved`; `base_moved` (the base moved between the
+first and the last read of the PR) and `pr_changed` (the PR's `updated_at`
+moved after the view or the first read: a push, comment, label or review
+landed mid-run, which covers a head pushed away and back; run preflight
+again, engsys#369); `file_list_unreadable` (the list could not be
 read, or it is not the whole PR on a PR that is not `spec_only`: shorter than
 `changed_files`, or over 3000 files; with the contract on, also a path with a
 line break); `closing_issues_unreadable`; `issue_fetch_failed`;
@@ -910,10 +915,45 @@ silent, never double-acts):
   (it may have merged) and never resend without a new fence.
 - **Gated PR** (§ Operator gates): immediately before the merge call, re-run
   `gate-check.sh` for its gate; proceed only on exit 0, then merge pinned to
-  the approved SHA: `mm-act.sh merge … --sha <approved sha>` (the
-  `approval.commit` from the verdict). A `head_moved` refusal or a `"stale":
+  the approved SHA: `mm-act.sh merge … --sha <approved sha> --gate <id>
+  --requester <author>` (the `approval.commit` from the verdict; the id and
+  requester you pass gate-check). A `head_moved` refusal or a `"stale":
   true` verdict → post a new gate request for the new head; never merge
   without the pin.
+- **What mm-act merge checks before the fence (engsys#369).** It runs
+  `mm-preflight.sh --repo <repo> --pr N` itself, then refuses with exit 1
+  and sends nothing when:
+  - preflight does not exit 0: `preflight_failed` (`preflightExit` says
+    which exit; exit 3, a missing security verdict, refuses too);
+  - preflight's head is not `--sha`: `head_moved`;
+  - `specGate.mergeBy` is `"operator"`: `merge_by_operator`, whatever any
+    approval says (the operator merges it by hand);
+  - `specGate.gated` or `rulesetGate.gated` and no `--gate`/`--requester`:
+    `gate_required`;
+  - gate-check does not exit 0 for that gate: `gate_not_approved` (`gate`
+    carries the verdict's `status`, `reason` and `stale`). mm-act builds
+    the target `<repo>#N@<sha>` and `--kind merge` itself and reads the
+    operator source the way preflight does (the default branch's config
+    and the host files, never your working directory, never a flag). A
+    `--gate` passed for a PR no gate holds must exit 0 too, so a handoff
+    `operator_gate:` or a migration gate can ride along.
+  A snapshot without `headRefOid`, `specGate` or `rulesetGate` is
+  `preflight_unreadable`, and a `rulesetGate.unreadable` (the base branch's
+  rules could not be read) is `ruleset_unreadable`: fix the read, then merge.
+  These refusals come before the fence, so a lost baton still shows as
+  `lost_earlier` only once the gates pass.
+  The PUT pins the head only. The base, or an approval, can still change in
+  the seconds between these checks and the send; a required review is then
+  GitHub's own ruleset to enforce.
+  mm-act treats its environment as host-level and trusts it the way it
+  trusts a flag: `ENGSYS_MM_CONFIG` and `CLAUDE_CONFIG_DIR` choose the merge
+  configs, and with them the operator source (a merge config's operators
+  win over `.claude/engsys-operators.yml`), and `FLEET_GH` chooses the gh
+  binary every read goes through. An `ENGSYS_MM_CONFIG` that names an
+  outsider as an operator lets that outsider's approval open a gated PR:
+  a known residual. The checks stop a session that misreads this runbook, not one
+  that sets its own environment (the boundary for that is a separate GitHub
+  identity, engsys#220). Never set those variables to get a merge through.
 - Post-merge: **remove all `mm:*` labels** (`mm-act.sh guard … -- gh pr
   edit N --remove-label mm:active`). Labels are LIVE pipeline state; a merged PR's status is
   GitHub's MERGED state, and a lingering `mm:active` misreports the queue.
@@ -1028,7 +1068,8 @@ Gated here:
    - exit **0** approved → record it (below), clear `mm:blocked`, continue
      the pipeline. Resolve the nudge too: `fleet notify --resolve --incident
      mm-gate-<id>`. For `merge`, re-check right before merging and merge with
-     `mm-act.sh merge … --sha <approved sha>` (§ Merging).
+     `mm-act.sh merge … --sha <approved sha>` (§ Merging). Pass the gate's
+     `--gate <id> --requester <author>` too: mm-act checks it again.
    - exit **3** waiting → keep waiting; do not re-nudge more than once a day.
      When the verdict carries `early_approvals` (qualifying operators
      approved this exact head before the request or the latest push), post

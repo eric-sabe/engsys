@@ -49,10 +49,13 @@ jobs:
 
       - name: Install test tools
         # jq is on the runner image; shellcheck is not always. The suites skip their shellcheck
-        # checks without it, so install it to get them.
+        # checks without it, so install it to get them. tests/shell-sc2337.test.mjs needs ShellCheck
+        # 0.12 or newer (SC2337) and fails, never skips, in CI without it: upgrade an older one.
         run: |
           command -v jq
-          command -v shellcheck || brew install shellcheck
+          if ! command -v shellcheck >/dev/null; then brew install shellcheck
+          elif ! shellcheck --version | awk '/^version:/ { split($2, v, "."); ok = v[1] > 0 || v[2] >= 12 } END { exit !ok }'; then brew upgrade shellcheck; fi
+          shellcheck --version | sed -n 2p
           /bin/bash --version | head -1
 
       - name: Root-owned git for the guarded-push suites

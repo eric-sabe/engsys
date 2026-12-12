@@ -152,7 +152,9 @@ view() {
   # headRefName (default agent/1-x) and closingIssuesReferences (default: issue 1) are what the contract path reads (engsys#330)
   jq -n --argjson c "$arr" --arg h "$HEAD_SHA" --argjson LBL "${LABELS:-[]}" --arg br "${HEAD_REF:-agent/1-x}" \
     --argjson cl "${CLOSING:-$DEFAULT_CLOSING}" \
-    '{isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",baseRefName:"main",headRefName:$br,headRefOid:$h,body:"Closes #1",comments:$c,files:[],commits:[],labels:$LBL,closingIssuesReferences:$cl}' >"$T/view.json"
+    --arg u "${VIEW_UPDATED:-}" \
+    '{isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",baseRefName:"main",headRefName:$br,headRefOid:$h,body:"Closes #1",comments:$c,files:[],commits:[],labels:$LBL,closingIssuesReferences:$cl}
+     + (if $u == "" then {} else {updatedAt: $u} end)' >"$T/view.json"
 }
 run() { RC=0; OUT="$(bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 "$@" 2>&1)" || RC=$?; }
 
@@ -284,6 +286,29 @@ rc_is "**/x.bicep matches a nested file" 3
 files main.bicep
 run --config "$CFG" --security-key-file "$KEY"
 rc_is "…and a root-level one" 3
+echo "engsys#369 review: ready_requirements.security_verdict_key_file names the key (mm-act's preflight passes no key flag)"
+KCFG="$T/mm-key.yml"; KCFG2="$T/mm-key2.yml"; KCFG3="$T/mm-key3.yml"
+printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: %s\n' "$KEY" >"$KCFG"
+printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n' "$OTHER_KEY" >"$KCFG2"
+printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: keys/verdict.key\n' >"$KCFG3"
+files README.md; view "$GOOD"
+run --config "$KCFG"
+rc_is "the key named only in the config, no flag and no FLEET_STATE: the signed PASS is checked with it" 0
+has "  …verified, signed for the head" 'signed_pass_for_head'
+ENGSYS_MM_CONFIG="$KCFG2" run --config "$KCFG"
+rc_is "two configs naming different key files: rc 1" 1
+has "  …security_config_unreadable, naming both" "security_verdict_key_file is"
+run --config "$KCFG3"
+rc_is "a relative key path in the config: rc 1" 1
+has "  …security_config_unreadable" "must be an absolute path"
+run --config "$KCFG" --security-key-file "$OTHER_KEY"
+rc_is "--security-key-file still wins over the config: a verdict signed with another key does not pass" 1
+mkdir -p "$T/kcwd/.claude"; printf 'repo: acme/app\nready_requirements:\n  signed_security_verdict: true\n  security_verdict_key_file: %s\n' "$OTHER_KEY" >"$T/kcwd/.claude/merge-monster.yml"
+view "$(sign "$OTHER_KEY" "$HEAD_SHA" PASS 'No findings.')"
+RC=0; OUT="$(cd "$T/kcwd" && bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 2>&1)" || RC=$?
+rc_is "the working directory's config cannot name the key: a PASS signed with the key it names is not checked (rc 1)" 1
+has "  …security_verdict_unconfigured" "security_verdict_unconfigured"
+view
 # a large PR: patch bodies of several MB per page must not reach an argument list (E2BIG)
 node -e 'const big="x".repeat(400000);const a=[];for(let i=0;i<30;i++)a.push({filename:"f"+i+".md",patch:big});process.stdout.write(JSON.stringify(a))' >"$T/files.json"; echo 30 >"$T/changed"
 run --config "$CFG" --security-key-file "$KEY"
@@ -877,6 +902,37 @@ has "  …as head_moved" 'head_moved'
 [ -z "$JOUT" ] && ok "  …and no snapshot is printed at all" || bad "  …and no snapshot is printed at all" "$JOUT"
 hasnt "  …whatever the output says" "\"head\": \"$HEAD_SHA\""
 rm -f "$T/pull.next.json"
+# engsys#369 (Nyx F8): the end read compares the base and updated_at too. f8_pr: the spec PR above, set up afresh (the head_moved row
+# left its second document in place), with updated_at $1 on both reads of pulls/7 when given.
+f8_pr() {
+  spec_pr modified docs/specs/a.md; blob "$BASE_SHA" docs/specs/a.md "$SPEC_VALID"; blob "$HEAD_SHA" docs/specs/a.md "$SPEC_VALID"
+  [ -z "${1:-}" ] || { jq -c --arg u "$1" '.updated_at = $u' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; }
+}
+f8_pr; jq --arg o "$OLD_SHA" '.base.sha = $o' "$T/pull.json" >"$T/pull.next.json"
+runj
+rc_is "a base that moved between the first read and the end is rc 1" 1
+has "  …as base_moved" 'base_moved'
+if [ -z "$JOUT" ]; then ok "  …and no snapshot is printed"; else bad "  …and no snapshot is printed" "$JOUT"; fi
+f8_pr 2026-12-11T10:00:00Z; jq -c '.updated_at = "2026-12-11T10:00:07Z"' "$T/pull.json" >"$T/pull.next.json"
+runj
+rc_is "a head pushed away and back (same head.sha, updated_at moved) is rc 1" 1
+has "  …as pr_changed" 'pr_changed'
+if [ -z "$JOUT" ]; then ok "  …and no snapshot is printed"; else bad "  …and no snapshot is printed" "$JOUT"; fi
+VIEW_UPDATED="2026-12-11T09:59:58Z" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "a change between the view and the first read of pulls/N (the view's updatedAt is older) is rc 1" 1
+has "  …as pr_changed, since the view" 'since the view was read'
+VIEW_UPDATED="2026-12-11T10:00:00Z" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "the view and both reads of pulls/N state the same updated_at: ok" 0
+jq_is "  …and the snapshot carries it" '.updatedAt' "2026-12-11T10:00:00Z"
+VIEW_UPDATED="2026-12-11T10:00:00.000+00:00" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "the same instant with a fraction and +00:00 in the view: ok (engsys#369 review)" 0
+VIEW_UPDATED="2026-12-11T12:00:00+02:00" f8_pr 2026-12-11T10:00:00Z
+runj
+rc_is "  …and with another offset" 0
+rm -f "$T/pull.next.json"; f8_pr
 
 echo "  edits of existing specs on a PR that closes an issue (spec_edit)"
 CLOSING="$ISSUE_1_CLOSING"

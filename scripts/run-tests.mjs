@@ -115,6 +115,7 @@ export const SUITES = [
   ["node --test core/skills/maintenance-monster/scripts/mnt-security-review.test.mjs"],
   ["node --test core/skills/maintenance-monster/scripts/mnt-harvest.test.mjs"],
   ["bash core/skills/merge-monster/scripts/mm-baton.test.sh"],
+  ["bash core/skills/merge-monster/scripts/mm-act.test.sh"],
   ["bash core/skills/merge-monster/scripts/mm-preflight.test.sh"],
   ["node --test core/skills/merge-monster/scripts/mm-security-stale.test.mjs"],
   ["bash core/skills/merge-monster/scripts/monster-bus.test.sh", { slow: true }],
@@ -126,6 +127,8 @@ export const SUITES = [
   ["node --test tests/monster-skill-rules.test.mjs"],
   ["node --test tests/monster-skill-sentinel.test.mjs"],
   ["node --test tests/model-policy.test.mjs"],
+  ["node --test tests/shell-sc2337.test.mjs"],
+  ["bash tests/pre-push-hooks.test.sh"],
   ["bash core/skills/agent-sessions/scripts/launch-agent-sessions.test.sh"],
   ["bash core/skills/agent-sessions/scripts/launch-golden.test.sh", { slow: true }],
 ];
