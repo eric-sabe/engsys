@@ -275,8 +275,8 @@ function mergeKeys(list) {
 /**
  * The merge configs mm-preflight.sh reads, in its order: $ENGSYS_MM_CONFIG, the repo's .claude/merge-monster.yml
  * (here: `committed`, read through the GitHub API at the default branch, never the clone), and the fleet-config-dir copy
- * (mm-config.mjs). mm-config.mjs is not in the copy-mode lib list, so it is imported lazily; without it only the
- * first two are read, exactly as preflight does there. A fleet-managed repo with no readable merge config fails
+ * (mm-config.mjs). Copy mode ships mm-config.mjs since #404. The import stays lazy, so a layout without it still
+ * reads the first two, exactly as preflight does there. A fleet-managed repo with no readable merge config fails
  * closed, as in preflight. → [{ source, text }]; throws when unreadable.
  */
 export async function discoverMergeConfigs({ repo, committed = null, env = process.env, importer = (p) => import(p) }) {
