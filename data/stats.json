@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-12T06:20:54.853Z",
+  "generatedAt": "2026-12-13T06:21:09.983Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-12",
+    "to": "2026-12-13",
     "bucket": "week"
   },
   "repoCount": 55,
   "totals": {
-    "issuesOpened": 5010,
-    "issuesClosed": 4465,
-    "commits": 8411,
-    "prsMerged": 2786,
-    "locAdded": 5224928,
-    "locRemoved": 874447
+    "issuesOpened": 5017,
+    "issuesClosed": 4498,
+    "commits": 8605,
+    "prsMerged": 2830,
+    "locAdded": 5282928,
+    "locRemoved": 878726
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1149,13 +1149,13 @@
     },
     {
       "weekStart": "2026-12-07",
-      "issuesOpened": 331,
-      "issuesClosed": 289,
-      "commits": 718,
-      "prsMerged": 229,
-      "locAdded": 233557,
-      "locRemoved": 8030,
-      "locAddedViaPR": 99851,
+      "issuesOpened": 338,
+      "issuesClosed": 322,
+      "commits": 912,
+      "prsMerged": 273,
+      "locAdded": 291557,
+      "locRemoved": 12309,
+      "locAddedViaPR": 157851,
       "locAddedDirect": 133706,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
@@ -1522,7 +1522,7 @@
     "2026-12-09": 48,
     "2026-12-10": 61,
     "2026-12-11": 185,
-    "2026-12-12": 384
+    "2026-12-12": 578
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -1565,20 +1565,20 @@
   },
   "languages": {
     "TypeScript": 46688725,
-    "Python": 36685836,
-    "JavaScript": 15132524,
-    "HTML": 8684852,
+    "Python": 37002704,
+    "JavaScript": 15137527,
+    "HTML": 8686124,
     "Kotlin": 5354722,
-    "Shell": 5274181,
-    "Java": 4319635,
-    "PLpgSQL": 3533833,
+    "Shell": 5320153,
+    "Java": 4319841,
+    "PLpgSQL": 3978230,
     "Rust": 1622311,
-    "Bicep": 1132590,
+    "Bicep": 1132589,
     "Svelte": 1017111,
     "Swift": 911634,
     "TeX": 885575,
-    "Go": 780203,
-    "CSS": 574101,
+    "Go": 786972,
+    "CSS": 574217,
     "C++": 376174,
     "HCL": 214919,
     "PowerShell": 135969,
@@ -1591,8 +1591,8 @@
     "Makefile": 6490,
     "MDX": 4909,
     "Astro": 934,
+    "Ruby": 830,
     "Mako": 635,
-    "Ruby": 486,
     "Batchfile": 365,
     "Perl": 153
   },
@@ -1601,12 +1601,12 @@
       "_id": "591ceaac",
       "alias": "Cozy Cheetah",
       "totals": {
-        "issuesOpened": 92,
-        "issuesClosed": 201,
-        "commits": 283,
-        "prsMerged": 72,
-        "locAdded": 159291,
-        "locRemoved": 14820
+        "issuesOpened": 95,
+        "issuesClosed": 204,
+        "commits": 296,
+        "prsMerged": 75,
+        "locAdded": 159993,
+        "locRemoved": 14938
       },
       "series": [
         {
@@ -2694,13 +2694,13 @@
         },
         {
           "weekStart": "2026-12-07",
-          "issuesOpened": 21,
-          "issuesClosed": 32,
-          "commits": 114,
-          "prsMerged": 15,
-          "locAdded": 21907,
-          "locRemoved": 1306,
-          "locAddedViaPR": 15968,
+          "issuesOpened": 24,
+          "issuesClosed": 35,
+          "commits": 127,
+          "prsMerged": 18,
+          "locAdded": 22609,
+          "locRemoved": 1424,
+          "locAddedViaPR": 16670,
           "locAddedDirect": 5939,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -2741,7 +2741,7 @@
         "2026-12-06": 40,
         "2026-12-05": 28,
         "2026-12-04": 23,
-        "2026-12-12": 17,
+        "2026-12-12": 30,
         "2026-12-11": 32,
         "2026-12-10": 45,
         "2026-12-09": 20
@@ -2767,8 +2767,8 @@
         "2026-10-26": 2
       },
       "languages": {
-        "JavaScript": 4721163,
-        "Shell": 2029787,
+        "JavaScript": 4738025,
+        "Shell": 2049334,
         "HTML": 135151,
         "Go Template": 44465,
         "TypeScript": 16657
@@ -43695,10 +43695,10 @@
       },
       "languages": {
         "TypeScript": 29602988,
-        "Bicep": 1132590,
+        "Bicep": 1132589,
         "JavaScript": 882819,
         "HTML": 813830,
-        "Shell": 659204,
+        "Shell": 684323,
         "Python": 183944,
         "PLpgSQL": 93265,
         "Dockerfile": 84151,
@@ -50832,23 +50832,23 @@
       "_id": "62820a50",
       "alias": "Mossy Ostrich",
       "totals": {
-        "issuesOpened": 296,
-        "issuesClosed": 257,
-        "commits": 536,
-        "prsMerged": 198,
-        "locAdded": 28334,
-        "locRemoved": 5358
+        "issuesOpened": 300,
+        "issuesClosed": 287,
+        "commits": 717,
+        "prsMerged": 239,
+        "locAdded": 85632,
+        "locRemoved": 9519
       },
       "series": [
         {
           "weekStart": "2026-12-07",
-          "issuesOpened": 296,
-          "issuesClosed": 257,
-          "commits": 536,
-          "prsMerged": 198,
-          "locAdded": 28334,
-          "locRemoved": 5358,
-          "locAddedViaPR": 22685,
+          "issuesOpened": 300,
+          "issuesClosed": 287,
+          "commits": 717,
+          "prsMerged": 239,
+          "locAdded": 85632,
+          "locRemoved": 9519,
+          "locAddedViaPR": 79983,
           "locAddedDirect": 5649,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -50861,28 +50861,28 @@
         }
       ],
       "daily": {
-        "2026-12-12": 367,
+        "2026-12-12": 548,
         "2026-12-11": 153,
         "2026-12-10": 10,
         "2026-12-09": 6
       },
       "agentDaily": {},
       "languages": {
-        "Python": 6469533,
-        "JavaScript": 2375248,
-        "PLpgSQL": 1713276,
-        "Go": 408512,
-        "HTML": 201987,
-        "Java": 146860,
-        "CSS": 95015,
-        "Shell": 53527,
+        "Python": 6786401,
+        "JavaScript": 2363389,
+        "PLpgSQL": 2157673,
+        "Go": 415281,
+        "HTML": 203259,
+        "Java": 147066,
+        "CSS": 95131,
+        "Shell": 54833,
         "C": 13787,
         "Dockerfile": 9028,
         "Jupyter Notebook": 4313,
         "Go Template": 1882,
         "Rust": 1669,
         "Makefile": 1014,
-        "Ruby": 243
+        "Ruby": 587
       }
     },
     {
