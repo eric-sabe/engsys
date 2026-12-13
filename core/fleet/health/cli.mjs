@@ -22,6 +22,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMainEntry } from '../../lib/is-main.mjs';
+import { exitAfterFlush } from '../../lib/exit-after-flush.mjs';
 import { GATE_ID_RE } from '../../lib/gate-check.mjs';
 import {
   loadRegistry,
@@ -1073,5 +1074,5 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  runCli().then((code) => process.exit(code));
+  runCli().then((code) => exitAfterFlush(code)); // engsys#418: a --json report can pass 64 KB on a pipe
 }

@@ -45,6 +45,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEnvelope } from '../lib/untrusted.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
+import { exitAfterFlush } from '../lib/exit-after-flush.mjs';
 import {
 	coerceListField,
 	ensureIndex,
@@ -1072,5 +1073,5 @@ export function main(argv, { out = console.log, err = console.error, cwd = proce
 }
 
 if (isMainEntry(import.meta.url)) {
-	process.exit(main(process.argv.slice(2)));
+	exitAfterFlush(main(process.argv.slice(2))); // engsys#418: never process.exit() over a pipe with output pending
 }

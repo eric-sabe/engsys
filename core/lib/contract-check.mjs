@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isMainEntry } from './is-main.mjs';
+import { exitAfterFlush } from './exit-after-flush.mjs';
 // The one sensitive-path list (Architecture § 6): bug escalation reads it here and keeps no copy of its own.
 import { TRIPWIRE_PROBES, matchTripwires } from './tripwire-paths.mjs';
 import {
@@ -1874,5 +1875,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 }
 
 if (isMainEntry(import.meta.url)) {
-  process.exit(main());
+  // Exit only once stdout and stderr have drained: process.exit() right after a large write to a pipe drops the tail
+  // (engsys#418: Merge Monster's preflight read exactly 65,536 bytes of a 156 KB result).
+  exitAfterFlush(main());
 }

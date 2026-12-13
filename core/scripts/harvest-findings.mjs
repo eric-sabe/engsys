@@ -29,6 +29,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isMainEntry } from '../lib/is-main.mjs';
+import { exitAfterFlush } from '../lib/exit-after-flush.mjs';
 import { parseArgs, promisify } from 'node:util';
 import { parseReviewComment, titleTokens } from './review-bakeoff.mjs';
 import { loadConfig } from './memory-brief.mjs';
@@ -793,6 +794,6 @@ export async function main(argv, { gh = defaultGh, git = defaultGit, out = conso
 
 if (isMainEntry(import.meta.url)) {
 	main(process.argv.slice(2))
-		.then((code) => process.exit(code ?? 0))
-		.catch((e) => { console.error(String(e?.message ?? e)); process.exit(1); });
+		.then((code) => exitAfterFlush(code ?? 0)) // engsys#418: the report can pass 64 KB on a pipe
+		.catch((e) => { console.error(String(e?.message ?? e)); exitAfterFlush(1); });
 }
