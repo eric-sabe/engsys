@@ -1844,5 +1844,118 @@
   "paths": [
    "core/foo.js"
   ]
+ },
+ {
+  "name": "r427b-bidi",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- The caller ‮ core/bar.js ‬.\n- &#x202E; core/baz.js\n- <span>⁧ core/qux.js ⁩</span>\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-alert",
+  "source": "review",
+  "md": "### Co-commit justification\n\n> [!NOTE]\n> core/bar.js\n\n- [x] core/task.js\n\n| a |\n|---|\n| core/td.js |\n\n:smile: core/emoji.js\n",
+  "paths": [
+   "core/emoji.js",
+   "core/task.js",
+   "core/td.js"
+  ]
+ },
+ {
+  "name": "r427b-scroll",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\nx                                                                                                                                                                                                                                                                                                                                                                                                                core/bar.js\n```\n\n<pre>\n\n\ncore/pre.js</pre>\n",
+  "paths": [
+   "core/bar.js",
+   "core/pre.js"
+  ]
+ },
+ {
+  "name": "r427b-permalink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nhttps://github.com/eric-sabe/engsys/blob/21f7ff5/core/lib/contract-check.mjs#L1-L3\n\n<div align=\"right\" itemprop=\"x\" width=\"0\">core/div.js</div>\n\n<span title=\"t\" lang=\"x\" dir=\"rtl\">core/span.js</span>\n\n<img src=\"x\" width=\"0\" height=\"0\">core/img.js\n",
+  "paths": [
+   "core/div.js",
+   "core/img.js",
+   "core/span.js"
+  ]
+ },
+ {
+  "name": "r427b-bidi-202A",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‪.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-202B",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‫.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-202C",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‬.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-202D",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‭.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-202E",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‮.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-2066",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ⁦.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-2067",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ⁧.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-2068",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ⁨.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-2069",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ⁩.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-200E",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‎.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-200F",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ‏.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-061C",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller ؜.\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-bidi-entity",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- &#x202E; core/bar.js\n",
+  "paths": []
  }
 ]

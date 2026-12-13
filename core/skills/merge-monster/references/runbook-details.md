@@ -481,7 +481,8 @@ or title, an image's alt text, an HTML comment, anything inside a collapsed
 `<details>`, struck text and the source of a mermaid, math, geojson, topojson or
 stl block name nothing. The reader counts text only inside the elements and
 classes GitHub uses for ordinary text, so anything it does not know names
-nothing. Without `body_html` the markdown body alone clears
+nothing. A section holding a bidirectional control character (U+202E and the
+like) names nothing, and the error names the character. Without `body_html` the markdown body alone clears
 nothing, and the error says so. A rename needs both paths when both are outside
 the touches. Each file
 left unnamed fails `undeclared_touches`; the error lists the exact paths to

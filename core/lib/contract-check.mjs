@@ -316,7 +316,21 @@ export function coCommitSectionsFromHtml(html) {
     if (!e.shows) hiddenDepth -= 1;
     if (e.tag === 'pre') preDepth -= 1;
   }
+  for (const sec of sections) sec.bidi = bidiControls([...sec.code, ...sec.words].join(''));
   return sections;
+}
+
+/**
+ * The bidirectional control characters (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) in a text, as
+ * sorted `U+XXXX` names. A section whose visible text holds one names nothing (#427 re-review M1): the page can draw
+ * `core/bar.js` as `sj.rab/eroc`, so the reader does not see the path the check reads. → [string]
+ */
+export function bidiControls(text) {
+  const found = new Set();
+  for (const m of String(text).matchAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g)) {
+    found.add(`U+${m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
+  }
+  return [...found].sort();
 }
 
 /** A path as the touches check compares it: forward slashes, no leading `./`. */
@@ -326,11 +340,17 @@ const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
  * The paths the justification sections of a PR body's GitHub HTML name (#387, #422): each inline code element whole,
  * and each word of the rest of the visible text with surrounding brackets, parentheses, braces, angle brackets, quotes,
  * asterisks, tildes and trailing punctuation taken off. Exact strings, case-sensitive, normalized as normPath; a glob,
- * a short name or a relative name names only itself. → Set
+ * a short name or a relative name names only itself. A section holding a bidirectional control character names
+ * nothing. → Set
  */
 export function coCommitNamedPaths(html) {
+  return namedInSections(coCommitSectionsFromHtml(html));
+}
+
+function namedInSections(sections) {
   const names = new Set();
-  for (const { code, words } of coCommitSectionsFromHtml(html)) {
+  for (const { code, words, bidi } of sections) {
+    if (bidi.length > 0) continue;
     for (const c of code) {
       const t = c.replace(/\s+/g, ' ').trim();
       if (t) names.add(normPath(t));
@@ -351,14 +371,20 @@ export function hasCoCommitJustification(html) {
 /**
  * Split undeclared touches by the co-commit justification in a PR body's GitHub HTML (NA-SDD-4 as tightened by #387,
  * read from the rendering by #422): a path is cleared only when a section names it exactly. With no HTML (null or
- * undefined) nothing is cleared. → { cleared: [path], unjustified: [path], hints: [string] }
+ * undefined) nothing is cleared. A section holding a bidirectional control character names nothing, and the first
+ * hint names the characters by code point. → { cleared: [path], unjustified: [path], hints: [string] }
  */
 export function justifyUndeclaredTouches(undeclared, html) {
-  const names = html == null ? new Set() : coCommitNamedPaths(html);
+  const sections = html == null ? [] : coCommitSectionsFromHtml(html);
+  const names = namedInSections(sections);
   const cleared = [];
   const unjustified = [];
   for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
-  return { cleared, unjustified, hints: nearMissHints(unjustified, names) };
+  const bidi = [...new Set(sections.flatMap((sec) => sec.bidi))].sort();
+  const hints = bidi.length > 0
+    ? [`A ### Co-commit justification section holds bidirectional control characters (${bidi.join(', ')}), which can make the page show a path in another order than the check reads it, so that section names nothing; remove them.`]
+    : [];
+  return { cleared, unjustified, hints: [...hints, ...nearMissHints(unjustified, names)] };
 }
 
 /** `dir/` and the name's stem (up to its first `.`): `core/lib/a.test.mjs` → `core/lib/` + `a`. */

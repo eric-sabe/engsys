@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { hermeticGit } from './git-env.mjs';
-import { addedLinesOf, baseRefProblem, braceBound, coCommitNamedPaths, coCommitSectionsFromHtml, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, hasCoCommitJustification, justifyUndeclaredTouches, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
+import { addedLinesOf, baseRefProblem, bidiControls, braceBound, coCommitNamedPaths, coCommitSectionsFromHtml, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, hasCoCommitJustification, justifyUndeclaredTouches, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
 import { contractRecord } from './issue-contract.mjs';
 import { matchTripwires } from './tripwire-paths.mjs';
 import { compileGlob } from './security-sensitive.mjs';
@@ -2174,6 +2174,13 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     assert.ok(r.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: core/foo.js'), 'and is permitted with a warning');
   });
 
+  it('#427 re-review M1: a section holding a bidirectional control character names nothing, and the error names it by code point', () => {
+    const body = sec('- `core/foo.js`: the helper.\n- The caller \u202E core/bar.js \u202C.');
+    const r = check(body);
+    assert.deepEqual(verdict(r), [false, 'undeclared_touches', ['core/foo.js', 'core/bar.js']]);
+    assert.match(r.errors.join('\n'), /holds bidirectional control characters \(U\+202C, U\+202E\), which can make the page show a path in another order than the check reads it, so that section names nothing; remove them\./);
+  });
+
   it('AC2: a section naming every undeclared path clears them, in each form this repo\'s PR bodies use', () => {
     const forms = {
       'a bullet per file, in backticks': '- `core/foo.js`: the helper.\n- `core/bar.js`: its caller.',
@@ -2382,6 +2389,27 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
     assert.deepEqual(names(`${H}<p><plaintext>a/x</plaintext><p>b/y</p>`), []);
   });
 
+  it('#427 re-review M1: each bidirectional control character voids its section, and only its section', () => {
+    const CONTROLS = [0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x200e, 0x200f, 0x061c];
+    for (const cp of CONTROLS) {
+      const u = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+      const ch = String.fromCodePoint(cp);
+      assert.deepEqual(bidiControls(`a${ch}b`), [u], u);
+      assert.deepEqual(names(`${H}<p>a/x ${ch}</p><h3>Co-commit justification</h3><p>b/y</p>`), ['b/y'], `${u} in words`);
+      assert.deepEqual(names(`${H}<ul><li><code>a/x${ch}</code></li></ul><h3>Co-commit justification</h3><p><code>b/y</code></p>`), ['b/y'], `${u} in code`);
+      assert.deepEqual(names(`${H}<p>a/x &#x${cp.toString(16)}; b/y</p>`), [], `${u} as a reference`);
+      const j = justifyUndeclaredTouches(['a/x'], `${H}<p>a/x${ch}</p>`);
+      assert.deepEqual(j.unjustified, ['a/x'], u);
+      assert.ok(j.hints[0].includes(`(${u})`), u);
+    }
+    for (const cp of [0x2029, 0x202f, 0x2065, 0x206a, 0x200d, 0x2010, 0x061b, 0x061d, 0x200b]) {
+      assert.deepEqual(bidiControls(String.fromCodePoint(cp)), [], cp.toString(16));
+    }
+    assert.deepEqual(names(`${H}<p>a/x<span hidden>\u202E</span></p>`), ['a/x'], 'only visible text counts');
+    assert.deepEqual(bidiControls('\u202E\u202A\u202E'), ['U+202A', 'U+202E'], 'sorted, each once');
+    assert.deepEqual(justifyUndeclaredTouches(['a/x'], `${H}<p>a/x</p>`).hints, [], 'no hint without one');
+  });
+
   it('justifyUndeclaredTouches with no HTML clears nothing; hasCoCommitJustification needs visible text', () => {
     assert.deepEqual(justifyUndeclaredTouches(['a/x'], null), { cleared: [], unjustified: ['a/x'], hints: [] });
     assert.deepEqual(justifyUndeclaredTouches(['a/x', 'b/y'], '<h3>Co-commit justification</h3><p><code>b/y</code></p>'), { cleared: ['b/y'], unjustified: ['a/x'], hints: [] });
@@ -2444,5 +2472,11 @@ describe('#422: every #407 body, judged against GitHub\'s recorded rendering', (
       assert.deepEqual(named(byName.get(n).md), [], n);
     }
     assert.deepEqual(named(byName.get('r427-misc').md), ['core/mr.js'], 'the one path GitHub shows as a paragraph');
+  });
+
+  it('#427 re-review M1: every bidi row names nothing, whichever control it holds', () => {
+    const rows = ROWS.filter((r) => r.name.startsWith('r427b-bidi'));
+    assert.ok(rows.length >= 13, `${rows.length} bidi rows`);
+    for (const r of rows) assert.deepEqual(named(r.md), [], r.name);
   });
 });
