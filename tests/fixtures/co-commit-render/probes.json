@@ -1876,8 +1876,7 @@
   "md": "### Co-commit justification\n\nhttps://github.com/eric-sabe/engsys/blob/21f7ff5/core/lib/contract-check.mjs#L1-L3\n\n<div align=\"right\" itemprop=\"x\" width=\"0\">core/div.js</div>\n\n<span title=\"t\" lang=\"x\" dir=\"rtl\">core/span.js</span>\n\n<img src=\"x\" width=\"0\" height=\"0\">core/img.js\n",
   "paths": [
    "core/div.js",
-   "core/img.js",
-   "core/span.js"
+   "core/img.js"
   ]
  },
  {
@@ -1957,5 +1956,25 @@
   "source": "review",
   "md": "### Co-commit justification\n\n- &#x202E; core/bar.js\n",
   "paths": []
+ },
+ {
+  "name": "r427b-dir-rtl",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller: <span dir=\"rtl\">core/bar.js</span>\n",
+  "paths": []
+ },
+ {
+  "name": "r427b-dir-ltr",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<div dir=\"ltr\">core/bar.js</div>\n",
+  "paths": []
+ },
+ {
+  "name": "h-dir-auto",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n<p dir=\"auto\">core/bar.js</p>\n",
+  "paths": [
+   "core/bar.js"
+  ]
  }
 ]

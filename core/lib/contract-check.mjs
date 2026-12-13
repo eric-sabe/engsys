@@ -163,8 +163,8 @@ function decodeEntities(s) {
 }
 
 /**
- * The attributes of a tag that decide whether its text shows: `class`, `lang`, `style`, `hidden` and `aria-hidden`,
- * lowercased by name, values decoded. One pass over the tag's text. → { [name]: string }
+ * The attributes of a tag that decide whether its text shows: `class`, `lang`, `dir`, `style`, `hidden` and
+ * `aria-hidden`, lowercased by name, values decoded. One pass over the tag's text. → { [name]: string }
  */
 function tagAttributes(src) {
   const attrs = {};
@@ -191,7 +191,7 @@ function tagAttributes(src) {
         value = src.slice(vs, i);
       }
     }
-    if (['class', 'lang', 'style', 'hidden', 'aria-hidden'].includes(name) && !(name in attrs)) attrs[name] = decodeEntities(value);
+    if (['class', 'lang', 'dir', 'style', 'hidden', 'aria-hidden'].includes(name) && !(name in attrs)) attrs[name] = decodeEntities(value);
   }
   return attrs;
 }
@@ -255,6 +255,8 @@ function htmlTokens(html) {
 function showsText(tag, attrs) {
   if (!VISIBLE_ELEMENTS.has(tag)) return false;
   if ('hidden' in attrs || 'style' in attrs || String(attrs['aria-hidden'] ?? '').toLowerCase() === 'true') return false;
+  // GitHub writes only dir="auto". Any other direction is the markup form of a bidi embedding (#427 re-review).
+  if ('dir' in attrs && attrs.dir.trim().toLowerCase() !== 'auto') return false;
   if (tag === 'pre' && ENRICHED_LANGS.has(String(attrs.lang ?? '').trim().toLowerCase())) return false;
   return String(attrs.class ?? '').split(/\s+/).every((c) => c === '' || VISIBLE_CLASSES.has(c) || VISIBLE_CLASS_FORMS.test(c));
 }
@@ -262,12 +264,12 @@ function showsText(tag, attrs) {
 /**
  * The visible text of each justification section in GitHub's HTML of a PR body (#422, #427 review). A section starts
  * after an h2, h3 or h4 whose text is "Co-commit justification" and runs to the next heading of any level. Text counts
- * only when every element open around it shows text (VISIBLE_ELEMENTS, VISIBLE_CLASSES, no enriched `pre`); text
- * outside every element names nothing. A heading opens a section only when none of its text was hidden, so one inside
- * a collapsed `details` or any other hidden element opens none. Inline `<code>` outside `<pre>` is kept whole, since a
- * path in backticks may hold a space; one with hidden text or any tag inside names nothing. The input is GitHub's serialization, so every
- * element is closed in order; a closing tag that does not close the innermost open element makes the rest of the
- * document name nothing. → [{ code: [string], words: [string] }]
+ * only when every element open around it shows text (VISIBLE_ELEMENTS, VISIBLE_CLASSES, no enriched `pre`, no `dir` but
+ * `auto`); text outside every element names nothing. A heading opens a section only when none of its text was hidden,
+ * so one inside a collapsed `details` or any other hidden element opens none. Inline `<code>` outside `<pre>` is kept
+ * whole, since a path in backticks may hold a space; one with hidden text or any tag inside names nothing. The input is
+ * GitHub's serialization, so every element is closed in order; a closing tag that does not close the innermost open
+ * element makes the rest of the document name nothing. → [{ code: [string], words: [string], bidi: [string] }]
  */
 export function coCommitSectionsFromHtml(html) {
   const sections = [];

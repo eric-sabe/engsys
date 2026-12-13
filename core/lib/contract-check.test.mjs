@@ -2351,6 +2351,11 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
       assert.deepEqual(names(`${H}<p><span ${attr}>a/x</span> b/y</p>`), ['b/y'], attr);
     }
     assert.deepEqual(names(`${H}<p><span aria-hidden="false" dir="auto" title="t">a/x</span></p>`), ['a/x']);
+    for (const dir of ['rtl', 'ltr', 'RTL', '', 'auto x']) {
+      assert.deepEqual(names(`${H}<p><span dir="${dir}">a/x</span> b/y</p>`), ['b/y'], `dir="${dir}"`);
+      assert.deepEqual(names(`${H}<div dir="${dir}"><p><code>a/x</code></p></div><p>b/y</p>`), ['b/y'], `div dir="${dir}"`);
+    }
+    assert.deepEqual(names(`${H}<p dir="auto"><span dir="AUTO">a/x</span> <code dir=" auto ">c/z</code></p>`), ['a/x', 'c/z'], 'dir="auto" in any case');
   });
 
   it('a code block GitHub turns into a diagram, map, model or formula names nothing; other languages show', () => {
@@ -2478,5 +2483,13 @@ describe('#422: every #407 body, judged against GitHub\'s recorded rendering', (
     const rows = ROWS.filter((r) => r.name.startsWith('r427b-bidi'));
     assert.ok(rows.length >= 13, `${rows.length} bidi rows`);
     for (const r of rows) assert.deepEqual(named(r.md), [], r.name);
+  });
+
+  it('#427 re-review: a dir other than auto hides its text; GitHub\'s own dir="auto" shows', () => {
+    const byName = new Map(ROWS.map((r) => [r.name, r]));
+    assert.deepEqual(named(byName.get('r427b-dir-rtl').md), []);
+    assert.deepEqual(named(byName.get('r427b-dir-ltr').md), []);
+    assert.deepEqual(named(byName.get('h-dir-auto').md), ['core/bar.js']);
+    assert.ok(!named(byName.get('r427b-permalink').md).includes('core/span.js'), 'the reviewer\'s dir="rtl" span');
   });
 });

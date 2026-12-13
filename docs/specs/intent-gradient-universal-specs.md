@@ -705,23 +705,23 @@ When several apply, the lowest exit code above 1 wins.
   brackets, quotes, asterisks, tildes and trailing punctuation removed; link text counts. Text counts only
   inside elements GitHub uses for ordinary text (paragraphs, lists, links, emphasis, code, tables, quotes
   and the wrappers GitHub puts around headings, code blocks and tables), each with no class outside the
-  set GitHub gives them and no `hidden`, `style` or `aria-hidden` attribute (#427 review). Everything else
-  names nothing, an element the reader does not know included: an attribute (a link's address or title, an
-  image's alt text), a collapsed `<details>` and its summary, struck text, a ruby annotation, the source
-  of a code block GitHub draws as a diagram, map, model or formula (`mermaid`, `math`, `geojson`,
-  `topojson`, `stl`), and text outside every element. A heading opens a section only when none of its text
-  is hidden, and a closing tag out of order ends the reading. A section whose visible text holds a
-  bidirectional control character (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) names
-  nothing, since the page can draw a path in another order than the check reads it, and the error names
-  each such character by code point (#427 re-review). A glob names only itself, so `core/**` clears
-  nothing, and a short or relative name (`SKILL.md`) names only itself. A body may have several sections,
-  and their names add up. Each unnamed file fails `undeclared_touches`, is listed in `unjustifiedTouches`,
-  and the error gives the exact path to write and says when the body used a short name or a sibling
-  instead. `verifyContract` applies the rule, and the start gate lists a rename's two paths (`git diff
-  --no-renames`) as preflight does (`previous_filename`), so the two gates agree. #422 removed the
-  markdown reader of #387 (the whole-body HTML strip, the units, the section-wide HTML ban and the
-  hidden-section diagnostics): GitHub's sanitized HTML already shows what a reader sees, and the strip and
-  the parse could disagree with it.
+  set GitHub gives them and no `hidden`, `style` or `aria-hidden` attribute and no `dir` other than `auto`
+  (#427 review). Everything else names nothing, an element the reader does not know included: an attribute
+  (a link's address or title, an image's alt text), a collapsed `<details>` and its summary, struck text,
+  a ruby annotation, the source of a code block GitHub draws as a diagram, map, model or formula
+  (`mermaid`, `math`, `geojson`, `topojson`, `stl`), and text outside every element. A heading opens a
+  section only when none of its text is hidden, and a closing tag out of order ends the reading. A section
+  whose visible text holds a bidirectional control character (U+202A to U+202E, U+2066 to U+2069, U+200E,
+  U+200F, U+061C) names nothing, since the page can draw a path in another order than the check reads it,
+  and the error names each such character by code point (#427 re-review). A glob names only itself, so
+  `core/**` clears nothing, and a short or relative name (`SKILL.md`) names only itself. A body may have
+  several sections, and their names add up. Each unnamed file fails `undeclared_touches`, is listed in
+  `unjustifiedTouches`, and the error gives the exact path to write and says when the body used a short
+  name or a sibling instead. `verifyContract` applies the rule, and the start gate lists a rename's two
+  paths (`git diff --no-renames`) as preflight does (`previous_filename`), so the two gates agree. #422
+  removed the markdown reader of #387 (the whole-body HTML strip, the units, the section-wide HTML ban and
+  the hidden-section diagnostics): GitHub's sanitized HTML already shows what a reader sees, and the strip
+  and the parse could disagree with it.
 - **`core/lib/tripwire-paths.mjs`** (new) is the one shared path list: migrations and schema,
   `.github/**`, IaC and Docker, auth paths, prompt and model files, the § 5 control paths, dependency
   manifests and lockfiles. Used by bug escalation and by `/promote`'s pre-pass. Each entry names the
@@ -1373,7 +1373,8 @@ Decisions recorded before closeout:
     counts text only inside an allowlist of elements and classes, so an element it does not know names
     nothing. Struck text names nothing too (review ruling, 2026-12-13): a reader takes strikethrough as
     "not this". The re-review found that bidirectional control characters can make the page draw
-    `core/bar.js` as `sj.rab/eroc`; a section holding one names nothing (review ruling, 2026-12-13).
+    `core/bar.js` as `sj.rab/eroc`; a section holding one names nothing, and so does text under a `dir`
+    other than `auto`, the markup form of the same control (review rulings, 2026-12-13).
   - Honest forms the markdown reader rejected now count: a name beside an inline comment, a markdown link to
     the file, HTML elsewhere in the section, a tag quoted in backticks above the section. Every body from the
     #407 reviews and round tests is a regression row checked against GitHub's recorded rendering
