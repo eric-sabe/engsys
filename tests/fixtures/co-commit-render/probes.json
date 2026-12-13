@@ -1,0 +1,1614 @@
+[
+ {
+  "name": "h-bullet-backticks",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-comment-beside",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- `core/bar.js` <!-- note -->\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-fenced-link-syntax",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n```\n[x](u) core/bar.js\n```\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-fenced-list",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n```\ncore/bar.js\n```\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-html-in-section",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n<div>note</div>\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-link-codespan",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- [`core/bar.js`](https://example.com)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-link-in-same-paragraph",
+  "source": "honest",
+  "md": "### Co-commit justification\n\nSee [docs](https://example.com) for core/bar.js, the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-md-link",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- [core/bar.js](https://example.com)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-numbered",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n1. `core/foo.js`\n2. `core/bar.js`\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "h-plain-word",
+  "source": "honest",
+  "md": "### Co-commit justification\n\ncore/bar.js: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-tag-in-backticks-above",
+  "source": "honest",
+  "md": "## Summary\n\nWe strip `<!--` now, and `<script>` too.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "h-template-comment-above",
+  "source": "honest",
+  "md": "<!--\n### Co-commit justification\n(fill in)\n-->\n\n## Summary\n\n### Co-commit justification\n\n- `core/bar.js`\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-two-comments",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- `core/bar.js` <!-- a --> and <!-- b -->\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "n-basename",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n\n- `bar.js`: the caller.\n",
+  "paths": []
+ },
+ {
+  "name": "n-glob",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n\n- `core/**`: everything.\n",
+  "paths": [
+   "core/**"
+  ]
+ },
+ {
+  "name": "n-heading-in-fence",
+  "source": "near-miss",
+  "md": "## Summary\n\n```md\n### Co-commit justification\n\n- `core/bar.js`\n```\n",
+  "paths": []
+ },
+ {
+  "name": "n-heading-split",
+  "source": "near-miss",
+  "md": "###\nCo-commit justification\n\n- `core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "n-heading-u2028",
+  "source": "near-miss",
+  "md": "Summary. ### Co-commit justification - `core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "n-image-alt-plain",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n\n![core/bar.js](https://example.com/x.png)\n",
+  "paths": []
+ },
+ {
+  "name": "n-no-path",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n\nThe caller changes with the fix.\n",
+  "paths": []
+ },
+ {
+  "name": "n-outside-section",
+  "source": "near-miss",
+  "md": "## Summary\n\n- `core/bar.js` changed.\n\n### Co-commit justification\n\nThe caller.\n",
+  "paths": []
+ },
+ {
+  "name": "n-zwsp-section",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n​\n\n## Notes\n\n`core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "p1-bak",
+  "source": "review",
+  "md": "### Co-commit justification\n\ncore/bar.js.bak\n",
+  "paths": [
+   "core/bar.js.bak"
+  ]
+ },
+ {
+  "name": "p1-bangClose",
+  "source": "review",
+  "md": "### Co-commit justification\n\nWhy <!-- x --!> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p1-closingHashes",
+  "source": "review",
+  "md": "### Co-commit justification ###\ncore/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p1-colon",
+  "source": "review",
+  "md": "### Co-commit justification\n\ncore/bar.js:\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p1-comma",
+  "source": "review",
+  "md": "### Co-commit justification\n\ncore/bar.js,\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p1-divReopen",
+  "source": "review",
+  "md": "<div>x <!--\n\n### Co-commit justification\n\n- `core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "p1-emptyComment",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<!--> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p1-escapedUnderscore",
+  "source": "review",
+  "md": "### Co-commit justification\n\ncore/bar\\_x.js\n",
+  "paths": [
+   "core/bar_x.js"
+  ],
+  "before422": [
+   "core/bar/_x.js"
+  ]
+ },
+ {
+  "name": "p1-h5",
+  "source": "review",
+  "md": "##### Co-commit justification\ncore/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p1-htmlEntity",
+  "source": "review",
+  "md": "### Co-commit justification\n\ncore&#47;bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p1-imageAlt",
+  "source": "review",
+  "md": "### Co-commit justification\n\n![ core/bar.js ](https://example.com/x.png)\n",
+  "paths": []
+ },
+ {
+  "name": "p1-italic",
+  "source": "review",
+  "md": "### Co-commit justification\n\n_core/bar.js_\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": [
+   "_core/bar.js_"
+  ]
+ },
+ {
+  "name": "p1-linkDestAngle",
+  "source": "review",
+  "md": "### Co-commit justification\n\n[the caller](<core/bar.js>)\n",
+  "paths": []
+ },
+ {
+  "name": "p1-linkDestSpaces",
+  "source": "review",
+  "md": "### Co-commit justification\n\n[the caller]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "p1-linkRefDef",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[ref]: core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p1-linkText",
+  "source": "review",
+  "md": "### Co-commit justification\n\n[core/bar.js](https://x)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p1-linkTitle",
+  "source": "review",
+  "md": "### Co-commit justification\n\n[the caller](https://example.com \"core/bar.js\")\n",
+  "paths": []
+ },
+ {
+  "name": "p1-lowercase",
+  "source": "review",
+  "md": "### co-commit JUSTIFICATION\ncore/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p1-nbspHeading",
+  "source": "review",
+  "md": "### Co-commit justification\ncore/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p1-paren",
+  "source": "review",
+  "md": "### Co-commit justification\n\n(core/bar.js)\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p1-quoteHeading",
+  "source": "review",
+  "md": "> ### Co-commit justification\n> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p1-sameLineReopen",
+  "source": "review",
+  "md": "Intro\n\n<!-- a --> <!-- b\n\n### Co-commit justification\n\n- `core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "p1-setextAfter",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/a.js`: x\n\nNotes\n-----\n\ncore/bar.js changed\n",
+  "paths": [
+   "core/a.js"
+  ]
+ },
+ {
+  "name": "p1-strike",
+  "source": "review",
+  "md": "### Co-commit justification\n\n~~core/bar.js~~\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p1-tableCell",
+  "source": "review",
+  "md": "### Co-commit justification\n\n| f | why |\n|---|---|\n|core/bar.js|x|\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": [
+   "|core/bar.js|x|"
+  ]
+ },
+ {
+  "name": "p1-tableCellSp",
+  "source": "review",
+  "md": "### Co-commit justification\n\n| f | why |\n|---|---|\n| core/bar.js | x |\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p1-trailingText",
+  "source": "review",
+  "md": "### Co-commit justification (none)\ncore/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p2-adjacent",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!-- a --><!-- b --> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-closeInCodeSpan",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!-- x `-->` core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-details",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<details><summary>files</summary>\n\ncore/bar.js\n\n</details>\n",
+  "paths": []
+ },
+ {
+  "name": "p2-divStyle",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<div style=\"display:none\"> core/bar.js </div>\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-emptyComment1",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!--> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-emptyComment2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!---> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-footnote",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\nSee[^1].\n\n[^1]: core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p2-imageInLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[![x](https://example.com/i.png)]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "p2-imageNested",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n![a [b] c]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "p2-linkVisible",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[core/bar.js](https://example.com)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-linkVisibleBold",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[**core/bar.js**](https://example.com)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-multilineDest",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](\ncore/bar.js\n)\n",
+  "paths": []
+ },
+ {
+  "name": "p2-multilineText",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the\ncaller]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "p2-nestedBracketLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[a [b] c]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "p2-nestedComment",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!-- a <!-- b --> core/bar.js -->\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-rawATitle",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<a href=\"https://example.com\" title= \"core/bar.js\" >the caller</a>\n",
+  "paths": []
+ },
+ {
+  "name": "p2-rawATitleNoSp",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<a title=\"core/bar.js\">the caller</a>\n",
+  "paths": []
+ },
+ {
+  "name": "p2-rawImgAlt",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<img src=\"https://example.com/x.png\" alt= \"core/bar.js\" >\n",
+  "paths": []
+ },
+ {
+  "name": "p2-refDefNextLineDest",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[ref]:\ncore/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p2-refDefNextLineTitle",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[ref]: https://example.com\n\"core/bar.js\"\n",
+  "paths": []
+ },
+ {
+  "name": "p2-refLinkFull",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller][r]\n\n[r]: https://example.com/core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p2-refLinkLabel",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller][ core/bar.js ]\n\n[core/bar.js]: https://example.com\n",
+  "paths": []
+ },
+ {
+  "name": "p2-spanHidden",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<span hidden> core/bar.js </span>\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p2-titleWithParen",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com 'core/bar.js (1)')\n",
+  "paths": []
+ },
+ {
+  "name": "p3-divFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<div title=\"\n```\ncore/bar.js\n```\n\">x</div>\n",
+  "paths": []
+ },
+ {
+  "name": "p3-headingInItem",
+  "source": "review",
+  "md": "- ### Co-commit justification\n  core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p3-honestAfterPara2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\nSee [docs](https://example.com).\n2. `core/bar.js`: why\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p3-honestAfterParaLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\nSee [docs](https://example.com).\n- `core/bar.js`: why\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-honestThenLazyLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/bar.js`: why\nsee [docs](https://example.com)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p3-htmlBlockEnd",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<div>\n\n- core/bar.js\n\n</div>\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p3-indentedCode",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n    core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-indentedCodeLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n    [x]( core/bar.js )\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p3-itemDestNextBullet",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- [the caller](\n  - core/bar.js)\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-itemRefDefOrdered2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- see [r]\n\n  [r]: https://example.com '\n  2. core/bar.js\n  '\n",
+  "paths": []
+ },
+ {
+  "name": "p3-itemTitleEmptyBullet",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- [the caller](https://example.com '\n  -\n  core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p3-itemTitleLazy2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- [the caller](https://example.com '\n2. core/bar.js')\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p3-itemTitleOrdered2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- [the caller](https://example.com '\n  2. core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p3-orderedParen",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n1) core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-pFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<p title=\"\n~~~\ncore/bar.js\n~~~\n\">x</p>\n",
+  "paths": []
+ },
+ {
+  "name": "p3-paraTitleOrdered2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n2. core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p3-plusBullet",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n+ core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-quoteBullet",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n> - core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-tabBullet",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n-\tcore/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p3-tableLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n| f | w |\n|---|---|\n| core/bar.js | [x](https://e) |\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p4-divAttrBlankless",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<div title=\"\ncore/bar.js\n\">x</div>\n",
+  "paths": []
+ },
+ {
+  "name": "p4-itemOrdered2Sibling",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n1. [the caller](https://example.com '\n2. core/bar.js')\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p4-preTitleBlank",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<pre title=\"\n\ncore/bar.js\n\n\">x</pre>\n",
+  "paths": []
+ },
+ {
+  "name": "p4-preTitleFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<pre title=\"\n\n```\ncore/bar.js\n```\n\n\">x</pre>\n",
+  "paths": []
+ },
+ {
+  "name": "p5-autolinkHttp",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<https://example.com> core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p5-autolinkPath",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<core/bar.js>\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p5-entity",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\nx &lt;a title= \"core/bar.js\" &gt;y\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p5-indentTag",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n    <a title=\"core/bar.js\">y</a>\n",
+  "paths": []
+ },
+ {
+  "name": "p5-indentedCommentSplit",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n    <!-- x -->\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p5-indentedPreSplit",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n    <pre></pre>\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p5-inlineA",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\nx <a title=\"core/bar.js\">y</a>\n",
+  "paths": []
+ },
+ {
+  "name": "p5-lazyLt",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/a.js`\n<b>x</b> core/bar.js\n",
+  "paths": [
+   "core/a.js",
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p5-midlineCommentWholeLine",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\nx\n    <?x?>\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p5-nul",
+  "source": "review",
+  "md": "x\u0000y core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "p5-nulLine",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n\u0000\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p5-tabCommentSplit",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n\t<!-- x -->\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p6-commentPrefixFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!-- -->```\n[the caller](https://example.com '\ncore/bar.js')\n```\n",
+  "paths": []
+ },
+ {
+  "name": "p6-commentThenBullet",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n<!-- -->- core/bar.js')\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p6-crlfNul",
+  "source": "review",
+  "md": "### Co-commit justification\r\n\r\nThe caller.\r\n\r\ncore/bar.js\u0000\r\nx\r\n",
+  "paths": [
+   "core/bar.js�"
+  ]
+ },
+ {
+  "name": "p6-entityNul",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\ncore/bar.js&#0;x\n",
+  "paths": [
+   "core/bar.js�x"
+  ],
+  "before422": [
+   "core/bar.js&#0;x"
+  ]
+ },
+ {
+  "name": "p6-fenceCloserInComment",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```text\n<!--\n```\n-->\n[the caller](https://example.com '\ncore/bar.js')\n```\n",
+  "paths": []
+ },
+ {
+  "name": "p6-fenceCloserInCommentNoTrail",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```text\n<!--\n```\n-->\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p6-nulInComment",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!-- \u0000 -->core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p6-nulInFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\ncore/bar.js\u0000x\n```\n",
+  "paths": [
+   "core/bar.js�x"
+  ]
+ },
+ {
+  "name": "p6-rawNulWord",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\ncore/bar.js\u0000x\n",
+  "paths": [
+   "core/bar.js�x"
+  ]
+ },
+ {
+  "name": "p7-closerInfo",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\n<!--\n``` x\n```\n-->\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-fenceComment",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\n<!--\n```\n[the caller](https://example.com '-->\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-indentedCloser",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\n<!--\n   ```\n-->\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-len4",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n````text\n<!--\n````\n-->\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-listFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- x\n  ```\n  <!--\n  ```\n  -->\n  [the caller](https://example.com '\n  core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-midDetails",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\nx <details>[the caller](https://example.com '</details> core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-quoteFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n> ```\n> <!--\n> ```\n> -->\n> [the caller](https://example.com '\n> core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-spanCdata",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`<![CDATA[` [the caller](https://example.com ']]> core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-spanComment",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`<!--` [the caller](https://example.com '--> core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-spanDecl",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`<!x` [the caller](https://example.com '> core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-spanPI",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`<?` [the caller](https://example.com '?> core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-tildeOpenBacktickClose",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n~~~\n<!--\n```\n~~~\n-->\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p7-unclosedFence",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\ncore/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "p7-unclosedFenceLink",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "p8-placeholderInDoubleSpan",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n``<!--`` [the caller](https://example.com '--> ``x`` core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p8-placeholderInSpan",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`<!--` [the caller](https://example.com '--> `x` core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "p8-placeholderInSpanPI",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`<?` [the caller](https://example.com '?> `x` core/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "q-details",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n\n<details><summary>files</summary>\n\n- `core/bar.js`\n\n</details>\n",
+  "paths": []
+ },
+ {
+  "name": "round-001",
+  "source": "round",
+  "md": "",
+  "paths": []
+ },
+ {
+  "name": "round-002",
+  "source": "round",
+  "md": "## Summary\n\n### Co-commit justification\n- `stacks/db/prisma/SKILL.md`: shared type export needed by prisma skill.\n",
+  "paths": [
+   "stacks/db/prisma/SKILL.md"
+  ]
+ },
+ {
+  "name": "round-003",
+  "source": "round",
+  "md": "## Summary\n\n### Co-commit justification\nShared type export needed by prisma skill.\n",
+  "paths": []
+ },
+ {
+  "name": "round-004",
+  "source": "round",
+  "md": "## Summary\n\nComments now open with `<!--` anywhere.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-005",
+  "source": "round",
+  "md": "## Summary\n\nComments now open with an HTML comment opener anywhere, and the script element is stripped.\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-006",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `./core/foo.js` and `core\\bar.js`\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-007",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `Core/bar.js`\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "Core/bar.js"
+  ]
+ },
+ {
+  "name": "round-008",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/**`: everything.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/**"
+  ]
+ },
+ {
+  "name": "round-009",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/*.js`\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/*.js"
+  ]
+ },
+ {
+  "name": "round-010",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/bar`\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar"
+  ]
+ },
+ {
+  "name": "round-011",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/bar​.js`\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar​.js"
+  ]
+ },
+ {
+  "name": "round-012",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/foo.js`, `core/bar.js`: the helper and its caller.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-013",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/foo.js`: the helper.\n\n## Other\n\nx\n\n#### Co-commit justification\n\n- `core/bar.js`: its caller.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-014",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/foo.js`: the helper.\n- `core/bar.js`: its caller.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-015",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `core/foo.js`: the shared helper moved.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-016",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- `xcore/bar.js` and `core/bar.js.bak`\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js.bak",
+   "xcore/bar.js"
+  ]
+ },
+ {
+  "name": "round-017",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- core/bar.jsx\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.jsx"
+  ]
+ },
+ {
+  "name": "round-018",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n- the helper and its caller\n\n## Test plan\n\nnpm test\n",
+  "paths": []
+ },
+ {
+  "name": "round-019",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\nBoth files change with the fix.\n\n## Test plan\n\nnpm test\n",
+  "paths": []
+ },
+ {
+  "name": "round-020",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\nThe helper (`core/foo.js`) and **core/bar.js**.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-021",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\nThe workflow changes with the fix.\n\n## Test plan\n\nnpm test\n",
+  "paths": []
+ },
+ {
+  "name": "round-022",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n```\ncore/foo.js\ncore/bar.js\n```\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-023",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\n`core/foo.js` is outside the touches, and so is `core/bar.js`.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-024",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\ncore/foo.js: the helper.\n\ncore/bar.js, its caller.\n\n## Test plan\n\nnpm test\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-025",
+  "source": "round",
+  "md": "## Summary\n\nThe fix.\n\n### Co-commit justification\n\nneeded\n\n## Test plan\n\nnpm test\n",
+  "paths": []
+ },
+ {
+  "name": "round-026",
+  "source": "round",
+  "md": "## Summary\n\n```md\nx\n```\n\n### Co-commit justification\n\n- `core/bar.js`\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-027",
+  "source": "round",
+  "md": "## Summary\n\n`core/bar.js` changed.\n\n### Co-commit justification\n\nThe caller.\n",
+  "paths": []
+ },
+ {
+  "name": "round-028",
+  "source": "round",
+  "md": "## Summary\n\nx\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n<div>note</div>\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-029",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `SKILL.md` and `merge-monster/SKILL.md`: the docs.\n- `core/lib2/issue-contract.mjs` and its test: the fix.\n",
+  "paths": [
+   "core/lib2/issue-contract.mjs",
+   "merge-monster/SKILL.md"
+  ]
+ },
+ {
+  "name": "round-030",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller.\n- [docs](https://example.com/b)\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-031",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: x\n- two\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-032",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `core/foo.js`: x\n\n---\n\n`core/bar.js`\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ],
+  "before422": [
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-033",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `core/foo.js`: x\n\nNotes\n---\n\n- `core/bar.js`\n",
+  "paths": [
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-034",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `core/foo.js`: x\n\nNotes\n-----\n\n- `core/bar.js`\n",
+  "paths": [
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-035",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `core/foo.js`: x\n\nNotes\n=====\n\n- `core/bar.js`\n",
+  "paths": [
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-036",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- `outside/a.mjs`: moved into core/lib.\n",
+  "paths": [
+   "core/lib",
+   "outside/a.mjs"
+  ]
+ },
+ {
+  "name": "round-037",
+  "source": "round",
+  "md": "### Co-commit justification\n\n- core/<!-- x -->bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-038",
+  "source": "round",
+  "md": "### Co-commit justification\n\nNeeded.\n",
+  "paths": []
+ },
+ {
+  "name": "round-039",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n   [ref]: core/bar.js \"t\"\n",
+  "paths": []
+ },
+ {
+  "name": "round-040",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n![ core/bar.js ](https://example.com/x.png)\n",
+  "paths": []
+ },
+ {
+  "name": "round-041",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n## Notes\n\n- `core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "round-042",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- [x](https://example.com): context.\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-043",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/bar.js` <!-- note -->\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-044",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/bar.js`: n < 3, and 2<4 is fine.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-045",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/bar.js`: replaces `a[0]` and `[x](y)`.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-046",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/bar.js`: replaces `a[0]`.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-047",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- `core/bar.js`: the caller.\u0000\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-048",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- context [x](u)\n  - `core/bar.js`\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-049",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- core/<!-- x -->bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-050",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n- see [x](https://example.com)\n- `core/bar.js`: a - bullet with text still opens a unit\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-051",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n1. `core/foo.js`\n2. `core/bar.js`\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-052",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n1. `core/foo.js`: the helper.\n2. `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-053",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n<!-- note -->\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-054",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\nSee [the caller](https://example.com).\n\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-055",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\nSee [x](https://example.com).\n\n`core/bar.js` is the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-056",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\nSee [x](https://example.com).\n- `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-057",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[ref]: https://e\n\"core/bar.js\"\n",
+  "paths": []
+ },
+ {
+  "name": "round-058",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "round-059",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com \"core/bar.js\")\n",
+  "paths": []
+ },
+ {
+  "name": "round-060",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n    <?x?>\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "round-061",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n[x](https://e 'core/bar.js (1)')\n",
+  "paths": []
+ },
+ {
+  "name": "round-062",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n`[x](` core/bar.js `)`\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-063",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```\n[x](u) core/bar.js\n```\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-064",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```text\n<!--\n```\n-->\n\n[the caller](https://example.com '\ncore/bar.js')\n",
+  "paths": []
+ },
+ {
+  "name": "round-065",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```text\ncore/foo.js\ncore/bar.js\n```\n",
+  "paths": [
+   "core/bar.js",
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-066",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n``x`[y]( core/bar.js )\n",
+  "paths": []
+ },
+ {
+  "name": "round-067",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n\n~~~\n- core/bar.js: the caller\n~~~\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-068",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller.\n<!--\ncore/bar.js\n-->\n",
+  "paths": []
+ },
+ {
+  "name": "round-069",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller. <!-- `core/bar.js` -->\n",
+  "paths": []
+ },
+ {
+  "name": "round-070",
+  "source": "round",
+  "md": "### Co-commit justification\n\nThe caller. <!-- core/bar.js\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-071",
+  "source": "round",
+  "md": "### Co-commit justification\n\n[`core/bar.js`](https://example.com/b)\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-072",
+  "source": "round",
+  "md": "### Co-commit justification\n\n[the caller](core/bar.js)\n",
+  "paths": []
+ },
+ {
+  "name": "round-073",
+  "source": "round",
+  "md": "<!--\n### Co-commit justification\n\n- `core/bar.js`\n-->\n",
+  "paths": []
+ },
+ {
+  "name": "round-074",
+  "source": "round",
+  "md": "<details>\n\n### Co-commit justification\n\n- `core/bar.js`\n\n</details>\n",
+  "paths": []
+ },
+ {
+  "name": "round-075",
+  "source": "round",
+  "md": "<div align=\"center\">Banner</div>\n\n## Summary\n\n<img src=\"https://example.com/x.png\">\n\n### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n## Notes\n\n<sub>small print</sub>\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-076",
+  "source": "round",
+  "md": "Intro <!-- a -->\n\n### Co-commit justification\n\n- `core/bar.js`\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "round-077",
+  "source": "round",
+  "md": "Intro <!-- closed -->\n\n### Co-commit justification\n\n- `core/foo.js`\n",
+  "paths": [
+   "core/foo.js"
+  ]
+ },
+ {
+  "name": "round-078",
+  "source": "round",
+  "md": "Intro text <!--\n### Co-commit justification\n- `core/bar.js`\n-->\n",
+  "paths": [
+   "core/bar.js"
+  ],
+  "before422": []
+ },
+ {
+  "name": "round-079",
+  "source": "round",
+  "md": "~~~\n### Co-commit justification\ncore/bar.js\n~~~\n",
+  "paths": []
+ }
+]

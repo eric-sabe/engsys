@@ -32,8 +32,10 @@
 // `start-gate.mjs <n>... --repo <owner/name> --phase pr [--pr-body-file <file>]` is the Phase 3 (pre-push) check: the
 // same fetch, trust decision and base resolution, then contract-check's pr phase against that base, all in this
 // process with no file in between; it prints contract-check's JSON and exits with its code (see prPhase below). With
-// --pr-body-file, the PR body is judged as the merge gate judges it (mm-preflight passes the PR's body to the same
-// check), so a `### Co-commit justification` section permits undeclared touches here exactly when it does there (#377).
+// --pr-body-file, the PR body is judged as the merge gate judges it, so a `### Co-commit justification` section permits
+// undeclared touches here exactly when it does there (#377): both read GitHub's rendering of the body (#422). Here the
+// file is rendered through GitHub's gfm markdown endpoint; the merge gate reads the PR's body_html. A body GitHub cannot
+// render fails the check (exit 1), as a failed issue fetch does.
 // The file is untrusted input: a regular file (never a symlink or a directory), UTF-8, at most GitHub's 65,536-character
 // body limit; anything else is a usage error (exit 2), read before any git or gh call.
 //
@@ -78,7 +80,8 @@ const USAGE = `usage:
       The Phase 3 (pre-push) contract check for the batch: git fetch, each issue fetched and its trust decided,
       the default branch's commit resolved, then contract-check's pr phase (--spec-source git at that commit),
       all in one process with no file in between. Prints contract-check's JSON result and exits with its code.
-      --pr-body-file passes the PR body, so its ### Co-commit justification is judged as the merge gate judges it.
+      --pr-body-file passes the PR body, so its ### Co-commit justification is judged as the merge gate judges it:
+      GitHub renders it (gfm, with the repo as context) and only text a reader of that page sees names a file.
   start-gate.mjs <n> --repo <owner/name>
       The /implement-issue start gate for issue <n>: git fetch, issue-contract.mjs fetch, then
       contract-check.mjs --phase start. --repo is required and comes from the caller's task context, never
@@ -276,7 +279,15 @@ async function findSpecPr({ repo, slug, cwd, env }) {
  * the worktree's tmp/ can be read between them. Output follows contract-check's: the result as JSON on stdout,
  * warnings and errors on stderr, and contract-check's exit code. A failed fetch or base is 1.
  */
-async function prPhase({ issues, repo, root, env, out, err, prBody = '' }) {
+async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
+  // The co-commit justification is read from GitHub's rendering of the body (#422), as the merge gate reads body_html.
+  // A body that cannot be rendered fails the check, as a failed contract fetch does.
+  let prBodyHtml = null;
+  if (prBody !== null) {
+    const rendered = await renderMarkdown({ repo, env, text: prBody });
+    if (rendered.error) { err.write(`start-gate: GitHub could not render the --pr-body-file, so its co-commit justification cannot be read: ${rendered.error}\n`); return 1; }
+    prBodyHtml = rendered.html;
+  }
   const contracts = [];
   for (const n of issues) {
     let fetched;
@@ -317,7 +328,7 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = '' }) {
     res = verifyContract({
       repoRoot: root, issueContracts: contracts, baseRef: base, phase: 'pr',
       specSource: { kind: 'git', root, ref: base }, headSource: { kind: 'git', root, ref: 'HEAD' },
-      tracker: tr.tracker, sensitiveGlobs, prBody,
+      tracker: tr.tracker, sensitiveGlobs, prBody: prBody ?? '', prBodyHtml,
     });
   } finally {
     if (saved === undefined) delete process.env.GIT_NO_REPLACE_OBJECTS; else process.env.GIT_NO_REPLACE_OBJECTS = saved;
@@ -326,6 +337,20 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = '' }) {
   for (const w of res.warnings) err.write(`start-gate: warning: ${w}\n`);
   if (!res.ok) for (const e of res.errors) err.write(`start-gate: ${e}\n`);
   return res.exitCode;
+}
+
+/**
+ * GitHub's rendering of a PR body: POST /markdown, mode gfm, with the repository as context, the renderer that gives a
+ * PR its body_html (#422). → { html } | { error }
+ */
+export async function renderMarkdown({ repo, env, text }) {
+  try {
+    const gh = ghRunner({ bin: resolveGh(env), env: childEnv(env) });
+    const html = await gh(['api', '-X', 'POST', 'markdown', '--input', '-'], JSON.stringify({ text, mode: 'gfm', context: repo }));
+    return { html: String(html) };
+  } catch (e) {
+    return { error: oneLine(e?.message || e) };
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -414,7 +439,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (!REPO_RE.test(values.repo) || /\/\.\.?$/.test(values.repo)) { err.write(`start-gate: --repo must be owner/name, got ${JSON.stringify(oneLine(values.repo, 120))}\n`); return 2; }
   const repo = values.repo;
   // The PR body (#377): --phase pr only, read and checked here, before any git or gh call.
-  let prBody = '';
+  let prBody = null;
   if (values['pr-body-file'] !== undefined) {
     if (phase !== 'pr') { err.write(`start-gate: --pr-body-file goes with --phase pr only\n${USAGE}`); return 2; }
     const read = readPrBodyFile(values['pr-body-file'], cwd);

@@ -467,25 +467,20 @@ spec the PR itself adds), and a trusted `schema: 2` bug with no `spec_refs`
 needs a trusted bug spec on the issue (`bug_spec_missing`, exit 6) and fails
 `bug_spec_escalate` (exit 8) when its touches or diff reach a sensitive path.
 
-**A co-commit justification names each file (NA-SDD-4, engsys#387).** Preflight
-passes the PR's own body to contract-check, which clears a changed file outside
-the closing issues' `touches` only when a `### Co-commit justification` section
-of that body names the file's exact path, as the diff lists it: in backticks
-(`` `core/lib/x.mjs` ``) or as a word, usually one bullet per file with the
-reason. A glob, a directory or a section that names no file clears nothing,
-and so do a short or relative name (`SKILL.md` for
+**A co-commit justification names each file (NA-SDD-4, engsys#387, #422).**
+Preflight reads pulls/N with the full+json media type and passes GitHub's
+rendering of the body (`body_html`) to contract-check. It clears a changed file
+outside the closing issues' `touches` only when a `### Co-commit justification`
+section of that page shows the file's exact path, as the diff lists it: in
+backticks (`` `core/lib/x.mjs` ``), as a word or as link text, usually one
+bullet per file with the reason. A glob, a directory or a section that names
+no file clears nothing, and so do a short or relative name (`SKILL.md` for
 `core/skills/merge-monster/SKILL.md`) and "`a.mjs` and its test": the test
-file needs its own full path. Write paths as plain text or in backticks, in a
-bullet with no links: a bullet or paragraph that holds a link, an image, a
-footnote or an HTML tag (`[`, `]`, or `<` before a letter, outside backticks)
-names nothing, even a path in the link text. A section with any line that
-starts with an HTML tag (`<` before a letter or `/`) names nothing at all, and
-the error gives that line. The heading is not seen inside a
-fenced code block or after any `<!--` up to its `-->` (or an unclosed
-`<script>`, `<style>`, `<details>` and similar). That strip runs before code
-spans are read, so a tag quoted in backticks anywhere above the section, such
-as `<!--` or `<script>`, hides the section: name such elements in words. A
-rename needs both paths when both are outside the touches. Each file
+file needs its own full path. Only text a reader sees counts: a link's address
+or title, an image's alt text, an HTML comment and anything inside a collapsed
+`<details>` name nothing. Without `body_html` the markdown body alone clears
+nothing, and the error says so. A rename needs both paths when both are outside
+the touches. Each file
 left unnamed fails `undeclared_touches`; the error lists the exact paths to
 write and says when the body used a short name or a sibling instead. The fix is
 an edit of the PR body, and the next run judges the new body. The start gate

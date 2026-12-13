@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // contract-check.mjs — pre-PR and pre-merge contract verification gate.
-// Validates `<!-- engsys:issue-meta -->`, enforces `touches` globs (a `### Co-commit justification` section clears
-// the paths it names, #387), resolves `spec_refs` via `spec-slice.mjs`, and verifies `CT-*` Testing Strategy case IDs.
+// Validates `<!-- engsys:issue-meta -->`, enforces `touches` globs (a `### Co-commit justification` section, read from
+// GitHub's rendering of the body (#422), clears the paths it names, #387), resolves `spec_refs` via `spec-slice.mjs`,
+// and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
 import { hermeticGit } from './git-env.mjs';
@@ -113,303 +114,158 @@ export function parseIssueMeta(body) {
   return { present: true, valid: true, meta, error: null };
 }
 
-/** A `## Co-commit justification` heading (levels 2 to 4), alone on its line, in any letter case. */
-const CO_COMMIT_HEADING_RE = /^#{2,4}[ \t]+Co-commit[ \t]+justification[ \t]*$/i;
-/** Any ATX heading (levels 1 to 6): it ends a section. */
-const ANY_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-/** A setext heading underline, or a thematic break made of `-` or `=`. */
-const SETEXT_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
-/** A fenced code block's opening line: its fence character, its length, and the rest of the line. */
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// ---------------------------------------------------------------------------------------------
+// Co-commit justification (NA-SDD-4 as tightened by #387), read from GitHub's rendering of the PR body (#422)
+// ---------------------------------------------------------------------------------------------
+//
+// The operator chose GitHub's own rendering over parsing the markdown (#422, option C): a file is named only when a
+// reader of the PR page sees its path. The merge gate passes `body_html` from pulls/N; the start gate renders the body
+// file through GitHub's gfm markdown endpoint. Both hand the HTML in as --pr-body-html-file, so contract-check stays a
+// static analyzer (NA-SDD-2). The markdown body alone clears nothing.
 
-/** What opens HTML that can hide text across lines and blank lines, and what closes it (#407 review rounds 1 and 2). */
-const HIDDEN_HTML_OPEN_RE = /<!--|<\?|<!\[CDATA\[|<![A-Za-z]|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext|template|details|pre)(?=[\s/>]|$)/gi;
+/** A heading that opens a justification section: h2 to h4 whose text is "Co-commit justification", any letter case. */
+const CO_COMMIT_TITLE = 'co-commit justification';
+/** Elements whose text never names a path: collapsed (`details`), or never shown (sanitized away if they ever arrive). */
+const HIDDEN_ELEMENTS = new Set(['details', 'script', 'style', 'template', 'noscript', 'head', 'title']);
+/** Elements with no closing tag. */
+const VOID_ELEMENTS = new Set(['br', 'hr', 'img', 'input', 'wbr', 'area', 'base', 'col', 'embed', 'link', 'meta', 'source', 'track']);
 
-/**
- * `text` with the HTML that can hide text removed, without a backtracking pattern: a comment (`<!--` to `-->`), a
- * processing instruction (`<?` to `?>`), CDATA (`<![CDATA[` to `]]>`), a declaration (`<!X` to `>`), and a raw-text or
- * inert element (`<script>`, `<style>`, `<textarea>`, `<template>` and the rest, to its closing tag, any letter case),
- * `<details>`, whose body GitHub shows collapsed, and `<pre>`, whose attributes can run across blank lines.
- * One that does not close hides the rest of the text. Wherever it opens, mid-line too, GitHub may hide what follows, so
- * this fails closed. Each removed run becomes a NUL, which word splitting reads as a space, so it never joins two words
- * and never leaves a line blank (#407 review round 4: an indented run alone on a line is paragraph continuation on
- * GitHub). Each line break it held becomes a line holding a NUL placeholder, so line numbers stay those of the body
- * and no blank line appears where there was none (a blank line would split a unit). Linear: every search starts after the last close.
- */
-function withoutHiddenHtml(text) {
-  return stripHiddenHtml(text).out;
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+/** HTML character references in a text node, decoded. Unknown named references stay as written. */
+function decodeEntities(s) {
+  if (!s.includes('&')) return s;
+  return s.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{0,31});/g, (m, e) => {
+    if (e[0] === '#') {
+      const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '�';
+    }
+    return Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, e) ? NAMED_ENTITIES[e] : m;
+  });
 }
 
-/** withoutHiddenHtml's work, with each removed run: → { out, ranges: [{ start, end, opener, closed }] }, in order. */
-function stripHiddenHtml(text) {
-  const lower = text.toLowerCase();
-  const ranges = [];
-  let out = '';
+/**
+ * The tokens of GitHub's sanitized HTML, in order: `{ tag, close }` for an element tag (attributes are never text) and
+ * `{ text }` for a decoded text node. Comments and doctype-like `<!...>` and `<?...>` runs are dropped. A `<` that does
+ * not start a tag is text. One linear pass: each step moves past what it read.
+ */
+function htmlTokens(html) {
+  const s = String(html ?? '');
+  const out = [];
   let i = 0;
-  const gap = (a, b) => '\0' + '\n\0 '.repeat((text.slice(a, b).match(/\r\n|\r|\n/g) || []).length);
-  for (;;) {
-    HIDDEN_HTML_OPEN_RE.lastIndex = i;
-    const m = HIDDEN_HTML_OPEN_RE.exec(text);
-    if (!m) return { out: out + text.slice(i), ranges };
-    out += text.slice(i, m.index);
-    const o = m[0];
-    const opener = o.length > 12 ? o.slice(0, 12) : o;
-    const unclosed = () => { ranges.push({ start: m.index, end: text.length, opener, closed: false }); return { out: out + gap(m.index, text.length), ranges }; };
-    const [closer, from] = m[1] ? [`</${m[1].toLowerCase()}`, m.index + o.length]
-      : o === '<!--' ? ['-->', m.index + 4] : o === '<?' ? ['?>', m.index + 2] : o.startsWith('<![') ? [']]>', m.index + o.length] : ['>', m.index + 2];
-    const close = m[1] === undefined && closer !== '>' ? text.indexOf(closer, from) : lower.indexOf(closer, from);
-    if (close === -1 || m[1]?.toLowerCase() === 'plaintext') return unclosed();
-    i = close + closer.length;
-    if (m[1]) { const gt = text.indexOf('>', i); if (gt === -1) return unclosed(); i = gt + 1; }
-    ranges.push({ start: m.index, end: i, opener, closed: true });
-    out += gap(m.index, i);
+  let text = '';
+  const flush = () => { if (text) { out.push({ text: decodeEntities(text) }); text = ''; } };
+  while (i < s.length) {
+    const lt = s.indexOf('<', i);
+    if (lt === -1) { text += s.slice(i); break; }
+    text += s.slice(i, lt);
+    if (s.startsWith('<!--', lt)) {
+      const end = s.indexOf('-->', lt + 4);
+      flush();
+      i = end === -1 ? s.length : end + 3;
+      continue;
+    }
+    const m = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)/.exec(s.slice(lt, lt + 64));
+    if (!m && (s[lt + 1] === '!' || s[lt + 1] === '?')) {
+      const end = s.indexOf('>', lt + 2);
+      flush();
+      i = end === -1 ? s.length : end + 1;
+      continue;
+    }
+    if (!m) { text += '<'; i = lt + 1; continue; }
+    // The tag runs to the first `>` outside a quoted attribute value.
+    let j = lt + m[0].length;
+    let quote = '';
+    for (; j < s.length; j++) {
+      const c = s[j];
+      if (quote) { if (c === quote) quote = ''; } else if (c === '"' || c === "'") quote = c; else if (c === '>') break;
+    }
+    flush();
+    out.push({ tag: m[2].toLowerCase(), close: m[1] === '/' });
+    i = j + 1;
   }
+  flush();
+  return out;
 }
 
 /**
- * Why hidden HTML costs a body its justification, or null (#387): the whole-body strip runs before code spans are
- * read, so a tag quoted in backticks (`` `<!--` ``) can hide a section GitHub shows. Names a removed run that covers a
- * raw `### Co-commit justification` heading line when the run never closes, or when no justification section survives
- * the strip (a closed template comment holding a heading, above a visible section, is not blamed). Else names an
- * unclosed run that starts inside a justification section: after its heading and before the next heading of any level.
- * Linear: the lines and the runs are both in order.
+ * The visible text of each justification section in GitHub's HTML of a PR body (#422). A section starts after an h2,
+ * h3 or h4 whose text is "Co-commit justification" and runs to the next heading of any level. Inside it, text in a
+ * collapsed `<details>` (its summary included) names nothing, and attributes (a link's href or title, an image's alt)
+ * are never text. Inline `<code>` outside `<pre>` is kept whole, since a path in backticks may hold a space.
+ * → [{ code: [string], words: [string] }]
  */
-export function coCommitHiddenDiagnostic(prBody) {
-  const text = String(prBody ?? '');
-  const { ranges } = stripHiddenHtml(text);
-  if (!ranges.length) return null;
-  const visible = coCommitSections(text).length > 0;
-  const lines = []; // { start, co, heading }
-  const re = /\r\n|\r|\n/g;
-  let start = 0;
-  for (;;) {
-    const m = re.exec(text);
-    const line = text.slice(start, m ? m.index : text.length);
-    lines.push({ start, co: CO_COMMIT_HEADING_RE.test(line), heading: ANY_HEADING_RE.test(line) || CO_COMMIT_HEADING_RE.test(line) });
-    if (!m) break;
-    start = m.index + m[0].length;
-  }
-  const lineAt = (idx) => {
-    let lo = 0, hi = lines.length - 1;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lines[mid].start <= idx) lo = mid; else hi = mid - 1; }
-    return lo + 1;
-  };
-  const say = (r) => (r.closed ? `\`${r.opener}\` at line ${lineAt(r.start)} (closed at line ${lineAt(r.end - 1)})` : `an unclosed \`${r.opener}\` at line ${lineAt(r.start)}`);
-  const tail = '; GitHub may show it, but the gate reads it as hidden. Close it or remove it.';
-  let q = 0;
-  for (const l of lines) {
-    if (!l.co) continue;
-    while (q < ranges.length && ranges[q].end <= l.start) q += 1;
-    if (q < ranges.length && ranges[q].start <= l.start && (!ranges[q].closed || !visible)) return `The ### Co-commit justification section is hidden by ${say(ranges[q])}${tail}`;
-  }
-  const last = ranges[ranges.length - 1];
-  if (!last.closed) {
-    let under = null; // the heading the run starts under
-    for (const l of lines) { if (l.start > last.start) break; if (l.heading) under = l; }
-    if (under?.co && under.start < last.start) return `Part of the ### Co-commit justification section is hidden by ${say(last)}${tail}`;
-  }
-  return null;
-}
-
-/**
- * The text of each `### Co-commit justification` section of a PR body (NA-SDD-4, #387), as a reviewer sees it. HTML
- * that can hide text is removed from the whole body first (withoutHiddenHtml), so a heading or a name after any `<!--`
- * is not seen. Lines end only at \n, \r\n or \r (not U+2028). A heading line inside a fenced code block is not a heading;
- * the heading must start its line (no list marker, quote or BOM before it), and `###` and the title must be on one line.
- * A section runs to the next heading of any level outside a fence, ATX or setext, or to a `---` thematic break.
- * → [string]
- */
-export function coCommitSections(prBody) {
-  return sectionsWithLines(prBody).map((x) => x.text);
-}
-
-/** coCommitSections with each section's first body line (1-based; the strip keeps line numbers). → [{ text, line }] */
-function sectionsWithLines(prBody) {
-  // A NUL in the body is U+FFFD, as CommonMark and GitHub render it, so only the strip's placeholders are NULs.
-  const lines = withoutHiddenHtml(String(prBody ?? '').replace(/\0/g, '\uFFFD')).split(/\r\n|\r|\n/);
+export function coCommitSectionsFromHtml(html) {
   const sections = [];
   let cur = null;
-  let fence = null; // { ch, len } while inside a fenced code block
-  for (const [n, line] of lines.entries()) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
-      if (cur) cur.push(line);
+  let heading = null; // { level, text } while inside an h1 to h6
+  let hidden = 0; // depth of open hidden elements
+  let pre = 0;
+  let code = null; // the text of an inline <code> being read
+  for (const t of htmlTokens(html)) {
+    if (t.tag) {
+      const h = /^h([1-6])$/.exec(t.tag);
+      if (h) {
+        if (!t.close) { heading = { level: Number(h[1]), text: '' }; cur = null; continue; }
+        if (heading) {
+          const title = heading.text.replace(/\s+/g, ' ').trim().toLowerCase();
+          if (heading.level >= 2 && heading.level <= 4 && title === CO_COMMIT_TITLE) { cur = { code: [], words: [] }; sections.push(cur); }
+          heading = null;
+        }
+        continue;
+      }
+      if (HIDDEN_ELEMENTS.has(t.tag)) { hidden = Math.max(0, hidden + (t.close ? -1 : 1)); continue; }
+      if (VOID_ELEMENTS.has(t.tag)) continue;
+      if (t.tag === 'pre') { pre = Math.max(0, pre + (t.close ? -1 : 1)); continue; }
+      if (t.tag === 'code' && !pre) {
+        if (!t.close) code = '';
+        else if (code !== null) { if (cur && !hidden) cur.code.push(code); code = null; }
+      }
       continue;
     }
-    const open = FENCE_OPEN_RE.exec(line);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = { ch: open[1][0], len: open[1].length };
-      if (cur) cur.push(line);
-      continue;
-    }
-    if (CO_COMMIT_HEADING_RE.test(line)) {
-      cur = [];
-      sections.push({ lines: cur, line: n + 2 });
-      continue;
-    }
-    if (ANY_HEADING_RE.test(line)) {
-      cur = null;
-      continue;
-    }
-    // A setext underline (`Notes` over `-----` or `=====`) makes the line above it a heading, so it ends the section
-    // and takes that line with it; a thematic break (`---` after a blank line) ends it too. Both fail closed.
-    if (SETEXT_RE.test(line)) {
-      if (cur && cur.length && cur[cur.length - 1].trim()) cur.pop();
-      cur = null;
-      continue;
-    }
-    if (cur) cur.push(line);
+    if (heading) { heading.text += t.text; continue; }
+    if (!cur || hidden) continue;
+    if (code !== null) { code += t.text; continue; }
+    cur.words.push(t.text);
   }
-  return sections.map((x) => ({ text: x.lines.join('\n'), line: x.line }));
-}
-
-/** An HTML line in a justification section: a `<` before a letter or `/`, after at most three spaces (#407 round 3). */
-const SECTION_HTML_RE = /^ {0,3}<[A-Za-z/]/;
-
-/**
- * The body line of the first HTML line in a justification section, or null (#407 review round 3). A section holding
- * one names nothing: an honest justification never needs HTML, and HTML blocks and attributes can hide text across
- * blank lines and fences in ways the unit reader cannot follow.
- */
-export function coCommitHtmlLine(prBody) {
-  for (const { text, line } of sectionsWithLines(prBody)) {
-    const i = text.split('\n').findIndex((l) => SECTION_HTML_RE.test(l));
-    if (i !== -1) return line + i;
-  }
-  return null;
+  return sections;
 }
 
 /** A path as the touches check compares it: forward slashes, no leading `./`. */
 const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
 
-/** A list item's first line: `-`, `*`, `+`, or a number with `.` or `)`, indented at most three spaces. → [, bullet, number, rest] */
-const BULLET_RE = /^ {0,3}(?:([-*+])|(\d{1,9})[.)])(?:[ \t]+(.*))?$/;
-
 /**
- * A section's units (#407 review round 2): a list item (a bullet line up to the next bullet line or blank line, lazy
- * continuation lines included) or a paragraph (lines between blank lines). A bullet line starts a unit only where
- * CommonMark lets it interrupt a paragraph, inside a list item too (#407 review round 3): its item is not empty, and an
- * ordered one starts at 1. Joining a real sibling item only fails closed. Any other line continues the unit, so a
- * unit is never split where GitHub joins the lines. A fenced code block is its own unit, read like any other (#407
- * review round 5). → [{ text }]
+ * The paths the justification sections of a PR body's GitHub HTML name (#387, #422): each inline code element whole,
+ * and each word of the rest of the visible text with surrounding brackets, parentheses, braces, angle brackets, quotes,
+ * asterisks, tildes and trailing punctuation taken off. Exact strings, case-sensitive, normalized as normPath; a glob,
+ * a short name or a relative name names only itself. → Set
  */
-function sectionUnits(text) {
-  const units = [];
-  let cur = null;
-  let fence = null; // { ch, len, lines } while inside a fenced code block, which is one unit
-  for (const line of text.split('\n')) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
-      else fence.lines.push(line);
-      continue;
-    }
-    const open = FENCE_OPEN_RE.exec(line);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = { ch: open[1][0], len: open[1].length, lines: [] };
-      units.push({ lines: fence.lines });
-      cur = null;
-      continue;
-    }
-    if (!line.trim()) { cur = null; continue; }
-    const b = BULLET_RE.exec(line);
-    const opens = b && (cur === null || (Boolean(b[3]?.trim()) && (b[1] !== undefined || Number(b[2]) === 1)));
-    if (opens || cur === null) { cur = [line]; units.push({ lines: cur }); continue; }
-    cur.push(line);
-  }
-  return units.map((u) => ({ text: u.lines.join('\n') }));
-}
-
-/**
- * A unit's code spans, matched as CommonMark matches them: a backtick run opens a span that only the next run of the
- * same length closes, and a run with no such partner is literal. → { rest: the unit with each span as a space, spans }.
- * O(n log n): each opener finds its partner by binary search in the runs of its length.
- */
-function splitCodeSpans(text) {
-  const runs = [];
-  for (let i = 0; i < text.length;) {
-    if (text[i] !== '`') { i += 1; continue; }
-    let j = i;
-    while (j < text.length && text[j] === '`') j += 1;
-    runs.push([i, j - i]);
-    i = j;
-  }
-  const byLen = new Map();
-  runs.forEach(([, len], r) => { if (!byLen.has(len)) byLen.set(len, []); byLen.get(len).push(r); });
-  const spans = [];
-  let rest = '';
-  let from = 0;
-  for (let r = 0; r < runs.length; r++) {
-    const [start, len] = runs[r];
-    const same = byLen.get(len);
-    let lo = 0, hi = same.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (same[mid] <= r) lo = mid + 1; else hi = mid; }
-    if (lo === same.length) continue; // no partner: literal backticks
-    const q = same[lo];
-    spans.push(text.slice(start + len, runs[q][0]));
-    rest += `${text.slice(from, start)} `;
-    from = runs[q][0] + runs[q][1];
-    r = q;
-  }
-  return { rest: rest + text.slice(from), spans };
-}
-
-/**
- * Link or raw-HTML syntax outside code spans, an escaped backtick, or a strip placeholder (NUL): such a unit names
- * nothing (#407 review rounds 2 and 6). A placeholder means hidden HTML was removed from the unit, and the removal can
- * take visible link syntax with it when the opener is literal on GitHub (in a code span or a fence).
- */
-const UNIT_VOID_RE = /[[\]]|<[A-Za-z/!?]|\\`|\0/;
-
-/**
- * The paths a PR body's `### Co-commit justification` sections name (#387): in each unit (sectionUnits) without link
- * or HTML syntax, the content of each inline code span (`` `core/a.mjs` ``) and each word outside them with surrounding
- * parentheses, braces, quotes, asterisks, tildes and trailing punctuation taken off (`core/a.mjs:`). Exact strings, case-sensitive,
- * normalized as normPath; a glob, a short name or a relative name names only itself. A unit that holds `[`, `]`, a `<`
- * before a letter, `/`, `!` or `?`, or an escaped backtick, outside its code spans, names nothing: CommonMark links and
- * raw HTML are not regular, so a unit that could hide text fails closed rather than being parsed (#407 review round 2).
- * → Set
- */
-export function coCommitNamedPaths(prBody) {
+export function coCommitNamedPaths(html) {
   const names = new Set();
-  for (const section of coCommitSections(prBody)) {
-    if (section.split('\n').some((l) => SECTION_HTML_RE.test(l))) continue; // the section-wide HTML ban
-    // Fenced units get the same void check (#407 review round 5): a comment opened inside a fence can strip the fence's
-    // closing line, so the reader cannot trust where a fence ends. An honest fenced path list holds no link syntax.
-    for (const { text: unit } of sectionUnits(section)) {
-      // The whole unit, before code spans are split out (#407 review round 7): a strip can take a span's closing
-      // backtick, so its placeholder may land inside a re-paired span and leave `rest` clean.
-      if (unit.includes('\\`') || unit.includes('\0')) continue;
-      const { rest, spans } = splitCodeSpans(unit);
-      if (UNIT_VOID_RE.test(rest)) continue;
-      for (const sp of spans) {
-        const t = sp.replace(/\n/g, ' ').trim();
-        if (t) names.add(normPath(t));
-      }
-      for (const w of rest.replace(/\0/g, ' ').split(/\s+/)) {
-        const t = w.replace(/^[({"'*~]+/, '').replace(/[)}>"'*~,;:.!?]+$/, '');
-        if (t) names.add(normPath(t));
-      }
+  for (const { code, words } of coCommitSectionsFromHtml(html)) {
+    for (const c of code) {
+      const t = c.replace(/\s+/g, ' ').trim();
+      if (t) names.add(normPath(t));
+    }
+    for (const w of words.join(' ').split(/\s+/)) {
+      const t = w.replace(/^[([{<"'*~]+/, '').replace(/[)\]}>"'*~,;:.!?]+$/, '');
+      if (t) names.add(normPath(t));
     }
   }
   return names;
 }
 
-/**
- * Whether a PR body has a `### Co-commit justification` section with visible content (NA-SDD-4): whitespace and format
- * characters such as a zero-width space do not count. A section clears only the paths it names (coCommitNamedPaths).
- */
-export function hasCoCommitJustification(prBody) {
-  return coCommitSections(prBody).some((t) => t.replace(/[\s\p{Cf}\0]/gu, '').length > 0);
+/** Whether a PR body's GitHub HTML has a justification section with visible text. */
+export function hasCoCommitJustification(html) {
+  return coCommitSectionsFromHtml(html).some((s) => [...s.code, ...s.words].join('').replace(/[\s\p{Cf}]/gu, '').length > 0);
 }
 
 /**
- * Split undeclared touches by a PR body's co-commit justification (NA-SDD-4 as tightened by #387): a path is cleared
- * only when a section names it exactly. → { cleared: [path], unjustified: [path] }
+ * Split undeclared touches by the co-commit justification in a PR body's GitHub HTML (NA-SDD-4 as tightened by #387,
+ * read from the rendering by #422): a path is cleared only when a section names it exactly. With no HTML (null or
+ * undefined) nothing is cleared. → { cleared: [path], unjustified: [path], hints: [string] }
  */
-export function justifyUndeclaredTouches(undeclared, prBody) {
-  const names = coCommitNamedPaths(prBody);
+export function justifyUndeclaredTouches(undeclared, html) {
+  const names = html == null ? new Set() : coCommitNamedPaths(html);
   const cleared = [];
   const unjustified = [];
   for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
@@ -1315,6 +1171,7 @@ export function verifyContract({
   changedFiles = null,
   baseRef = null,
   prBody = '',
+  prBodyHtml = null,
   checkTestIds = true,
   phase = 'pr',
   specSource = null,
@@ -1483,17 +1340,19 @@ export function verifyContract({
         for (const h of pathEscalations(mine, sensitiveGlobs, { meter: meters.diff })) escalations.push({ issue: label, source: 'diff', ...h });
       }
     }
-    // NA-SDD-4 as tightened by #387: a co-commit justification clears only the paths it names.
-    const { cleared, unjustified, hints } = justifyUndeclaredTouches(undeclaredTouches, prBody);
+    // NA-SDD-4 as tightened by #387: a co-commit justification clears only the paths it names, read from GitHub's
+    // rendering of the body (#422). The markdown body alone clears nothing.
+    const { cleared, unjustified, hints } = justifyUndeclaredTouches(undeclaredTouches, prBodyHtml);
     unjustifiedTouches = unjustified;
     if (unjustified.length > 0) {
-      const section = coCommitSections(prBody).length > 0;
+      const section = prBodyHtml != null && coCommitSectionsFromHtml(prBodyHtml).length > 0;
       // The paths to copy, in backticks, and what the body came near (#407 review M2); both capped, so the message stays bounded.
       const copy = unjustified.slice(0, 50).map((f) => `\`${normPath(f)}\``).join(', ') + (unjustified.length > 50 ? `, and ${unjustified.length - 50} more` : '');
-      const hidden = coCommitHiddenDiagnostic(prBody);
-      const htmlLine = coCommitHtmlLine(prBody);
+      const noHtml = prBodyHtml == null && String(prBody ?? '').trim()
+        ? ' The markdown body alone clears nothing: pass GitHub\'s rendering of it with --pr-body-html-file (start-gate.mjs and the merge gate do this).'
+        : '';
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}.${hidden ? ` ${hidden}` : ''}${htmlLine ? ` The ### Co-commit justification section contains HTML at line ${htmlLine}; write it as plain bullets.` : ''} If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}.${noHtml} If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
       );
     }
     if (cleared.length > 0) {
@@ -1692,6 +1551,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
         'issue-file': { type: 'string', multiple: true, default: [] },
         'issue-json': { type: 'string', multiple: true, default: [] },
         'pr-body-file': { type: 'string', default: '' },
+        'pr-body-html-file': { type: 'string', default: '' },
         'changed-files': { type: 'string', default: '' },
         base: { type: 'string' },
         phase: { type: 'string', default: 'pr' },
@@ -1835,6 +1695,10 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
   const prBody = values['pr-body-file']
     ? fs.readFileSync(path.resolve(String(values['pr-body-file'])), 'utf8')
     : '';
+  // --pr-body-html-file (#422): GitHub's rendering of the PR body, the only input a co-commit justification is read from.
+  const prBodyHtml = values['pr-body-html-file']
+    ? fs.readFileSync(path.resolve(String(values['pr-body-html-file'])), 'utf8')
+    : null;
   // --changed-files-file: one path per line, read whole. A caller with a long list passes it this way (a single
   // argument is capped, and a comma-joined list cannot carry a path that holds a comma).
   let changedFiles = values['changed-files']
@@ -1858,6 +1722,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     changedFiles,
     baseRef: base ?? null,
     prBody,
+    prBodyHtml,
     checkTestIds: !values['no-test-id-check'],
     phase,
     specSource,

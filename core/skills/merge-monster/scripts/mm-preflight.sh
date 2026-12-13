@@ -223,9 +223,9 @@ vgit() {
 
 # Everything this script creates is removed on exit; CC_WORK is the contract check's own directory (below), ANC_NS the ancestry
 # check's private ref namespace in the mirror.
-CC_WORK="" SS_FILES_TMP="" PR_BODY_TMP=""
+CC_WORK="" SS_FILES_TMP="" PR_BODY_TMP="" PR_HTML_TMP=""
 cleanup() {
-  rm -rf "${CC_WORK:-}"; rm -f "${SS_FILES_TMP:-}" "${PR_BODY_TMP:-}"
+  rm -rf "${CC_WORK:-}"; rm -f "${SS_FILES_TMP:-}" "${PR_BODY_TMP:-}" "${PR_HTML_TMP:-}"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -617,8 +617,10 @@ if (cmd === "validate") {
 '
 mm_helper() { MM_LIB="$LIB_DIR" FLEET_GH="$FLEET_GH" node --input-type=module -e "$MM_HELPER_JS" -- "$@"; }
 
-# The PR as the API states it (never the session's word for it): the two commits, the base repository, the file count, the author.
-"$FLEET_GH" api "repos/$REPO/pulls/$PR" >"$CC_WORK/pull.json" 2>"$CC_WORK/err" \
+# The PR as the API states it (never the session's word for it): the two commits, the base repository, the file count, the author,
+# and GitHub's rendering of the body (body_html, the full+json media type), the only text a co-commit justification is read from
+# (#422): it comes from the same read that pins head.sha, and the updated_at check below catches a body edited since.
+"$FLEET_GH" api "repos/$REPO/pulls/$PR" -H "Accept: application/vnd.github.full+json" >"$CC_WORK/pull.json" 2>"$CC_WORK/err" \
   || contract_fail pull_unreadable "reading pulls/$PR failed: $(head -c 300 "$CC_WORK/err")"
 BASE_SHA="$(jq -r '.base.sha // ""' "$CC_WORK/pull.json" 2>/dev/null)" || contract_fail pull_unreadable "pulls/$PR is not JSON"
 PR_HEAD_SHA="$(jq -r '.head.sha // ""' "$CC_WORK/pull.json")"
@@ -1023,11 +1025,18 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
   fi
   PR_BODY_TMP="$(mktemp)"
   jq -r '.body // ""' <<<"$VIEW" >"$PR_BODY_TMP"
+  # body_html from the pulls/N read above (#422). Without it the justification clears nothing, and contract-check says why.
+  HTML_ARGS=()
+  if jq -e '(.body_html | type) == "string"' "$CC_WORK/pull.json" >/dev/null 2>&1; then
+    PR_HTML_TMP="$(mktemp)"
+    jq -j '.body_html' "$CC_WORK/pull.json" >"$PR_HTML_TMP"
+    HTML_ARGS=(--pr-body-html-file "$PR_HTML_TMP")
+  fi
   CC_RC=0
-  CONTRACT_JSON="$(cd "$CC_WORK/run" && "${GIT_SCRUB[@]}" node "$CC_SCRIPT" --repo-root "$CC_ROOT" --phase pr --pr-body-file "$PR_BODY_TMP" \
+  CONTRACT_JSON="$(cd "$CC_WORK/run" && "${GIT_SCRUB[@]}" node "$CC_SCRIPT" --repo-root "$CC_ROOT" --phase pr --pr-body-file "$PR_BODY_TMP" ${HTML_ARGS[@]+"${HTML_ARGS[@]}"} \
     --changed-files-file "$CC_WORK/changed.txt" --spec-snapshot "$CC_WORK/base-snap.json" --head-snapshot "$CC_WORK/head-snap.json" --no-test-id-check \
     ${BUG_ARGS[@]+"${BUG_ARGS[@]}"} ${CC_ARGS[@]+"${CC_ARGS[@]}"} 2>"$CC_WORK/cc.err")" || CC_RC=$?
-  rm -f "$PR_BODY_TMP"; PR_BODY_TMP=""
+  rm -f "$PR_BODY_TMP" "${PR_HTML_TMP:-}"; PR_BODY_TMP="" PR_HTML_TMP=""
   if [ "$CC_RC" -ne 0 ] || ! jq -e 'type == "object" and .ok == true' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then
     # a verdict is printed as is; anything else (a usage error, a crash) is its own failure
     if jq -e 'type == "object" and .ok == false' <<<"$CONTRACT_JSON" >/dev/null 2>&1; then echo "$CONTRACT_JSON" >&2; exit 1; fi
