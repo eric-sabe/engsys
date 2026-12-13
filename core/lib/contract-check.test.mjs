@@ -2351,11 +2351,11 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
       assert.deepEqual(names(`${H}<p><span ${attr}>a/x</span> b/y</p>`), ['b/y'], attr);
     }
     assert.deepEqual(names(`${H}<p><span aria-hidden="false" dir="auto" title="t">a/x</span></p>`), ['a/x']);
-    for (const dir of ['rtl', 'ltr', 'RTL', '', 'auto x']) {
+    for (const dir of ['rtl', 'ltr', 'RTL', '', 'auto x', ' auto ']) {
       assert.deepEqual(names(`${H}<p><span dir="${dir}">a/x</span> b/y</p>`), ['b/y'], `dir="${dir}"`);
       assert.deepEqual(names(`${H}<div dir="${dir}"><p><code>a/x</code></p></div><p>b/y</p>`), ['b/y'], `div dir="${dir}"`);
     }
-    assert.deepEqual(names(`${H}<p dir="auto"><span dir="AUTO">a/x</span> <code dir=" auto ">c/z</code></p>`), ['a/x', 'c/z'], 'dir="auto" in any case');
+    assert.deepEqual(names(`${H}<p dir="auto"><span dir="AUTO">a/x</span> <code dir="Auto">c/z</code></p>`), ['a/x', 'c/z'], 'dir="auto" in any case');
   });
 
   it('a code block GitHub turns into a diagram, map, model or formula names nothing; other languages show', () => {
@@ -2410,9 +2410,39 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
     for (const cp of [0x2029, 0x202f, 0x2065, 0x206a, 0x200d, 0x2010, 0x061b, 0x061d, 0x200b]) {
       assert.deepEqual(bidiControls(String.fromCodePoint(cp)), [], cp.toString(16));
     }
-    assert.deepEqual(names(`${H}<p>a/x<span hidden>\u202E</span></p>`), ['a/x'], 'only visible text counts');
+    for (const hidden of ['<span hidden>\u202E</span>', '<sup>\u202E</sup>', '<kbd>\u202E</kbd>', '<del>\u202E</del>', '<sub>&#x202E;</sub>',
+      '<details><summary>s</summary><p>\u202E</p></details>', '<span title="&#x202e">t</span>', '<!-- \u202E -->', '&rlm;', '&#8238']) {
+      assert.deepEqual(names(`${H}<p>a/x ${hidden}</p><p>b/y</p>`), [], `hidden markup voids too: ${hidden}`);
+    }
     assert.deepEqual(bidiControls('\u202E\u202A\u202E'), ['U+202A', 'U+202E'], 'sorted, each once');
     assert.deepEqual(justifyUndeclaredTouches(['a/x'], `${H}<p>a/x</p>`).hints, [], 'no hint without one');
+  });
+
+  it('#427 re-review: the scan covers the section to the next heading, and the top-level element that holds its heading', () => {
+    assert.deepEqual(names(`${H}<p>a/x</p><h2>Next</h2><p>\u202E \u05D0</p>`), ['a/x'], 'after the next heading');
+    assert.deepEqual(names(`<p>\u05D0 \u202E</p>${H}<p>a/x</p>`), ['a/x'], 'in an earlier top-level element');
+    assert.deepEqual(names(`<ul><li>\u05D0</li><li>${H}<p>a/x</p></li></ul>`), [], 'in the list around the heading');
+    assert.deepEqual(names(`<blockquote><p>\u202E</p>${H}<p>a/x</p></blockquote><h3>Co-commit justification</h3><p>b/y</p>`), ['b/y'], 'one quote, then a clean section');
+    assert.deepEqual(names(`<ul><li>x</li><li>${H}<p>a/x</p></li></ul>`), ['a/x'], 'a clean list around the heading');
+  });
+
+  it('#427 re-review M1: a strong right-to-left character anywhere in the section voids it, and the hint names it', () => {
+    for (const cp of [0x0590, 0x05d0, 0x0627, 0x0710, 0x0780, 0x07c0, 0x08ff, 0xfb1d, 0xfdff, 0xfe70, 0xfeff, 0x10800, 0x10fff, 0x1e800, 0x1e900, 0x1efff]) {
+      const ch = String.fromCodePoint(cp);
+      const u = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+      assert.deepEqual(names(`${H}<ul><li>${ch} a/x</li><li><code>b/y</code></li></ul>`), [], u);
+      assert.deepEqual(names(`${H}<p>a/x</p><p hidden>&#x${cp.toString(16)};</p>`), [], `${u} as a hidden reference`);
+      const j = justifyUndeclaredTouches(['a/x'], `${H}<p>a/x ${ch}</p>`);
+      assert.deepEqual(j.unjustified, ['a/x'], u);
+      assert.ok(j.hints[0].includes(`right-to-left letters (${u})`), u);
+    }
+    for (const cp of [0x058f, 0x0900, 0xfb1c, 0xfe00, 0xfe6f, 0xff00, 0x107ff, 0x11000, 0x1e7ff, 0x1f000, 0x00e9, 0x4e2d]) {
+      assert.deepEqual(names(`${H}<p>a/x ${String.fromCodePoint(cp)}</p>`), ['a/x'], cp.toString(16));
+    }
+    const many = justifyUndeclaredTouches(['a/x'], `${H}<p>a/x \u05D0\u05D1\u05D2\u05D3\u05D4\u05D5\u05D6\u05D7\u05D8\u05D9 \u202E</p>`).hints;
+    assert.match(many[0], /bidirectional control characters \(U\+202E\)/);
+    assert.match(many[1], /right-to-left letters \(U\+05D0, U\+05D1, U\+05D2, U\+05D3, U\+05D4, U\+05D5, U\+05D6, U\+05D7 and 2 more\), which can turn the section right to left and move a path's punctuation, so that section names nothing; write it in left-to-right text only\./);
+    assert.deepEqual(names(`${H}<ul><li>Latin text only: <code>.github/workflows/ci.yml</code>, 2024/x.js</li></ul>`), ['.github/workflows/ci.yml', '2024/x.js'], 'Latin only');
   });
 
   it('justifyUndeclaredTouches with no HTML clears nothing; hasCoCommitJustification needs visible text', () => {
@@ -2425,7 +2455,8 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
 
   it('linear: 1 MB of hostile HTML is read in well under a second', () => {
     for (const unit of ['<', '<a ', '<a title="', '<!--', '<h3>', '<h3>Co-commit justification</h3>', '<details>', '<code>', '&#', '<p>a/b ',
-      '<p><em>', '<p></q>', '<span class="', '<span class=x ', '<p a=\'', '<script>', '<pre lang="mermaid">', '<p><code>a</code>', '</p>']) {
+      '<p><em>', '<p></q>', '<span class="', '<span class=x ', '<p a=\'', '<script>', '<pre lang="mermaid">', '<p><code>a</code>', '</p>',
+      '<ul><li><h3>Co-commit justification</h3>\u05D0', '<li><h4>Co-commit justification</h4>&#x202E', '&#1488;', '&rlm']) {
       const html = `<h3>Co-commit justification</h3>${unit.repeat(Math.floor(1 << 20) / unit.length)}`;
       const t0 = performance.now();
       coCommitNamedPaths(html);
@@ -2483,6 +2514,16 @@ describe('#422: every #407 body, judged against GitHub\'s recorded rendering', (
     const rows = ROWS.filter((r) => r.name.startsWith('r427b-bidi'));
     assert.ok(rows.length >= 13, `${rows.length} bidi rows`);
     for (const r of rows) assert.deepEqual(named(r.md), [], r.name);
+  });
+
+  it('#427 re-review: a control in markup the browser draws, or in a collapsed details, voids the section; so does a right-to-left letter', () => {
+    const byName = new Map(ROWS.map((r) => [r.name, r]));
+    for (const n of ['r427c-sup', 'r427c-kbd', 'r427c-del', 'r427c-sub', 'r427c-details', 'r427c-hebrew', 'r427c-arabic', 'r427c-digitLed',
+      'r427c-dotGithub', 'r427c-b-sup', 'r427c-b-sup2', 'r427c-b-all', 'r427c-b-hidden']) {
+      assert.ok(byName.has(n), `${n} is a row`);
+      assert.deepEqual(named(byName.get(n).md), [], n);
+    }
+    assert.deepEqual(named(byName.get('h-latin-only').md), ['.github/workflows/ci.yml', '2024/x.js', 'core/bar.js'], 'the positive control');
   });
 
   it('#427 re-review: a dir other than auto hides its text; GitHub\'s own dir="auto" shows', () => {

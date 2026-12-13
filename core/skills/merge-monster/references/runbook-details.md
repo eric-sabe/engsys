@@ -482,7 +482,9 @@ or title, an image's alt text, an HTML comment, anything inside a collapsed
 stl block name nothing. The reader counts text only inside the elements and
 classes GitHub uses for ordinary text, so anything it does not know names
 nothing. A section holding a bidirectional control character (U+202E and the
-like) names nothing, and the error names the character. So does text under a
+like) or a right-to-left letter (Hebrew, Arabic and the like) anywhere, hidden
+markup included, names nothing, and the error names the character. So does text
+under a
 `dir` attribute other than `auto`. Without `body_html` the markdown body alone clears
 nothing, and the error says so. A rename needs both paths when both are outside
 the touches. Each file

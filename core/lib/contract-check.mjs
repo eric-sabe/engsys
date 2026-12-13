@@ -197,7 +197,8 @@ function tagAttributes(src) {
 }
 
 /**
- * The tokens of GitHub's sanitized HTML, in order: `{ tag, close, attrs }` for an element tag and `{ text }` for a
+ * The tokens of GitHub's sanitized HTML, in order: `{ tag, close, at, attrs }` for an element tag (`at` is the offset
+ * of its `<`) and `{ text }` for a
  * decoded text node. Attribute values are never text. Comments and doctype-like `<!...>` and `<?...>` runs are
  * dropped. A `<` that does not start a tag is text. The content of a raw text element (`script`, `style` and the
  * like) is one text node up to its closing tag. One linear pass: each step moves past what it read.
@@ -236,7 +237,7 @@ function htmlTokens(html) {
     flush();
     const tag = m[2].toLowerCase();
     const close = m[1] === '/';
-    out.push({ tag, close, attrs: close ? {} : tagAttributes(s.slice(lt + m[0].length, j)) });
+    out.push({ tag, close, at: lt, attrs: close ? {} : tagAttributes(s.slice(lt + m[0].length, j)) });
     i = j + 1;
     if (!close && RAW_TEXT_ELEMENTS.has(tag) && i < s.length) {
       const re = new RegExp(`</${tag}(?![A-Za-z0-9-])`, 'gi');
@@ -255,8 +256,9 @@ function htmlTokens(html) {
 function showsText(tag, attrs) {
   if (!VISIBLE_ELEMENTS.has(tag)) return false;
   if ('hidden' in attrs || 'style' in attrs || String(attrs['aria-hidden'] ?? '').toLowerCase() === 'true') return false;
-  // GitHub writes only dir="auto". Any other direction is the markup form of a bidi embedding (#427 re-review).
-  if ('dir' in attrs && attrs.dir.trim().toLowerCase() !== 'auto') return false;
+  // GitHub writes only dir="auto". Any other direction is the markup form of a bidi embedding (#427 re-review); the
+  // value is not trimmed, as a browser does not trim it.
+  if ('dir' in attrs && attrs.dir.toLowerCase() !== 'auto') return false;
   if (tag === 'pre' && ENRICHED_LANGS.has(String(attrs.lang ?? '').trim().toLowerCase())) return false;
   return String(attrs.class ?? '').split(/\s+/).every((c) => c === '' || VISIBLE_CLASSES.has(c) || VISIBLE_CLASS_FORMS.test(c));
 }
@@ -269,17 +271,25 @@ function showsText(tag, attrs) {
  * so one inside a collapsed `details` or any other hidden element opens none. Inline `<code>` outside `<pre>` is kept
  * whole, since a path in backticks may hold a space; one with hidden text or any tag inside names nothing. The input is
  * GitHub's serialization, so every element is closed in order; a closing tag that does not close the innermost open
- * element makes the rest of the document name nothing. → [{ code: [string], words: [string], bidi: [string] }]
+ * element makes the rest of the document name nothing. `bidi` and `rtl` list the bidi controls and strong right-to-left
+ * characters anywhere in the section's source, hidden markup included, and in the top-level element holding its
+ * heading. → [{ code: [string], words: [string], bidi: [string], rtl: [string] }]
  */
 export function coCommitSectionsFromHtml(html) {
+  const src = String(html ?? '');
   const sections = [];
   let cur = null;
   const stack = []; // open elements: { tag, shows }
   let hiddenDepth = 0; // open elements that do not show text
   let preDepth = 0;
-  let heading = null; // { level, text, spoiled, depth } while inside an h1 to h6
+  let heading = null; // { level, text, spoiled, depth, scanFrom } while inside an h1 to h6
   let code = null; // { text, spoiled, depth } while inside an inline <code>
-  for (const t of htmlTokens(html)) {
+  // The bidi scan (#427 re-review) reads the source of each section whole, hidden markup included, and of the
+  // top-level element that holds its heading, since a list or quote around the heading sets its direction. `block`
+  // keeps what that element's source held before the current heading, read once.
+  let block = null; // { from, read, found: Set }
+  const endSection = (end) => { if (cur) { cur.scan.to = end; cur = null; } };
+  for (const t of htmlTokens(src)) {
     const visible = stack.length > 0 && hiddenDepth === 0;
     if (t.text !== undefined) {
       if (heading) { if (visible) heading.text += t.text; else heading.spoiled = true; continue; }
@@ -289,14 +299,21 @@ export function coCommitSectionsFromHtml(html) {
     }
     if (code && !(t.close && t.tag === 'code' && stack.length === code.depth)) code.spoiled = true;
     if (!t.close) {
-      if (/^h[1-6]$/.test(t.tag)) cur = null;
+      if (stack.length === 0) block = { from: t.at, read: t.at, found: new Set() };
+      if (/^h[1-6]$/.test(t.tag)) {
+        endSection(t.at);
+        if (stack.length > 0) {
+          for (const ch of directionChars(src.slice(block.read, t.at))) block.found.add(ch);
+          block.read = t.at;
+        }
+      }
       if (VOID_ELEMENTS.has(t.tag)) continue;
       const shows = showsText(t.tag, t.attrs);
       stack.push({ tag: t.tag, shows });
       if (!shows) hiddenDepth += 1;
       if (t.tag === 'pre') preDepth += 1;
       const h = /^h([1-6])$/.exec(t.tag);
-      if (h) heading = { level: Number(h[1]), text: '', spoiled: false, depth: stack.length };
+      if (h) heading = { level: Number(h[1]), text: '', spoiled: false, depth: stack.length, scanFrom: t.at, outer: stack.length > 1 ? [...block.found] : [] };
       else if (t.tag === 'code' && preDepth === 0 && !code) code = { text: '', spoiled: false, depth: stack.length };
       continue;
     }
@@ -309,7 +326,7 @@ export function coCommitSectionsFromHtml(html) {
     if (heading && stack.length === heading.depth) {
       const title = heading.text.replace(/\s+/g, ' ').trim().toLowerCase();
       if (heading.level >= 2 && heading.level <= 4 && !heading.spoiled && title === CO_COMMIT_TITLE) {
-        cur = { code: [], words: [] };
+        cur = { code: [], words: [], scan: { from: heading.scanFrom, to: src.length, outer: heading.outer } };
         sections.push(cur);
       }
       heading = null;
@@ -318,21 +335,51 @@ export function coCommitSectionsFromHtml(html) {
     if (!e.shows) hiddenDepth -= 1;
     if (e.tag === 'pre') preDepth -= 1;
   }
-  for (const sec of sections) sec.bidi = bidiControls([...sec.code, ...sec.words].join(''));
+  for (const sec of sections) {
+    const found = new Set([...sec.scan.outer, ...directionChars(src.slice(sec.scan.from, sec.scan.to))]);
+    sec.bidi = codePointNames([...found].filter((ch) => BIDI_CONTROL.test(ch)));
+    sec.rtl = codePointNames([...found].filter((ch) => STRONG_RTL.test(ch)));
+    delete sec.scan;
+  }
   return sections;
 }
 
 /**
- * The bidirectional control characters (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) in a text, as
- * sorted `U+XXXX` names. A section whose visible text holds one names nothing (#427 re-review M1): the page can draw
- * `core/bar.js` as `sj.rab/eroc`, so the reader does not see the path the check reads. → [string]
+ * The bidirectional control characters (#427 re-review): exactly the Unicode Bidi_Control property, U+061C, U+200E,
+ * U+200F, U+202A to U+202E and U+2066 to U+2069. A control keeps acting to the end of its paragraph, wherever it sits.
  */
+const BIDI_CONTROL = /\p{Bidi_Control}/u;
+/**
+ * Strong right-to-left characters (#427 re-review M1): the ranges Unicode gives right-to-left by default (Hebrew,
+ * Arabic, Syriac, Thaana, NKo and the rest through U+08FF, the Hebrew and Arabic presentation forms, and the
+ * right-to-left blocks of plane 1). JavaScript has no Bidi_Class escape. These ranges hold every code point whose
+ * Bidi_Class is R or AL in Unicode 15 except U+200F, which BIDI_CONTROL catches, and also some marks and digits that
+ * are not strong: those fail closed. One such letter can turn a `dir="auto"` list right to left and move a path's
+ * punctuation, as `.github/x.yml` drawn as `github/x.yml.`.
+ */
+const STRONG_RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+const DIRECTION_CHARS = new RegExp(`${BIDI_CONTROL.source}|${STRONG_RTL.source}`, 'gu');
+
+/** The bidi controls and strong right-to-left characters in a run of HTML source, its character references decoded. */
+function directionChars(source) {
+  const decoded = source
+    .replace(/&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));?/g, (m, hex, dec) => {
+      const cp = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
+    .replace(/&(rlm|lrm);?/gi, (m, e) => (e.toLowerCase() === 'rlm' ? '\u200F' : '\u200E'));
+  return new Set(decoded.match(DIRECTION_CHARS) ?? []);
+}
+
+/** Characters as sorted `U+XXXX` names. */
+function codePointNames(chars) {
+  return [...new Set(chars.map((ch) => `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`))]
+    .sort((a, b) => parseInt(a.slice(2), 16) - parseInt(b.slice(2), 16));
+}
+
+/** The bidirectional control characters in a text, as sorted `U+XXXX` names. → [string] */
 export function bidiControls(text) {
-  const found = new Set();
-  for (const m of String(text).matchAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g)) {
-    found.add(`U+${m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
-  }
-  return [...found].sort();
+  return codePointNames([...String(text).matchAll(/\p{Bidi_Control}/gu)].map((m) => m[0]));
 }
 
 /** A path as the touches check compares it: forward slashes, no leading `./`. */
@@ -342,8 +389,8 @@ const normPath = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
  * The paths the justification sections of a PR body's GitHub HTML name (#387, #422): each inline code element whole,
  * and each word of the rest of the visible text with surrounding brackets, parentheses, braces, angle brackets, quotes,
  * asterisks, tildes and trailing punctuation taken off. Exact strings, case-sensitive, normalized as normPath; a glob,
- * a short name or a relative name names only itself. A section holding a bidirectional control character names
- * nothing. → Set
+ * a short name or a relative name names only itself. A section holding a bidirectional control character or a
+ * strong right-to-left character names nothing. → Set
  */
 export function coCommitNamedPaths(html) {
   return namedInSections(coCommitSectionsFromHtml(html));
@@ -351,8 +398,8 @@ export function coCommitNamedPaths(html) {
 
 function namedInSections(sections) {
   const names = new Set();
-  for (const { code, words, bidi } of sections) {
-    if (bidi.length > 0) continue;
+  for (const { code, words, bidi, rtl } of sections) {
+    if (bidi.length > 0 || rtl.length > 0) continue;
     for (const c of code) {
       const t = c.replace(/\s+/g, ' ').trim();
       if (t) names.add(normPath(t));
@@ -373,8 +420,8 @@ export function hasCoCommitJustification(html) {
 /**
  * Split undeclared touches by the co-commit justification in a PR body's GitHub HTML (NA-SDD-4 as tightened by #387,
  * read from the rendering by #422): a path is cleared only when a section names it exactly. With no HTML (null or
- * undefined) nothing is cleared. A section holding a bidirectional control character names nothing, and the first
- * hint names the characters by code point. → { cleared: [path], unjustified: [path], hints: [string] }
+ * undefined) nothing is cleared. A section holding a bidirectional control character or a strong right-to-left
+ * character names nothing, and the first hints name the characters by code point. → { cleared: [path], unjustified: [path], hints: [string] }
  */
 export function justifyUndeclaredTouches(undeclared, html) {
   const sections = html == null ? [] : coCommitSectionsFromHtml(html);
@@ -382,10 +429,17 @@ export function justifyUndeclaredTouches(undeclared, html) {
   const cleared = [];
   const unjustified = [];
   for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
-  const bidi = [...new Set(sections.flatMap((sec) => sec.bidi))].sort();
-  const hints = bidi.length > 0
-    ? [`A ### Co-commit justification section holds bidirectional control characters (${bidi.join(', ')}), which can make the page show a path in another order than the check reads it, so that section names nothing; remove them.`]
-    : [];
+  const listed = (key) => {
+    const all = codePointNames(sections.flatMap((sec) => sec[key]).map((u) => String.fromCodePoint(parseInt(u.slice(2), 16))));
+    return all.length > 8 ? `${all.slice(0, 8).join(', ')} and ${all.length - 8} more` : all.join(', ');
+  };
+  const hints = [];
+  if (sections.some((sec) => sec.bidi.length > 0)) {
+    hints.push(`A ### Co-commit justification section holds bidirectional control characters (${listed('bidi')}), which can make the page show a path in another order than the check reads it, so that section names nothing; remove them.`);
+  }
+  if (sections.some((sec) => sec.rtl.length > 0)) {
+    hints.push(`A ### Co-commit justification section holds right-to-left letters (${listed('rtl')}), which can turn the section right to left and move a path's punctuation, so that section names nothing; write it in left-to-right text only.`);
+  }
   return { cleared, unjustified, hints: [...hints, ...nearMissHints(unjustified, names)] };
 }
 

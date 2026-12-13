@@ -1976,5 +1976,113 @@
   "paths": [
    "core/bar.js"
   ]
+ },
+ {
+  "name": "r427c-b-sup",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- See<sup>‮</sup> core/bar.js\n- Also<kbd>‮</kbd> core/baz.js\n- And<del>‮</del> core/qux.js\n- Then<ins>‮</ins> core/ins.js\n- Last<sub>&#x202E;</sub> core/sub.js\n- Emoji :x:‮ core/emo.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-b-sup2",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- See<sup>‮</sup> core/bar.js\n- Also<kbd>‮</kbd> core/baz.js\n- And<del>‮</del> core/qux.js\n- Last<sub>&#x202E;</sub> core/sub.js\n- Mark<sup>⁧</sup> core/iso.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-b-all",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- core/a202A.js &#x202A;\n- core/a202B.js &#x202B;\n- core/a202C.js &#x202C;\n- core/a202D.js &#x202D;\n- core/a202E.js &#x202E;\n- core/a2066.js &#x2066;\n- core/a2067.js &#x2067;\n- core/a2068.js &#x2068;\n- core/a2069.js &#x2069;\n- core/a200E.js &#x200E;\n- core/a200F.js &#x200F;\n- core/a061C.js &#x061C;\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-b-hidden",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`\n\n<details><summary>x</summary>\n\n‮ y\n\n</details>\n\n<!-- ‮ -->\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-b-rtl",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- א .github/workflows/ci.yml\n- א 2024/x.js\n- `core/bar.js` <sup>‮</sup> trailing\n\n<details><summary>s</summary>\n\nhidden ‮ x\n\n</details>\n\n- after core/after.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-b-forms",
+  "source": "review",
+  "md": "## A\n\n### Co-commit justification\n\n- `core/x.js‮`\n\n## B\n\n### Co-commit justification‏\n\n- core/y.js\n\n## C\n\n### Co-commit justification\n\n- core/z.js\n\n```\n⁧\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-b-dir",
+  "source": "review",
+  "md": "<h3 dir=\"rtl\">Co-commit justification</h3>\n\n- core/h.js\n\n### Co-commit justification\n\n<div dir=\"rtl\">\n\n- core/anc.js\n\n</div>\n\n<p dir=\"AUTO\">core/upper.js</p>\n<p dir=\" auto \">core/space.js</p>\n<p dir=\"\">core/empty.js</p>\n<p dir=\"ltr\">core/ltr.js</p>\n<p dir>core/bare.js</p>\n<p dir=\"rtl\" dir=\"auto\">core/dup.js</p>\n",
+  "paths": [
+   "core/upper.js"
+  ]
+ },
+ {
+  "name": "r427c-sup",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- See<sup>‮</sup> core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-kbd",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- Also<kbd>‮</kbd> core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-del",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- And<del>‮</del> core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-sub",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- Last<sub>&#x202E;</sub> core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-details",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller.\n\n<details><summary>more</summary>\n\nNote ‮ here.\n\n</details>\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-hebrew",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- א core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-arabic",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- ا `core/bar.js`: the caller.\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-digitLed",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- א 2024/core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427c-dotGithub",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- א .github/workflows/ci.yml\n",
+  "paths": []
+ },
+ {
+  "name": "h-latin-only",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: the caller.\n- .github/workflows/ci.yml, 2024/x.js: the build and its notes.\n",
+  "paths": [
+   ".github/workflows/ci.yml",
+   "2024/x.js",
+   "core/bar.js"
+  ]
  }
 ]
