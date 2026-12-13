@@ -280,6 +280,7 @@ function main() {
     const tag = args.dryRun ? ' (dry run — nothing written)' : '';
     console.log(`engsys uninstall${tag} → ${into}`);
     console.log(`  removed ${r.removed.length} engsys file(s), restored ${r.restored.length} original(s).`);
+    for (const w of r.warnings || []) console.log(`  ! ${w}`);
     if (!r.hadManifest) console.log('  note: no rollback manifest found — removed engsys files but had no snapshot to restore.');
     const n = r.preexisting.agents.length + r.preexisting.commands.length + r.preexisting.skills.length;
     if (n) console.log(`  left the project's own ${n} agent/command/skill file(s) intact.`);
