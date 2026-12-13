@@ -125,12 +125,31 @@ export function parseIssueMeta(body) {
 
 /** A heading that opens a justification section: h2 to h4 whose text is "Co-commit justification", any letter case. */
 const CO_COMMIT_TITLE = 'co-commit justification';
-/** Elements whose text never names a path: collapsed (`details`), or never shown (sanitized away if they ever arrive). */
-const HIDDEN_ELEMENTS = new Set(['details', 'script', 'style', 'template', 'noscript', 'head', 'title']);
+/**
+ * The elements whose text a reader of the PR page sees as ordinary text (#427 review): the markdown GitHub writes for
+ * paragraphs, lists, links, emphasis, code, tables and quotes, and the wrappers it adds around headings, code blocks
+ * and tables. Text counts only when every element around it is on this list. Any other element, known or not, makes
+ * its text name nothing: ruby annotations (`rp`, `rt`), struck text (`s`, `del`, `strike`), collapsed `details`,
+ * `section` and the rendering custom elements (`math-renderer`, enrichment), `svg`, `script` and the rest.
+ */
+const VISIBLE_ELEMENTS = new Set(['p', 'div', 'span', 'a', 'strong', 'em', 'b', 'i', 'code', 'pre', 'ul', 'ol', 'li', 'blockquote',
+  'markdown-accessiblity-table', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'br', 'hr', 'img', 'input']);
+/**
+ * The classes GitHub puts on those elements in ordinary markdown. An element carrying any other class names nothing,
+ * so `render-plaintext-hidden`, `sr-only` and the enrichment classes are out.
+ */
+const VISIBLE_CLASSES = new Set(['notranslate', 'issue-link', 'js-issue-link', 'issue-keyword', 'user-mention', 'team-mention', 'commit-link',
+  'contains-task-list', 'task-list-item', 'task-list-item-checkbox', 'highlight', 'snippet-clipboard-content', 'position-relative',
+  'overflow-auto', 'markdown-heading', 'heading-element', 'anchor']);
+const VISIBLE_CLASS_FORMS = /^(?:pl-[a-z0-9]+|highlight-(?:source|text)-[a-z0-9_.+-]+|tooltipped(?:-(?:n|s|e|w|ne|nw|se|sw))?)$/;
+/** Code block languages GitHub replaces with a rendered diagram, map or model: the raw source is hidden. */
+const ENRICHED_LANGS = new Set(['mermaid', 'math', 'geojson', 'topojson', 'stl']);
 /** Elements with no closing tag. */
-const VOID_ELEMENTS = new Set(['br', 'hr', 'img', 'input', 'wbr', 'area', 'base', 'col', 'embed', 'link', 'meta', 'source', 'track']);
+const VOID_ELEMENTS = new Set(['br', 'hr', 'img', 'input', 'wbr', 'area', 'base', 'col', 'embed', 'link', 'meta', 'param', 'source', 'track']);
+/** Elements whose content is raw text up to their own closing tag. */
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
 
-const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
 /** HTML character references in a text node, decoded. Unknown named references stay as written. */
 function decodeEntities(s) {
   if (!s.includes('&')) return s;
@@ -144,9 +163,44 @@ function decodeEntities(s) {
 }
 
 /**
- * The tokens of GitHub's sanitized HTML, in order: `{ tag, close }` for an element tag (attributes are never text) and
- * `{ text }` for a decoded text node. Comments and doctype-like `<!...>` and `<?...>` runs are dropped. A `<` that does
- * not start a tag is text. One linear pass: each step moves past what it read.
+ * The attributes of a tag that decide whether its text shows: `class`, `lang`, `style`, `hidden` and `aria-hidden`,
+ * lowercased by name, values decoded. One pass over the tag's text. → { [name]: string }
+ */
+function tagAttributes(src) {
+  const attrs = {};
+  let i = 0;
+  while (i < src.length) {
+    while (i < src.length && /[\s/]/.test(src[i])) i++;
+    const start = i;
+    while (i < src.length && !/[\s/=>]/.test(src[i])) i++;
+    if (i === start) { i++; continue; }
+    const name = src.slice(start, i).toLowerCase();
+    while (i < src.length && /\s/.test(src[i])) i++;
+    let value = '';
+    if (src[i] === '=') {
+      i++;
+      while (i < src.length && /\s/.test(src[i])) i++;
+      const q = src[i];
+      if (q === '"' || q === "'") {
+        const end = src.indexOf(q, i + 1);
+        value = src.slice(i + 1, end === -1 ? src.length : end);
+        i = end === -1 ? src.length : end + 1;
+      } else {
+        const vs = i;
+        while (i < src.length && !/[\s>]/.test(src[i])) i++;
+        value = src.slice(vs, i);
+      }
+    }
+    if (['class', 'lang', 'style', 'hidden', 'aria-hidden'].includes(name) && !(name in attrs)) attrs[name] = decodeEntities(value);
+  }
+  return attrs;
+}
+
+/**
+ * The tokens of GitHub's sanitized HTML, in order: `{ tag, close, attrs }` for an element tag and `{ text }` for a
+ * decoded text node. Attribute values are never text. Comments and doctype-like `<!...>` and `<?...>` runs are
+ * dropped. A `<` that does not start a tag is text. The content of a raw text element (`script`, `style` and the
+ * like) is one text node up to its closing tag. One linear pass: each step moves past what it read.
  */
 function htmlTokens(html) {
   const s = String(html ?? '');
@@ -180,52 +234,87 @@ function htmlTokens(html) {
       if (quote) { if (c === quote) quote = ''; } else if (c === '"' || c === "'") quote = c; else if (c === '>') break;
     }
     flush();
-    out.push({ tag: m[2].toLowerCase(), close: m[1] === '/' });
+    const tag = m[2].toLowerCase();
+    const close = m[1] === '/';
+    out.push({ tag, close, attrs: close ? {} : tagAttributes(s.slice(lt + m[0].length, j)) });
     i = j + 1;
+    if (!close && RAW_TEXT_ELEMENTS.has(tag) && i < s.length) {
+      const re = new RegExp(`</${tag}(?![A-Za-z0-9-])`, 'gi');
+      re.lastIndex = i;
+      const end = tag === 'plaintext' ? null : re.exec(s);
+      text = s.slice(i, end ? end.index : s.length);
+      flush();
+      i = end ? end.index : s.length;
+    }
   }
   flush();
   return out;
 }
 
+/** Whether an element, by its name and attributes alone, shows its text as ordinary text. */
+function showsText(tag, attrs) {
+  if (!VISIBLE_ELEMENTS.has(tag)) return false;
+  if ('hidden' in attrs || 'style' in attrs || String(attrs['aria-hidden'] ?? '').toLowerCase() === 'true') return false;
+  if (tag === 'pre' && ENRICHED_LANGS.has(String(attrs.lang ?? '').trim().toLowerCase())) return false;
+  return String(attrs.class ?? '').split(/\s+/).every((c) => c === '' || VISIBLE_CLASSES.has(c) || VISIBLE_CLASS_FORMS.test(c));
+}
+
 /**
- * The visible text of each justification section in GitHub's HTML of a PR body (#422). A section starts after an h2,
- * h3 or h4 whose text is "Co-commit justification" and runs to the next heading of any level. Inside it, text in a
- * collapsed `<details>` (its summary included) names nothing, and attributes (a link's href or title, an image's alt)
- * are never text. Inline `<code>` outside `<pre>` is kept whole, since a path in backticks may hold a space.
- * → [{ code: [string], words: [string] }]
+ * The visible text of each justification section in GitHub's HTML of a PR body (#422, #427 review). A section starts
+ * after an h2, h3 or h4 whose text is "Co-commit justification" and runs to the next heading of any level. Text counts
+ * only when every element open around it shows text (VISIBLE_ELEMENTS, VISIBLE_CLASSES, no enriched `pre`); text
+ * outside every element names nothing. A heading opens a section only when none of its text was hidden, so one inside
+ * a collapsed `details` or any other hidden element opens none. Inline `<code>` outside `<pre>` is kept whole, since a
+ * path in backticks may hold a space; one with hidden text or any tag inside names nothing. The input is GitHub's serialization, so every
+ * element is closed in order; a closing tag that does not close the innermost open element makes the rest of the
+ * document name nothing. → [{ code: [string], words: [string] }]
  */
 export function coCommitSectionsFromHtml(html) {
   const sections = [];
   let cur = null;
-  let heading = null; // { level, text } while inside an h1 to h6
-  let hidden = 0; // depth of open hidden elements
-  let pre = 0;
-  let code = null; // the text of an inline <code> being read
+  const stack = []; // open elements: { tag, shows }
+  let hiddenDepth = 0; // open elements that do not show text
+  let preDepth = 0;
+  let heading = null; // { level, text, spoiled, depth } while inside an h1 to h6
+  let code = null; // { text, spoiled, depth } while inside an inline <code>
   for (const t of htmlTokens(html)) {
-    if (t.tag) {
-      const h = /^h([1-6])$/.exec(t.tag);
-      if (h) {
-        if (!t.close) { heading = { level: Number(h[1]), text: '' }; cur = null; continue; }
-        if (heading) {
-          const title = heading.text.replace(/\s+/g, ' ').trim().toLowerCase();
-          if (heading.level >= 2 && heading.level <= 4 && title === CO_COMMIT_TITLE) { cur = { code: [], words: [] }; sections.push(cur); }
-          heading = null;
-        }
-        continue;
-      }
-      if (HIDDEN_ELEMENTS.has(t.tag)) { hidden = Math.max(0, hidden + (t.close ? -1 : 1)); continue; }
-      if (VOID_ELEMENTS.has(t.tag)) continue;
-      if (t.tag === 'pre') { pre = Math.max(0, pre + (t.close ? -1 : 1)); continue; }
-      if (t.tag === 'code' && !pre) {
-        if (!t.close) code = '';
-        else if (code !== null) { if (cur && !hidden) cur.code.push(code); code = null; }
-      }
+    const visible = stack.length > 0 && hiddenDepth === 0;
+    if (t.text !== undefined) {
+      if (heading) { if (visible) heading.text += t.text; else heading.spoiled = true; continue; }
+      if (code) { if (visible) code.text += t.text; else code.spoiled = true; continue; }
+      if (cur && visible) cur.words.push(t.text);
       continue;
     }
-    if (heading) { heading.text += t.text; continue; }
-    if (!cur || hidden) continue;
-    if (code !== null) { code += t.text; continue; }
-    cur.words.push(t.text);
+    if (code && !(t.close && t.tag === 'code' && stack.length === code.depth)) code.spoiled = true;
+    if (!t.close) {
+      if (/^h[1-6]$/.test(t.tag)) cur = null;
+      if (VOID_ELEMENTS.has(t.tag)) continue;
+      const shows = showsText(t.tag, t.attrs);
+      stack.push({ tag: t.tag, shows });
+      if (!shows) hiddenDepth += 1;
+      if (t.tag === 'pre') preDepth += 1;
+      const h = /^h([1-6])$/.exec(t.tag);
+      if (h) heading = { level: Number(h[1]), text: '', spoiled: false, depth: stack.length };
+      else if (t.tag === 'code' && preDepth === 0 && !code) code = { text: '', spoiled: false, depth: stack.length };
+      continue;
+    }
+    if (VOID_ELEMENTS.has(t.tag)) continue;
+    if (stack.length === 0 || stack[stack.length - 1].tag !== t.tag) break; // out of order: nothing after it counts
+    if (code && stack.length === code.depth) {
+      if (cur && !code.spoiled) cur.code.push(code.text);
+      code = null;
+    }
+    if (heading && stack.length === heading.depth) {
+      const title = heading.text.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (heading.level >= 2 && heading.level <= 4 && !heading.spoiled && title === CO_COMMIT_TITLE) {
+        cur = { code: [], words: [] };
+        sections.push(cur);
+      }
+      heading = null;
+    }
+    const e = stack.pop();
+    if (!e.shows) hiddenDepth -= 1;
+    if (e.tag === 'pre') preDepth -= 1;
   }
   return sections;
 }

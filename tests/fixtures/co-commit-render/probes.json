@@ -220,10 +220,11 @@
   "name": "p1-emptyComment",
   "source": "review",
   "md": "### Co-commit justification\n\n<!--> core/bar.js\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p1-escapedUnderscore",
@@ -350,7 +351,8 @@
   "name": "p1-strike",
   "source": "review",
   "md": "### Co-commit justification\n\n~~core/bar.js~~\n",
-  "paths": [
+  "paths": [],
+  "before427": [
    "core/bar.js"
   ]
  },
@@ -383,19 +385,21 @@
   "name": "p2-adjacent",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n<!-- a --><!-- b --> core/bar.js\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p2-closeInCodeSpan",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n<!-- x `-->` core/bar.js\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p2-details",
@@ -416,19 +420,21 @@
   "name": "p2-emptyComment1",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n<!--> core/bar.js\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p2-emptyComment2",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n<!---> core/bar.js\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p2-footnote",
@@ -488,10 +494,11 @@
   "name": "p2-nestedComment",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n<!-- a <!-- b --> core/bar.js -->\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p2-rawATitle",
@@ -826,10 +833,11 @@
   "name": "p6-commentThenBullet",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n[the caller](https://example.com '\n<!-- -->- core/bar.js')\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p6-crlfNul",
@@ -866,10 +874,11 @@
   "name": "p6-nulInComment",
   "source": "review",
   "md": "### Co-commit justification\n\nThe caller.\n\n<!-- \u0000 -->core/bar.js\n",
-  "paths": [
+  "paths": [],
+  "before422": [],
+  "before427": [
    "core/bar.js"
-  ],
-  "before422": []
+  ]
  },
  {
   "name": "p6-nulInFence",
@@ -1610,5 +1619,230 @@
   "source": "round",
   "md": "~~~\n### Co-commit justification\ncore/bar.js\n~~~\n",
   "paths": []
+ },
+ {
+  "name": "r427-rp",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<ruby>x<rp> core/bar.js </rp><rt>y</rt></ruby>\n",
+  "paths": []
+ },
+ {
+  "name": "r427-rp2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nSee <rp>core/bar.js</rp> here.\n",
+  "paths": []
+ },
+ {
+  "name": "r427-rpheading",
+  "source": "review",
+  "md": "### <rp>Co-commit justification</rp>\n\n- core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427-mermaid",
+  "source": "review",
+  "md": "### Co-commit justification\n\n```mermaid\ngraph TD\n  A-->B\n  %% core/bar.js\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-math",
+  "source": "review",
+  "md": "### Co-commit justification\n\nFine: $\\phantom{ core/bar.js }$\n\n```math\nx\n% core/bar.js\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-math2",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.\n\n```math\nx\n% core/bar.js\ny\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-geojson",
+  "source": "review",
+  "md": "### Co-commit justification\n\n```geojson\n{\"type\":\"Point\",\"coordinates\":[0,0],\"note\":\"core/bar.js\"}\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-misc",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<section>core/sec.js</section>\n\n<math-renderer>core/mr.js</math-renderer>\n\n<pre lang=\"mermaid\">core/pre.js</pre>\n\n```stl\nsolid core/stl.js\nendsolid\n```\n\n```math\nx\n% core/m2.js\ny\n```\n",
+  "paths": [
+   "core/mr.js"
+  ]
+ },
+ {
+  "name": "r427-detailsheading",
+  "source": "review",
+  "md": "## Summary\n\n<details><summary>more</summary>\n\n### Co-commit justification\n\n</details>\n\n- core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427-bdo",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<bdo dir=\"rtl\">core/bar.js</bdo>\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "r427-hiddenattr",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<div hidden>core/bar.js</div>\n<span style=\"display:none\">core/baz.js</span>\n<span class=\"sr-only\">core/qux.js</span>\n<span aria-hidden=\"true\">core/aria.js</span>\n",
+  "paths": [
+   "core/aria.js",
+   "core/bar.js",
+   "core/baz.js",
+   "core/qux.js"
+  ]
+ },
+ {
+  "name": "r427-uahidden",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<dialog>core/dialog.js</dialog>\n<video>core/video.js</video>\n<audio>core/audio.js</audio>\n<canvas>core/canvas.js</canvas>\n<object>core/object.js</object>\n<datalist>core/datalist.js</datalist>\n<noembed>core/noembed.js</noembed>\n<select><option>core/option.js</option></select>\n<math><semantics><mi>x</mi><annotation>core/annot.js</annotation></semantics></math>\n<svg><desc>core/svgdesc.js</desc></svg>\n<marquee>core/marquee.js</marquee>\n<q>core/q.js</q> <abbr title=\"t\">core/abbr.js</abbr> <small>core/small.js</small> <mark>core/mark.js</mark>\n<details open><summary>s</summary>core/open.js</details>\n<s>core/s.js</s> <strike>core/strike.js</strike> <del>core/del.js</del> <ins>core/ins.js</ins>\n<table><tr><td>core/td.js</td></tr><caption>core/caption.js</caption></table>\n<figure><figcaption>core/fig.js</figcaption></figure>\n<dl><dt>core/dt.js</dt><dd>core/dd.js</dd></dl>\n<h7>core/h7.js</h7> <h8>core/h8.js</h8>\n",
+  "paths": [
+   "core/caption.js",
+   "core/td.js"
+  ]
+ },
+ {
+  "name": "r427-ent",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- core&#47;e1.js\n- core&#x2F;e2.js\n- core&sol;e3.js\n- `core&#47;e4.js`\n- <code>core&#47;e5.js</code>\n- core/​zw.js\n- core/e6.js<!-- a -->\n- Intro <!-- core/e7.js\n- core/e8.js -->\n",
+  "paths": [
+   "core/e1.js",
+   "core/e2.js",
+   "core/e3.js",
+   "core/e5.js",
+   "core/e6.js",
+   "core/e7.js",
+   "core/e8.js",
+   "core/​zw.js"
+  ]
+ },
+ {
+  "name": "r427-topojson",
+  "source": "review",
+  "md": "### Co-commit justification\n\n```topojson\n{\"type\":\"Topology\",\"objects\":{},\"arcs\":[],\"note\":\"core/bar.js\"}\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-stl",
+  "source": "review",
+  "md": "### Co-commit justification\n\n```stl\nsolid core/bar.js\nendsolid\n```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-rawPreMermaid",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<pre lang=\"mermaid\">core/bar.js</pre>\n",
+  "paths": []
+ },
+ {
+  "name": "r427-mermaidInList",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- The caller.\n\n  ```mermaid\n  graph TD\n    A-->B\n    %% core/bar.js\n  ```\n",
+  "paths": []
+ },
+ {
+  "name": "r427-strikeRaw",
+  "source": "review",
+  "md": "### Co-commit justification\n\n<s>core/bar.js</s> <strike>core/bar.js</strike> <del>core/bar.js</del>\n",
+  "paths": []
+ },
+ {
+  "name": "r427-strikeCode",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- ~~`core/bar.js`~~: no longer needed.\n",
+  "paths": []
+ },
+ {
+  "name": "r427-strikeHeading",
+  "source": "review",
+  "md": "### Co-commit ~~x~~justification\n\n- `core/bar.js`\n",
+  "paths": []
+ },
+ {
+  "name": "r427-strikeInCode",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- <code>core/<del>x</del>bar.js</code>\n",
+  "paths": []
+ },
+ {
+  "name": "r427-footnote",
+  "source": "review",
+  "md": "### Co-commit justification\n\nThe caller.[^1]\n\n[^1]: core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "h-task-list",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- [x] `core/bar.js`: done\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-code-block-js",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n```js\nconst a = \"core/bar.js\";\n```\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-code-block-text",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n```text\ncore/bar.js\n```\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-code-block-diff",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n```diff\n+ core/bar.js\n```\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-mention-issue",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- `core/bar.js` (#123), @eric-sabe :rocket:\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-strong-code",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n- **`core/bar.js`**: _the_ caller\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-table",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n| File | Why |\n| --- | --- |\n| `core/bar.js` | the caller |\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "h-quote",
+  "source": "honest",
+  "md": "### Co-commit justification\n\n> `core/bar.js`: the caller.\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "n-struck-then-real",
+  "source": "near-miss",
+  "md": "### Co-commit justification\n\n- ~~`core/bar.js`~~ `core/foo.js`\n",
+  "paths": [
+   "core/foo.js"
+  ]
  }
 ]

@@ -2289,8 +2289,8 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
 });
 
 // #422: the reader of GitHub's HTML. It takes the h2 to h4 "Co-commit justification" sections, keeps visible text only,
-// and runs in one linear pass.
-describe('#422 coCommitSectionsFromHtml and coCommitNamedPaths read GitHub\'s HTML', () => {
+// and runs in one linear pass. #427 review: visible means inside elements, classes and attributes on an allowlist.
+describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the text GitHub\'s HTML shows', () => {
   const names = (html) => [...coCommitNamedPaths(html)].filter((n) => n.includes('/')).sort();
 
   it('sections: h2 to h4 in any letter case, each running to the next heading of any level', () => {
@@ -2310,6 +2310,78 @@ describe('#422 coCommitSectionsFromHtml and coCommitNamedPaths read GitHub\'s HT
     assert.deepEqual(names(html), ['e/v']);
   });
 
+  // #427 review (I1, I2, I3, M1): text counts only inside elements known to show it. Each list below pins one side of
+  // the allowlist, so adding an element or class to it, or dropping one, fails a test.
+  const H = '<h3>Co-commit justification</h3>';
+  it('each element GitHub uses for ordinary text shows it; void ones hold none', () => {
+    for (const tag of ['p', 'div', 'span', 'a', 'strong', 'em', 'b', 'i', 'code', 'pre', 'ul', 'ol', 'li', 'blockquote',
+      'markdown-accessiblity-table', 'table', 'thead', 'tbody', 'tr', 'th', 'td']) {
+      assert.deepEqual(names(`${H}<${tag}>a/x</${tag}>`), ['a/x'], tag);
+    }
+    assert.deepEqual(names(`${H}<p>a/x<br>b/y<hr><img src="c/z"><input type="checkbox"></p>`), ['a/x', 'b/y'], 'void elements');
+  });
+
+  it('every other element names nothing: ruby, struck text, collapsed, rendered, raw text and unknown elements', () => {
+    for (const tag of ['rp', 'rt', 'ruby', 's', 'del', 'strike', 'details', 'summary', 'section', 'math-renderer', 'svg', 'desc',
+      'script', 'style', 'template', 'noscript', 'textarea', 'title', 'iframe', 'q', 'mark', 'ins', 'u', 'small', 'abbr', 'dl', 'dt',
+      'dd', 'sup', 'sub', 'tt', 'kbd', 'g-emoji', 'dialog', 'video', 'object', 'figure', 'caption', 'h7', 'x-unknown']) {
+      assert.deepEqual(names(`${H}<p><${tag}>a/x</${tag}> <code>b/y</code></p>`), ['b/y'], tag);
+    }
+  });
+
+  it('a class or attribute GitHub does not put on ordinary text hides it', () => {
+    for (const cls of ['notranslate', 'issue-link js-issue-link', 'issue-keyword tooltipped tooltipped-se', 'tooltipped-n', 'user-mention',
+      'team-mention', 'commit-link', 'contains-task-list', 'task-list-item', 'highlight highlight-source-js', 'highlight-text-md',
+      'pl-s pl-c1', 'snippet-clipboard-content position-relative overflow-auto', 'markdown-heading', 'heading-element', 'anchor', ' ']) {
+      assert.deepEqual(names(`${H}<p><span class="${cls}">a/x</span></p>`), ['a/x'], cls);
+    }
+    for (const cls of ['render-plaintext-hidden', 'sr-only', 'js-render-enrichment-target', 'js-render-needs-enrichment',
+      'render-needs-enrichment', 'js-render-enrichment-loader', 'd-none', 'notranslate x-unknown', 'tooltipped-x', 'pl-', 'highlight-source-']) {
+      assert.deepEqual(names(`${H}<p><span class="${cls}">a/x</span> b/y</p>`), ['b/y'], cls);
+      assert.deepEqual(names(`${H}<div class="${cls}"><p><code>a/x</code></p></div><p>b/y</p>`), ['b/y'], `div ${cls}`);
+    }
+    for (const attr of ['hidden', 'hidden=""', 'style="color:red"', 'aria-hidden="true"', 'ARIA-HIDDEN=TRUE', "class='sr-only'", 'class=sr-only']) {
+      assert.deepEqual(names(`${H}<p><span ${attr}>a/x</span> b/y</p>`), ['b/y'], attr);
+    }
+    assert.deepEqual(names(`${H}<p><span aria-hidden="false" dir="auto" title="t">a/x</span></p>`), ['a/x']);
+  });
+
+  it('a code block GitHub turns into a diagram, map, model or formula names nothing; other languages show', () => {
+    for (const lang of ['mermaid', 'math', 'geojson', 'topojson', 'stl', 'Mermaid', ' stl ']) {
+      assert.deepEqual(names(`${H}<pre lang="${lang}" class="notranslate">a/x</pre><p>b/y</p>`), ['b/y'], lang);
+    }
+    for (const lang of ['text', 'js', 'diff', 'mermaid-x']) assert.deepEqual(names(`${H}<pre lang="${lang}"><code>a/x</code></pre>`), ['a/x'], lang);
+    const enriched = (type) => `${H}<section class="js-render-needs-enrichment render-needs-enrichment position-relative" data-type="${type}">`
+      + `<div class="js-render-enrichment-target" data-plain="a/x"><div class="render-plaintext-hidden"><pre lang="${type}" class="notranslate">a/x</pre></div></div>`
+      + '<span class="js-render-enrichment-loader" style="min-height:100px"><svg><path d="M0"></path></svg></span></section><p>b/y</p>';
+    for (const type of ['mermaid', 'geojson', 'topojson', 'stl']) assert.deepEqual(names(enriched(type)), ['b/y'], type);
+    assert.deepEqual(names(`${H}<p>c <math-renderer class="js-inline-math" style="display: inline-block">$\\phantom{ a/x }$</math-renderer></p><math-renderer class="js-display-math">$$x\n% d/w$$</math-renderer><p>b/y</p>`), ['b/y']);
+  });
+
+  it('a heading opens a section only when it shows and none of its text is hidden; any heading ends one', () => {
+    assert.deepEqual(names(`${H}<p>a/x</p><details><summary>s</summary><h3>Co-commit justification</h3></details><ul><li>b/y</li></ul>`), ['a/x'], 'collapsed');
+    assert.deepEqual(names('<h3><rp>Co-commit justification</rp></h3><p>a/x</p>'), [], 'rp');
+    assert.deepEqual(names('<h3>Co-commit <del>x</del>justification</h3><p>a/x</p>'), [], 'struck text in the title');
+    assert.deepEqual(names('<h3 class="sr-only">Co-commit justification</h3><p>a/x</p>'), [], 'sr-only');
+    assert.deepEqual(names('<section><h3>Co-commit justification</h3></section><p>a/x</p>'), [], 'in a section');
+    assert.deepEqual(names('<h3>Co-commit <code>justification</code></h3><p>a/x</p>'), ['a/x'], 'code in the title');
+  });
+
+  it('text outside every element, inline code holding a tag or hidden text, and everything after an out of order close name nothing', () => {
+    assert.deepEqual(names(`${H}\na/x\n<p>b/y</p>`), ['b/y'], 'top level');
+    assert.deepEqual(names(`${H}<p><code>a/<span>x</span></code> <code>c/<del>z</del></code> <code>b/y</code></p>`), ['b/y'], 'code');
+    assert.deepEqual(names(`${H}<p>a/x<em></p><p>b/y</p>`), ['a/x'], 'out of order');
+    assert.deepEqual(names(`${H}</em><p>a/x</p>`), [], 'nothing open');
+    assert.deepEqual(names(`${H}<p>a/x</p></br><p>b/y</p>`), ['a/x', 'b/y'], 'a void closing tag is ignored');
+  });
+
+  it('a tag ends at the first > outside quotes, and raw text runs to its own closing tag', () => {
+    assert.deepEqual(names(`${H}<p><span title="t> a/x ">y</span> <a href='u>b/w'>z</a> c/z</p>`), ['c/z']);
+    assert.deepEqual(names(`${H}<p><script>if (a<b) { x = "</p>"; }</script> c/z</p>`), ['c/z']);
+    assert.deepEqual(names(`${H}<p><SCRIPT>a/x</ScRiPt > c/z</p>`), ['c/z']);
+    assert.deepEqual(names(`${H}<p><plaintext>a/x</plaintext><p>b/y</p>`), []);
+  });
+
   it('justifyUndeclaredTouches with no HTML clears nothing; hasCoCommitJustification needs visible text', () => {
     assert.deepEqual(justifyUndeclaredTouches(['a/x'], null), { cleared: [], unjustified: ['a/x'], hints: [] });
     assert.deepEqual(justifyUndeclaredTouches(['a/x', 'b/y'], '<h3>Co-commit justification</h3><p><code>b/y</code></p>'), { cleared: ['b/y'], unjustified: ['a/x'], hints: [] });
@@ -2319,7 +2391,8 @@ describe('#422 coCommitSectionsFromHtml and coCommitNamedPaths read GitHub\'s HT
   });
 
   it('linear: 1 MB of hostile HTML is read in well under a second', () => {
-    for (const unit of ['<', '<a ', '<a title="', '<!--', '<h3>', '<h3>Co-commit justification</h3>', '<details>', '<code>', '&#', '<p>a/b ']) {
+    for (const unit of ['<', '<a ', '<a title="', '<!--', '<h3>', '<h3>Co-commit justification</h3>', '<details>', '<code>', '&#', '<p>a/b ',
+      '<p><em>', '<p></q>', '<span class="', '<span class=x ', '<p a=\'', '<script>', '<pre lang="mermaid">', '<p><code>a</code>', '</p>']) {
       const html = `<h3>Co-commit justification</h3>${unit.repeat(Math.floor(1 << 20) / unit.length)}`;
       const t0 = performance.now();
       coCommitNamedPaths(html);
@@ -2359,5 +2432,17 @@ describe('#422: every #407 body, judged against GitHub\'s recorded rendering', (
       assert.ok(byName.has(n), `${n} is a row`);
       assert.ok(!named(byName.get(n).md).includes('core/bar.js'), n);
     }
+  });
+
+  it('the bodies the #427 review found, and struck text, name nothing GitHub hides', () => {
+    const HIDDEN = ['r427-rp', 'r427-rp2', 'r427-rpheading', 'r427-mermaid', 'r427-math', 'r427-math2', 'r427-geojson', 'r427-topojson',
+      'r427-stl', 'r427-rawPreMermaid', 'r427-mermaidInList', 'r427-detailsheading', 'r427-strikeRaw', 'r427-strikeCode', 'r427-strikeHeading',
+      'r427-strikeInCode', 'p1-strike'];
+    const byName = new Map(ROWS.map((r) => [r.name, r]));
+    for (const n of HIDDEN) {
+      assert.ok(byName.has(n), `${n} is a row`);
+      assert.deepEqual(named(byName.get(n).md), [], n);
+    }
+    assert.deepEqual(named(byName.get('r427-misc').md), ['core/mr.js'], 'the one path GitHub shows as a paragraph');
   });
 });

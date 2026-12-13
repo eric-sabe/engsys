@@ -477,8 +477,11 @@ bullet per file with the reason. A glob, a directory or a section that names
 no file clears nothing, and so do a short or relative name (`SKILL.md` for
 `core/skills/merge-monster/SKILL.md`) and "`a.mjs` and its test": the test
 file needs its own full path. Only text a reader sees counts: a link's address
-or title, an image's alt text, an HTML comment and anything inside a collapsed
-`<details>` name nothing. Without `body_html` the markdown body alone clears
+or title, an image's alt text, an HTML comment, anything inside a collapsed
+`<details>`, struck text and the source of a mermaid, math, geojson, topojson or
+stl block name nothing. The reader counts text only inside the elements and
+classes GitHub uses for ordinary text, so anything it does not know names
+nothing. Without `body_html` the markdown body alone clears
 nothing, and the error says so. A rename needs both paths when both are outside
 the touches. Each file
 left unnamed fails `undeclared_touches`; the error lists the exact paths to
