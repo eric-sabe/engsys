@@ -9,9 +9,19 @@
 
 T="$(cd "$(mktemp -d)" && pwd -P)"
 PIDS=()
+# own_kill <pid>…: signal each pid, its children first, only while it is still this shell's child (engsys#409).
+# A recorded pid the suite has reaped (a pane `fleet restart` killed) is free again, and a loaded host hands it
+# to another process, another suite's under npm test, whose children `pkill -P` would hit too.
+own_kill() {
+  local p self
+  self="$(exec sh -c 'echo "$PPID"')" # this shell's pid, also in a subshell (bash 3.2 has no BASHPID)
+  for p in "$@"; do
+    [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$self" ] || continue
+    pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true
+  done
+}
 cleanup() {
-  local p
-  for p in ${PIDS[@]+"${PIDS[@]}"}; do pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done
+  own_kill ${PIDS[@]+"${PIDS[@]}"}
   rm -rf "$T" 2>/dev/null || true   # a cleanup failure must not override the run's exit status under errexit
 }
 trap cleanup EXIT

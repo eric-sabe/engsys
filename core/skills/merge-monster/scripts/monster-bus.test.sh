@@ -236,13 +236,15 @@ if kill -0 "$(cat "$T/late.pid")" 2>/dev/null; then bad "the watcher's child is 
 else ok "the watcher's child is stopped with it"; fi
 rm -f "$T/late.pid" "$T/bin/late-watch.sh"
 # engsys#365 review: the suite is interrupted (TERM) right after bus_stop's first KILL, with the bus started in
-# a subshell, as the fhd cases do. Nothing of the bus may stay behind, least of all frozen.
+# a subshell, as the fhd cases do. Nothing of the bus may stay behind, least of all frozen. Each process of the
+# tree logs "<pid>|<start time>", so the check below only counts a pid that still has its own start time.
 cat >"$T/bin/tree-watch.sh" <<'SH'
 #!/usr/bin/env bash
-echo $$ >>"$FAKE/tree.pids"
-( echo "$(exec sh -c 'echo "$PPID"')" >>"$FAKE/tree.pids"; "$REAL_SLEEP" 300 & echo $! >>"$FAKE/tree.pids"; wait ) &
+rec() { echo "$1|$(ps -o lstart= -p "$1" | awk '{$1=$1; print}')" >>"$FAKE/tree.pids"; }
+rec $$
+( rec "$(exec sh -c 'echo "$PPID"')"; "$REAL_SLEEP" 300 & rec $!; wait ) &
 until [ "$(wc -l <"$FAKE/tree.pids")" -ge 3 ]; do "$REAL_SLEEP" 0.05; done
-while true; do sleep 1 & echo $! >>"$FAKE/tree.pids"; wait $!; done # the interval sleep is logged too
+while true; do sleep 1 & rec $!; wait $!; done # the interval sleep is logged too
 SH
 : >"$T/tree.pids"; rm -f "$T/interrupted"
 (
@@ -252,16 +254,21 @@ SH
   }
   bus 1 "$T/bin/tree-watch.sh" --interval 1
 ) & wait $! || true # in the background, so the parent shell prints no "Terminated" line for it
+# a live process logged with another start time stands in for a tree pid reaped and reused: it is not counted, though its
+# command (sleep 300) is one the tree also runs
+"$REAL_SLEEP" 300 & reused=$!
+echo "$reused|Thu Jan  1 00:00:00 2026" >>"$T/tree.pids"
 left=""
-while read -r p; do # stopped, or still running as part of the tree (a pid reaped and reused by another process is neither)
-  st="$(ps -o stat=,command= -p "$p" 2>/dev/null | sed 's/^ *//' || true)"
-  case "$st" in
-    T* | *tree-watch.sh* | *"sleep 300" | *"sleep 1") left="$left $p (${st%% *})"; kill -KILL "$p" 2>/dev/null || true ;;
-  esac
+while IFS='|' read -r p started; do # still there with its own start time, stopped or not; a pid reaped and reused has another
+  [ -n "$started" ] && [ "$(ps -o lstart= -p "$p" 2>/dev/null | awk '{$1=$1; print}' || true)" = "$started" ] || continue
+  left="$left $p ($(ps -o stat= -p "$p" 2>/dev/null | tr -d ' ' || true))"; kill -KILL "$p" 2>/dev/null || true
 done <"$T/tree.pids"
 if [ ! -e "$T/interrupted" ]; then bad "an interrupted stop leaves nothing behind" "the interruption was not injected"
 elif [ -n "$left" ]; then bad "an interrupted stop leaves nothing behind" "still there:$left"
 else ok "an interrupted stop leaves nothing behind (bus in a subshell, TERM after the first KILL)"; fi
+if kill -0 "$reused" 2>/dev/null; then ok "  …and a reused pid in the log is neither counted nor killed"
+else bad "  …and a reused pid in the log is neither counted nor killed" "pid $reused was killed"; fi
+kill "$reused" 2>/dev/null || true; wait "$reused" 2>/dev/null || true
 rm -f "$T/tree.pids" "$T/interrupted" "$T/bin/tree-watch.sh"
 # engsys#365 review: a watcher whose sleep bypasses the shim fails fast, not after BUS_DEADLINE
 cat >"$T/bin/abs-sleep-watch.sh" <<'SH'
