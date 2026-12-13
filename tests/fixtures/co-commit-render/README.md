@@ -9,10 +9,11 @@ below. Tests run offline, so every body a test passes was rendered once and kept
   up here.
 - `probes.json`: one row per body from the PR #407 reviews (`source: "review"`, probe through probe8), from the #407
   round tests (`"round"`), and the honest and near-miss forms added for #422. Each row pins the paths GitHub's
-  rendering names (`paths`). A row whose markdown-rule result differed carries that result as `before422`.
-  Rows named `r427-*` come from the PR #427 review, `r427b-*` from its re-review (one bidi row per control
-  character), and `r427c-*` from the second re-review (controls in drawn markup, right-to-left letters). A row whose result changed when the reader moved to an
-  allowlist of visible elements (#427 review) carries the earlier result as `before427`.
+  rendering names (`paths`). A row whose markdown-rule result differed carries that result as `before422`. Rows
+  named `r427-*` come from the PR #427 review, `r427b-*` from its re-review (one bidi row per control character),
+  `r427c-*` from the second re-review (controls in drawn markup, right-to-left letters), and `r427d-*` from the
+  third (scan scope: attributes, comments GitHub drops, an outer list or quote). A row whose result changed when the
+  reader moved to an allowlist of visible elements (#427 review) carries the earlier result as `before427`.
 - `record.mjs`: renders bodies that have no rendering yet and merges them into `renders.json`.
 
 ## Recording

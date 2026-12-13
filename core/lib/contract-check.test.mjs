@@ -2441,8 +2441,17 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
     }
     const many = justifyUndeclaredTouches(['a/x'], `${H}<p>a/x \u05D0\u05D1\u05D2\u05D3\u05D4\u05D5\u05D6\u05D7\u05D8\u05D9 \u202E</p>`).hints;
     assert.match(many[0], /bidirectional control characters \(U\+202E\)/);
-    assert.match(many[1], /right-to-left letters \(U\+05D0, U\+05D1, U\+05D2, U\+05D3, U\+05D4, U\+05D5, U\+05D6, U\+05D7 and 2 more\), which can turn the section right to left and move a path's punctuation, so that section names nothing; write it in left-to-right text only\./);
+    assert.match(many[1], /right-to-left letters \(U\+05D0, U\+05D1, U\+05D2, U\+05D3, U\+05D4, U\+05D5, U\+05D6, U\+05D7 and more\), which can turn the section right to left and move a path's punctuation, so that section names nothing; write it in left-to-right text only\./);
     assert.deepEqual(names(`${H}<ul><li>Latin text only: <code>.github/workflows/ci.yml</code>, 2024/x.js</li></ul>`), ['.github/workflows/ci.yml', '2024/x.js'], 'Latin only');
+    // #427 round 4: each section keeps its nine lowest code points of each kind, so the hint lists the eight lowest of all.
+    const hint = (html) => justifyUndeclaredTouches(['a/x'], html).hints.find((x) => x.includes('right-to-left letters'));
+    const run = (from, n) => Array.from({ length: n }, (_, k) => String.fromCodePoint(from + k)).join('');
+    assert.match(hint(`${H}<p>${run(0x05d0, 8)}</p>`), /\(U\+05D0, U\+05D1, U\+05D2, U\+05D3, U\+05D4, U\+05D5, U\+05D6, U\+05D7\), which/, 'eight: no "and more"');
+    assert.match(hint(`${H}<p>${[...run(0x05d0, 9)].reverse().join('')}</p>`), /\(U\+05D0, U\+05D1, U\+05D2, U\+05D3, U\+05D4, U\+05D5, U\+05D6, U\+05D7 and more\)/, 'nine, written highest first');
+    assert.match(hint(`${H}<p>${run(0x05e0, 5)}</p>${H}<p>${run(0x05d0, 5)}</p>`), /\(U\+05D0, U\+05D1, U\+05D2, U\+05D3, U\+05D4, U\+05E0, U\+05E1, U\+05E2 and more\)/, 'across sections');
+    assert.match(hint(`<ul><li>${run(0x05e0, 9)}</li><li>${H}<p>\u05D0</p></li></ul>`), /\(U\+05D0, U\+05E0, U\+05E1, U\+05E2, U\+05E3, U\+05E4, U\+05E5, U\+05E6 and more\)/, 'outer and own');
+    assert.deepEqual(coCommitSectionsFromHtml(`${H}<p>${run(0x0600, 40)}</p>`)[0].rtl.length, 9, 'nine kept');
+    assert.deepEqual(coCommitSectionsFromHtml(`${H}<p>${[...run(0x05d0, 27)].reverse().join('')}</p>`)[0].rtl, [...run(0x05d0, 9)].map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`), 'the nine lowest, written highest first');
   });
 
   it('justifyUndeclaredTouches with no HTML clears nothing; hasCoCommitJustification needs visible text', () => {
@@ -2451,6 +2460,26 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
     assert.equal(hasCoCommitJustification('<h3>Co-commit justification</h3><p>​ ⁠</p>'), false);
     assert.equal(hasCoCommitJustification('<h3>Co-commit justification</h3><p>Why.</p>'), true);
     assert.equal(coCommitSectionsFromHtml('<p>no heading</p>').length, 0);
+  });
+
+  it('#427 round 4: the direction scan stays linear with nested headings under many distinct right-to-left letters', () => {
+    const letters = [];
+    for (let cp = 0x0590; letters.length < 5000; cp++) {
+      if (cp === 0x0900) cp = 0xfb1d;
+      if (cp === 0xfe00) cp = 0xfe70;
+      if (cp === 0xff00) cp = 0x10800;
+      letters.push(String.fromCodePoint(cp));
+    }
+    for (const n of [2000, 40000]) {
+      const html = `<blockquote><p>${letters.join('')}</p>${'<h3>Co-commit justification</h3><p>a/x</p>'.repeat(n)}</blockquote>`;
+      const t0 = performance.now();
+      const sections = coCommitSectionsFromHtml(html);
+      assert.ok(performance.now() - t0 < 1000, `${n} headings`);
+      assert.equal(sections.length, n);
+      // U+061C, in the Arabic block, is a bidi control.
+      assert.ok(sections.every((x) => x.rtl.length === 9 && x.bidi.join() === 'U+061C'), 'each section carries the quote\'s letters');
+      assert.deepEqual(coCommitNamedPaths(html).size, 0);
+    }
   });
 
   it('linear: 1 MB of hostile HTML is read in well under a second', () => {

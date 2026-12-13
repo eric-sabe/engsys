@@ -2084,5 +2084,65 @@
    "2024/x.js",
    "core/bar.js"
   ]
+ },
+ {
+  "name": "r427d-c-attr",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- [core/bar.js](https://example.com \"א\")\n",
+  "paths": []
+ },
+ {
+  "name": "r427d-c-bom",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- core/bar.js ﻿\n",
+  "paths": []
+ },
+ {
+  "name": "r427d-c-comment",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js` <!-- ‮ -->\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "r427d-c-ent",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- core/bar.js &rlm; &lrm &#x0000202E; &#8238 &#x5D0;\n",
+  "paths": []
+ },
+ {
+  "name": "r427d-c-harmless",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`: “quoted” ‘x’ a b c d e — – café naïve Ångström 中文 日本 🚀 👨‍👩‍👧 ❤️ ½ ™ → zw‌nj Δι Ж ไทย हि\n",
+  "paths": [
+   "core/bar.js"
+  ]
+ },
+ {
+  "name": "r427d-c-hidden",
+  "source": "review",
+  "md": "### Co-commit justification\n\n- `core/bar.js`\n\n<details><summary>s</summary>\n\n‮\n\n</details>\n",
+  "paths": []
+ },
+ {
+  "name": "r427d-c-outer",
+  "source": "review",
+  "md": "- א intro\n  ### Co-commit justification\n  - `.github/x.yml`\n",
+  "paths": []
+ },
+ {
+  "name": "r427d-c-outer2",
+  "source": "review",
+  "md": "> ‮ quote\n>\n> ### Co-commit justification\n>\n> - core/bar.js\n",
+  "paths": []
+ },
+ {
+  "name": "r427d-c-outside",
+  "source": "review",
+  "md": "## Summary\n\n‮ reversed א hebrew\n\n### Co-commit justification\n\n- `core/bar.js`\n\n## After\n\n‮ ا after\n",
+  "paths": [
+   "core/bar.js"
+  ]
  }
 ]

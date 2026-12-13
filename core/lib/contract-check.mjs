@@ -271,9 +271,10 @@ function showsText(tag, attrs) {
  * so one inside a collapsed `details` or any other hidden element opens none. Inline `<code>` outside `<pre>` is kept
  * whole, since a path in backticks may hold a space; one with hidden text or any tag inside names nothing. The input is
  * GitHub's serialization, so every element is closed in order; a closing tag that does not close the innermost open
- * element makes the rest of the document name nothing. `bidi` and `rtl` list the bidi controls and strong right-to-left
+ * element makes the rest of the document name nothing. `bidi` and `rtl` name the bidi controls and strong right-to-left
  * characters anywhere in the section's source, hidden markup included, and in the top-level element holding its
- * heading. → [{ code: [string], words: [string], bidi: [string], rtl: [string] }]
+ * heading: the NAME_CAP lowest code points of each kind, sorted, so an empty list means none.
+ * → [{ code: [string], words: [string], bidi: [string], rtl: [string] }]
  */
 export function coCommitSectionsFromHtml(html) {
   const src = String(html ?? '');
@@ -286,8 +287,10 @@ export function coCommitSectionsFromHtml(html) {
   let code = null; // { text, spoiled, depth } while inside an inline <code>
   // The bidi scan (#427 re-review) reads the source of each section whole, hidden markup included, and of the
   // top-level element that holds its heading, since a list or quote around the heading sets its direction. `block`
-  // keeps what that element's source held before the current heading, read once.
-  let block = null; // { from, read, found: Set }
+  // keeps what that element's source held before the current heading, read once and kept to NAME_CAP code points of
+  // each kind, so a heading copies at most that many. Each source character is read at most twice: once for the
+  // block, once for its own section.
+  let block = null; // { read, found: { bidi: [cp], rtl: [cp] } }
   const endSection = (end) => { if (cur) { cur.scan.to = end; cur = null; } };
   for (const t of htmlTokens(src)) {
     const visible = stack.length > 0 && hiddenDepth === 0;
@@ -299,11 +302,11 @@ export function coCommitSectionsFromHtml(html) {
     }
     if (code && !(t.close && t.tag === 'code' && stack.length === code.depth)) code.spoiled = true;
     if (!t.close) {
-      if (stack.length === 0) block = { from: t.at, read: t.at, found: new Set() };
+      if (stack.length === 0) block = { read: t.at, found: { bidi: [], rtl: [] } };
       if (/^h[1-6]$/.test(t.tag)) {
         endSection(t.at);
         if (stack.length > 0) {
-          for (const ch of directionChars(src.slice(block.read, t.at))) block.found.add(ch);
+          scanDirection(src.slice(block.read, t.at), block.found);
           block.read = t.at;
         }
       }
@@ -313,7 +316,7 @@ export function coCommitSectionsFromHtml(html) {
       if (!shows) hiddenDepth += 1;
       if (t.tag === 'pre') preDepth += 1;
       const h = /^h([1-6])$/.exec(t.tag);
-      if (h) heading = { level: Number(h[1]), text: '', spoiled: false, depth: stack.length, scanFrom: t.at, outer: stack.length > 1 ? [...block.found] : [] };
+      if (h) heading = { level: Number(h[1]), text: '', spoiled: false, depth: stack.length, scanFrom: t.at, outer: stack.length > 1 ? block.found : null };
       else if (t.tag === 'code' && preDepth === 0 && !code) code = { text: '', spoiled: false, depth: stack.length };
       continue;
     }
@@ -326,7 +329,8 @@ export function coCommitSectionsFromHtml(html) {
     if (heading && stack.length === heading.depth) {
       const title = heading.text.replace(/\s+/g, ' ').trim().toLowerCase();
       if (heading.level >= 2 && heading.level <= 4 && !heading.spoiled && title === CO_COMMIT_TITLE) {
-        cur = { code: [], words: [], scan: { from: heading.scanFrom, to: src.length, outer: heading.outer } };
+        const outer = heading.outer ?? { bidi: [], rtl: [] };
+        cur = { code: [], words: [], scan: { from: heading.scanFrom, to: src.length, found: { bidi: [...outer.bidi], rtl: [...outer.rtl] } } };
         sections.push(cur);
       }
       heading = null;
@@ -336,9 +340,9 @@ export function coCommitSectionsFromHtml(html) {
     if (e.tag === 'pre') preDepth -= 1;
   }
   for (const sec of sections) {
-    const found = new Set([...sec.scan.outer, ...directionChars(src.slice(sec.scan.from, sec.scan.to))]);
-    sec.bidi = codePointNames([...found].filter((ch) => BIDI_CONTROL.test(ch)));
-    sec.rtl = codePointNames([...found].filter((ch) => STRONG_RTL.test(ch)));
+    scanDirection(src.slice(sec.scan.from, sec.scan.to), sec.scan.found);
+    sec.bidi = sec.scan.found.bidi.map(codePointName);
+    sec.rtl = sec.scan.found.rtl.map(codePointName);
     delete sec.scan;
   }
   return sections;
@@ -360,21 +364,38 @@ const BIDI_CONTROL = /\p{Bidi_Control}/u;
 const STRONG_RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 const DIRECTION_CHARS = new RegExp(`${BIDI_CONTROL.source}|${STRONG_RTL.source}`, 'gu');
 
-/** The bidi controls and strong right-to-left characters in a run of HTML source, its character references decoded. */
-function directionChars(source) {
+/** How many code points of each kind a section keeps: the hints print eight, and a ninth says there are more. */
+const NAME_CAP = 9;
+
+/** Add a code point to a sorted list that keeps the NAME_CAP lowest, each once. At most NAME_CAP steps. */
+function keepLowest(list, cp) {
+  if (list.includes(cp) || (list.length === NAME_CAP && cp > list[NAME_CAP - 1])) return;
+  let i = list.length;
+  while (i > 0 && list[i - 1] > cp) i--;
+  list.splice(i, 0, cp);
+  if (list.length > NAME_CAP) list.pop();
+}
+
+/**
+ * Add the bidi controls and strong right-to-left characters in a run of HTML source, its character references
+ * decoded, to `found` ({ bidi: [cp], rtl: [cp] }, each kept by keepLowest). Linear in the run.
+ */
+function scanDirection(source, found) {
   const decoded = source
     .replace(/&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));?/g, (m, hex, dec) => {
       const cp = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10);
       return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
     })
     .replace(/&(rlm|lrm);?/gi, (m, e) => (e.toLowerCase() === 'rlm' ? '\u200F' : '\u200E'));
-  return new Set(decoded.match(DIRECTION_CHARS) ?? []);
+  for (const [ch] of decoded.matchAll(DIRECTION_CHARS)) keepLowest(BIDI_CONTROL.test(ch) ? found.bidi : found.rtl, ch.codePointAt(0));
 }
 
-/** Characters as sorted `U+XXXX` names. */
+/** A code point as `U+XXXX`. */
+const codePointName = (cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/** Characters as sorted `U+XXXX` names, each once. */
 function codePointNames(chars) {
-  return [...new Set(chars.map((ch) => `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`))]
-    .sort((a, b) => parseInt(a.slice(2), 16) - parseInt(b.slice(2), 16));
+  return [...new Set(chars.map((ch) => ch.codePointAt(0)))].sort((a, b) => a - b).map(codePointName);
 }
 
 /** The bidirectional control characters in a text, as sorted `U+XXXX` names. → [string] */
@@ -429,9 +450,11 @@ export function justifyUndeclaredTouches(undeclared, html) {
   const cleared = [];
   const unjustified = [];
   for (const f of undeclared) (names.has(normPath(f)) ? cleared : unjustified).push(f);
+  // Each section keeps its NAME_CAP lowest code points, so the union holds the eight lowest of all, and more than
+  // eight in the union means more than eight in all.
   const listed = (key) => {
-    const all = codePointNames(sections.flatMap((sec) => sec[key]).map((u) => String.fromCodePoint(parseInt(u.slice(2), 16))));
-    return all.length > 8 ? `${all.slice(0, 8).join(', ')} and ${all.length - 8} more` : all.join(', ');
+    const all = [...new Set(sections.flatMap((sec) => sec[key]))].sort((a, b) => parseInt(a.slice(2), 16) - parseInt(b.slice(2), 16));
+    return all.length > 8 ? `${all.slice(0, 8).join(', ')} and more` : all.join(', ');
   };
   const hints = [];
   if (sections.some((sec) => sec.bidi.length > 0)) {
