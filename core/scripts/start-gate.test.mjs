@@ -16,6 +16,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GATE = path.join(HERE, 'start-gate.mjs');
 const CHECK = path.join(HERE, '..', 'lib', 'contract-check.mjs');
 const STUB = path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'start-gate', 'gh-stub.mjs');
+// #422: GitHub's recorded renderings of the PR bodies these tests pass (tests/fixtures/co-commit-render/README.md).
+const RENDERS = JSON.parse(fs.readFileSync(path.resolve(HERE, '..', '..', 'tests', 'fixtures', 'co-commit-render', 'renders.json'), 'utf8')).renders;
 const META_OPEN = ['<', '!-- engsys:', 'issue-meta'].join('');
 const G = { isolateConfig: true };
 const gitC = (cwd, args) => hermeticGit(cwd, ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], G);
@@ -63,14 +65,14 @@ function sandbox({ spec = true } = {}) {
   const sb = {
     dir, repo, env, bare,
     /** What gh serves: the issue `body`, an operators config (or none), the open PRs, and any extra fixture keys. */
-    fixture({ body = META_OK, operators = OPERATORS, prs = [], graphql, rest = {}, ...more } = {}) {
+    fixture({ body = META_OK, operators = OPERATORS, prs = [], graphql, rest = {}, markdown = RENDERS, ...more } = {}) {
       const restAll = {
         '/repos/acme/widget': { status: 200, json: { default_branch: 'trunk' } },
         ...(operators ? { '/repos/acme/widget/contents/.claude/engsys-operators.yml?ref=trunk': contentsOf('.claude/engsys-operators.yml', operators) } : {}),
         '/user': { status: 200, json: { login: 'solo', id: 42, type: 'User' } },
         ...rest,
       };
-      fs.writeFileSync(env.IC_STUB, JSON.stringify({ graphql: graphql ?? { issue: issueNode(body), 'comments:first': NO_COMMENTS }, rest: restAll, prs, ...more }));
+      fs.writeFileSync(env.IC_STUB, JSON.stringify({ graphql: graphql ?? { issue: issueNode(body), 'comments:first': NO_COMMENTS }, rest: restAll, prs, markdown, ...more }));
     },
     gate(args, { cwd = repo, extraEnv = {} } = {}) {
       const r = spawnSync(process.execPath, [GATE, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
@@ -680,11 +682,11 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
     }
   });
 
-  test('each body gets the verdict contract-check gives it through --pr-body-file, the path mm-preflight takes', () => {
+  test('each body gets the verdict contract-check gives it through --pr-body-html-file, the path mm-preflight takes', () => {
     const sb = bodySandbox();
     try {
-      // The merge gate's call, minus the API plumbing: contract-check's pr phase with the PR body as --pr-body-file, on the
-      // issue JSON the start gate writes and against the same base.
+      // The merge gate's call, minus the API plumbing: contract-check's pr phase with GitHub's rendering of the PR body as
+      // --pr-body-html-file (#422), on the issue JSON the start gate writes and against the same base.
       assert.equal(sb.gate(['12', '--repo', 'acme/widget']).code, 0, 'the start phase writes tmp/issue-12.json');
       const base = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
       const bodies = {
@@ -692,18 +694,19 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
         'no section': '## Summary\n\nevil/x.sh changed too.\n',
         'an empty section': '## Summary\n\nThe fix.\n\n### Co-commit justification\n\n## Test plan\n\nevil/x.sh\n',
         'the heading in a list item': '- ### Co-commit justification evil/x.sh\n',
-        // Review round 1 (W1): contract-check keeps a leading BOM, so the heading does not match there; nor here.
+        // #422: GitHub drops a leading BOM and shows the heading, so the section counts at both gates.
         'a leading BOM': '\ufeff### Co-commit justification\n\nevil/x.sh: the hook the fix needs.\n',
         empty: '',
       };
-      const want = { justified: 0, 'no section': 1, 'an empty section': 1, 'the heading in a list item': 1, 'a leading BOM': 1, empty: 1 };
+      const want = { justified: 0, 'no section': 1, 'an empty section': 1, 'the heading in a list item': 1, 'a leading BOM': 0, empty: 1 };
       for (const [label, text] of Object.entries(bodies)) {
         const f = sb.body(text);
         const gate = sb.gate(PR('--pr-body-file', f));
-        const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'pr', '--spec-source', 'git', '--base', base, '--issue-json', 'tmp/issue-12.json', '--pr-body-file', f],
+        const h = sb.body(RENDERS[text], 'pr-body.html');
+        const cc = spawnSync(process.execPath, [CHECK, '--repo-root', sb.repo, '--phase', 'pr', '--spec-source', 'git', '--base', base, '--issue-json', 'tmp/issue-12.json', '--pr-body-file', f, '--pr-body-html-file', h],
           { cwd: sb.repo, env: { ...sb.env, GIT_NO_REPLACE_OBJECTS: '1' }, encoding: 'utf8' });
         assert.equal(gate.code, want[label], `${label}: ${gate.stderr}`);
-        assert.equal(gate.code, cc.status, `${label}: the same exit as contract-check --pr-body-file`);
+        assert.equal(gate.code, cc.status, `${label}: the same exit as contract-check --pr-body-html-file`);
         assert.deepEqual(verdict(JSON.parse(gate.stdout)), verdict(JSON.parse(cc.stdout)), label);
       }
       const ok = JSON.parse(sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED))).stdout);
@@ -722,6 +725,29 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
         assert.equal(r.code, 1, text);
         assert.equal(JSON.parse(r.stdout).status, 'undeclared_touches', text);
       }
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('#422: the body is rendered through GitHub (POST /markdown, gfm, the repo as context), and a failed render fails the check', () => {
+    const sb = bodySandbox();
+    try {
+      fs.writeFileSync(sb.env.IC_LOG, '');
+      const ok = sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED)));
+      assert.equal(ok.code, 0, ok.stderr);
+      assert.ok(sb.log().some((a) => a.join(' ') === 'api -X POST markdown --input -'), 'one render call');
+      // The markdown body alone, without GitHub's rendering, clears nothing: a render that fails ends the check.
+      sb.fixture({ markdownError: 'gh: HTTP 502 Bad Gateway' });
+      const bad = sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED)));
+      assert.equal(bad.code, 1);
+      assert.match(bad.stderr, /start-gate: GitHub could not render the --pr-body-file, so its co-commit justification cannot be read: .*502/);
+      assert.equal(bad.stdout, '', 'no verdict');
+      // No body, no render call.
+      sb.fixture();
+      fs.writeFileSync(sb.env.IC_LOG, '');
+      sb.gate(PR());
+      assert.ok(!sb.log().some((a) => a.includes('markdown')), 'no render without --pr-body-file');
     } finally {
       sb.done();
     }

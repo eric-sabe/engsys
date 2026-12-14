@@ -39,6 +39,14 @@ node "$SV" keygen --key-file "$OTHER_KEY"
 # the contents API serves $FAKE/tree/<ref>/<path> (404 when absent, a `.type` file beside it names a non-file type).
 # Every call is logged to $FAKE/gh.log.
 IC_STUB_JS="$HERE/../../../../tests/fixtures/issue-contract/gh-stub.mjs"
+# #422: GitHub's recorded renderings of the PR bodies below (tests/fixtures/co-commit-render/README.md). pr_body <markdown> sets
+# the view's body and pulls/7's body_html to that body as GitHub renders it, as the API returns them.
+RENDERS="$HERE/../../../../tests/fixtures/co-commit-render/renders.json"
+pr_body() {
+  jq --arg b "$1" '.body = $b' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+  # shellcheck disable=SC2016 # $r and $b are jq variables, not shell ones
+  jq --arg b "$1" --slurpfile r "$RENDERS" '.body_html = ($r[0].renders[$b] // error("no recorded rendering for this body"))' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+}
 cat >"$T/bin/gh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE/gh.log"
@@ -980,7 +988,7 @@ spec_edit_pr docs/specs/new.md "$SPEC_VALID"; jq -n -c '[{filename:"docs/specs/n
 runj
 jq_is "a spec the PR adds is gated too: merging a spec is approving it (Nyx F6)" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + .specGate.files[0]' "spec_edit true docs/specs/new.md"
 pr_setup 2; jq -n -c '[{filename:"src/a.ts",status:"modified"},{filename:"docs/specs/new.md",status:"added"}]' >"$T/files.json"; ic_fixture trusted; view
-jq '.body = "Closes #1\n\n### Co-commit justification\n\n- `docs/specs/new.md`: needed\n"' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+pr_body $'Closes #1\n\n### Co-commit justification\n\n- `docs/specs/new.md`: needed\n'
 blob "$HEAD_SHA" docs/specs/new.md "$SPEC_VALID"; runj
 jq_is "E3 / P6b: touches src/**, src/a.ts plus a new docs/specs/new.md with a co-commit justification: gated" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + .specGate.files[0]' "spec_edit true docs/specs/new.md"
 CLOSING='[]'; ic_fixture trusted
@@ -1027,8 +1035,9 @@ echo "  trust that cannot be read fails closed (engsys#331 review, general 3)"
 pr_setup 2; files_json src/a.ts lib/evil.ts >"$T/files.json"; CLOSING="$ISSUE_1_CLOSING" view; ic_fixture trusted; runj
 rc_is "R0 control: a trusted schema 2 issue and an undeclared lib/evil.ts: rc 1" 1
 has "  …as undeclared_touches" 'undeclared_touches'
-# #387: the merge gate judges the PR's own body with the same rule as the start gate: a justification clears only what it names
-cc_body() { jq --arg b "$1" '.body = $b' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"; }
+# #387: the merge gate judges the PR's own body with the same rule as the start gate: a justification clears only what it names,
+# read from GitHub's rendering of the body (#422: body_html from pulls/7)
+cc_body() { pr_body "$1"; }
 cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/other.ts`: the shared helper.\n'; runj
 rc_is "#387 AC1: a justification naming lib/other.ts does not clear an undeclared lib/evil.ts: rc 1" 1
 has "  …as undeclared_touches" 'undeclared_touches'
@@ -1041,6 +1050,13 @@ rc_is "#387: a justification heading inside a fenced code block clears nothing: 
 cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts`: the shared helper.\n'; runj
 rc_is "#387 AC2: a justification naming lib/evil.ts clears it: rc 0" 0
 jq_is "  …it stays listed, and the contract passes" '.contractCheck.status + " " + (.contractCheck.undeclaredTouches|join(","))' "ok lib/evil.ts"
+if grep -Fq -- "repos/acme/app/pulls/7 -H Accept: application/vnd.github.full+json" "$T/gh.log"; then ok "#422: pulls/7 is read with the full+json media type, for body_html"
+else bad "#422: pulls/7 is read with the full+json media type" "$(cat "$T/gh.log")"; fi
+cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts` <!-- note -->\n'; runj
+rc_is "#422: a name beside an inline comment counts, as GitHub shows it: rc 0" 0
+jq 'del(.body_html)' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; runj
+rc_is "#422: no body_html: the markdown body alone clears nothing: rc 1" 1
+has "  …and contract-check says so" 'The markdown body alone clears nothing'
 CLOSING="$ISSUE_1_CLOSING" view
 IC_OPS=nouser ic_fixture trusted; jq 'del(.rest["/repos/acme/app/contents/.claude/engsys-operators.yml?ref=main"])' "$T/ic.json" >"$T/ic.new" && mv "$T/ic.new" "$T/ic.json"; runj
 rc_is "R2: no operator file and GET /user 403: rc 1, never read as no meta" 1
@@ -1088,7 +1104,8 @@ for p in Docs/Specs/approved.md docs/specs/approved.MD; do
   ic_fixture trusted; CLOSING='[]' view; runj
   jq_is "contract off: src/a.ts plus an added $p is gated" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + (.specGate.files|join(","))' "spec_edit true $p"
   CLOSING="$ISSUE_1_CLOSING" view
-  jq --arg p "$p" '.body = "Closes #1\n\n### Co-commit justification\n\n- `\($p)`: needed\n"' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"; runj
+  # shellcheck disable=SC2016 # the backticks are markdown, not command substitution
+  pr_body "$(printf 'Closes #1\n\n### Co-commit justification\n\n- `%s`: needed' "$p")"$'\n'; runj
   jq_is "  …and contract on (touches src/**) with a co-commit justification" '.specGate.kind + " " + (.specGate.gated|tostring) + " " + (.specGate.files|join(",")) + " " + (has("contractCheck")|tostring)' "spec_edit true $p true"
 done
 echo "  a cited spec with a space in its name is found on the base (#330 V-2, group C)"

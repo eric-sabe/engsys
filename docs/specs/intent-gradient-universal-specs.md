@@ -690,35 +690,40 @@ When several apply, the lowest exit code above 1 wins.
   `spec_not_shipped` unless the diff sets that spec to `shipped` with a non-empty Outcome.
 - **Bug regression test.** At `--phase pr`, the bug spec's `CT-*` id must appear in an added line of the
   diff, else `regression_test_missing`.
-- **Co-commit justification (NA-SDD-4, as tightened by #387).** At `--phase pr` a changed file outside every
-  issue's `touches` is cleared only when a `### Co-commit justification` section of the PR body names it.
-  The rule is the exact path, as the diff lists it: case-sensitive, compared after the touches check's
-  normalization (backslashes to `/`, no leading `./`). A name is the content of an inline code span (``
-  `core/lib/x.mjs` ``) or a word with surrounding parentheses, quotes, asterisks and trailing punctuation
-  removed. A glob names only itself, so `core/**` clears nothing, and a short or relative name (`SKILL.md`)
-  names only itself. Only visible text counts, and the rule fails closed rather than parse CommonMark links.
-  HTML that can hide text is removed from the whole body first: comments, processing instructions,
-  declarations, CDATA, and raw-text or collapsed elements (`<script>`, `<style>`, `<template>`, `<details>`
-  and the like) up to their close. One that does not close hides the rest of the body, wherever it opens;
-  `<pre>` is stripped too. A section with any line that starts, after up to three spaces, with `<` before a
-  letter or `/` names nothing, and the error gives that line. A section is then read in units: a list item
-  (a bullet line up to the next bullet line or blank line) or a paragraph. A bullet line opens a unit only
-  where it could interrupt a paragraph, inside a list item too: not empty, and an ordered item only from 1.
-  A unit that holds `[`, `]`, a `<` before a letter, `/`, `!` or `?`, or an escaped backtick, outside its
-  code spans, names nothing, so a path inside link text does not count either. A unit that held hidden HTML
-  the strip removed also names nothing, since the removal can take visible link syntax with it when the
-  opener is literal on GitHub (in a code span or a fence). Code spans are matched by backtick run length. A
-  fenced code block is one unit and gets the same check, because a comment opened inside it can strip its
-  closing line. The heading is `##` to `####` and `Co-commit justification` on one line that starts with
-  `#`; lines end only at `\n`, `\r\n` or `\r`. A heading inside a fenced code block is not one. A section
-  runs to the next heading of any level, ATX or setext, or to a `---` thematic break. A body may have
-  several sections, and their names add up. Each unnamed file fails `undeclared_touches`, is listed in
-  `unjustifiedTouches`, and the error gives the exact path to write and says when the body used a short name
-  or a sibling instead. When the strip hides a justification heading and the run never closes or no section
-  survives, or an unclosed opener starts inside a section (before the next heading), the error names the
-  opener and its line. `verifyContract` applies the rule, and the start gate lists a rename's two paths
-  (`git diff --no-renames`) as preflight does (`previous_filename`), so the start gate (`start-gate.mjs
-  --phase pr --pr-body-file`) and Merge Monster's preflight (the PR's own body) agree.
+- **Co-commit justification (NA-SDD-4, as tightened by #387, read from GitHub's rendering by #422).** At
+  `--phase pr` a changed file outside every issue's `touches` is cleared only when a `### Co-commit
+  justification` section of the PR body, as GitHub renders it, names it. The rule is the exact path, as
+  the diff lists it: case-sensitive, compared after the touches check's normalization (backslashes to `/`,
+  no leading `./`). The text is GitHub's HTML of the body, never its markdown: the merge gate reads
+  `body_html` from the pulls/N read that pins the head (the full+json media type), and the start gate
+  renders the `--pr-body-file` through `POST /markdown` (gfm, with the repository as context).
+  contract-check takes it as `--pr-body-html-file`, so it stays a static analyzer (`NA-SDD-2`). A render
+  that fails fails the check at both gates, as a failed contract fetch does, and the markdown body alone
+  clears nothing: the error names `--pr-body-html-file`. A section starts after an `h2`, `h3` or `h4`
+  whose text is `Co-commit justification` in any letter case, and runs to the next heading of any level. A
+  name is the whole text of an inline `code` element, or a word of the other text with surrounding
+  brackets, quotes, asterisks, tildes and trailing punctuation removed; link text counts. Text counts only
+  inside elements GitHub uses for ordinary text (paragraphs, lists, links, emphasis, code, tables, quotes
+  and the wrappers GitHub puts around headings, code blocks and tables), each with no class outside the
+  set GitHub gives them and no `hidden`, `style` or `aria-hidden` attribute and no `dir` other than `auto`
+  (#427 review). Everything else names nothing, an element the reader does not know included: an attribute
+  (a link's address or title, an image's alt text), a collapsed `<details>` and its summary, struck text,
+  a ruby annotation, the source of a code block GitHub draws as a diagram, map, model or formula
+  (`mermaid`, `math`, `geojson`, `topojson`, `stl`), and text outside every element. A heading opens a
+  section only when none of its text is hidden, and a closing tag out of order ends the reading. A section
+  names nothing when its source, hidden markup included, or the top-level element that holds its heading
+  contains a bidirectional control character (Unicode `Bidi_Control`: U+061C, U+200E, U+200F, U+202A to
+  U+202E, U+2066 to U+2069) or a strong right-to-left character (U+0590 to U+08FF, U+FB1D to U+FDFF,
+  U+FE70 to U+FEFF, U+10800 to U+10FFF, U+1E800 to U+1EFFF). Either can make the page draw a path in
+  another order than the check reads it, and the error names each such character by code point (#427
+  re-reviews). A glob names only itself, so `core/**` clears nothing, and a short or relative name
+  (`SKILL.md`) names only itself. A body may have several sections, and their names add up. Each unnamed
+  file fails `undeclared_touches`, is listed in `unjustifiedTouches`, and the error gives the exact path
+  to write and says when the body used a short name or a sibling instead. `verifyContract` applies the
+  rule, and the start gate lists a rename's two paths (`git diff --no-renames`) as preflight does
+  (`previous_filename`), so the two gates agree. #422 removed the markdown reader of #387 (the whole-body
+  HTML strip, the units, the section-wide HTML ban and the hidden-section diagnostics): GitHub's sanitized
+  HTML already shows what a reader sees, and the strip and the parse could disagree with it.
 - **`core/lib/tripwire-paths.mjs`** (new) is the one shared path list: migrations and schema,
   `.github/**`, IaC and Docker, auth paths, prompt and model files, the § 5 control paths, dependency
   manifests and lockfiles. Used by bug escalation and by `/promote`'s pre-pass. Each entry names the
@@ -1358,6 +1363,27 @@ Decisions recorded before closeout:
     both explain their files: #399 ("`core/lib/issue-contract.mjs` and its test") and #375 (short names
     such as `SKILL.md`). Exact paths stay. The error gives the exact path to write and says when the body
     used a short name or a sibling, and the docs say both forms name nothing.
+- **#422: the co-commit justification is read from GitHub's rendering (operator decision, 2026-12-13).**
+  - Seven review rounds on PR #407 each found a way the markdown reader's strip and parse could disagree with
+    the page GitHub shows. Of the three options (a fence-aware strip, a vendored CommonMark parser, GitHub's
+    own rendering), the operator chose GitHub's rendering: only it makes "names a file" mean exactly "a
+    reader of the PR page sees it".
+  - A failed render fails closed at both gates. A caller that passes only the markdown body gets nothing
+    cleared, and the error names the fix. Text inside a collapsed `<details>` names nothing.
+  - The PR #427 review found text that GitHub's HTML keeps and the page hides: a ruby `<rp>`, the source
+    of a mermaid, math, geojson or stl block, and a heading inside a collapsed `<details>`. The reader now
+    counts text only inside an allowlist of elements and classes, so an element it does not know names
+    nothing. Struck text names nothing too (review ruling, 2026-12-13): a reader takes strikethrough as
+    "not this". The re-review found that bidirectional control characters can make the page draw
+    `core/bar.js` as `sj.rab/eroc`; a section holding one names nothing, and so does text under a `dir`
+    other than `auto`, the markup form of the same control (review rulings, 2026-12-13). A second
+    re-review found that a control inside `<sup>`, `<kbd>`, `<del>` or `<sub>` still acts, and that one
+    Hebrew or Arabic letter can turn a `dir="auto"` list right to left. The scan now covers the section's
+    whole source with no exemptions, and a strong right-to-left character voids the section too.
+  - Honest forms the markdown reader rejected now count: a name beside an inline comment, a markdown link to
+    the file, HTML elsewhere in the section, a tag quoted in backticks above the section. Every body from the
+    #407 reviews and round tests is a regression row checked against GitHub's recorded rendering
+    (`tests/fixtures/co-commit-render`).
 
 ### Operator decisions, 2026-12-10 (P9 review, PR #391)
 
