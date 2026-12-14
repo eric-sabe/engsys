@@ -25,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../lib/yaml.cjs';
 import { isMainEntry } from '../lib/is-main.mjs';
+import { exitAfterFlush } from '../lib/exit-after-flush.mjs';
 
 const REQUIRED_ARRAY_KEYS = ['globs', 'stacks', 'roles', 'keywords', 'supersedes'];
 const SCHEMA_KEYS = new Set([...REQUIRED_ARRAY_KEYS, 'security']);
@@ -115,5 +116,5 @@ function main(argv, { cwd = process.cwd(), out = console.log, err = console.erro
 }
 
 if (isMainEntry(import.meta.url)) {
-	process.exit(main(process.argv.slice(2)));
+	exitAfterFlush(main(process.argv.slice(2))); // engsys#418: never process.exit() over a pipe with output pending
 }
