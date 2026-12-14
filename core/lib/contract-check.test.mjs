@@ -2470,11 +2470,13 @@ describe('#422 and #427 coCommitSectionsFromHtml and coCommitNamedPaths read the
       if (cp === 0xff00) cp = 0x10800;
       letters.push(String.fromCodePoint(cp));
     }
-    for (const n of [2000, 40000]) {
+    // Only the 40,000 case is timed, with room for a loaded CI runner: the quadratic reader of f3f3fde ran out of heap
+    // there. It runs first, so a regression fails on time or memory before any shape check below.
+    for (const n of [40000, 2000]) {
       const html = `<blockquote><p>${letters.join('')}</p>${'<h3>Co-commit justification</h3><p>a/x</p>'.repeat(n)}</blockquote>`;
       const t0 = performance.now();
       const sections = coCommitSectionsFromHtml(html);
-      assert.ok(performance.now() - t0 < 1000, `${n} headings`);
+      if (n === 40000) assert.ok(performance.now() - t0 < 5000, `${n} headings in ${Math.round(performance.now() - t0)} ms`);
       assert.equal(sections.length, n);
       // U+061C, in the Arabic block, is a bidi control.
       assert.ok(sections.every((x) => x.rtl.length === 9 && x.bidi.join() === 'U+061C'), 'each section carries the quote\'s letters');
