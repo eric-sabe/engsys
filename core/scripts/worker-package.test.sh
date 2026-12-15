@@ -210,8 +210,8 @@ set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb4 --base -x 
 [ "$rc" -eq 2 ] && grep -q 'is not a ref' <<<"$OUT" && say ok "--base -x is refused" || say no "--base -x (rc $rc)"
 NEXT="$(wpnb 244 --role implement --provider test --run-id nb5 --base refs/remotes/origin/main 2>&1 | grep '^Next:')"
 RP="$(cd "$T" && pwd -P)"
-if grep -Eq "^Next: node ($T|$RP)/proj/\.claude/scripts/worker-run\.mjs --package ($T|$RP)/nbwt/tmp/worker-package/nb5 --expect-package-hash [0-9a-f]{64}$" <<<"$NEXT"; then
-  say ok "round 2 N2: the Next: hint names worker-run and the package by absolute path"
+if grep -Eq "^Next: node \.claude/scripts/worker-run\.mjs --package ($T|$RP)/nbwt/tmp/worker-package/nb5 --expect-package-hash [0-9a-f]{64}$" <<<"$NEXT"; then
+  say ok "round 2 N2: the Next: hint names worker-run as the allowlist does (.claude/scripts/worker-run.mjs) and the package by absolute path"
 else say no "the Next: hint is not absolute: $NEXT"; fi
 git worktree remove --force "$T/nbwt"
 

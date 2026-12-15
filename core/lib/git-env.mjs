@@ -77,7 +77,49 @@ export function appendGitConfig(env, key, value) {
  * child will otherwise get; its own `GIT_CONFIG_*` entries are kept.
  */
 export function historyLockedEnv(env) {
-  return appendGitConfig({ ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' }, 'core.commitGraph', 'false');
+  const out = { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' };
+  // Two more ways an inherited environment turns the commit-graph back on (review-435 round 3): GIT_TEST_COMMIT_GRAPH,
+  // and a core.commitGraph entry in GIT_CONFIG_PARAMETERS (`git -c`), which git reads after GIT_CONFIG_COUNT's entries.
+  delete out.GIT_TEST_COMMIT_GRAPH;
+  if (out.GIT_CONFIG_PARAMETERS !== undefined) {
+    const kept = withoutConfigKey(String(out.GIT_CONFIG_PARAMETERS), 'core.commitgraph');
+    if (kept === null || kept === '') delete out.GIT_CONFIG_PARAMETERS; // unparsable: drop it whole rather than guess
+    else out.GIT_CONFIG_PARAMETERS = kept;
+  }
+  return appendGitConfig(out, 'core.commitGraph', 'false');
+}
+
+/**
+ * GIT_CONFIG_PARAMETERS (git's `-c` list: space-separated entries `'key'='value'` or `'key=value'`, each part
+ * single-quoted, with `'\''` for a quote and `'\!'` for a `!`, as git's sq_quote writes it) without the entries
+ * whose key is `key` (case-insensitive). null when the text does not parse.
+ */
+export function withoutConfigKey(params, key) {
+  const quoted = /'((?:[^']|'\\[!']')*)'/y;
+  const unq = (s) => s.replace(/'\\([!'])'/g, '$1');
+  const kept = [];
+  let i = 0;
+  while (i < params.length) {
+    if (params[i] === ' ') { i += 1; continue; }
+    const start = i;
+    quoted.lastIndex = i;
+    const k = quoted.exec(params);
+    if (!k) return null;
+    i = quoted.lastIndex;
+    let name = unq(k[1]);
+    if (params[i] === '=') {
+      quoted.lastIndex = i + 1;
+      const v = quoted.exec(params);
+      if (!v) return null;
+      i = quoted.lastIndex;
+    } else {
+      const eq = name.indexOf('=');
+      if (eq >= 0) name = name.slice(0, eq);
+    }
+    if (i < params.length && params[i] !== ' ') return null;
+    if (name.trim().toLowerCase() !== key.toLowerCase()) kept.push(params.slice(start, i));
+  }
+  return kept.join(' ');
 }
 
 /**
