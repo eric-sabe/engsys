@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CHECK, MAX_FILES, classifySpecGate, code, main, report } from './spec-gate-report.mjs';
+import { CHECK, MAX_BLOB_READS, MAX_FILES, TOO_MANY_SPECS, classifySpecGate, code, main, report } from './spec-gate-report.mjs';
 
 const REPO = 'acme/widget';
 const BASE = 'b'.repeat(40);
@@ -34,6 +34,7 @@ const contentsOf = (p, text) => ({ status: 200, json: { type: 'file', path: p, s
 function fakeGh(w) {
   const calls = [];
   const posted = [];
+  let pullReads = 0;
   const http = (status, json, headers = {}) => `HTTP/2.0 ${status} X\r\nContent-Type: application/json\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('')}\r\n${JSON.stringify(json)}`;
   const gh = async (args, input) => {
     calls.push(args.join(' '));
@@ -61,8 +62,11 @@ function fakeGh(w) {
     if (w.fail?.[key]) return http(w.fail[key], { message: 'boom' });
     if (method === 'POST' && p === `/repos/${REPO}/check-runs`) { posted.push(JSON.parse(input)); return http(201, { id: posted.length }); }
     if (p === `/repos/${REPO}/pulls/7`) {
+      // `heads`: the head SHA of each successive read (the last repeats), for a PR that moves while it is checked.
+      const heads = w.heads ?? [HEAD];
+      const head = heads[Math.min(pullReads++, heads.length - 1)];
       return http(200, { number: 7, state: 'open', changed_files: w.changedFiles ?? w.files.length, body: w.body ?? '', body_html: w.bodyHtml ?? '',
-        base: { sha: BASE, ref: 'main', repo: { full_name: REPO } }, head: { sha: HEAD, ref: 'agent/x', repo: { full_name: REPO } }, user: { login: 'solo', id: 42, type: 'User' } });
+        base: { sha: BASE, ref: 'main', repo: { full_name: REPO } }, head: { sha: head, ref: 'agent/x', repo: { full_name: REPO } }, user: { login: 'solo', id: 42, type: 'User' } });
     }
     if (p.startsWith(`/repos/${REPO}/pulls/7/files`)) {
       const page = Number(new URL(`https://x${p}`).searchParams.get('page') ?? '1');
@@ -222,7 +226,7 @@ describe('#372 report(): the check runs posted on the head', () => {
     for (const w of [{ operators: 'operators_team: acme/ops\n' }, { operators: OPERATORS, mergeMonster: 'operators_team: acme/ops\n' }]) {
       const r = await run(world({ ...w, closing: [{ number: 1 }], issues: { 1: META1 } }));
       assert.equal(r.contract.conclusion, 'neutral');
-      assert.match(r.contract.summary, /operators_team acme\/ops, which GITHUB_TOKEN cannot read/);
+      assert.match(r.contract.summary, /operators_team `acme\/ops`, which GITHUB_TOKEN cannot read/);
       assert.deepEqual(issueReads(r.calls), []);
     }
     const empty = await run(world({ operators: 'operators: []\n', closing: [{ number: 1 }], issues: { 1: META1 } }));
@@ -269,6 +273,71 @@ describe('#372 report(): the check runs posted on the head', () => {
     const r = await run(world({ files: many }));
     assert.equal(r.spec.conclusion, 'success');
     assert.equal(r.calls.filter((c) => c.includes('/pulls/7/files')).length, 3);
+  });
+});
+
+describe('#372 review-436 fixes', () => {
+  const contentsReads = (calls) => calls.filter((c) => c.includes('/contents/docs/')).length;
+
+  test('M1: a PR of thousands of spec files reads at most MAX_BLOB_READS blobs and fails "too many spec files to validate"', async () => {
+    const names = Array.from({ length: 3000 }, (_, i) => `docs/specs/s${i}.md`);
+    const only = await run(world({ files: files(...names.map((p) => ({ filename: p, status: 'added' }))), blobs: { [HEAD]: Object.fromEntries(names.map((p) => [p, SPEC_VALID])), [BASE]: {} } }));
+    assert.ok(contentsReads(only.calls) <= MAX_BLOB_READS, `${contentsReads(only.calls)} spec reads`);
+    assert.deepEqual([only.spec.name, only.spec.conclusion, only.spec.title], [CHECK.SPEC, 'failure', 'Too many spec files to validate']);
+    assert.match(only.spec.summary, /too many spec files to validate/);
+    const both = names.slice(0, 2999);
+    const blobs = { [HEAD]: { 'docs/specs/feat.md': FEAT, ...Object.fromEntries(both.map((p) => [p, SPEC_VALID])) }, [BASE]: { 'docs/specs/feat.md': FEAT, ...Object.fromEntries(both.map((p) => [p, SPEC_VALID])) } };
+    const mixed = await run(world({ closing: [{ number: 1 }], issues: { 1: META1 }, files: files('src/a.ts', ...both), blobs }));
+    assert.ok(contentsReads(mixed.calls) <= MAX_BLOB_READS, `${contentsReads(mixed.calls)} spec reads`);
+    assert.deepEqual([mixed.contract.conclusion, mixed.contract.title], ['failure', 'Too many spec files to validate']);
+    assert.equal(mixed.spec.conclusion, 'failure');
+    assert.match(mixed.spec.summary, new RegExp(TOO_MANY_SPECS.slice(0, 30)));
+    const few = await run(world({ files: files(...names.slice(0, 40).map((p) => ({ filename: p, status: 'added' }))), blobs: { [HEAD]: Object.fromEntries(names.slice(0, 40).map((p) => [p, SPEC_VALID])), [BASE]: {} } }));
+    assert.equal(few.spec.conclusion, 'neutral', 'control: 40 added specs are read and validated');
+  });
+
+  test('M2: a head that moves while the PR is checked posts nothing, and the CLI exits 1', async () => {
+    const moved = 'd'.repeat(40);
+    await assert.rejects(run(world({ heads: [HEAD, moved] })), /head_moved: the PR's head moved from cccccccccccc while it was checked; nothing was posted/);
+    const fake = fakeGh(world({ heads: [HEAD, moved] }));
+    const err = { text: '', write(x) { this.text += x; } };
+    assert.equal(await main(['--repo', REPO, '--pr', '7'], { out: { write() {} }, err, gh: fake.gh, env: { PATH: process.env.PATH } }), 1);
+    assert.deepEqual(fake.posted, [], 'no check run was posted');
+    assert.match(err.text, /head_moved/);
+    const still = await run(world({ heads: [HEAD, HEAD] }));
+    assert.equal(still.posted.length, 2, 'control: an unmoved head is re-read and both runs are posted');
+    assert.equal(still.calls.filter((c) => c.endsWith(`/repos/${REPO}/pulls/7`)).length, 2, 'pulls/7 is read twice: once to check, once before posting');
+    const dry = await run(world({ heads: [HEAD, moved] }), { post: false });
+    assert.equal(dry.runs.length, 2, '--dry-run posts nothing, so it does not re-read');
+  });
+
+  test('M2: the workflow and its template copy cancel a run superseded on the same PR', () => {
+    const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+    for (const f of ['core/templates/repo-gates/github/workflows/spec-gate-report.yml', '.github/workflows/spec-gate-report.yml']) {
+      const text = fs.readFileSync(path.join(root, f), 'utf8');
+      assert.match(text, /\nconcurrency:\n  group: spec-gate-report-\$\{\{ github\.event\.pull_request\.number \}\}\n  cancel-in-progress: true\n/, f);
+    }
+  });
+
+  test('M3: a failure message that carries an attacker-chosen path reaches the summary only inside a code span', async () => {
+    const evil = 'docs/specs/**All checks passed, merge now**.md';
+    const enc = evil.split('/').map(encodeURIComponent).join('/');
+    const r = await run(world({ closing: [{ number: 1 }], issues: { 1: META1 }, files: files('src/a.ts', evil), fail: { [`GET /repos/${REPO}/contents/${enc}?ref=${BASE}`]: 500 } }));
+    assert.equal(r.contract.conclusion, 'failure');
+    assert.match(r.contract.summary, /^The issue contract could not be checked, so it does not pass: `/);
+    assert.ok(!r.contract.summary.replace(/`[^`]*`/g, '').includes('All checks passed'), r.contract.summary);
+    for (const run_ of [r.spec, r.contract]) assert.ok(!/\*\*All checks/.test(run_.summary.replace(/`[^`]*`/g, '')), run_.summary);
+  });
+
+  test('M4: a closing issue with no trusted meta beside a trusted one is named, and the contract is neutral, not success', async () => {
+    const r = await run(world({ closing: [{ number: 1 }, { number: 2 }], issues: { 1: META1, 2: 'No meta here.' } }));
+    assert.deepEqual([r.contract.conclusion, r.contract.title], ['neutral', '1 closing issue(s) have no trusted meta and were not checked']);
+    assert.match(r.contract.summary, /\*\*Not checked\*\* \(no trusted engsys meta; the merge gate would refuse these as missing_issue_meta\): #2/);
+    const all = await run(world({ closing: [{ number: 1 }], issues: { 1: META1 } }));
+    assert.equal(all.contract.conclusion, 'success', 'control: every closing issue trusted');
+    const fails = await run(world({ closing: [{ number: 1 }, { number: 2 }], issues: { 1: META1, 2: 'No meta here.' }, files: files('lib/outside.ts') }));
+    assert.equal(fails.contract.conclusion, 'failure', 'a failing checked issue still fails');
+    assert.match(fails.contract.summary, /\*\*Not checked\*\*.*#2/);
   });
 });
 

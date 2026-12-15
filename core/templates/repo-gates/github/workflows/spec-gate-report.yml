@@ -33,6 +33,12 @@ on:
 
 permissions: {}
 
+# A newer run for the same PR cancels this one; the script also re-reads the head before posting and posts nothing if
+# it moved, so a verdict is never posted for a head it did not judge.
+concurrency:
+  group: spec-gate-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   spec-gate-report:
     name: spec-gate-report

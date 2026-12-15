@@ -112,6 +112,15 @@ the PR head: the file list and the spec texts at the head come from the API. Its
 `GITHUB_TOKEN`, no secret, with `contents: read`, `pull-requests: read`, `issues: read` and `checks: write`
 (a neutral check run on the head needs the last one).
 
+It runs when the pull request is opened, pushed to, reopened, marked ready or has its title or body edited.
+Editing a closing issue, or linking one from the pull request's sidebar, does not re-run it: push again or
+edit the body to refresh the checks. Because `pull_request_target` always runs the default branch's copy of
+the workflow and the script, a pull request that changes either is judged by the copies already merged. A
+newer run for the same pull request cancels an older one, and a run whose head moved before it posted posts
+nothing. One run reads at most 100 spec files through the contents API; past that, both checks fail with
+"too many spec files to validate". A closing issue with no trusted engsys meta is named in the "issue
+contract" summary and leaves it neutral, since only the merge gate can refuse it.
+
 ## The precheck skeleton
 
 `precheck.sh.tmpl` keeps the *machinery* and leaves you the *table*. You edit only the CONFIG block:

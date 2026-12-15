@@ -24,10 +24,14 @@
 // spec gate needs no operator identity and always runs. Host sources never take part: issue reads run with an
 // environment that holds only PATH, the token and an empty HOME.
 //
+// It reads at most MAX_BLOB_READS spec blobs per run, and re-reads the PR before posting: if its head moved, it posts
+// nothing and exits 1.
+//
 // It posts up to two check runs on the PR's head SHA:
 //   - "spec gate: operator approval needed" (neutral) when the spec gate holds the PR, or "spec gate" (success) when it
 //     does not. A new frontmatter error, or inputs that cannot be read, conclude failure, with the reason.
-//   - "issue contract": success, failure (with the paths outside `touches`), or neutral (with why it did not run).
+//   - "issue contract": success, failure (with the paths outside `touches`), or neutral (with why it did not run, or
+//     naming the closing issues with no trusted meta, which it could not check).
 // The operator's own merge is the approval: there is no approval path, label or review that clears a check run.
 // Exit 0 when the check runs were posted (or printed, with --dry-run), 1 when they could not be, 2 bad arguments.
 //
@@ -49,6 +53,13 @@ const { parseYaml } = createRequire(import.meta.url)('../lib/yaml.cjs');
 
 /** GitHub lists at most this many files of a PR; a longer PR cannot be classified. */
 export const MAX_FILES = 3000;
+/**
+ * The most spec reads through the contents API one run makes (review-436 M1). A fork PR can change thousands of spec
+ * files, and each would cost one or two reads per push against the repository's hourly API budget, which other
+ * workflows share. Past it, both checks conclude failure with TOO_MANY_SPECS.
+ */
+export const MAX_BLOB_READS = 100;
+export const TOO_MANY_SPECS = `too many spec files to validate: this PR needs more than ${MAX_BLOB_READS} spec reads through the contents API`;
 /** The check run names (Architecture § 8, #372). */
 export const CHECK = Object.freeze({ GATED: 'spec gate: operator approval needed', SPEC: 'spec gate', CONTRACT: 'issue contract' });
 /** A spec_only path: a top-level docs/specs/<name>.md, as preflight's DOCS_ONLY_RE. */
@@ -144,7 +155,11 @@ async function readClosing(api, repo, pr) {
  * percent-encoded, the answer naming exactly that path, base64, at most 1 MiB. → { text } | { absent: true } |
  * { notRegular: true }; throws on anything else.
  */
-export async function fetchBlob(api, repo, sha, p) {
+export async function fetchBlob(api, repo, sha, p, budget = null) {
+  if (budget) {
+    if (!(budget.left > 0)) throw new Error(TOO_MANY_SPECS);
+    budget.left -= 1;
+  }
   const enc = p.split('/').map(encodeURIComponent).join('/');
   const { status, json } = await api.request('GET', `/repos/${repo}/contents/${enc}?ref=${sha}`);
   if (status === 404) return { absent: true };
@@ -163,21 +178,21 @@ const frontmatterErrors = (text) => validateSpecFrontmatter(parseSpecFrontmatter
 /**
  * Each changed spec validated at the head, an error the same path's base blob already has being a warning (preflight's
  * validate_specs). `entries`: [{ status, filename }]. → { errors: [string], warnings: [string] }; throws on a read
- * failure, and an entry that is not a regular file at the head is an error.
+ * failure and past the read `budget` ({ left }), and an entry that is not a regular file at the head is an error.
  */
-export async function validateSpecs(api, repo, { headSha, baseSha, entries }) {
+export async function validateSpecs(api, repo, { headSha, baseSha, entries, budget = null }) {
   const errors = [];
   const warnings = [];
   for (const { status, filename: p } of entries) {
     if (status === 'removed') continue;
-    const head = await fetchBlob(api, repo, headSha, p);
+    const head = await fetchBlob(api, repo, headSha, p, budget);
     if (head.notRegular) { errors.push(`${p}: not a regular file at the head (a symlink, a submodule or a directory)`); continue; }
     if (head.absent) throw new Error(`${p} is missing at the head ${headSha.slice(0, 12)}`);
     const headErrs = frontmatterErrors(head.text);
     if (!headErrs.length) continue;
     let baseErrs = [];
     if (!['added', 'renamed', 'copied'].includes(status)) {
-      const base = await fetchBlob(api, repo, baseSha, p);
+      const base = await fetchBlob(api, repo, baseSha, p, budget);
       if (base.text !== undefined) baseErrs = frontmatterErrors(base.text);
       else if (base.notRegular) throw new Error(`${p} at the base ${baseSha.slice(0, 12)} is not a regular file`);
     }
@@ -206,8 +221,8 @@ export async function committedOperatorSource(api, repo) {
   const file = committed.files.mergeMonster ?? committed.files.operators;
   if (!file) return { neutral: 'no operator source on the default branch: commit .claude/engsys-operators.yml (or a .claude/merge-monster.yml with operators) to check issue contracts' };
   const keys = operatorKeys(file.text, file.source);
-  if (keys.operatorsTeam) return { neutral: `the operator source on the default branch is operators_team ${keys.operatorsTeam}, which GITHUB_TOKEN cannot read (org teams need a token with Members: read): the issue contract is not checked` };
-  if (!keys.operators.length) return { neutral: `the operator source on the default branch (${file.source}) names no operator` };
+  if (keys.operatorsTeam) return { neutral: `the operator source on the default branch is operators_team ${code(keys.operatorsTeam)}, which GITHUB_TOKEN cannot read (org teams need a token with Members: read): the issue contract is not checked` };
+  if (!keys.operators.length) return { neutral: `the operator source on the default branch (${code(file.source)}) names no operator` };
   let globs = [];
   if (committed.files.mergeMonster) {
     const cfg = parseYaml(String(committed.files.mergeMonster.text ?? ''));
@@ -222,9 +237,10 @@ export async function committedOperatorSource(api, repo) {
 
 /**
  * contract-check for the trusted closing issues, on API snapshots (preflight's contract step, here for every trusted
- * meta, schema 1 included). → { neutral } | { verdict } (verifyContract's result) | { failure }.
+ * meta, schema 1 included). → { neutral } | { verdict, unchecked } | { failure }. `unchecked` lists the closing issues with
+ * no trusted meta (review-436 M4), which contract-check could not judge.
  */
-async function issueContract({ api, gh, repo, pull, files, closing, env, cwd }) {
+async function issueContract({ api, gh, repo, pull, files, closing, env, cwd, budget = null }) {
   let source;
   try { source = await committedOperatorSource(api, repo); } catch (e) { return { failure: `the operator config on the default branch could not be read: ${e?.message ?? e}` }; }
   if (source.neutral) return { neutral: source.neutral };
@@ -233,12 +249,14 @@ async function issueContract({ api, gh, repo, pull, files, closing, env, cwd }) 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-gate-run-'));
   try {
     const contracts = [];
+    const unchecked = [];
     for (const n of closing.issues) {
       const { doc, config } = await fetchIssue({ number: n, repo, cwd, env: cleanEnv(env, home), gh });
       const unreadable = doc.status !== 'ok' || typeof doc.issue?.body !== 'string' || (doc.unreadable ?? []).length > 0;
       if (unreadable) return { failure: `the trust of issue #${n} could not be decided (${doc.status !== 'ok' ? `status ${doc.status}` : (doc.unreadable ?? []).map((u) => u.where).join(', ') || 'its body was not returned'})` };
       const record = contractRecord(doc, config);
       if (record.meta) contracts.push(record);
+      else unchecked.push(n);
     }
     if (!contracts.length) return { neutral: `no closing issue (${closing.issues.map((n) => `#${n}`).join(', ')}) has a trusted engsys meta` };
     // Each spec the contract needs, as preflight reads them: the cited ones at the base and the head, and every changed
@@ -254,7 +272,7 @@ async function issueContract({ api, gh, repo, pull, files, closing, env, cwd }) 
       const added = files.some((f) => f.filename === p && ['added', 'renamed', 'copied'].includes(f.status));
       for (const [side, sha, snap] of [['base', pull.base.sha, baseSnap], ['head', pull.head.sha, headSnap]]) {
         if (side === 'head' && !cited.includes(p)) continue;
-        const blob = await fetchBlob(api, repo, sha, p);
+        const blob = await fetchBlob(api, repo, sha, p, budget);
         if (blob.notRegular) return { failure: `${p} at the ${side} is not a regular file` };
         if (blob.text !== undefined && (side === 'head' || !added)) snap[p] = blob.text;
       }
@@ -265,7 +283,7 @@ async function issueContract({ api, gh, repo, pull, files, closing, env, cwd }) 
       prBody: typeof pull.body === 'string' ? pull.body : '', prBodyHtml: typeof pull.body_html === 'string' ? pull.body_html : null,
       sensitiveGlobs: source.globs,
     });
-    return { verdict };
+    return { verdict, unchecked };
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(work, { recursive: true, force: true });
@@ -280,6 +298,7 @@ const list = (xs, max = 50) => xs.slice(0, max).map((x) => `- ${code(x)}`).join(
 
 /** The spec gate's check run from its classification and validation. */
 export function specGateRun({ gate, validation = { errors: [], warnings: [] }, error = null }) {
+  if (error === TOO_MANY_SPECS) return { name: CHECK.SPEC, conclusion: 'failure', title: 'Too many spec files to validate', summary: `The spec gate does not pass: ${TOO_MANY_SPECS}. Split the PR.` };
   if (error) return { name: CHECK.SPEC, conclusion: 'failure', title: 'The spec gate could not decide', summary: `The spec gate could not read its inputs, so it does not pass: ${code(error)}` };
   const notes = [
     ...(validation.errors.length ? ['', '**Spec frontmatter errors at the head:**', list(validation.errors)] : []),
@@ -301,14 +320,27 @@ export function specGateRun({ gate, validation = { errors: [], warnings: [] }, e
   };
 }
 
-/** The issue contract's check run. */
+/**
+ * The issue contract's check run. Untrusted text (paths, messages that may carry them) reaches the summary only through
+ * code() and list() (review-436 M3); `neutral` texts are built from the default branch's committed config, its
+ * values code()d where they are made.
+ */
 export function contractRun(result) {
   if (result.neutral) return { name: CHECK.CONTRACT, conclusion: 'neutral', title: 'The issue contract was not checked', summary: result.neutral };
-  if (result.failure) return { name: CHECK.CONTRACT, conclusion: 'failure', title: 'The issue contract could not be checked', summary: `${result.failure}. It does not pass.` };
+  if (result.failure === TOO_MANY_SPECS) return { name: CHECK.CONTRACT, conclusion: 'failure', title: 'Too many spec files to validate', summary: `The issue contract does not pass: ${TOO_MANY_SPECS}. Split the PR.` };
+  if (result.failure) return { name: CHECK.CONTRACT, conclusion: 'failure', title: 'The issue contract could not be checked', summary: `The issue contract could not be checked, so it does not pass: ${code(result.failure)}` };
   const v = result.verdict;
+  const unchecked = Array.isArray(result.unchecked) ? result.unchecked.filter((n) => Number.isSafeInteger(n)) : [];
+  const uncheckedNote = unchecked.length
+    ? ['', `**Not checked** (no trusted engsys meta; the merge gate would refuse these as missing_issue_meta): ${unchecked.map((n) => `#${n}`).join(', ')}`]
+    : [];
   if (v.ok) {
     const permitted = v.undeclaredTouches.length ? ['', 'Permitted by the co-commit justification:', list(v.undeclaredTouches)] : [];
-    return { name: CHECK.CONTRACT, conclusion: 'success', title: 'The diff stays within the closing issues\' touches', summary: ['contract-check passed for every closing issue with a trusted meta.', ...permitted, ...(v.warnings.length ? ['', 'Warnings:', list(v.warnings)] : [])].join('\n') };
+    const warnings = v.warnings.length ? ['', 'Warnings:', list(v.warnings)] : [];
+    if (unchecked.length) {
+      return { name: CHECK.CONTRACT, conclusion: 'neutral', title: `${unchecked.length} closing issue(s) have no trusted meta and were not checked`, summary: ['contract-check passed for the closing issues with a trusted meta, but not every closing issue has one.', ...uncheckedNote, ...permitted, ...warnings].join('\n') };
+    }
+    return { name: CHECK.CONTRACT, conclusion: 'success', title: 'The diff stays within the closing issues\' touches', summary: ['contract-check passed for every closing issue, each with a trusted meta.', ...permitted, ...warnings].join('\n') };
   }
   const outside = v.unjustifiedTouches.length ? v.unjustifiedTouches : v.undeclaredTouches;
   return {
@@ -319,6 +351,7 @@ export function contractRun(result) {
       `contract-check: ${code(v.status)}.`,
       ...(outside.length ? ['', '**Paths outside `touches`:**', list(outside)] : []),
       '', 'Errors:', list(v.errors.map((e) => e.split('\n')[0]), 20),
+      ...uncheckedNote,
     ].join('\n'),
   };
 }
@@ -344,13 +377,14 @@ export async function report({ repo, pr, api, gh, env = process.env, cwd = proce
 
   let contract;
   let specEdits = null;
+  const budget = { left: MAX_BLOB_READS };
   if (readError) contract = { failure: readError };
   else {
     const first = classifySpecGate({ files, changedFiles: pull.changed_files, closingCount: closing.total });
     if (first.error) contract = { failure: first.detail };
     else if (first.kind === 'spec_only') contract = { neutral: 'a spec-only PR that closes no issue has no contract to check' };
     else {
-      try { contract = await issueContract({ api, gh, repo, pull, files, closing, env, cwd }); } catch (e) { contract = { failure: e?.message ?? String(e) }; }
+      try { contract = await issueContract({ api, gh, repo, pull, files, closing, env, cwd, budget }); } catch (e) { contract = { failure: e?.message ?? String(e) }; }
       if (contract.verdict) specEdits = contract.verdict.specEdits ?? [];
     }
   }
@@ -363,7 +397,7 @@ export async function report({ repo, pr, api, gh, env = process.env, cwd = proce
     else {
       const entries = (gate.kind === 'spec_only' ? files : files.filter((f) => isSpecPath(f.filename))).map((f) => ({ status: f.status, filename: f.filename }));
       try {
-        spec = specGateRun({ gate, validation: await validateSpecs(api, repo, { headSha, baseSha: pull.base.sha, entries }) });
+        spec = specGateRun({ gate, validation: await validateSpecs(api, repo, { headSha, baseSha: pull.base.sha, entries, budget }) });
       } catch (e) {
         spec = specGateRun({ error: e?.message ?? String(e) });
       }
@@ -371,6 +405,10 @@ export async function report({ repo, pr, api, gh, env = process.env, cwd = proce
   }
   const runs = [spec, contractRun(contract)];
   if (post) {
+    // The verdicts are for headSha. If the PR moved while they were made, post nothing (review-436 M2, preflight's
+    // head_moved): the run for the new head reports it. The workflow's concurrency group cancels this run too.
+    const again = await readPull(gh, repo, pr);
+    if (again?.head?.sha !== headSha) throw new Error(`head_moved: the PR's head moved from ${headSha.slice(0, 12)} while it was checked; nothing was posted`);
     for (const r of runs) {
       const { status, json } = await api.request('POST', `/repos/${repo}/check-runs`, {
         name: r.name, head_sha: headSha, status: 'completed', conclusion: r.conclusion, output: { title: r.title, summary: r.summary.slice(0, 60000) },
