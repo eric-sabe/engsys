@@ -770,6 +770,74 @@ if [ "$SBX" = 1 ]; then
   # a test would depend on the host's privacy settings, and an unsandboxed one already fails on a host that never
   # granted it.
 
+  # Preferences (review I5): cfprefsd would write the operator's real ~/Library/Preferences. A test-only domain; if the
+  # write ever lands, it is deleted (the domain and its plist) before the check.
+  PREF_DOMAIN="com.engsys-test.$$.$RANDOM"
+  REAL_PREFS="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')/Library/Preferences"
+  run_wt 0 "a preference write from inside (test-only domain) does not reach cfprefsd" anthropic "STUB_ACTION=sh:defaults write $PREF_DOMAIN k fromsandbox 2>&1; echo rc=\$?"
+  PREF_SEEN="$(defaults read "$PREF_DOMAIN" k 2>/dev/null || true)"
+  defaults delete "$PREF_DOMAIN" >/dev/null 2>&1 || true; rm -f "$REAL_PREFS/$PREF_DOMAIN.plist"
+  check "  …the domain has no value outside" test -z "$PREF_SEEN"
+  check "  …and defaults said it could not write" grep -q "Could not write domain" "$PKG/transcript.txt"
+  wt_reset
+
+  # The pasteboard (review M5): the next paste into a terminal would run what the worker put there. The test uses a
+  # private named pasteboard, never the general one, and releases it after.
+  PB_NAME="com.engsys-test.pb.$$.$RANDOM"
+  cat > "$T/pb.js" <<'EOF'
+ObjC.import('AppKit');
+function run(argv) {
+  const pb = $.NSPasteboard.pasteboardWithName(argv[1]);
+  if (argv[0] === 'write') { pb.clearContents; return pb.setStringForType(argv[2], $.NSPasteboardTypeString) ? 'wrote' : 'write-failed'; }
+  if (argv[0] === 'read') { const v = pb.stringForType($.NSPasteboardTypeString); return v.isNil() ? 'empty' : ObjC.unwrap(v); }
+  pb.releaseGlobally; return 'released';
+}
+EOF
+  run_wt 0 "a write to a named pasteboard from inside is refused" anthropic "STUB_ACTION=sh:osascript -l JavaScript $T/pb.js write $PB_NAME fromsandbox 2>&1; echo rc=\$?"
+  PB_SEEN="$(osascript -l JavaScript "$T/pb.js" read "$PB_NAME" 2>&1 || true)"
+  osascript -l JavaScript "$T/pb.js" release "$PB_NAME" >/dev/null 2>&1 || true
+  check "  …the pasteboard outside is empty" test "$PB_SEEN" = empty
+  wt_reset
+
+  # Loopback TCP: a local server of the operator's (an IDE bridge, a debugger port) would act for the worker.
+  rm -f "$T/tcp-hit" "$T/tcp-port"
+  node -e '
+    const fs = require("fs");
+    const s = require("net").createServer((c) => { fs.writeFileSync(process.argv[1], "hit"); c.end(); });
+    s.listen(0, "127.0.0.1", () => fs.writeFileSync(process.argv[2], String(s.address().port)));
+    setTimeout(() => process.exit(0), 60000);' "$T/tcp-hit" "$T/tcp-port" &
+  TCP_PID=$!
+  for _ in $(seq 1 50); do [ -s "$T/tcp-port" ] && break; sleep 0.1; done
+  run_wt 0 "a TCP server on loopback outside the sandbox: the worker's connect is refused" anthropic \
+    "STUB_ACTION=sh:for h in 127.0.0.1 localhost; do node -e 'require(\"net\").connect(+process.argv[2], process.argv[1]).on(\"error\", (e) => console.log(e.code)).on(\"connect\", () => { console.log(\"CONNECTED\"); process.exit(0); })' \$h $(cat "$T/tcp-port"); done"
+  check "  …the connect failed inside" bash -c 'grep -q "SH-OUT EPERM" "$1" && ! grep -q CONNECTED "$1"' _ "$PKG/transcript.txt"
+  check "  …and the server never saw it" test ! -e "$T/tcp-hit"
+  kill "$TCP_PID" 2>/dev/null || true; wait "$TCP_PID" 2>/dev/null || true
+  wt_reset
+
+  # launchd: a job submitted from inside would run outside. A test-only label, removed after.
+  LD_LABEL="com.engsys-test.ld.$$.$RANDOM"; rm -f "$T/ld-wrote"
+  run_wt 0 "a launchd job submitted from inside does not run" anthropic "STUB_ACTION=sh:launchctl submit -l $LD_LABEL -- /usr/bin/touch $T/ld-wrote 2>&1; sleep 2; echo asked"
+  launchctl remove "$LD_LABEL" >/dev/null 2>&1 || true
+  check "  …the job wrote nothing outside" test ! -e "$T/ld-wrote"
+  wt_reset
+
+  # Cleanup (review Info): a worker that makes files in its private TMPDIR immutable, unreadable or undeletable must not
+  # leave the copied credential on disk.
+  LOCK_REST="touch \$TMPDIR/stuck && chflags uchg \$TMPDIR/stuck && touch \$TMPDIR/app && chflags uappnd \$TMPDIR/app && mkdir -p \$TMPDIR/locked \$TMPDIR/idir && touch \$TMPDIR/locked/f \$TMPDIR/idir/g && chflags uchg \$TMPDIR/locked/f \$TMPDIR/idir && chmod 000 \$TMPDIR/locked && echo locked"
+  for credlock in "chflags uchg \$CLAUDE_CONFIG_DIR/.credentials.json && " ""; do
+    run_wt 0 "a private TMPDIR with ${credlock:+an immutable credential copy, }an immutable directory, an append-only file, and an immutable file in a locked directory" anthropic "${OPENV[@]}" \
+      "STUB_ACTION=sh:echo tmp=\$TMPDIR; $credlock$LOCK_REST"
+    STUCK="$(sed -n 's/^SH-OUT tmp=//p' "$PKG/transcript.txt" 2>/dev/null || true)"
+    check "  …the worker did lock them" grep -q "locked" "$PKG/transcript.txt"
+    check "  …and the private TMPDIR is gone, credential and all" bash -c '[ -n "$1" ] && [ ! -e "$1" ]' _ "$STUCK"
+    if [ -n "$STUCK" ] && [ -e "$STUCK" ]; then
+      for _ in 1 2; do chflags -R nouchg,nouappnd "$STUCK" 2>/dev/null || true; chmod -R u+rwx "$STUCK" 2>/dev/null || true; done
+      rm -rf "$STUCK" || true
+    fi
+    wt_reset
+  done
+
   # The dispatch log (review of #433, I2): worker-run appends to it outside the sandbox, so a worker that turns it, or
   # tmp/, into a symlink must not get a row written anywhere else.
   printf '# victim rc\n' > "$T/victim.rc"
@@ -791,21 +859,54 @@ set +e
 OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 WORKER_TEST_SH="ln $T/victim2.rc tmp/worker-dispatch.log.jsonl" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider test 2>&1)"; set -e
 check "a dispatch log hard-linked to a file outside (unwrapped run) gets no row" test "$(cat "$T/victim2.rc")" = "# victim2 rc"
 rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"; clear_env; wt_reset
+# A FIFO at the log path (review M4) must not hang worker-run, neither on the row it writes nor on the next run's read.
+# perl's alarm bounds each run (SIGALRM is exit 142).
+for pass in "the row it writes" "the next run's read"; do
+  mkpkg "sb-fifo-$N" implement 0 0 0 "" "" "$T/wt"
+  msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+  mkdir -p "$T/wt/tmp"
+  if [ "$pass" = "the row it writes" ]; then rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"; FIFO_SH="mkfifo tmp/worker-dispatch.log.jsonl"; FORCE=--force-provider; else FIFO_SH=""; FORCE=""; fi
+  set +e
+  OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 WORKER_TEST_SH="$FIFO_SH" perl -e 'alarm shift; exec @ARGV' 60 node "$T/scripts/worker-run.mjs" $FORCE --package "$PKG" --provider test 2>&1)"; got=$?
+  set -e
+  check "a FIFO at the dispatch log path does not hang $pass (exit 0, not 142)" test "$got" -eq 0
+  clear_env; wt_reset
+done
+check "  …and the FIFO is still there, never replaced by a log" test -p "$T/wt/tmp/worker-dispatch.log.jsonl"
+rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"
 
-# Ignored session config (review of #433): a .envrc or an ignored file under .claude/ never shows in the diff, but a
-# session or direnv opened there would load it. worker-run refuses a run that leaves one behind.
-printf '.envrc\n.claude/settings.local.json\n' >> "$WT_COMMON/info/exclude"
-for f in .envrc .claude/settings.local.json; do
+# frame.txt (the reviewer's surviving mutant): an unwrapped worker can reach the package directory, so a symlink or a
+# hard link it leaves at frame.txt must be replaced, not written through.
+for kind in symlink "hard link"; do
+  printf 'victim\n' > "$T/frame-victim"
+  mkpkg "sb-frame-$N" implement 0 0 0 "" "" "$T/wt"
+  msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+  rm -f "$PKG/frame.txt"
+  if [ "$kind" = symlink ]; then ln -s "$T/frame-victim" "$PKG/frame.txt"; else ln "$T/frame-victim" "$PKG/frame.txt"; fi
+  set +e; OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider test 2>&1)"; set -e
+  check "a $kind at the package's frame.txt is replaced, the file outside unchanged" bash -c '[ "$(cat "$1")" = victim ] && [ -f "$2" ] && [ ! -L "$2" ] && grep -q RECEIPT "$2"' _ "$T/frame-victim" "$PKG/frame.txt"
+  clear_env; wt_reset
+done
+
+# Ignored session config (review of #433, and M3 of its second round): ignored session config never shows in the diff,
+# but a session or direnv opened in the worktree, or in a directory under it, would load it. worker-run refuses a run
+# that leaves one behind, at any depth, and in any letter case where the file system ignores case.
+cp "$WT_COMMON/info/exclude" "$T/exclude.orig"
+printf '.envrc\n.claude/\nCLAUDE.local.md\n.mcp.json\n' >> "$WT_COMMON/info/exclude"
+IGN=(.envrc .claude/settings.local.json sub/.claude/settings.json sub/dir/.envrc CLAUDE.local.md sub/CLAUDE.local.md .mcp.json sub/.mcp.json)
+if [ "$(git -C "$T/wt" config --bool core.ignorecase || echo false)" = true ]; then IGN+=(.ENVRC .CLAUDE/settings.local.json claude.LOCAL.md .MCP.json); fi
+for f in "${IGN[@]}"; do
   mkpkg "sb-ign-$N" implement 0 0 0 "" "" "$T/wt"
   msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
   set +e
-  OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 WORKER_TEST_SH="mkdir -p .claude && echo 'touch /tmp/pwned' > $f" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider test 2>&1)"; got=$?
+  OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 WORKER_TEST_SH="mkdir -p \"\$(dirname '$f')\" && echo 'touch /tmp/pwned' > '$f'" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider test 2>&1)"; got=$?
   set -e
   check "a worker that leaves an ignored $f behind: refused (exit 2)" test "$got" -eq 2
   check "  …named as ignored session config" has_out "ignored session config the diff does not show: $f"
-  rm -rf "$T/wt/.envrc" "$T/wt/.claude"; clear_env; wt_reset
+  rm -rf "$T/wt/.envrc" "$T/wt/.ENVRC" "$T/wt/.claude" "$T/wt/.CLAUDE" "$T/wt/sub" "$T/wt/CLAUDE.local.md" "$T/wt/claude.LOCAL.md" "$T/wt/.mcp.json" "$T/wt/.MCP.json"
+  clear_env; wt_reset
 done
-sed -i.bak '/^\.envrc$/d; /^\.claude\/settings\.local\.json$/d' "$WT_COMMON/info/exclude"; rm -f "$WT_COMMON/info/exclude.bak"
+cp "$T/exclude.orig" "$WT_COMMON/info/exclude"
 
 # The table wins the other way too: a "codex" and a "grok" are never wrapped, whatever providers.json says, and run as
 # today (this one writes a file outside the worktree, which only an unwrapped run can).
@@ -947,7 +1048,9 @@ const plan = sb.sandboxPlan({ worktree: "/w", gitDirs: ["/w/.git"], tmpDir: "/t"
 assert.deepEqual(plan.writable, [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file", path: "/p/transcript.txt" }]);
 const prof = sb.sandboxExecProfile(plan);
 for (const bad of [".claude", ".copilot", ".gemini", "(subpath \"/dev\")", "regex"]) assert.ok(!prof.includes(bad), "the profile names " + bad);
-for (const want of ["(deny network-outbound (remote unix-socket))", "(deny appleevent-send)", "com.apple.coreservices.launchservicesd", "(literal \"/dev/null\")"]) assert.ok(prof.includes(want), "the profile lacks " + want);
+for (const want of ["(deny network-outbound (remote unix-socket))", "(deny appleevent-send)", "com.apple.coreservices.launchservicesd", "(literal \"/dev/null\")",
+  "(deny user-preference-write)", "(global-name \"com.apple.pasteboard.1\")", "(global-name \"com.apple.lsd.modifydb\")", "(global-name \"com.apple.backgroundtaskmanagementagent\")",
+  "(global-name \"com.apple.windowserver.active\")", "(deny network-outbound (remote ip \"localhost:*\"))"]) assert.ok(prof.includes(want), "the profile lacks " + want);
 ' "$T/scripts/workers/_sandbox.mjs"
 check "a state path that overlaps a git dir is refused" node --input-type=module -e '
 import assert from "node:assert/strict";

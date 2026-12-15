@@ -13,8 +13,9 @@
 // credentials only, so the operator's live ~/.claude, ~/.claude.json, ~/.copilot and ~/.gemini are never writable: a
 // worker that could write them could plant a hook, an MCP server or a memory file that runs as the operator, outside
 // the sandbox, the next time that CLI starts (review of #433, I1). The network stays open (the model APIs need it),
-// but on macOS no local unix socket but mDNSResponder's is reachable (a same-user server outside, such as tmux, would
-// run commands for the worker; review I3), Apple events are denied, and so is the LaunchServices lookup `open` uses.
+// but on macOS neither loopback TCP nor a local unix socket other than mDNSResponder's is reachable (a same-user server
+// outside, such as tmux, would run commands for the worker; review I3). Apple events, preference writes and the
+// services in SERVICES_DENIED (launching, login items, the pasteboard, the window server) are denied too.
 //
 // WORKER_SANDBOX is the built-in table providers.json records (lib/render.js keeps the same table, and
 // worker-run.test.sh checks the two agree). No config can change the marking of a provider it names. `provider` means
@@ -149,6 +150,26 @@ const sbString = (s) => {
 	return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 };
 /**
+ * macOS services a wrapped worker may not look up. None is needed to start the claude, copilot or agy CLI (each ran
+ * `--version` under the profile with all of them denied). Left open: the Keychain (securityd, secd), because a CLI
+ * keeps its login there; cfprefsd reads; DNS (mDNSResponder); notifications; and the rest of the system services.
+ */
+export const SERVICES_DENIED = Object.freeze([
+	'com.apple.coreservices.launchservicesd', // `open`: start any app or URL handler outside the sandbox
+	'com.apple.lsd.open', // the same, through lsd
+	'com.apple.lsd.openurl',
+	'com.apple.lsd.modifydb', // register an app or a URL handler in LaunchServices
+	'com.apple.backgroundtaskmanagement.agent', // add a login item or background task
+	'com.apple.backgroundtaskmanagementagent',
+	'com.apple.coreservices.sharedfilelistd', // the legacy login-items list
+	'com.apple.coreservices.sharedfilelistd.xpc',
+	'com.apple.pasteboard.1', // the operator's clipboard: the next paste into a terminal runs it (review M5)
+	'com.apple.coreservices.uasharedpasteboardmanager.xpc', // Universal Clipboard
+	'com.apple.dock.server', // the Dock
+	'com.apple.windowserver.active', // the window server: synthetic key and mouse events if the terminal is trusted
+]);
+
+/**
  * The sandbox-exec profile. Writes: only the plan's writable paths and /dev/null, /dev/zero and /dev/fd, then the git
  * dirs denied last (later rules win, so they stay read-only though the worktree around `.git` is writable). IPC: no
  * local unix socket but mDNSResponder's (DNS), no Apple events, no LaunchServices lookup.
@@ -164,7 +185,15 @@ export function sandboxExecProfile(plan) {
 		'(deny network-outbound (remote unix-socket))',
 		'(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
 		'(deny appleevent-send)',
-		'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))',
+		// Preferences go through cfprefsd, which writes the operator's real ~/Library/Preferences (a Terminal or iTerm
+		// profile's startup command among them; review I5).
+		'(deny user-preference-write)',
+		// Services that launch, register or persist something for the operator, or reach their screen and clipboard.
+		// SERVICES_DENIED says why each is here; worker-dispatch.md lists them and the ones left open.
+		`(deny mach-lookup ${SERVICES_DENIED.map((n) => `(global-name ${sbString(n)})`).join(' ')})`,
+		// Loopback TCP: a local server of the operator's (an IDE bridge, a debugger port, a dev server) would act for
+		// the worker. The model APIs are remote.
+		'(deny network-outbound (remote ip "localhost:*"))',
 	].join('\n');
 }
 

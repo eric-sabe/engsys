@@ -103,10 +103,32 @@ The OS wrapper is `sandbox-exec` with a generated profile on macOS. It runs the
 whole adapter process, so the CLI and everything it starts are inside it. Writes
 are allowed only to the worktree, a private per-run TMPDIR, the run's transcript
 and final-message files, and `/dev/null`, `/dev/zero` and `/dev/fd`; never to a
-path under the git dirs. The network stays open (the model APIs need it), but no
-local unix socket is reachable except mDNSResponder's (DNS): a same-user server
-outside, such as tmux, would otherwise run commands for the worker. Apple events
-and the LaunchServices lookup that `open` uses are denied.
+path under the git dirs. The network stays open (the model APIs need it), but
+not to loopback TCP or to a local unix socket other than mDNSResponder's (DNS): a
+same-user server outside (tmux, an IDE bridge, a debugger port) would otherwise
+act for the worker. The profile starts from `(allow default)`, so each macOS
+service that can launch, register or persist something for the operator is
+denied by name:
+
+| Denied | Why |
+|---|---|
+| `user-preference-write` (cfprefsd) | writes the real `~/Library/Preferences`, a terminal profile's startup command among them |
+| Apple events | drive another app |
+| `launchservicesd`, `lsd.open`, `lsd.openurl` | `open`: start an app or URL handler outside the sandbox |
+| `lsd.modifydb` | register an app or URL handler |
+| `backgroundtaskmanagement` (both names), `sharedfilelistd` (both names) | add a login item or background task |
+| `pasteboard.1`, Universal Clipboard | the next paste into a terminal runs what the worker put there |
+| `dock.server` | the Dock |
+| `windowserver.active` | synthetic key and mouse events, where the terminal is trusted for them |
+
+Left open, each for a reason: the Keychain (securityd), because the CLIs keep
+their logins there, so a worker can add a login-keychain item or read one whose
+access list allows it without a prompt; cfprefsd reads; DNS; notifications;
+`launchctl` (a job submitted from inside does not run, and launchd's agent
+directories are outside the write list); and every other system service. A
+deny-by-default profile, with an allow list of the services the CLIs use, is the
+stronger form. It needs a traced run of each real CLI with a login, so it is a
+follow-up.
 
 The harness CLI gets a private config home inside that TMPDIR, never the
 operator's: `claude` runs with `CLAUDE_CONFIG_DIR=<tmp>/claude`, `copilot` with
@@ -163,15 +185,20 @@ calls (`lib/contract-check.mjs`) runs its git calls the same way.
 **worker-run writes nothing the worker can redirect.** It keeps its dispatch
 log in the worktree's `tmp/`, which the worker can write, so it uses the log
 only when `tmp/` is a real directory and the log, opened without following a
-symlink, is a regular file with one link; otherwise that run's row is not
-written. It writes `frame.txt` fresh, never through a file already there.
+symlink or blocking on a FIFO, is a regular file with one link; otherwise that
+run's row is not written. It writes `frame.txt` to a new file and renames it
+into place, so a symlink or hard link left there is replaced, never written
+through. It removes the private TMPDIR after every run, the copied credentials
+first, undoing any immutable flag, mode or ACL the worker set there; a path it
+cannot remove is named on stderr.
 
 **A worker's worktree is never opened as a session.** Ignored files do not show
-in the diff, yet a session or direnv opened there would load
-`.claude/settings.local.json` or `.envrc`. worker-run refuses a run (exit 2) that
-creates, changes or removes an ignored file under `.claude/` or an ignored
-`.envrc`; any other ignored file stays the operator's to check before opening
-that worktree for anything but review of the diff.
+in the diff, yet a session or direnv opened there, or in a directory under it,
+would load them. worker-run refuses a run (exit 2) that creates, changes or
+removes an ignored file under any `.claude/` or named `.envrc`,
+`CLAUDE.local.md` or `.mcp.json`, at any depth and in any letter case. Any other
+ignored file stays the operator's to check before opening that worktree for
+anything but review of the diff.
 
 **The sandbox must also end every worker process.**
 worker-run's own containment is best effort: it runs the adapter in its own

@@ -346,8 +346,9 @@ only a prefix deny-list, so worker-run wraps each of them in its OS sandbox
 (`sandbox-exec` on macOS; `bwrap` on Linux is not accepted until a real Linux
 run passes the escape tests): writes only to the worktree, a private TMPDIR
 that holds the CLI's private config home, and the run's output files, with
-`<worktree>/.git`, the gitdir and the common dir read-only, and no local unix
-socket but DNS's (engsys#367; `core/workflows/worker-dispatch.md` has the rule
+`<worktree>/.git`, the gitdir and the common dir read-only, no loopback TCP or
+local unix socket but DNS's, and no preference writes or services that persist
+something for the operator (engsys#367; `core/workflows/worker-dispatch.md` has the rule
 and the per-adapter list). `providers.json` records each worker's
 sandbox from a built-in table no config can change.
 

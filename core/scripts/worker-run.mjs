@@ -28,7 +28,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
-	readlinkSync, rmSync, writeFileSync, writeSync,
+	readlinkSync, renameSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -557,15 +557,16 @@ if (checker) {
 // The dispatch log is in the worktree, where the worker writes, and worker-run reads and appends to it outside the
 // sandbox. A worker that replaces it (or tmp/) with a symlink, or hard-links it to a file of the operator's, must not
 // get worker-run to write a row there (a row holding `$(...)` appended to ~/.zshrc runs as the operator; review of
-// #433, I2). So tmp/ must be a real directory, and the log is opened with O_NOFOLLOW and used only when it is a
-// regular file with one link. Anything else: the row is not written and the log is not read.
+// #433, I2). So tmp/ must be a real directory, and the log is opened with O_NOFOLLOW (and O_NONBLOCK, so a FIFO
+// there cannot hang worker-run) and used only when it is a regular file with one link. Anything else: the row is not
+// written and the log is not read.
 const logPath = join(worktree, 'tmp', 'worker-dispatch.log.jsonl');
 /** An fd for the dispatch log, or null when it is not safe to use. */
 function openLog(flags) {
 	try {
 		const dir = lstatSync(join(worktree, 'tmp'));
 		if (!dir.isDirectory()) return null;
-		const fd = openSync(logPath, flags | fsc.O_NOFOLLOW, 0o600);
+		const fd = openSync(logPath, flags | fsc.O_NOFOLLOW | fsc.O_NONBLOCK, 0o600);
 		const st = fstatSync(fd);
 		if (!st.isFile() || st.nlink !== 1) {
 			closeSync(fd);
@@ -689,9 +690,13 @@ console.log(`worker-run: sandbox=${runSandbox}`);
 if (runSandbox === 'unsandboxed') {
 	console.error(`worker-run: WARNING — provider "${provider}" runs UNSANDBOXED (--allow-unsandboxed, no wrapper on this host): the worker can write anything the operator can, its git dirs included.`);
 }
-// Created fresh (O_EXCL never follows a symlink a worker may have left in a package directory).
-rmSync(join(packageDir, 'frame.txt'), { force: true });
-writeFileSync(join(packageDir, 'frame.txt'), frame, { flag: 'wx' });
+// Written to a new file and renamed over frame.txt: a symlink or hard link a worker left there (an unwrapped worker can
+// reach the package directory) is replaced, never written through.
+{
+	const fresh = join(packageDir, `.frame.${process.pid}.${Date.now()}.tmp`);
+	writeFileSync(fresh, frame, { flag: 'wx' });
+	renameSync(fresh, join(packageDir, 'frame.txt'));
+}
 
 /**
  * Every file under this package and the worktree's other packages → Map(abs path → sha256), minus this run's own
@@ -786,7 +791,7 @@ async function runContained(args) {
 		try {
 			plan = sandboxLib.sandboxPlan({ worktree, gitDirs, tmpDir: privateTmp, outputs: [transcriptPath, lastMessagePath] });
 		} catch (e) {
-			rmSync(privateTmp, { recursive: true, force: true });
+			removePrivateTmp();
 			unavailable(`the sandbox for provider "${provider}" could not be built: ${e?.message || e}`, 'Fix the path it names (neither the private TMPDIR nor an output file may overlap a git dir), then re-run.');
 		}
 		// bwrap binds files, so an output outside the worktree must exist before the run to be writable inside it.
@@ -812,7 +817,7 @@ async function runContained(args) {
 		// starting it (operator decision on the review of #433). Only the variable names are printed, never a value.
 		// deepseek authenticates with its own token; copilot and agy have no way to check without a model call.
 		if (provider === 'anthropic' && seeded.length === 0 && !process.env.CLAUDE_CODE_OAUTH_TOKEN && !process.env.ANTHROPIC_API_KEY) {
-			rmSync(privateTmp, { recursive: true, force: true });
+			removePrivateTmp();
 			unavailable(
 				'provider "anthropic" runs in the sandbox with a private claude config dir, and it has no credential: no .credentials.json was found to copy, and neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set (a Keychain login does not reach the private config dir).',
 				'Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then re-run; or route the work to another provider.',
@@ -906,12 +911,14 @@ function dotGitState() {
 	return JSON.stringify({ kind, dev: st.dev, ino: st.ino, mode: st.mode, content });
 }
 const gitDirsLine = () => git('rev-parse', '--git-dir', '--git-common-dir');
-// Ignored files under .claude/ and an ignored .envrc never show in the diff, yet a session (or direnv) that later opens
-// this worktree would load them: a settings.local.json hook runs as the operator (review of #433). A worker that
-// creates, changes or removes one is refused.
+// Ignored session config never shows in the diff, yet a session (or direnv) that later opens this worktree, or a
+// directory under it, would load it: a settings.local.json hook runs as the operator (review of #433). The patterns
+// match at any depth and in any letter case (macOS file systems ignore case, so `.CLAUDE/` is `.claude/`). A worker
+// that creates, changes or removes such a file is refused.
+const SESSION_CONFIG = [':(icase,glob)**/.claude/**', ':(icase,glob)**/.envrc', ':(icase,glob)**/CLAUDE.local.md', ':(icase,glob)**/.mcp.json'];
 function sessionConfigHashes() {
 	const out = new Map();
-	for (const rel of gitRaw('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', '.claude', '.envrc').split('\0').filter(Boolean)) {
+	for (const rel of gitRaw('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...SESSION_CONFIG).split('\0').filter(Boolean)) {
 		const abs = join(worktree, rel);
 		try {
 			out.set(rel, lstatSync(abs).isSymbolicLink() ? `<symlink ${readlinkSync(abs)}>` : sha256(readFileSync(abs)));
@@ -927,21 +934,64 @@ const sessionConfigBefore = sessionConfigHashes();
 const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())).filter(Boolean);
 let privateTmp = null;
 const seeded = [];
+// Remove the private TMPDIR, the copied credentials first. A worker can `chflags uchg` a file, `chmod` a directory or
+// add a deny ACL so that a plain rm fails and the credentials stay on disk; those are undone first (it owns nothing
+// else there, and none of these follow a symlink). Any path left is named on stderr.
+function removePrivateTmp() {
+	if (!privateTmp) return;
+	const dir = privateTmp;
+	privateTmp = null;
+	const unlock = (p) => {
+		// Twice: a flag inside a directory the worker made unreadable is reached only once its mode is back.
+		for (let i = 0; i < 2; i++) {
+			if (process.platform === 'darwin') {
+				spawnSync('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', p], { stdio: 'ignore' });
+				spawnSync('/bin/chmod', ['-R', '-N', p], { stdio: 'ignore' });
+			}
+			spawnSync('/bin/chmod', ['-R', 'u+rwx', p], { stdio: 'ignore' });
+		}
+	};
+	const rm = (p) => {
+		try {
+			rmSync(p, { recursive: true, force: true });
+		} catch {
+			/* checked below */
+		}
+		return !existsSync(p);
+	};
+	if (!seeded.every(rm)) {
+		unlock(dir);
+		seeded.forEach(rm);
+	}
+	if (!rm(dir)) {
+		unlock(dir);
+		rm(dir);
+	}
+	const left = [dir, ...seeded].filter((p) => existsSync(p));
+	if (left.length) {
+		console.error(`worker-run: WARNING: could not remove ${left.join(', ')}${seeded.some((p) => left.includes(p)) ? ' (a copied credential is still there)' : ''}. Remove it by hand.`);
+	}
+}
+process.on('exit', removePrivateTmp);
 
-const contained = await runContained({
-	frame,
-	worktree,
-	packageDir,
-	model,
-	effort,
-	role,
-	timeoutSec,
-	transcriptPath,
-	lastMessagePath,
-	providerConfig: pconf,
-});
+let contained;
+try {
+	contained = await runContained({
+		frame,
+		worktree,
+		packageDir,
+		model,
+		effort,
+		role,
+		timeoutSec,
+		transcriptPath,
+		lastMessagePath,
+		providerConfig: pconf,
+	});
+} finally {
+	removePrivateTmp();
+}
 const run = contained.result;
-if (privateTmp) rmSync(privateTmp, { recursive: true, force: true });
 
 function logRun(exit, extra = {}) {
 	try {
