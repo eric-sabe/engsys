@@ -1133,20 +1133,16 @@ export function cursorKey(repo, repoRoot) {
 }
 
 /**
- * The keys to read a run's entry under, in order: its own key, then a key an earlier engsys wrote. That is
- * the slug as typed for a `--repo` run, and `_local` for a run without one, but only when `cacheDir` is the
- * repo's own default cache dir, where `_local` can only be this repo's. In a shared `--cache-dir` it stays
- * unread, and the first run there ingests from scratch.
+ * The keys to read a run's entry under, in order: its own key, then, for a `--repo` run, the slug as typed,
+ * as an earlier engsys wrote it. A plain `_local` entry is never read, not even in the repo's own cache dir:
+ * siblings synced into a hub's cache dir without `--repo` all wrote it there, so it may hold another repo's
+ * cursor. The first run after the upgrade rescans the newest 500 commits, and mergeEvents collapses the
+ * duplicates by key.
  */
-function cursorReadKeys({ repo, repoRoot, cacheDir, key }) {
+function cursorReadKeys({ repo, key }) {
   const keys = [key];
   const slug = normalizeOptionalRepo(repo);
-  if (slug) {
-    if (slug !== key) keys.push(slug);
-  } else {
-    const own = resolveCacheDir(repoRoot);
-    if (own && cacheDir && realpathOr(own) === realpathOr(cacheDir)) keys.push('_local');
-  }
+  if (slug && slug !== key) keys.push(slug);
   return keys;
 }
 
@@ -1688,7 +1684,7 @@ export async function runMemorySync({
   }
   const cursors = readCursors(cacheDir);
   const key = cursorKey(repo, repoRoot);
-  const repoCursor = readCursorEntry(cursors, cursorReadKeys({ repo, repoRoot, cacheDir, key }));
+  const repoCursor = readCursorEntry(cursors, cursorReadKeys({ repo, key }));
   const isInit = mode === 'init';
   const hasGhRepo = Boolean(normalizeOptionalRepo(repo));
 

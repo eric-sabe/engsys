@@ -24,7 +24,7 @@ reviewed PR.
 
 | Class | What | How it reaches an agent |
 |---|---|---|
-| **A: instructions** | Files on an allowlist of repo paths: `docs/agent-lessons/**`, the project brief overlay `.claude/workflows/briefs/project-brief-overlay.md` or, where only Antigravity is installed, `.agents/workflows/briefs/project-brief-overlay.md` (the `.claude/` copy wins when both exist; only one is loaded), `docs/architecture/adr/**`, and the bundled `lessons-library/**`. | Pushed through the SubagentStart hook. The instance **should** require human review on these paths; engsys `/naturalize` recommends it. |
+| **A: instructions** | Files on an allowlist of repo paths: `docs/agent-lessons/**`, the project brief overlay `.claude/workflows/briefs/project-brief-overlay.md` or, when no `.claude/` overlay is present on the reviewed default branch, `.agents/workflows/briefs/project-brief-overlay.md` (the path an Antigravity install seeds; only one is loaded), `docs/architecture/adr/**`, and the bundled `lessons-library/**`. | Pushed through the SubagentStart hook. The instance **should** require human review on these paths; engsys `/naturalize` recommends it. |
 | **B: evidence** | Everything ingested from GitHub or from monster journals, **whoever wrote it, bots included**. | Only as **pointers** in the pushed brief: structured fields, no free text. Free text comes on demand through a tool call (`memory-brief --evidence <key>`) and is wrapped by `core/lib/untrusted.mjs`. |
 
 Rules:
@@ -146,10 +146,12 @@ repositories at one directory (engsys#282):
   `owner/repo` share one entry. An entry an earlier engsys wrote under the slug as typed is still read
   while the lowercased key is absent.
 - A run without one is keyed `_local:` plus the realpath of the repo's git common dir, so every worktree
-  of a repository shares a cursor and two repositories never do.
-- An entry keyed plain `_local`, from before this rule, is read only in the repo's own default cache dir,
-  where it can only be that repo's. In a shared `--cache-dir` it is left unread, and each repo's first run
-  there has no commit cursor, so it ingests the newest 500 commits, as `--init` does.
+  of a repository shares a cursor and two repositories never do. Outside a git repo the realpath of the
+  repo root stands in for the common dir.
+- An entry keyed plain `_local`, from before this rule, is never read, not even in the repo's own default
+  cache dir: siblings synced there without `--repo` wrote it too, so it may hold another repo's cursor. The
+  first run after the upgrade has no commit cursor and ingests the newest 500 commits, as `--init` does;
+  events already in the delta are merged by key, so the rescan only repeats them.
 - Keys are read with own-property checks into a null-prototype object, so no key reaches `Object.prototype`.
 
 ## 4. Index: `core/lib/memory/index-db.mjs`

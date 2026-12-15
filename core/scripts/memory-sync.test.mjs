@@ -1452,7 +1452,7 @@ describe('memory-sync writers: role split and the baton fence (F5)', () => {
 
 // engsys#282: how cursors.json is keyed. A run with a valid --repo uses the slug, lowercased; a run without one
 // uses `_local:` plus the realpath of the repo's git common dir, so worktrees of one repo share a cursor and two
-// repos synced into one --cache-dir never do. A legacy `_local` entry is read only in the repo's own cache dir.
+// repos synced into one --cache-dir never do. A legacy `_local` entry is never read (review of #432).
 describe('cursors.json keys (engsys#282)', () => {
   const GIT = ['-c', 'user.name=a', '-c', 'user.email=a@b.c'];
   const NOW = () => Date.parse('2026-07-20T00:00:00Z');
@@ -1533,22 +1533,39 @@ describe('cursors.json keys (engsys#282)', () => {
     }
   });
 
-  it("a legacy _local entry is used in the repo's own cache dir and ignored in a shared one", async () => {
-    const a = gitRepo(['2026-07-10T00:00:00Z']);
+  it("a legacy _local entry is never read, in the repo's own cache dir or a shared one (review of #432)", async () => {
+    // In a hub's own cache dir, siblings synced without --repo all wrote _local: adopting it would hand the hub a
+    // sibling's newer commit cursor and skip the hub's own older commits for good.
+    const hub = gitRepo(['2026-07-05T00:00:00Z']);
     const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-shared-'));
-    const legacy = JSON.stringify({ _local: { updatedAt: '2026-07-12T00:00:00Z', commitUpdatedAt: '2026-07-12T00:00:00Z' } });
+    const legacy = JSON.stringify({ _local: { updatedAt: '2026-07-15T00:00:00Z', commitUpdatedAt: '2026-07-15T00:00:00Z' } });
     try {
-      const own = resolveCacheDir(a);
+      const own = resolveCacheDir(hub);
       fs.mkdirSync(own, { recursive: true });
       fs.writeFileSync(path.join(own, 'cursors.json'), legacy);
-      const rOwn = await sync(a); // the default cache dir: the repo's own
-      assert.equal(rOwn.commitSinceIso, computeOverlapSince('2026-07-12T00:00:00Z'), 'adopted where it can only be this repo\'s');
+      const rOwn = await sync(hub); // the default cache dir: the repo's own
+      assert.equal(rOwn.commitSinceIso, null, 'not adopted in the own cache dir: the first run rescans');
+      assert.equal(rOwn.collectedCount, 1, "the hub's own 07-05 commit is ingested, not skipped by a sibling's 07-15 cursor");
       fs.writeFileSync(path.join(shared, 'cursors.json'), legacy);
-      const rShared = await sync(a, { cacheDir: shared });
-      assert.equal(rShared.commitSinceIso, null, 'left unread in a shared cache dir: the first run ingests from scratch');
+      const rShared = await sync(hub, { cacheDir: shared });
+      assert.equal(rShared.commitSinceIso, null, 'not adopted in a shared cache dir either');
       assert.equal(rShared.collectedCount, 1);
     } finally {
-      rm(a, shared);
+      rm(hub, shared);
+    }
+  });
+
+  it('a new key holding something other than an object is skipped, and the legacy entry behind it is read', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-badentry-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'cursors.json'), JSON.stringify({
+        'owner/repo': 'not an entry',
+        'Owner/Repo': { updatedAt: '2026-07-01T00:00:00Z', ghUpdatedAt: '2026-07-01T00:00:00Z' },
+      }));
+      const r = await sync(dir, { repo: 'Owner/Repo', cacheDir: dir, exec: () => '' });
+      assert.equal(r.ghSinceIso, computeOverlapSince('2026-07-01T00:00:00Z'));
+    } finally {
+      rm(dir);
     }
   });
 
