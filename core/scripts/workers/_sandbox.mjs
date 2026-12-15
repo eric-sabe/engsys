@@ -5,11 +5,16 @@
 // (`/usr/bin/git push`, `env git push`, `sh -c '…'` all pass it), so worker-run runs the whole adapter process, and
 // everything it starts, inside an OS wrapper:
 //   - macOS: /usr/bin/sandbox-exec with the profile sandboxExecProfile() builds;
-//   - Linux: bwrap (from a fixed list of system paths, never PATH) with the arguments bwrapArgs() builds.
-// Inside it, writes are allowed only to the worktree, a private per-run TMPDIR, the run's own output files and the
-// adapter's harness state paths (STATE_PATHS, fixed here and pinned by worker-run.test.sh). `<worktree>/.git`, the
-// gitdir it names and the common dir are read-only even though the worktree holds `.git`. The network stays open:
-// the model APIs need it.
+//   - Linux: bwrap (from a fixed list of system paths, never PATH) with the arguments bwrapArgs() builds, once
+//     BWRAP_ACCEPTED is set; until a real Linux run passes the escape tests, Linux has no accepted wrapper.
+// Inside it, writes are allowed only to the worktree, a private per-run TMPDIR and the run's own output files.
+// `<worktree>/.git`, the gitdir it names and the common dir are read-only even though the worktree holds `.git`. The
+// harness CLI gets a private config home inside that TMPDIR (privateHomes(), pinned by worker-run.test.sh), seeded with
+// credentials only, so the operator's live ~/.claude, ~/.claude.json, ~/.copilot and ~/.gemini are never writable: a
+// worker that could write them could plant a hook, an MCP server or a memory file that runs as the operator, outside
+// the sandbox, the next time that CLI starts (review of #433, I1). The network stays open (the model APIs need it),
+// but on macOS no local unix socket but mDNSResponder's is reachable (a same-user server outside, such as tmux, would
+// run commands for the worker; review I3), Apple events are denied, and so is the LaunchServices lookup `open` uses.
 //
 // WORKER_SANDBOX is the built-in table providers.json records (lib/render.js keeps the same table, and
 // worker-run.test.sh checks the two agree). No config can change the marking of a provider it names. `provider` means
@@ -42,29 +47,36 @@ export function sandboxOf(name, recorded) {
 const HARNESS = Object.freeze({ anthropic: 'claude', deepseek: 'claude', copilot: 'copilot', agy: 'agy', antigravity: 'agy' });
 
 /**
- * The harness state paths an adapter may write, besides the worktree and the private TMPDIR. Fixed per harness, never
- * taken from config. Each entry is { kind: 'dir' | 'file-prefix', path }. A 'file-prefix' entry covers a file and its
- * siblings that extend its name (an atomic rewrite's temporary file, a backup).
- *   claude:  $CLAUDE_CONFIG_DIR when set, ~/.claude, and ~/.claude.json*
- *   copilot: $COPILOT_HOME when set, and ~/.copilot
- *   agy:     ~/.gemini (where the Antigravity CLI keeps its config, history and tmp)
+ * The private config home a wrapped adapter's harness gets, inside the run's private TMPDIR `tmp`, and the credential
+ * files copied into it. → { env: {VAR: path}, dirs: [path], seed: [{ from, to }] }. Fixed per harness, never from config:
+ *   claude:  CLAUDE_CONFIG_DIR=<tmp>/claude (it holds .claude.json too); seeded with .credentials.json from the
+ *            operator's config dir ($CLAUDE_CONFIG_DIR, else ~/.claude) when there is one
+ *   copilot: COPILOT_HOME=<tmp>/copilot; nothing is copied (its login is the keychain or COPILOT_GITHUB_TOKEN/GH_TOKEN)
+ *   agy:     HOME=<tmp>/home (the Antigravity CLI keeps ~/.gemini); seeded with ~/.gemini/oauth_creds.json and
+ *            google_accounts.json when present
+ * Credentials that live in the environment (CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, COPILOT_GITHUB_TOKEN, GH_TOKEN,
+ * GEMINI_API_KEY; deepseek's ANTHROPIC_AUTH_TOKEN) reach the CLI as they did before. Nothing else of the operator's
+ * config is copied: no settings, hooks, MCP servers, skills or memory.
  */
-export function statePaths(name, env = process.env) {
-	const home = env.HOME;
+export function privateHomes(name, tmp, env = process.env) {
 	const harness = HARNESS[name];
-	if (!harness || !home) return [];
-	const abs = (p) => resolve(p);
+	const home = env.HOME;
 	if (harness === 'claude') {
-		return [
-			...(env.CLAUDE_CONFIG_DIR ? [{ kind: 'dir', path: abs(env.CLAUDE_CONFIG_DIR) }] : []),
-			{ kind: 'dir', path: join(home, '.claude') },
-			{ kind: 'file-prefix', path: join(home, '.claude.json') },
-		];
+		const dir = join(tmp, 'claude');
+		const from = env.CLAUDE_CONFIG_DIR || (home ? join(home, '.claude') : null);
+		return { env: { CLAUDE_CONFIG_DIR: dir }, dirs: [dir], seed: from ? [{ from: join(from, '.credentials.json'), to: join(dir, '.credentials.json') }] : [] };
 	}
 	if (harness === 'copilot') {
-		return [...(env.COPILOT_HOME ? [{ kind: 'dir', path: abs(env.COPILOT_HOME) }] : []), { kind: 'dir', path: join(home, '.copilot') }];
+		const dir = join(tmp, 'copilot');
+		return { env: { COPILOT_HOME: dir }, dirs: [dir], seed: [] };
 	}
-	return [{ kind: 'dir', path: join(home, '.gemini') }];
+	if (harness === 'agy') {
+		const dir = join(tmp, 'home');
+		const gem = join(dir, '.gemini');
+		const seed = home ? ['oauth_creds.json', 'google_accounts.json'].map((f) => ({ from: join(home, '.gemini', f), to: join(gem, f) })) : [];
+		return { env: { HOME: dir }, dirs: [dir, gem], seed };
+	}
+	return { env: {}, dirs: [], seed: [] };
 }
 
 const BWRAP_PATHS = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'];
@@ -77,11 +89,21 @@ const BWRAP_PATHS = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'];
 export function detectWrapper({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
 	if (env.ENGSYS_SANDBOX_ASSUME_MISSING === '1') return null;
 	if (platform === 'darwin') return exists('/usr/bin/sandbox-exec') ? { kind: 'sandbox-exec', bin: '/usr/bin/sandbox-exec' } : null;
-	if (platform === 'linux') {
+	// Operator decision (review of #433, I4): bwrap counts as no wrapper until a real Linux run passes the escape tests
+	// (BWRAP_ACCEPTED). Until then a Linux run of these adapters needs --allow-unsandboxed. bwrapArgs() stays, tested.
+	if (platform === 'linux' && BWRAP_ACCEPTED) {
 		const bin = BWRAP_PATHS.find((p) => exists(p));
 		return bin ? { kind: 'bwrap', bin } : null;
 	}
 	return null;
+}
+/** Whether bwrap is accepted as a wrapper. False until a real Linux run passes worker-run.test.sh's escape rows. */
+export const BWRAP_ACCEPTED = false;
+/** Why a Linux host has no accepted wrapper, for worker-run's refusal. */
+export function bwrapNote(platform = process.platform) {
+	return platform === 'linux' && !BWRAP_ACCEPTED
+		? 'bwrap is not accepted as a sandbox until a real Linux run passes the escape tests (engsys#367)'
+		: '';
 }
 
 /** The real path of p, or of its nearest existing ancestor with the rest appended (a path that does not exist yet). */
@@ -103,15 +125,15 @@ export function realish(p) {
 const within = (p, root) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
 
 /**
- * The plan for one wrapped run: { writable: [{kind, path}], readOnly: [path] }, every path real. Throws when a
- * writable path other than the worktree overlaps a git dir, so no git dir can be reached through a state path.
+ * The plan for one wrapped run: { writable: [{kind, path}], readOnly: [path] }, every path real. The writable paths
+ * are the worktree, the private TMPDIR (which holds the harness's private config home) and the run's output files.
+ * Throws when one of them other than the worktree overlaps a git dir.
  */
-export function sandboxPlan({ name, worktree, gitDirs, tmpDir, outputs = [], env = process.env }) {
+export function sandboxPlan({ worktree, gitDirs, tmpDir, outputs = [] }) {
 	const wt = realish(worktree);
 	const readOnly = [...new Set([join(wt, '.git'), ...gitDirs.map(realish)])];
 	const extra = [
 		{ kind: 'dir', path: realish(tmpDir) },
-		...statePaths(name, env).map((e) => ({ kind: e.kind, path: realish(e.path) })),
 		...outputs.map((o) => ({ kind: 'file', path: realish(o) })),
 	].filter((e) => !within(e.path, wt));
 	for (const e of extra) {
@@ -126,32 +148,35 @@ const sbString = (s) => {
 	if (/[\0\n\r]/.test(s)) throw new Error(`a sandbox path holds a control character: ${JSON.stringify(s)}`);
 	return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 };
-const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-
-/** The sandbox-exec profile: writes denied everywhere but the plan's writable paths and /dev; the git dirs last. */
+/**
+ * The sandbox-exec profile. Writes: only the plan's writable paths and /dev/null, /dev/zero and /dev/fd, then the git
+ * dirs denied last (later rules win, so they stay read-only though the worktree around `.git` is writable). IPC: no
+ * local unix socket but mDNSResponder's (DNS), no Apple events, no LaunchServices lookup.
+ */
 export function sandboxExecProfile(plan) {
-	const allow = plan.writable.map((e) => {
-		if (e.kind === 'dir') return `(subpath ${sbString(e.path)})`;
-		if (e.kind === 'file') return `(literal ${sbString(e.path)})`;
-		return `(regex ${sbString(`^${reEscape(e.path)}`)})`;
-	});
+	const allow = plan.writable.map((e) => (e.kind === 'dir' ? `(subpath ${sbString(e.path)})` : `(literal ${sbString(e.path)})`));
 	return [
 		'(version 1)',
 		'(allow default)',
 		'(deny file-write*)',
-		`(allow file-write* (subpath "/dev") ${allow.join(' ')})`,
-		// Later rules win: the git dirs stay read-only though the worktree around `.git` is writable.
+		`(allow file-write* (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd") ${allow.join(' ')})`,
 		`(deny file-write* ${plan.readOnly.map((p) => `(subpath ${sbString(p)})`).join(' ')})`,
+		'(deny network-outbound (remote unix-socket))',
+		'(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
+		'(deny appleevent-send)',
+		'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))',
 	].join('\n');
 }
 
 /**
- * bwrap arguments: the root bound read-only (with /proc under it), /dev fresh, each writable path bound read-write (a
- * 'file-prefix' entry only as the existing file: bwrap binds paths, not prefixes), then each git dir bound read-only
- * over it. No --proc: a fresh procfs needs a pid namespace, and worker-run must still reach the group from outside.
+ * bwrap arguments (not used until BWRAP_ACCEPTED; review of #433, I4): a new pid namespace with its own /proc (the
+ * host's /proc/<pid>/root would reach around the read-only binds), a new session and IPC namespace, the root bound
+ * read-only, /dev fresh, the user's runtime dir (the D-Bus session socket) hidden under an empty tmpfs, each writable
+ * path bound read-write, then each git dir bound read-only over it.
  */
-export function bwrapArgs(plan, { exists = existsSync } = {}) {
-	const a = ['--ro-bind', '/', '/', '--dev', '/dev'];
+export function bwrapArgs(plan, { exists = existsSync, uid = process.getuid?.() } = {}) {
+	const a = ['--unshare-pid', '--unshare-ipc', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
+	if (uid !== undefined && exists(`/run/user/${uid}`)) a.push('--tmpfs', `/run/user/${uid}`);
 	for (const e of plan.writable) if (exists(e.path)) a.push('--bind', e.path, e.path);
 	for (const p of plan.readOnly) if (exists(p)) a.push('--ro-bind', p, p);
 	a.push('--die-with-parent', '--');

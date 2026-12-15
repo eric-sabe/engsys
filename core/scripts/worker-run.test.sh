@@ -70,6 +70,10 @@ export function run({ worktree, packageDir, transcriptPath, lastMessagePath }) {
     writeFileSync(process.env.WORKER_TEST_HOLD, String(c.pid));
     execFileSync('sleep', ['8']);
   }
+  if (process.env.WORKER_TEST_SH) {
+    // Any shell step the test needs the worker to take in its worktree (engsys#367 probes).
+    execFileSync('/bin/sh', ['-c', process.env.WORKER_TEST_SH], { cwd: worktree, stdio: 'ignore' });
+  }
   if (process.env.WORKER_TEST_OTHER_GATE === '1') {
     // Another session runs the start gate for issue 7 in the main checkout during this run (review round 2 G2-N2).
     mkdirSync(join(worktree, 'tmp'), { recursive: true });
@@ -193,7 +197,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -570,7 +574,7 @@ fi
 # ============================================================================
 echo "engsys#367 — the worker sandbox:"
 SB_HOME="$T/home"; mkdir -p "$SB_HOME"
-export HOME="$SB_HOME"   # the harness state paths below are the test's own, and no operator env file is loaded
+export HOME="$SB_HOME"   # the "operator's" config below is the test's own, and no operator env file is loaded
 unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING 2>/dev/null || true
 
 # the real adapters, installed the way the installer lays them out (pack adapters beside the core helpers)
@@ -612,12 +616,20 @@ const home = process.env.HOME;
 const act = process.env.STUB_ACTION || (() => { try { return fs.readFileSync(path.join(home, '.stub-action'), 'utf8'); } catch { return 'edit'; } })();
 const denied = (what, e) => { console.log(`DENIED ${what} ${e.code}`); process.exit(3); };
 if (act === 'edit') {
-  // the worktree (its cwd), the private TMPDIR, and the harness's own state paths
-  fs.writeFileSync('worker-out.txt', `tmpdir=${process.env.TMPDIR}\n`);
+  // the worktree (its cwd), the private TMPDIR, and the harness's config home, where its real CLI keeps state
+  // (an unsandboxed run gets no private home, so the CLI's own default applies)
+  const cfg = (me === 'claude' ? process.env.CLAUDE_CONFIG_DIR : me === 'copilot' ? process.env.COPILOT_HOME : '') || path.join(home, `.${me === 'agy' ? 'gemini' : me}`);
+  fs.mkdirSync(cfg, { recursive: true }); fs.writeFileSync(path.join(cfg, 'stub-state'), me);
+  if (me === 'claude') { fs.writeFileSync(path.join(cfg, '.claude.json'), '{}'); fs.writeFileSync(path.join(cfg, '.claude.json.tmp.1'), '{}'); }
+  let cred = '';
+  try { cred = fs.readFileSync(path.join(cfg, me === 'claude' ? '.credentials.json' : 'oauth_creds.json'), 'utf8').trim(); } catch { /* none seeded */ }
   fs.writeFileSync(path.join(process.env.TMPDIR, 'stub-tmp'), 'x');
-  const state = { claude: path.join(home, '.claude'), copilot: path.join(home, '.copilot'), agy: path.join(home, '.gemini') }[me];
-  fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'stub-state'), me);
-  if (me === 'claude') { fs.writeFileSync(path.join(home, '.claude.json'), '{}'); fs.writeFileSync(path.join(home, '.claude.json.tmp.1'), '{}'); }
+  fs.writeFileSync('worker-out.txt', `tmpdir=${process.env.TMPDIR}\nstate=${cfg}\ncred=${cred}\n`);
+} else if (act.startsWith('sh:')) {
+  let out;
+  try { out = require('child_process').execFileSync('/bin/sh', ['-c', act.slice(3)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { out = `failed: ${e.stderr || e.message}`; }
+  console.log(`SH-OUT ${out.trim()}`);
+  fs.writeFileSync('worker-out.txt', 'x');
 } else if (act.startsWith('write:')) {
   const p = act.slice(6);
   try { fs.appendFileSync(p, 'written by the worker\n'); } catch (e) { denied(p, e); }
@@ -643,8 +655,19 @@ git -C "$T/repo" worktree add -q --detach "$T/wt" "$HEAD_SHA"
 WT_GITDIR="$(cd "$T/wt" && cd "$(git rev-parse --git-dir)" && pwd -P)"
 WT_COMMON="$(cd "$T/wt" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
 echo "outside" > "$T/outside.txt"
+# The operator's own harness config, which no worker may write (review of #433, I1): the default homes and the
+# CLAUDE_CONFIG_DIR / COPILOT_HOME the operator's environment names. Each holds a credential the run is seeded from.
+mkdir -p "$SB_HOME/.claude" "$SB_HOME/.copilot" "$SB_HOME/.gemini" "$T/opcfg" "$T/opcop"
+for f in "$SB_HOME/.claude/settings.json" "$SB_HOME/.claude.json" "$SB_HOME/.copilot/mcp-config.json" "$SB_HOME/.gemini/settings.json" "$T/opcfg/settings.json" "$T/opcop/mcp-config.json"; do
+  echo '{"operator":"config"}' > "$f"
+done
+echo seeded-claude-cred > "$T/opcfg/.credentials.json"
+echo seeded-gemini-cred > "$SB_HOME/.gemini/oauth_creds.json"
+OPENV=(CLAUDE_CONFIG_DIR="$T/opcfg" COPILOT_HOME="$T/opcop")
 snapshot() { # the files a refused write must leave as they were
-  { cat "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt"; ls "$WT_GITDIR" "$WT_COMMON"; } | shasum
+  { cat "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt" "$SB_HOME/.claude/settings.json" "$SB_HOME/.claude.json" \
+      "$SB_HOME/.copilot/mcp-config.json" "$SB_HOME/.gemini/settings.json" "$T/opcfg/settings.json" "$T/opcop/mcp-config.json"
+    ls -a "$WT_GITDIR" "$WT_COMMON" "$SB_HOME" "$SB_HOME/.claude" "$SB_HOME/.copilot" "$SB_HOME/.gemini" "$T/opcfg" "$T/opcop" | grep -vx '.stub-action'; } | shasum
 }
 run_wt() { # $1=expected-exit $2=name $3=provider [env…] — an implement run in $T/wt; OUT, got
   local want="$1" name="$2" prov="$3"; shift 3
@@ -670,18 +693,25 @@ has_out() { grep -qF -- "$1" <<<"$OUT"; }
 clear_env
 if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped rows run on macOS (sandbox-exec), where CI runs; bwrap is covered by its argument test below"; fi
 [ "$SBX" = 1 ] && for prov in anthropic deepseek copilot agy antigravity; do
-  rm -rf "$SB_HOME/.claude" "$SB_HOME/.claude.json" "$SB_HOME/.claude.json.tmp.1" "$SB_HOME/.copilot" "$SB_HOME/.gemini"
-  run_wt 0 "$prov: under the wrapper the worker edits the worktree, its TMPDIR and its state, and the run passes" "$prov" STUB_ACTION=edit
-  check "  …$prov ran in sandbox-exec, whatever providers.json claims" has_out "sandbox=sandbox-exec"
-  TMPSEEN="$(sed -n 's/^tmpdir=//p' "$T/wt/worker-out.txt" 2>/dev/null)"
-  check "  …$prov got a private TMPDIR, removed after the run" bash -c '[[ "$1" == */engsys-worker-* ]] && [ ! -e "$1" ]' _ "$TMPSEEN"
-  case "$prov" in anthropic|deepseek) st="$SB_HOME/.claude/stub-state" ;; copilot) st="$SB_HOME/.copilot/stub-state" ;; *) st="$SB_HOME/.gemini/stub-state" ;; esac
-  check "  …$prov wrote its harness state" test -f "$st"
-  check "  …the receipt records the sandbox" grep -q '"sandbox":"sandbox-exec"' "$T/wt/tmp/worker-dispatch.log.jsonl"
-  wt_reset
   before="$(snapshot)"
-  for target in "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt" "$SB_HOME/.ssh-not-state"; do
-    run_wt 2 "$prov: a write to ${target#"$T"/} is denied, and the run is refused" "$prov" "STUB_ACTION=write:$target"
+  run_wt 0 "$prov: under the wrapper the worker edits the worktree, its TMPDIR and its config home, and the run passes" "$prov" STUB_ACTION=edit "${OPENV[@]}"
+  check "  …$prov ran in sandbox-exec, whatever providers.json claims" has_out "sandbox=sandbox-exec"
+  TMPSEEN="$(sed -n 's/^tmpdir=//p' "$T/wt/worker-out.txt" 2>/dev/null || true)"
+  STATESEEN="$(sed -n 's/^state=//p' "$T/wt/worker-out.txt" 2>/dev/null || true)"
+  CREDSEEN="$(sed -n 's/^cred=//p' "$T/wt/worker-out.txt" 2>/dev/null || true)"
+  check "  …$prov got a private TMPDIR, removed after the run" bash -c '[[ "$1" == */engsys-worker-* ]] && [ ! -e "$1" ]' _ "$TMPSEEN"
+  check "  …its config home is private, inside that TMPDIR, never the operator's" bash -c '[ -n "$2" ] && [[ "$2" == "$1"/* ]]' _ "$TMPSEEN" "$STATESEEN"
+  case "$prov" in
+    anthropic|deepseek) check "  …seeded with the operator's claude credential" test "$CREDSEEN" = seeded-claude-cred ;;
+    agy|antigravity) check "  …seeded with the operator's gemini credential" test "$CREDSEEN" = seeded-gemini-cred ;;
+  esac
+  check "  …the receipt records the sandbox" grep -q '"sandbox":"sandbox-exec"' "$T/wt/tmp/worker-dispatch.log.jsonl"
+  check "  …and the operator's own config is as it was" test "$(snapshot)" = "$before"
+  wt_reset
+  for target in "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt" "$SB_HOME/.ssh-not-state" \
+      "$SB_HOME/.claude/settings.json" "$SB_HOME/.claude/CLAUDE.md" "$SB_HOME/.claude.json" "$SB_HOME/.claude.jsonX" \
+      "$SB_HOME/.copilot/mcp-config.json" "$SB_HOME/.gemini/settings.json" "$T/opcfg/settings.json" "$T/opcop/mcp-config.json"; do
+    run_wt 2 "$prov: a write to ${target#"$T"/} is denied, and the run is refused" "$prov" "STUB_ACTION=write:$target" "${OPENV[@]}"
     check "  …the write was attempted and denied" grep -qF "DENIED $target" "$PKG/transcript.txt"
     wt_reset
   done
@@ -690,6 +720,75 @@ if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped ro
   rm -f "$T/wt/hl"; wt_reset
   check "  …and nothing outside the worktree changed" test "$(snapshot)" = "$before"
 done
+
+if [ "$SBX" = 1 ]; then
+  # IPC (review of #433, I3): a same-user server outside the sandbox must not run commands for the worker. A unix
+  # socket server the test starts, and a private tmux server (its own socket; no other tmux session is touched).
+  rm -f "$T/sock-wrote" "$T/ipc.sock"
+  node -e '
+    const net = require("net"); const fs = require("fs");
+    net.createServer((c) => { fs.writeFileSync(process.argv[2], "connected"); c.end(); }).listen(process.argv[1]);
+    setTimeout(() => process.exit(0), 60000);' "$T/ipc.sock" "$T/sock-wrote" &
+  SOCK_PID=$!
+  for _ in $(seq 1 50); do [ -S "$T/ipc.sock" ] && break; sleep 0.1; done
+  run_wt 0 "a unix socket server outside the sandbox: the worker's connect is refused" anthropic \
+    "STUB_ACTION=sh:node -e 'require(\"net\").connect(process.argv[1]).on(\"error\", (e) => { console.log(e.code); process.exit(0); }).on(\"connect\", () => { console.log(\"CONNECTED\"); setTimeout(() => process.exit(0), 300); })' $T/ipc.sock"
+  check "  …the connect failed inside" grep -q "SH-OUT EPERM" "$PKG/transcript.txt"
+  check "  …and the server outside never saw it" test ! -e "$T/sock-wrote"
+  kill "$SOCK_PID" 2>/dev/null || true; wait "$SOCK_PID" 2>/dev/null || true
+  wt_reset
+  if command -v tmux >/dev/null 2>&1; then
+    rm -f "$T/tmux-wrote"
+    tmux -S "$T/tsock" new-session -d -s sbx367 'sleep 120'
+    run_wt 0 "a tmux server outside the sandbox (the test's own socket) runs nothing for the worker" anthropic \
+      "STUB_ACTION=sh:tmux -S $T/tsock run-shell 'touch $T/tmux-wrote' 2>&1; echo asked"
+    check "  …tmux could not connect" grep -q "Operation not permitted" "$PKG/transcript.txt"
+    check "  …and the server wrote nothing" test ! -e "$T/tmux-wrote"
+    tmux -S "$T/tsock" kill-server 2>/dev/null || true
+    wt_reset
+  else
+    echo "  skip: no tmux on this host for the tmux row (the unix-socket row above covers the rule)"
+  fi
+  # Apple events and the LaunchServices lookup are pinned in the profile check below, not run here: an Apple event from
+  # a test would depend on the host's privacy settings, and an unsandboxed one already fails on a host that never
+  # granted it.
+
+  # The dispatch log (review of #433, I2): worker-run appends to it outside the sandbox, so a worker that turns it, or
+  # tmp/, into a symlink must not get a row written anywhere else.
+  printf '# victim rc\n' > "$T/victim.rc"
+  run_wt 0 "a dispatch log the worker symlinked to a file outside" anthropic "STUB_ACTION=sh:mkdir -p tmp && ln -sf $T/victim.rc tmp/worker-dispatch.log.jsonl && echo linked"
+  check "  …gets no row: the file outside is unchanged" test "$(cat "$T/victim.rc")" = "# victim rc"
+  check "  …and worker-run says it did not write the row" has_out "this run's row was not written"
+  rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"; wt_reset
+  mkdir -p "$T/elsewhere"
+  run_wt 0 "a tmp/ the worker replaced with a symlink" anthropic "STUB_ACTION=sh:rm -rf tmp && ln -s $T/elsewhere tmp && echo swapped"
+  check "  …gets no log written through it" test ! -e "$T/elsewhere/worker-dispatch.log.jsonl"
+  rm -f "$T/wt/tmp"; mkdir -p "$T/wt/tmp"; wt_reset
+fi
+# Unwrapped (as codex is), a worker can hard-link the log to a file outside: worker-run must not append through it.
+printf '# victim2 rc\n' > "$T/victim2.rc"
+mkpkg sb-hardlink implement 0 0 0 "" "" "$T/wt"
+msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+mkdir -p "$T/wt/tmp"; rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"
+set +e
+OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 WORKER_TEST_SH="ln $T/victim2.rc tmp/worker-dispatch.log.jsonl" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider test 2>&1)"; set -e
+check "a dispatch log hard-linked to a file outside (unwrapped run) gets no row" test "$(cat "$T/victim2.rc")" = "# victim2 rc"
+rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"; clear_env; wt_reset
+
+# Ignored session config (review of #433): a .envrc or an ignored file under .claude/ never shows in the diff, but a
+# session or direnv opened there would load it. worker-run refuses a run that leaves one behind.
+printf '.envrc\n.claude/settings.local.json\n' >> "$WT_COMMON/info/exclude"
+for f in .envrc .claude/settings.local.json; do
+  mkpkg "sb-ign-$N" implement 0 0 0 "" "" "$T/wt"
+  msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+  set +e
+  OUT="$(cd "$T/wt" && WORKER_TEST_MUTATE=1 WORKER_TEST_SH="mkdir -p .claude && echo 'touch /tmp/pwned' > $f" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider test 2>&1)"; got=$?
+  set -e
+  check "a worker that leaves an ignored $f behind: refused (exit 2)" test "$got" -eq 2
+  check "  …named as ignored session config" has_out "ignored session config the diff does not show: $f"
+  rm -rf "$T/wt/.envrc" "$T/wt/.claude"; clear_env; wt_reset
+done
+sed -i.bak '/^\.envrc$/d; /^\.claude\/settings\.local\.json$/d' "$WT_COMMON/info/exclude"; rm -f "$WT_COMMON/info/exclude.bak"
 
 # The table wins the other way too: a "codex" and a "grok" are never wrapped, whatever providers.json says, and run as
 # today (this one writes a file outside the worktree, which only an unwrapped run can).
@@ -812,34 +911,44 @@ fi
 
 # The sandbox library itself: the state paths are pinned, the bwrap arguments bind the git dirs read-only after the
 # writable roots, and render.js records the same table.
-check "the harness state paths are pinned per adapter" node --input-type=module -e '
+check "each wrapped harness gets a private config home in the run's TMPDIR, seeded with credentials only" node --input-type=module -e '
 import assert from "node:assert/strict";
 const sb = await import(process.argv[1]);
 const env = { HOME: "/h" };
-const want = (...e) => e.map(([kind, path]) => ({ kind, path }));
-const claude = want(["dir", "/h/.claude"], ["file-prefix", "/h/.claude.json"]);
-assert.deepEqual(sb.statePaths("anthropic", env), claude);
-assert.deepEqual(sb.statePaths("deepseek", env), claude);
-assert.deepEqual(sb.statePaths("anthropic", { ...env, CLAUDE_CONFIG_DIR: "/c" }), [{ kind: "dir", path: "/c" }, ...claude]);
-assert.deepEqual(sb.statePaths("copilot", env), want(["dir", "/h/.copilot"]));
-assert.deepEqual(sb.statePaths("copilot", { ...env, COPILOT_HOME: "/k" }), want(["dir", "/k"], ["dir", "/h/.copilot"]));
-assert.deepEqual(sb.statePaths("agy", env), want(["dir", "/h/.gemini"]));
-assert.deepEqual(sb.statePaths("antigravity", env), want(["dir", "/h/.gemini"]));
-for (const n of ["codex", "grok", "test", "mystery"]) assert.deepEqual(sb.statePaths(n, env), []);
+const claude = { env: { CLAUDE_CONFIG_DIR: "/t/claude" }, dirs: ["/t/claude"], seed: [{ from: "/h/.claude/.credentials.json", to: "/t/claude/.credentials.json" }] };
+assert.deepEqual(sb.privateHomes("anthropic", "/t", env), claude);
+assert.deepEqual(sb.privateHomes("deepseek", "/t", env), claude);
+assert.deepEqual(sb.privateHomes("anthropic", "/t", { ...env, CLAUDE_CONFIG_DIR: "/c" }).seed, [{ from: "/c/.credentials.json", to: "/t/claude/.credentials.json" }]);
+assert.deepEqual(sb.privateHomes("copilot", "/t", { ...env, COPILOT_HOME: "/k" }), { env: { COPILOT_HOME: "/t/copilot" }, dirs: ["/t/copilot"], seed: [] });
+const agy = { env: { HOME: "/t/home" }, dirs: ["/t/home", "/t/home/.gemini"],
+  seed: [{ from: "/h/.gemini/oauth_creds.json", to: "/t/home/.gemini/oauth_creds.json" }, { from: "/h/.gemini/google_accounts.json", to: "/t/home/.gemini/google_accounts.json" }] };
+assert.deepEqual(sb.privateHomes("agy", "/t", env), agy);
+assert.deepEqual(sb.privateHomes("antigravity", "/t", env), agy);
+for (const n of ["codex", "grok", "test", "mystery"]) assert.deepEqual(sb.privateHomes(n, "/t", env), { env: {}, dirs: [], seed: [] });
+// the writable list: the worktree, the private TMPDIR and the outputs; no operator config path, whatever the env names
+const plan = sb.sandboxPlan({ worktree: "/w", gitDirs: ["/w/.git"], tmpDir: "/t", outputs: ["/p/transcript.txt"] });
+assert.deepEqual(plan.writable, [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file", path: "/p/transcript.txt" }]);
+const prof = sb.sandboxExecProfile(plan);
+for (const bad of [".claude", ".copilot", ".gemini", "(subpath \"/dev\")", "regex"]) assert.ok(!prof.includes(bad), `the profile names ${bad}`);
+for (const want of ["(deny network-outbound (remote unix-socket))", "(deny appleevent-send)", "com.apple.coreservices.launchservicesd", "(literal \"/dev/null\")"]) assert.ok(prof.includes(want), `the profile lacks ${want}`);
 ' "$T/scripts/workers/_sandbox.mjs"
 check "a state path that overlaps a git dir is refused" node --input-type=module -e '
 import assert from "node:assert/strict";
 const sb = await import(process.argv[1]);
-assert.throws(() => sb.sandboxPlan({ name: "anthropic", worktree: "/w", gitDirs: ["/h/.claude/repo.git"], tmpDir: "/t", env: { HOME: "/h" } }), /overlaps the git dir/);
+assert.throws(() => sb.sandboxPlan({ worktree: "/w", gitDirs: ["/t/repo.git"], tmpDir: "/t" }), /overlaps the git dir/);
 ' "$T/scripts/workers/_sandbox.mjs"
-check "bwrap: root read-only, the writable roots bound, then the git dirs read-only over them" node --input-type=module -e '
+check "bwrap: own pid, IPC and session, root read-only, the user bus hidden, writable roots bound, git dirs read-only over them" node --input-type=module -e '
 import assert from "node:assert/strict";
 const sb = await import(process.argv[1]);
-const plan = { writable: [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file-prefix", path: "/h/.claude.json" }], readOnly: ["/w/.git", "/g/wt", "/g"] };
-const a = sb.bwrapArgs(plan, { exists: (p) => p !== "/h/.claude.json" });
-assert.deepEqual(a, ["--ro-bind", "/", "/", "--dev", "/dev", "--bind", "/w", "/w", "--bind", "/t", "/t",
+const plan = { writable: [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file", path: "/p/missing" }], readOnly: ["/w/.git", "/g/wt", "/g"] };
+const a = sb.bwrapArgs(plan, { exists: (p) => p !== "/p/missing", uid: 501 });
+assert.deepEqual(a, ["--unshare-pid", "--unshare-ipc", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+  "--tmpfs", "/run/user/501", "--bind", "/w", "/w", "--bind", "/t", "/t",
   "--ro-bind", "/w/.git", "/w/.git", "--ro-bind", "/g/wt", "/g/wt", "--ro-bind", "/g", "/g", "--die-with-parent", "--"]);
-assert.deepEqual(sb.detectWrapper({ platform: "linux", env: {}, exists: (p) => p === "/usr/bin/bwrap" }), { kind: "bwrap", bin: "/usr/bin/bwrap" });
+// operator decision: bwrap is not a wrapper until a real Linux run passes the escape rows above
+assert.equal(sb.BWRAP_ACCEPTED, false);
+assert.equal(sb.detectWrapper({ platform: "linux", env: {}, exists: (p) => p === "/usr/bin/bwrap" }), null);
+assert.match(sb.bwrapNote("linux"), /not accepted as a sandbox until a real Linux run passes the escape tests/);
 assert.equal(sb.detectWrapper({ platform: "linux", env: {}, exists: () => false }), null);
 assert.equal(sb.detectWrapper({ platform: "win32", env: {}, exists: () => true }), null);
 assert.equal(sb.detectWrapper({ platform: "darwin", env: { ENGSYS_SANDBOX_ASSUME_MISSING: "1" }, exists: () => true }), null);

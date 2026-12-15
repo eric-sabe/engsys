@@ -26,7 +26,10 @@
 // this way, and deleting them invites re-learning each lesson at review cost.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
+	readlinkSync, rmSync, writeFileSync, writeSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -335,10 +338,14 @@ if (sandboxKind !== 'provider') {
 	if (wrapper) runSandbox = wrapper.kind;
 	else if (flag('allow-unsandboxed')) runSandbox = 'unsandboxed';
 	else {
-		const missing = process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : process.platform === 'linux' ? 'bwrap (bubblewrap)' : `a sandbox wrapper (there is none for ${process.platform})`;
+		const missing = process.platform === 'darwin'
+			? '/usr/bin/sandbox-exec'
+			: process.platform === 'linux'
+				? `accepted sandbox wrapper (${sandboxLib.bwrapNote('linux')})`
+				: `sandbox wrapper (there is none for ${process.platform})`;
 		unavailable(
 			`provider "${provider}" runs no sandbox of its own, and this host has no ${missing} to run it in.`,
-			'Install the wrapper (Linux: bubblewrap), route the run to codex or grok, or pass --allow-unsandboxed to run it without one; that run is recorded as unsandboxed.',
+			'Route the run to codex or grok, or pass --allow-unsandboxed to run it without one; that run is recorded as unsandboxed.',
 		);
 	}
 }
@@ -547,9 +554,39 @@ if (checker) {
 // stop dispatching it — change who runs the step, not the volume.
 // ---------------------------------------------------------------------------
 
+// The dispatch log is in the worktree, where the worker writes, and worker-run reads and appends to it outside the
+// sandbox. A worker that replaces it (or tmp/) with a symlink, or hard-links it to a file of the operator's, must not
+// get worker-run to write a row there (a row holding `$(...)` appended to ~/.zshrc runs as the operator; review of
+// #433, I2). So tmp/ must be a real directory, and the log is opened with O_NOFOLLOW and used only when it is a
+// regular file with one link. Anything else: the row is not written and the log is not read.
 const logPath = join(worktree, 'tmp', 'worker-dispatch.log.jsonl');
-if (!flag('force-provider') && existsSync(logPath)) {
-	const rows = readFileSync(logPath, 'utf8')
+/** An fd for the dispatch log, or null when it is not safe to use. */
+function openLog(flags) {
+	try {
+		const dir = lstatSync(join(worktree, 'tmp'));
+		if (!dir.isDirectory()) return null;
+		const fd = openSync(logPath, flags | fsc.O_NOFOLLOW, 0o600);
+		const st = fstatSync(fd);
+		if (!st.isFile() || st.nlink !== 1) {
+			closeSync(fd);
+			return null;
+		}
+		return fd;
+	} catch {
+		return null;
+	}
+}
+function readLog() {
+	const fd = openLog(fsc.O_RDONLY);
+	if (fd === null) return '';
+	try {
+		return readFileSync(fd, 'utf8');
+	} finally {
+		closeSync(fd);
+	}
+}
+if (!flag('force-provider')) {
+	const rows = readLog()
 		.split('\n')
 		.filter(Boolean)
 		.map((l) => {
@@ -652,7 +689,9 @@ console.log(`worker-run: sandbox=${runSandbox}`);
 if (runSandbox === 'unsandboxed') {
 	console.error(`worker-run: WARNING — provider "${provider}" runs UNSANDBOXED (--allow-unsandboxed, no wrapper on this host): the worker can write anything the operator can, its git dirs included.`);
 }
-writeFileSync(join(packageDir, 'frame.txt'), frame);
+// Created fresh (O_EXCL never follows a symlink a worker may have left in a package directory).
+rmSync(join(packageDir, 'frame.txt'), { force: true });
+writeFileSync(join(packageDir, 'frame.txt'), frame, { flag: 'wx' });
 
 /**
  * Every file under this package and the worktree's other packages → Map(abs path → sha256), minus this run's own
@@ -745,7 +784,7 @@ async function runContained(args) {
 		privateTmp = mkdtempSync(join(sandboxLib.realish(tmpdir()), 'engsys-worker-'));
 		let plan;
 		try {
-			plan = sandboxLib.sandboxPlan({ name: provider, worktree, gitDirs, tmpDir: privateTmp, outputs: [transcriptPath, lastMessagePath], env: process.env });
+			plan = sandboxLib.sandboxPlan({ worktree, gitDirs, tmpDir: privateTmp, outputs: [transcriptPath, lastMessagePath] });
 		} catch (e) {
 			rmSync(privateTmp, { recursive: true, force: true });
 			unavailable(`the sandbox for provider "${provider}" could not be built: ${e?.message || e}`, 'Fix the path it names (no harness state path may overlap a git dir), then re-run.');
@@ -754,8 +793,22 @@ async function runContained(args) {
 		if (wrapper.kind === 'bwrap') {
 			for (const o of [transcriptPath, lastMessagePath]) if (!existsSync(o)) writeFileSync(o, '');
 		}
+		// The harness gets a private config home inside privateTmp, seeded with credential files only, so the operator's
+		// live config is never writable from inside (review of #433, I1).
+		const homes = sandboxLib.privateHomes(provider, privateTmp, process.env);
+		for (const d of homes.dirs) mkdirSync(d, { recursive: true, mode: 0o700 });
+		for (const { from, to } of homes.seed) {
+			try {
+				if (lstatSync(from).isFile()) {
+					copyFileSync(from, to);
+					seeded.push(to);
+				}
+			} catch {
+				/* not there: the CLI logs in another way (the keychain, an env token) or not at all */
+			}
+		}
 		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);
-		env = { ...process.env, TMPDIR: privateTmp };
+		env = { ...process.env, TMPDIR: privateTmp, ...homes.env };
 	}
 	const child = spawn(cmd[0], cmd.slice(1), {
 		detached: true, // its own process group
@@ -842,10 +895,27 @@ function dotGitState() {
 	return JSON.stringify({ kind, dev: st.dev, ino: st.ino, mode: st.mode, content });
 }
 const gitDirsLine = () => git('rev-parse', '--git-dir', '--git-common-dir');
+// Ignored files under .claude/ and an ignored .envrc never show in the diff, yet a session (or direnv) that later opens
+// this worktree would load them: a settings.local.json hook runs as the operator (review of #433). A worker that
+// creates, changes or removes one is refused.
+function sessionConfigHashes() {
+	const out = new Map();
+	for (const rel of gitRaw('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', '.claude', '.envrc').split('\0').filter(Boolean)) {
+		const abs = join(worktree, rel);
+		try {
+			out.set(rel, lstatSync(abs).isSymbolicLink() ? `<symlink ${readlinkSync(abs)}>` : sha256(readFileSync(abs)));
+		} catch {
+			out.set(rel, '<unreadable>');
+		}
+	}
+	return out;
+}
 const dotGitBefore = dotGitState();
 const gitDirsBefore = gitDirsLine();
+const sessionConfigBefore = sessionConfigHashes();
 const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())).filter(Boolean);
 let privateTmp = null;
+const seeded = [];
 
 const contained = await runContained({
 	frame,
@@ -865,7 +935,16 @@ if (privateTmp) rmSync(privateTmp, { recursive: true, force: true });
 function logRun(exit, extra = {}) {
 	try {
 		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra };
-		appendFileSync(logPath, JSON.stringify(row) + '\n');
+		const fd = openLog(fsc.O_WRONLY | fsc.O_APPEND | fsc.O_CREAT);
+		if (fd === null) {
+			console.error(`worker-run: the dispatch log ${logPath} is not a regular file with one link (or tmp/ is not a directory); this run's row was not written.`);
+			return;
+		}
+		try {
+			writeSync(fd, JSON.stringify(row) + '\n');
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
 		/* the log is advisory; never let it change the exit path */
 	}
@@ -891,6 +970,16 @@ function unavailableLogged(what, remedy) {
 		unavailableLogged(
 			`the ${role} worker changed where git finds the repository (git-dir and common dir were ${JSON.stringify(gitDirsBefore)}, now ${JSON.stringify(gitDirsAfter)}).`,
 			'Remove the worktree, recreate it from the package head, and route the work elsewhere.',
+		);
+	}
+	const sessionConfigAfter = sessionConfigHashes();
+	const touched = [...new Set([...sessionConfigBefore.keys(), ...sessionConfigAfter.keys()])]
+		.filter((r) => sessionConfigBefore.get(r) !== sessionConfigAfter.get(r))
+		.sort();
+	if (touched.length) {
+		unavailableLogged(
+			`the ${role} worker created, changed or removed ignored session config the diff does not show: ${touched.slice(0, 5).join(', ')}${touched.length > 5 ? ` and ${touched.length - 5} more` : ''}.`,
+			'A session or direnv opened in this worktree would load it. Delete it (or reset the worktree), and never open a worker\'s worktree as a session.',
 		);
 	}
 }

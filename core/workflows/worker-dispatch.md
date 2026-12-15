@@ -99,15 +99,48 @@ it from a built-in table that no config can change):
 | `copilot` | worker-run's OS wrapper |
 | `agy`, `antigravity` | worker-run's OS wrapper |
 
-The OS wrapper is `sandbox-exec` with a generated profile on macOS and `bwrap`
-on Linux. It runs the whole adapter process, so the CLI and everything it starts
-are inside it. Writes are allowed only to the worktree, a private per-run
-TMPDIR, the run's transcript and final-message files, and the harness's own
-state paths (`claude`: `$CLAUDE_CONFIG_DIR`, `~/.claude`, `~/.claude.json*`;
-`copilot`: `$COPILOT_HOME`, `~/.copilot`; `agy`: `~/.gemini`), never a path under
-the git dirs. The network stays open (the model APIs need it). On a host with no
-wrapper (Linux without bwrap, Windows) worker-run refuses those adapters (exit
-2, naming the missing wrapper) unless the run passes `--allow-unsandboxed`; such
+The OS wrapper is `sandbox-exec` with a generated profile on macOS. It runs the
+whole adapter process, so the CLI and everything it starts are inside it. Writes
+are allowed only to the worktree, a private per-run TMPDIR, the run's transcript
+and final-message files, and `/dev/null`, `/dev/zero` and `/dev/fd`; never to a
+path under the git dirs. The network stays open (the model APIs need it), but no
+local unix socket is reachable except mDNSResponder's (DNS): a same-user server
+outside, such as tmux, would otherwise run commands for the worker. Apple events
+and the LaunchServices lookup that `open` uses are denied.
+
+The harness CLI gets a private config home inside that TMPDIR, never the
+operator's: `claude` runs with `CLAUDE_CONFIG_DIR=<tmp>/claude`, `copilot` with
+`COPILOT_HOME=<tmp>/copilot`, `agy` with `HOME=<tmp>/home`. The operator's
+`~/.claude`, `~/.claude.json`, `~/.copilot` and `~/.gemini` (and any
+`CLAUDE_CONFIG_DIR` or `COPILOT_HOME` the environment names) are not writable: a
+worker that could write them could plant a hook, an MCP server, a skill or a
+memory file that runs as the operator, outside the sandbox, the next time that
+CLI starts. The private home is seeded with credentials only: the `claude`
+`.credentials.json` and the `agy` `oauth_creds.json` and `google_accounts.json`
+are copied when they exist; nothing else (no settings, hooks, MCP servers,
+skills or memory). Tokens in the environment reach the CLI as before
+(`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `COPILOT_GITHUB_TOKEN`,
+`GH_TOKEN`, `GEMINI_API_KEY`, and deepseek's `ANTHROPIC_AUTH_TOKEN`). A login kept
+in the macOS Keychain is keyed to the config dir for `claude` (`claude auth
+status` reports `loggedIn: false` for a fresh `CLAUDE_CONFIG_DIR`), so a wrapped
+`anthropic` run needs `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or
+`ANTHROPIC_API_KEY`. Whether a `copilot` or `agy` Keychain login survives the
+private home has not been checked against a real login yet.
+
+Linux: `bwrap` is not accepted as a wrapper yet, so on Linux these adapters
+need `--allow-unsandboxed`. worker-run builds the bwrap arguments (its own pid,
+IPC and session namespaces, a fresh `/proc`, the root read-only, the user's
+runtime dir with its D-Bus socket hidden, the writable paths bound, the git dirs
+read-only over them), and they are unit-tested. bwrap counts as a wrapper once a
+real Linux run of `core/scripts/worker-run.test.sh` passes the escape rows that
+run on macOS today (writes to `.git`, the gitdir, the common dir, a file outside
+and each operator config path denied; a hard link of the common dir's config
+denied; the operator config unchanged; a unix socket server outside unreachable;
+every worker process ended with the run), plus a Linux row to add with that run:
+a write through `/proc/<pid>/root` of a process outside the sandbox is denied.
+
+On a host with no accepted wrapper (Linux, Windows) worker-run refuses those
+adapters (exit 2, naming why) unless the run passes `--allow-unsandboxed`; such
 a run prints `sandbox=unsandboxed`, warns on stderr and records it in the
 dispatch log. The merge gate cannot tell the two apart, so a PR built by these
 adapters gets no pre-push credit either way.
@@ -119,7 +152,21 @@ again, it refuses the run (exit 2) if either changed (a `.git` rewritten to name
 a gitdir the worker built). Every git call of worker-run's own runs with `-c
 core.fsmonitor=false -c core.hooksPath=/dev/null` and the scrubbed git
 environment (`lib/git-env.mjs`), so a worker that sets `core.fsmonitor` or
-`core.hooksPath` gets no command run by them.
+`core.hooksPath` gets no command run by them. The contract check worker-run
+calls (`lib/contract-check.mjs`) runs its git calls the same way.
+
+**worker-run writes nothing the worker can redirect.** It keeps its dispatch
+log in the worktree's `tmp/`, which the worker can write, so it uses the log
+only when `tmp/` is a real directory and the log, opened without following a
+symlink, is a regular file with one link; otherwise that run's row is not
+written. It writes `frame.txt` fresh, never through a file already there.
+
+**A worker's worktree is never opened as a session.** Ignored files do not show
+in the diff, yet a session or direnv opened there would load
+`.claude/settings.local.json` or `.envrc`. worker-run refuses a run (exit 2) that
+creates, changes or removes an ignored file under `.claude/` or an ignored
+`.envrc`; any other ignored file stays the operator's to check before opening
+that worktree for anything but review of the diff.
 
 **The sandbox must also end every worker process.**
 worker-run's own containment is best effort: it runs the adapter in its own

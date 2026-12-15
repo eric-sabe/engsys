@@ -342,11 +342,13 @@ reachability, and for DeepSeek the returned-model assertion below).
 Six providers have adapters: the four below, and `copilot` and `agy`
 (`antigravity`) from #149. `codex` and `grok` run in a sandbox of their own.
 `anthropic`, `deepseek`, `copilot` and `agy` run a harness CLI whose tool policy is
-only a prefix deny-list, so worker-run wraps each of them in its OS sandbox:
-`sandbox-exec` on macOS, `bwrap` on Linux, writes only to the worktree, a
-private TMPDIR and the harness's own state paths, with `<worktree>/.git`, the
-gitdir and the common dir read-only (engsys#367; `core/workflows/worker-dispatch.md`
-has the rule and the per-adapter list). `providers.json` records each worker's
+only a prefix deny-list, so worker-run wraps each of them in its OS sandbox
+(`sandbox-exec` on macOS; `bwrap` on Linux is not accepted until a real Linux
+run passes the escape tests): writes only to the worktree, a private TMPDIR
+that holds the CLI's private config home, and the run's output files, with
+`<worktree>/.git`, the gitdir and the common dir read-only, and no local unix
+socket but DNS's (engsys#367; `core/workflows/worker-dispatch.md` has the rule
+and the per-adapter list). `providers.json` records each worker's
 sandbox from a built-in table no config can change.
 
 **provider-codex** — the campos27 runners, generalized: `codex exec -m <model>
