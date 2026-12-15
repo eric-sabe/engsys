@@ -90,6 +90,9 @@ Do this:
    - Recommend requiring human review (via `CODEOWNERS` or branch rulesets) on
      all Class A paths: `docs/agent-lessons/**`,
      `.claude/workflows/briefs/project-brief-overlay.md`,
+     `.agents/workflows/briefs/project-brief-overlay.md` (loaded when the
+     default branch has no `.claude/` overlay, engsys#281; protect it even where
+     only `.claude/` is installed, since a PR could add it),
      `docs/architecture/adr/**`, and `.claude/memory.yml`.
    - Once confirmed, run `memory-sync.mjs --init` (the cache directory is created
      lazily on first use). Don't publish by hand: in a fleet the maintain heartbeat

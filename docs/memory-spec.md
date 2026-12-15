@@ -24,7 +24,7 @@ reviewed PR.
 
 | Class | What | How it reaches an agent |
 |---|---|---|
-| **A: instructions** | Files on an allowlist of repo paths: `docs/agent-lessons/**`, the project brief overlay `.claude/workflows/briefs/project-brief-overlay.md` or, where only Antigravity is installed, `.agents/workflows/briefs/project-brief-overlay.md` (the `.claude/` copy wins when both exist; only one is loaded), `docs/architecture/adr/**`, and the bundled `lessons-library/**`. | Pushed through the SubagentStart hook. The instance **should** require human review on these paths; engsys `/naturalize` recommends it. |
+| **A: instructions** | Files on an allowlist of repo paths: `docs/agent-lessons/**`, the project brief overlay `.claude/workflows/briefs/project-brief-overlay.md` or, when no `.claude/` overlay is present on the reviewed default branch, `.agents/workflows/briefs/project-brief-overlay.md` (the path an Antigravity install seeds; only one is loaded), `docs/architecture/adr/**`, and the bundled `lessons-library/**`. | Pushed through the SubagentStart hook. The instance **should** require human review on these paths; engsys `/naturalize` recommends it. |
 | **B: evidence** | Everything ingested from GitHub or from monster journals, **whoever wrote it, bots included**. | Only as **pointers** in the pushed brief: structured fields, no free text. Free text comes on demand through a tool call (`memory-brief --evidence <key>`) and is wrapped by `core/lib/untrusted.mjs`. |
 
 Rules:
