@@ -65,6 +65,7 @@ export const SUITES = [
   ["node --test core/lib/issue-contract.test.mjs"],
   ["node --test core/lib/tripwire-paths.test.mjs"],
   ["node --test core/scripts/start-gate.test.mjs"],
+  ["node --test core/scripts/spec-gate-report.test.mjs"],
   ["node --test core/scripts/land-spec.test.mjs"],
   ["node --test core/scripts/explore-start.test.mjs"],
   ["node --test core/scripts/explore-checkpoint.test.mjs"],

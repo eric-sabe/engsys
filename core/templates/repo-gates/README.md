@@ -11,6 +11,7 @@ automatically: **you adopt a piece by copying it into your repo and editing its 
 | `github/workflows/auto-draft-pr.yml` | Expensive CI (browser matrices, a11y, flake audits) burning minutes on every freshly opened PR. Newly opened PRs are demoted to draft; the author marks Ready when the local review is done. If the repo setting behind the API call is off, the PR gets a comment naming that setting instead of silently staying non-draft. A PR whose head branch starts with `spec/` is exempt (a spec-only PR must stay cheap); the exemption lives only in the job's `if:`, so nothing from the PR is ever expanded into a script. |
 | `github/workflows/secret-scan.yml` | A committed secret that got past the local hook (`--no-verify`, or no gitleaks installed). A non-bypassable CI backstop: the gitleaks CLI in its official container (no licence key), scoped to the commits the event introduces, with a SARIF artifact for triage. It scans a push to **every** branch: on any branch but the default one the range is `merge-base(origin/<default>, after)..after`, which covers a first push and a force-push, and it fails rather than scan a range it could not compute. |
 | `github/workflows/contained-branch-guard.yml` | Exploration code landing by accident. A pull request from a `spike/`, `proto/` or `spec/` head may change only top-level `docs/specs/*.md` files, and no pull request may add a prototype shortcut marker outside `docs/specs/**`. One unconditional job, `contained-branch-guard`, that executes nothing from the PR. Required, and pinned by the ruleset in "Upgrading for SPEC-2026-INTENT-GRADIENT". |
+| `github/workflows/spec-gate-report.yml` | A spec edit, a new spec or a path outside an issue's `touches` going unnoticed in a repo where Merge Monster does not run. Report-only: on every pull request into the default branch it posts a neutral "spec gate: operator approval needed" check run (or "spec gate", success) and an "issue contract" check run. It never blocks, and it runs the default branch's copy of itself and of `spec-gate-report.mjs`, never code from the PR. Needs a copy-mode install; see "The spec gate report". |
 | `github/workflows/required-check-skip.yml.example` | A required check that never reports. When the main CI is path-filtered, a docs-only PR never starts it, the required check stays "Expected, waiting for status", and the PR can never merge. The companion satisfies the check only when every changed file is docs-only (it lists the PR's files itself). The file's comment block also documents the `!cancelled()` aggregator pattern (below). |
 | `husky/pre-commit` | Formatting drift and secrets in staged changes. Runs lint-staged, then gitleaks on the staged diff; if gitleaks is missing it warns loudly and lets the commit through (CI is the backstop), so a missing scanner is never silent and never blocks onboarding. |
 | `husky/pre-push` | Pushing something CI will reject. Runs the precheck gate; `PUSH_OVERRIDE=1` is the documented emergency escape. First, on every push, it refuses a push to the default branch ref from a `spike/`, `proto/` or `spec/` branch (or while `HEAD` is on one), and a `spike/` or `proto/` push that adds, modifies or deletes a control path (`.github/**`, `.husky/**`, `.githooks/**`, `.claude/**`, `.agents/**`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.gitlab-ci.yml`, `.circleci/**`). `PUSH_OVERRIDE` skips neither rule. |
@@ -37,6 +38,8 @@ cp "$G"/github/workflows/auto-draft-pr.yml   .github/workflows/
 cp "$G"/github/workflows/secret-scan.yml     .github/workflows/
 # containment guard: copy unchanged, then add the ruleset ("Upgrading for SPEC-2026-INTENT-GRADIENT")
 cp "$G"/github/workflows/contained-branch-guard.yml .github/workflows/
+# report-only spec gate and issue contract (copy-mode installs only): copy unchanged, never make it required
+cp "$G"/github/workflows/spec-gate-report.yml .github/workflows/
 # required-check companion: rename, then edit paths-ignore and the check name
 cp "$G"/github/workflows/required-check-skip.yml.example .github/workflows/ci-summary-skip.yml
 
@@ -79,6 +82,35 @@ After adopting:
    whose required jobs are skipped by `if:`, needs nothing.
 6. **Worktrees.** Run `bash scripts/worktree-bootstrap.sh` in each new worktree (or wire it into your
    worktree-creation command), so pushes from a worktree still hit the gate.
+
+## The spec gate report
+
+`spec-gate-report.yml` reports, on each pull request into the default branch, what Merge
+Monster's preflight would hold. It is for repos where Merge Monster does not run and the operator merges by
+hand. It holds nothing: the operator's own merge is the approval, and no label or review clears a check run.
+
+- **"spec gate: operator approval needed"** (neutral): the PR changes only `docs/specs/<name>.md` files and
+  closes no issue, adds a spec, or edits an existing spec beyond a cited spec's closeout. Otherwise
+  **"spec gate"** (success). A changed spec whose frontmatter does not validate at the head, or inputs that
+  cannot be read, conclude failure.
+- **"issue contract"**: contract-check for each closing issue with a trusted engsys meta, `schema: 1`
+  included. Failure names each path outside the issue's `touches`. The operator source is only a committed
+  `.claude/merge-monster.yml` or `.claude/engsys-operators.yml` on the default branch. With neither, it
+  concludes neutral with "no operator source on the default branch" and fetches no issue; an
+  `operators_team` source concludes neutral too, because `GITHUB_TOKEN` cannot read org teams. Commit an
+  `operators:` list of `login:id` entries to have it checked.
+
+To adopt, copy the workflow unchanged into `.github/workflows/` and do not make its checks required. It runs
+`spec-gate-report.mjs` from the first of `core/scripts/`, `.claude/scripts/` or `.agents/scripts/` that
+holds it, so the repo must commit an engsys copy-mode install (with its `lib/` beside `scripts/`).
+**Plugin-mode installs commit no scripts and are not covered**: the job fails with a message naming the
+three directories.
+
+It runs on `pull_request_target`, so GitHub runs the base branch's copy of the workflow, and the job checks
+out that commit only, with `persist-credentials: false`. It never checks out, installs or runs anything from
+the PR head: the file list and the spec texts at the head come from the API. Its token is the default
+`GITHUB_TOKEN`, no secret, with `contents: read`, `pull-requests: read`, `issues: read` and `checks: write`
+(a neutral check run on the head needs the last one).
 
 ## The precheck skeleton
 
@@ -338,9 +370,12 @@ Save it as `ruleset.json`, replace `OPERATORS_TEAM_ID` with the operators team's
   branch runs that commit's own workflows, so a repository-level deploy secret is in reach of every branch.
 - **No job that runs pull request or branch code holds `checks: write` or `statuses: write`, and every
   such job checks out with `persist-credentials: false`.** Otherwise the branch's code can use the job's
-  token to report the guard's context (see "The ruleset"). The shipped templates meet both: none asks for
-  `checks` or `statuses`, the two that check out (`contained-branch-guard.yml`, `secret-scan.yml`) set
+  token to report the guard's context (see "The ruleset"). The shipped templates meet both: none that runs
+  pull request or branch code asks for `checks` or `statuses`, the ones that check out
+  (`contained-branch-guard.yml`, `secret-scan.yml`, `spec-gate-report.yml`) set
   `persist-credentials: false`, and `auto-draft-pr.yml` and the skip companion check nothing out.
+  `spec-gate-report.yml` holds `checks: write`, but it runs on `pull_request_target`, only for pull requests
+  into the default branch, and executes only the default branch's own commit, never code from the PR.
 - **Cloud OIDC trust bound to the default branch or an environment.** The role's subject condition is
   `repo:<owner>/<repo>:ref:refs/heads/<default>` or `repo:<owner>/<repo>:environment:<env>`, never
   `repo:<owner>/<repo>:*` and never a `pull_request` subject.
