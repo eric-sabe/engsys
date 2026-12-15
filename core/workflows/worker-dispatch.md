@@ -153,6 +153,14 @@ variables is set and not blank. The message names the variables, never a value.
 | `agy`, `antigravity` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`; not `AGY_ADC_AUTH`, because Application Default Credentials read a credentials file outside the private home, and the sandbox opens no path for it |
 | `deepseek` | none beyond its own `DEEPSEEK_API_KEY` |
 
+The worker can read its login. An environment token, or a copied
+`.credentials.json`, is visible to every tool subprocess the CLI starts, and the
+network stays open, so a worker can send it anywhere. Give these adapters a
+short-lived or narrowly scoped token where the CLI supports one: a fine-grained
+GitHub token with only the "Copilot Requests" permission for `copilot`, a
+`claude setup-token` OAuth token rather than a long-lived API key for
+`anthropic`, and a Gemini API key restricted to the Gemini API for `agy`.
+
 Linux: `bwrap` is not accepted as a wrapper yet, so on Linux these adapters
 need `--allow-unsandboxed`. worker-run builds the bwrap arguments (its own pid,
 IPC and session namespaces, a fresh `/proc`, the root read-only, the user's
@@ -194,8 +202,10 @@ cannot remove is named on stderr.
 **A worker's worktree is never opened as a session.** Ignored files do not show
 in the diff, yet a session or direnv opened there, or in a directory under it,
 would load them. worker-run refuses a run (exit 2) that creates, changes or
-removes an ignored file under any `.claude/` or named `.envrc`,
-`CLAUDE.local.md` or `.mcp.json`, at any depth and in any letter case. Any other
+removes an ignored file under any `.claude/` or `.agents/hooks/`, or named
+`.envrc`, `CLAUDE.local.md`, `.mcp.json`, `.agents/hooks.json`,
+`.github/copilot/settings.json` or `.gemini/settings.json`, at any depth and in
+any letter case. Any other
 ignored file stays the operator's to check before opening that worktree for
 anything but review of the diff.
 
@@ -205,7 +215,23 @@ process group, gives that group a grace period (`ENGSYS_WORKER_GRACE_SEC`,
 default 5 s) to empty once the adapter returns, then ends it and refuses the
 run (exit 2) if anything was still running; it also ends the group when
 worker-run is hung up, interrupted, terminated or killed. A process that leaves
-the group on purpose (`setsid`, `setpgid`, a detached spawn) escapes all of it.
+the group on purpose (`setsid`, `setpgid`, a detached spawn, a double fork)
+escapes the group:
+
+- Under worker-run's sandbox (`anthropic`, `deepseek`, `copilot`, `agy`),
+  worker-run ends it too. After the grace period, and before any check reads
+  the worktree, the transcript or the final message, it kills every process
+  tied to this run and refuses the run (exit 2). A process is tied to the run
+  when it runs as this user, started at or after the run started, is sandboxed,
+  and its sandbox lets it write this run's worktree directory. The worker cannot
+  remove that directory, because its `.git` is read-only. No other process is
+  signalled: a stray is stopped, checked again, and killed only if it is still
+  tied to the run.
+- `codex` and `grok` run in their own sandbox, and ending such a process there
+  is that sandbox's job.
+- A run with `--allow-unsandboxed` has no sandbox to tie a process to, and
+  nothing ends one that left the group. A worker-run that is itself killed with
+  SIGKILL ends the group through its watchdog, but runs no sweep.
 
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of

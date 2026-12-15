@@ -736,9 +736,15 @@ const packageAreaBefore = packageAreaHashes();
 
 // Best-effort containment of the worker's processes (review round 3 N5 (c), round 4 F1, F2, N13). The adapter runs
 // in a child process that leads its own process group; what is contained is that group: the adapter, its CLI and
-// every process they start that stays in it. What is NOT contained: a process that leaves the group on purpose
-// (setsid, setpgid, a `detached` spawn, a double fork into a new session). Ending those is the provider sandbox's job
-// (worker-dispatch.md says so).
+// every process they start that stays in it. A process that leaves the group on purpose (setsid, setpgid, a
+// `detached` spawn, a double fork into a new session) is not in the group:
+//   - Under worker-run's own sandbox (the anthropic, deepseek, copilot and agy adapters), worker-run is the sandbox,
+//     so it ends those too: after the grace period, and before any check reads the worktree, the transcript or the
+//     final message, it kills every process tied to this run's sandbox (sandboxStrays() in workers/_sandbox.mjs says
+//     how a process is tied) and refuses the run (review of #433, round 3, I6).
+//   - codex and grok run in their own sandbox; ending such a process there is that sandbox's job.
+//   - A run with --allow-unsandboxed has no sandbox to tie a process to, and nothing ends one that left the group.
+// (worker-dispatch.md says so.)
 //   - When the adapter host exits, the group gets a grace period (ENGSYS_WORKER_GRACE_SEC, default 5 s) to empty on
 //     its own, as an honest CLI's children do when it shuts them down. Only a process still alive after the grace
 //     period is "left behind": the group is then sent SIGTERM, then SIGKILL, and the run is refused (exit 2). An
@@ -827,6 +833,7 @@ async function runContained(args) {
 		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);
 		env = { ...process.env, TMPDIR: privateTmp, ...homes.env };
 	}
+	const runStartMs = Date.now();
 	const child = spawn(cmd[0], cmd.slice(1), {
 		detached: true, // its own process group
 		env,
@@ -874,6 +881,35 @@ async function runContained(args) {
 		if (groupAlive(child.pid)) killGroup('SIGKILL');
 		for (let i = 0; i < 40 && groupAlive(child.pid); i++) await sleepMs(50);
 	}
+	// Processes that left the group but not the sandbox (review of #433, round 3, I6): stop each one tied to this run,
+	// check it again (a pid can be reused between the check and the signal), kill those still tied, let any other go.
+	const strays = [];
+	let straysLeft = [];
+	if (wrapper?.kind === 'sandbox-exec') {
+		const wt = sandboxLib.realish(worktree);
+		const ageSec = () => Math.ceil((Date.now() - runStartMs) / 1000) + 1;
+		const signal = (pid, sig) => {
+			try {
+				process.kill(pid, sig);
+			} catch {
+				/* gone */
+			}
+		};
+		for (let round = 0; round < 10; round++) {
+			const found = sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() });
+			if (!found.length) break;
+			for (const pid of found) signal(pid, 'SIGSTOP');
+			const tied = new Set(sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() }));
+			for (const pid of found) {
+				if (tied.has(pid)) {
+					signal(pid, 'SIGKILL');
+					strays.push(pid);
+				} else signal(pid, 'SIGCONT');
+			}
+			await sleepMs(50);
+		}
+		straysLeft = sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() });
+	}
 	process.removeListener('SIGHUP', onSignal);
 	process.removeListener('SIGINT', onSignal);
 	process.removeListener('SIGTERM', onSignal);
@@ -888,7 +924,7 @@ async function runContained(args) {
 	} catch {
 		result = { ok: false, detail: timedOut ? `the worker did not finish within ${timeoutSec + 60}s and was killed` : `the adapter host gave no result (exit ${code ?? signal})` };
 	}
-	return { result, leftover, stuck: groupAlive(child.pid) };
+	return { result, leftover, stuck: groupAlive(child.pid), strays, straysLeft };
 }
 
 // The git layout before the run (engsys#367): `<worktree>/.git` (its type, inode, mode and content) and where git
@@ -916,7 +952,11 @@ const gitDirsLine = () => git('rev-parse', '--git-dir', '--git-common-dir');
 // directory under it, would load it: a settings.local.json hook runs as the operator (review of #433). The patterns
 // match at any depth and in any letter case (macOS file systems ignore case, so `.CLAUDE/` is `.claude/`). A worker
 // that creates, changes or removes such a file is refused.
-const SESSION_CONFIG = [':(icase,glob)**/.claude/**', ':(icase,glob)**/.envrc', ':(icase,glob)**/CLAUDE.local.md', ':(icase,glob)**/.mcp.json'];
+// The project-level harness config engsys itself installs counts too (.agents hooks, copilot's and gemini's settings).
+const SESSION_CONFIG = [
+	'**/.claude/**', '**/.envrc', '**/CLAUDE.local.md', '**/.mcp.json',
+	'**/.agents/hooks.json', '**/.agents/hooks/**', '**/.github/copilot/settings.json', '**/.gemini/settings.json',
+].map((g) => `:(icase,glob)${g}`);
 function sessionConfigHashes() {
 	const out = new Map();
 	for (const rel of gitRaw('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...SESSION_CONFIG).split('\0').filter(Boolean)) {
@@ -1046,6 +1086,12 @@ function unavailableLogged(what, remedy) {
 	}
 }
 
+if (contained.strays?.length || contained.straysLeft?.length) {
+	unavailableLogged(
+		`the ${role} worker left process(es) running outside its process group, still in the sandbox${contained.straysLeft.length ? `; ${contained.straysLeft.length} could not be killed (pids ${contained.straysLeft.join(', ')})` : `; ${contained.strays.length} were killed`}.`,
+		'A worker must end every process it starts: one that outlives the run can rewrite files after every check. Reset the worktree, rebuild the package, and re-run (or route to another provider).',
+	);
+}
 if (contained.leftover || contained.stuck) {
 	unavailableLogged(
 		`the ${role} worker left process(es) running after it finished${contained.stuck ? ', and they could not be killed' : '; they were killed'}.`,

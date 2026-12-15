@@ -22,6 +22,7 @@
 // the CLI brings its own sandbox (codex's workspace-write, grok's read-only route) and worker-run does not wrap it;
 // `none` means worker-run must.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -265,4 +266,68 @@ export function wrapCommand(wrapper, plan, cmd) {
 	if (wrapper.kind === 'sandbox-exec') return [wrapper.bin, '-p', sandboxExecProfile(plan), ...cmd];
 	if (wrapper.kind === 'bwrap') return [wrapper.bin, ...bwrapArgs(plan), ...cmd];
 	throw new Error(`unknown sandbox wrapper ${wrapper.kind}`);
+}
+
+// ---------------------------------------------------------------------------
+// Stray processes (review of #433, round 3, I6). A process that leaves the worker's process group (a double fork and
+// setsid) outlives the run, still inside the sandbox, and could write the worktree, the transcript or the final message
+// after worker-run has checked them. After the run, worker-run finds every such process and kills it. A process is
+// tied to this run only when all of these hold, and no other process is ever signalled:
+//   - it runs as this user and started at or after the run started (`ps` elapsed time);
+//   - it is sandboxed (`sandbox_check(pid, NULL, 0)` is 1);
+//   - its sandbox lets it write this run's worktree directory. A worker cannot remove that directory (its `.git` is
+//     denied, so the directory never empties), and an unrelated sandboxed app would have to start during the run and
+//     hold write access to this worktree.
+// sandbox_check is reached through JXA (osascript, on every Mac, no UI): no compiler, and not /usr/bin/python3, whose
+// shim can put an install dialog on the screen. arm64 passes variadic arguments on the stack, so five padding
+// arguments fill the registers after the three fixed ones and the path lands where sandbox_check reads it.
+// ---------------------------------------------------------------------------
+const SANDBOX_CHECK_JXA = `
+function run(argv) {
+  const path = argv[0];
+  const pids = argv.slice(1).map(Number);
+  ObjC.bindFunction('sandbox_check', ['int', ['int', 'void *', 'int']]);
+  const sandboxed = pids.map((pid) => $.sandbox_check(pid, $(), 0));
+  ObjC.bindFunction('sandbox_check', ['int', ['int', 'char *', 'int', 'long long', 'long long', 'long long', 'long long', 'long long', 'char *']]);
+  return pids.map((pid, i) => {
+    const write = sandboxed[i] === 1 ? $.sandbox_check(pid, 'file-write-data', 1 | 0x40000000, 0, 0, 0, 0, 0, path) : -1;
+    return pid + ' ' + sandboxed[i] + ' ' + write;
+  }).join('\\n');
+}`;
+
+/** "[[dd-]hh:]mm:ss" (ps etime) in seconds. */
+export function etimeSeconds(t) {
+	const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(t).trim());
+	if (!m) return Infinity;
+	return (Number(m[1] || 0) * 24 + Number(m[2] || 0)) * 3600 + Number(m[3]) * 60 + Number(m[4]);
+}
+
+/**
+ * The pids of processes tied to this run's sandbox (see above): `uid`, started within the last `ageSec` seconds,
+ * sandboxed, and allowed to write `worktree` (a real path). [] when none, or on any platform but macOS.
+ * `ps` and `check` are injectable for tests.
+ */
+export function sandboxStrays({ worktree, ageSec, uid = process.getuid?.(), self = process.pid, ps = psList, check = sandboxCheck }) {
+	if (process.platform !== 'darwin') return [];
+	const young = ps().filter((p) => p.uid === uid && p.pid !== self && p.age <= ageSec).map((p) => p.pid);
+	if (!young.length) return [];
+	return check(worktree, young).filter((r) => r.sandboxed === 1 && r.write === 0).map((r) => r.pid);
+}
+
+function psList() {
+	const r = spawnSync('/bin/ps', ['-axo', 'pid=,uid=,etime='], { encoding: 'utf8' });
+	return String(r.stdout || '')
+		.split('\n')
+		.map((l) => l.trim().split(/\s+/))
+		.filter((f) => f.length === 3)
+		.map(([pid, u, et]) => ({ pid: Number(pid), uid: Number(u), age: etimeSeconds(et) }));
+}
+
+function sandboxCheck(path, pids) {
+	const r = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', SANDBOX_CHECK_JXA, path, ...pids.map(String)], { encoding: 'utf8' });
+	return String(r.stdout || '')
+		.split('\n')
+		.map((l) => l.trim().split(' ').map(Number))
+		.filter((f) => f.length === 3)
+		.map(([pid, sandboxed, write]) => ({ pid, sandboxed, write }));
 }

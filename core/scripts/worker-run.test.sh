@@ -863,6 +863,36 @@ EOF
     wt_reset
   done
 
+  # Stray processes (review of #433, round 3, I6; the reviewer's probe D with short sleeps): a worker that double-forks
+  # and calls setsid leaves its process group but not the sandbox. worker-run kills it before any check reads the
+  # worktree, the transcript or the final message, and refuses the run. Processes it cannot tie to this run's sandbox
+  # (an unsandboxed one, and one in another sandbox, both started by the test) are left alone.
+  printf '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "%s"))' "$(cd "$T" && pwd -P)/elsewhere" > "$T/other.sb"
+  sandbox-exec -f "$T/other.sb" sleep 60 & OTHER_SBX=$!
+  sleep 60 & OTHER_PLAIN=$!
+  rm -f "$T/wt/tmp/late.pid"; PKG_T="$T/repo/tmp/worker-package/sb-$N/transcript.txt"   # run_wt's next package
+  run_wt 2 "a worker's double-forked, setsid process that writes later: killed, and the run refused" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
+    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; close STDOUT; close STDERR; sleep 4; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"late edit\\n\"; close G; open(H, \">>$PKG_T\"); print H \"late\\n\"; close H;'; sleep 0.5; echo spawned"
+  check "  …named as a process left outside its group, killed" has_out "outside its process group, still in the sandbox; 1 were killed"
+  LATE_PID="$(cat "$T/wt/tmp/late.pid" 2>/dev/null || echo none)"; rm -f "$T/wt/tmp/late.pid"
+  TRANSCRIPT_SUM="$(shasum < "$PKG/transcript.txt")"
+  sleep 5
+  check "  …the stray is gone" bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null' _ "$LATE_PID"
+  check "  …and wrote nothing later: no settings.local.json, README.md as it was, the transcript unchanged" \
+    bash -c '[ ! -e "$1/.claude/settings.local.json" ] && git -C "$1" diff --quiet -- README.md && [ "$(shasum < "$2")" = "$3" ]' _ "$T/wt" "$PKG/transcript.txt" "$TRANSCRIPT_SUM"
+  check "  …while a process in another sandbox and an unsandboxed one, started by the test, still run" bash -c 'kill -0 "$1" && kill -0 "$2"' _ "$OTHER_SBX" "$OTHER_PLAIN"
+  kill "$OTHER_SBX" "$OTHER_PLAIN" 2>/dev/null || true; wait "$OTHER_SBX" "$OTHER_PLAIN" 2>/dev/null || true
+  rm -rf "$T/wt/.claude"; wt_reset
+
+  # The private TMPDIR is removed in a `finally` right after the run, not only by the exit handler (the reviewer's
+  # surviving mutant): with every 'exit' handler dropped (a preload that ignores process.on('exit')), it is still gone.
+  printf '%s\n' "const on = process.on.bind(process); process.on = (ev, fn) => (ev === 'exit' ? process : on(ev, fn));" > "$T/no-exit-handlers.mjs"
+  mkpkg "sb-noexit-$N" implement 0 0 0 "" "" "$T/wt"; mkdir -p "$T/wt/tmp"; printf 'edit' > "$SB_HOME/.stub-action"
+  set +e; OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "${OPENV[@]}" node --import "$T/no-exit-handlers.mjs" "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  NOEXIT_TMP="$(sed -n 's/^tmpdir=//p' "$T/wt/worker-out.txt" 2>/dev/null || true)"
+  check "with the exit handler unable to run, the run passes and its private TMPDIR is still removed" bash -c '[ "$1" -eq 0 ] && [ -n "$2" ] && [ ! -e "$2" ]' _ "$got" "$NOEXIT_TMP"
+  rm -f "$SB_HOME/.stub-action"; wt_reset
+
   # The dispatch log (review of #433, I2): worker-run appends to it outside the sandbox, so a worker that turns it, or
   # tmp/, into a symlink must not get a row written anywhere else.
   printf '# victim rc\n' > "$T/victim.rc"
@@ -917,9 +947,13 @@ done
 # but a session or direnv opened in the worktree, or in a directory under it, would load it. worker-run refuses a run
 # that leaves one behind, at any depth, and in any letter case where the file system ignores case.
 cp "$WT_COMMON/info/exclude" "$T/exclude.orig"
-printf '.envrc\n.claude/\nCLAUDE.local.md\n.mcp.json\n' >> "$WT_COMMON/info/exclude"
-IGN=(.envrc .claude/settings.local.json sub/.claude/settings.json sub/dir/.envrc CLAUDE.local.md sub/CLAUDE.local.md .mcp.json sub/.mcp.json)
-if [ "$(git -C "$T/wt" config --bool core.ignorecase || echo false)" = true ]; then IGN+=(.ENVRC .CLAUDE/settings.local.json claude.LOCAL.md .MCP.json); fi
+printf '.envrc\n.claude/\nCLAUDE.local.md\n.mcp.json\n.agents/\n**/.github/copilot/\n.gemini/\n' >> "$WT_COMMON/info/exclude"
+IGN=(.envrc .claude/settings.local.json sub/.claude/settings.json sub/dir/.envrc CLAUDE.local.md sub/CLAUDE.local.md .mcp.json sub/.mcp.json
+  .agents/hooks.json sub/.agents/hooks.json .agents/hooks/pre-tool.sh sub/.agents/hooks/x/y.sh .github/copilot/settings.json sub/.github/copilot/settings.json
+  .gemini/settings.json sub/.gemini/settings.json)
+if [ "$(git -C "$T/wt" config --bool core.ignorecase || echo false)" = true ]; then
+  IGN+=(.ENVRC .CLAUDE/settings.local.json claude.LOCAL.md .MCP.json .AGENTS/Hooks.json .agents/HOOKS/a.sh .GitHub/Copilot/Settings.json .Gemini/SETTINGS.json)
+fi
 for f in "${IGN[@]}"; do
   mkpkg "sb-ign-$N" implement 0 0 0 "" "" "$T/wt"
   msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
@@ -928,7 +962,9 @@ for f in "${IGN[@]}"; do
   set -e
   check "a worker that leaves an ignored $f behind: refused (exit 2)" test "$got" -eq 2
   check "  …named as ignored session config" has_out "ignored session config the diff does not show: $f"
-  rm -rf "$T/wt/.envrc" "$T/wt/.ENVRC" "$T/wt/.claude" "$T/wt/.CLAUDE" "$T/wt/sub" "$T/wt/CLAUDE.local.md" "$T/wt/claude.LOCAL.md" "$T/wt/.mcp.json" "$T/wt/.MCP.json"
+  rm -rf "$T/wt/.envrc" "$T/wt/.ENVRC" "$T/wt/.claude" "$T/wt/.CLAUDE" "$T/wt/sub" "$T/wt/CLAUDE.local.md" "$T/wt/claude.LOCAL.md" "$T/wt/.mcp.json" "$T/wt/.MCP.json" \
+    "$T/wt/.agents" "$T/wt/.AGENTS" "$T/wt/.github/copilot" "$T/wt/.GitHub/Copilot" "$T/wt/.gemini" "$T/wt/.Gemini"
+  rmdir "$T/wt/.github" "$T/wt/.GitHub" 2>/dev/null || true
   clear_env; wt_reset
 done
 cp "$T/exclude.orig" "$WT_COMMON/info/exclude"
