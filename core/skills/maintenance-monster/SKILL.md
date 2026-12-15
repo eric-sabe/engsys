@@ -90,7 +90,7 @@ This is the only PR this session opens in `phase: read_only`, and the only one n
 | any `gh` write | `<skill-dir>/scripts/mnt-act.sh guard --repo <repo> --state-dir <state_dir> -- gh <args…>` |
 | gate request | `<skill-dir>/scripts/mnt-act.sh guard --repo <repo> --state-dir <state_dir> -- <engsys-root>/skills/merge-monster/scripts/gate-request.sh <args…>` |
 | signed verdict | `<skill-dir>/scripts/mnt-act.sh guard --repo <repo> --state-dir <state_dir> -- node <engsys-root>/lib/security-verdict.mjs post --repo <repo> --pr N --sha <head> --verdict PASS\|FINDINGS --body-file tmp/<file>` |
-| gate check | `<engsys-root>/skills/merge-monster/scripts/gate-check.sh --repo <repo> (--issue N \| --pr N) --gate <id> <operator flag> --requester <author> --target <target> --kind <kind>` |
+| gate check | `<engsys-root>/skills/merge-monster/scripts/gate-check.sh --repo <repo> (--issue N \| --pr N) --gate <id> --requester <author> --target <target> --kind <kind>` (operators come from the repo's operator config, as merge preflight reads it; no operator flag, engsys#370) |
 | CI dispatch | `<skill-dir>/scripts/mnt-act.sh guard --repo <repo> --state-dir <state_dir> -- gh workflow run <workflow> --ref <fix ref>` |
 | push new fix branch | `<skill-dir>/scripts/mnt-act.sh guard --repo <repo> --state-dir <state_dir> --new-branch -- git -C <worktree> push origin HEAD:refs/heads/<branch>` |
 | push existing PR branch | `<skill-dir>/scripts/mnt-act.sh guard --repo <repo> --state-dir <state_dir> --pr N -- git -C <worktree> push --force-with-lease origin HEAD:refs/heads/<branch>` |

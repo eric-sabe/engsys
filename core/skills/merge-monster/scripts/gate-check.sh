@@ -3,10 +3,13 @@
 # Thin wrapper over <engsys-root>/lib/gate-check.mjs (`check`); full rules in docs/gate-check.md.
 #
 # Usage: gate-check.sh --repo owner/name (--pr N | --issue N) --gate ID
-#                      (--operators-team org/slug | --operators login:id,login:id)
+#                      [--operators-team org/slug] [--operators login:id,login:id]
 #                      --requester LOGIN --target T --kind K
-#   --operators-team  config `operators_team` (wins when set)
-#   --operators       config `operators` login:id list, for user-owned repos; neither → exit 1 (fail closed)
+#   Who counts as an operator comes from the repo's operator config, the source merge preflight uses: the
+#   default branch's .claude/merge-monster.yml or .claude/engsys-operators.yml read through the GitHub API,
+#   plus the host Merge Monster config (engsys#370). An unreadable or empty source → exit 1 (fail closed).
+#   --operators-team / --operators   optional, and they only narrow that source: an entry not in it is
+#                     ignored and reported (operator_flags_ignored), never added
 #   --requester       REQUIRED: the identity that posted the request (look-alike requests are ignored)
 #   --target / --kind REQUIRED: what you are about to act on; a request naming anything else → exit 1
 #

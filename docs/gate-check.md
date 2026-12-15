@@ -167,10 +167,23 @@ Operator gates).
 
 ```bash
 node core/lib/gate-check.mjs request --repo o/r (--pr N | --issue N) --kind K --target T --what TEXT \
-  [--gate ID] [--operators-team org/slug | --operators login:id,login:id] [--dry-run]
+  [--gate ID] [--operators-team org/slug] [--operators login:id,login:id] [--dry-run]
 node core/lib/gate-check.mjs check --repo o/r (--pr N | --issue N) --gate ID \
-  (--operators-team org/slug | --operators login:id,login:id) --requester LOGIN --target T --kind K
+  [--operators-team org/slug] [--operators login:id,login:id] --requester LOGIN --target T --kind K
 ```
+
+Both commands read the operator source themselves (engsys#370), from issue-contract's
+`loadOperatorConfig`: the source merge preflight and `mm-act.sh merge` use. It is the repo's
+`.claude/merge-monster.yml` or `.claude/engsys-operators.yml` on the default branch, read through the
+GitHub API, plus the host Merge Monster config (`ENGSYS_MM_CONFIG`, or the fleet config directory
+copy), which may replace the committed list (#419); with neither, the authenticated `gh` user. An
+unreadable source is exit 1. The operator flags only narrow that source:
+- `--operators-team` that is not the source's team is ignored;
+- an `--operators` entry whose account id is not on a list source is ignored;
+- with a team source, `--operators` keeps only the listed accounts among the team's active members;
+- a flag that keeps no operator is exit 1.
+Each ignored entry is printed as a warning and listed in `operator_flags_ignored`. With no flags the
+source is used whole, and the request names exactly the operators the check accepts.
 
 `request` prints `{id, url, comment_id, author, owner}`; record `author` and pass it as `--requester` on
 every later check. `owner` (engsys#238): when `FEDERATION_FILE` names the fleet registry and the PR's
@@ -191,18 +204,18 @@ count, and why).
 | 0 | `approved` | proceed; record the `approval` block |
 | 3 | `waiting` | keep waiting; `reason` says what is missing |
 | 4 | `denied` | stop; the gate is closed, a new act needs a new request |
-| 1 | `error` | bad input or a missing pin, no operator source configured, unreadable API or `/user`, ambiguous, edited or stale request |
+| 1 | `error` | bad input or a missing pin, no operator source configured or an unreadable one, an operator flag that keeps no operator, unreadable API or `/user`, ambiguous, edited or stale request |
 
 ## Configuration and permissions
 
-- **Operator source**, in the merge-monster and maintenance-monster configs (or the federation
-  registry). Precedence: `operators_team` if set, else `operators`. Neither set (or an empty list)
-  fails closed: exit 1, and no gate ever opens.
-  - **`operators_team: org/team-slug`** (passed as `--operators-team`). Preferred for organizations:
+- **Operator source**, in the repo's Merge Monster config or `.claude/engsys-operators.yml` (read
+  as above, never from a caller's flag). Precedence: `operators_team` if set, else `operators`.
+  Neither set (or an empty list) fails closed: exit 1, and no gate ever opens.
+  - **`operators_team: org/team-slug`**. Preferred for organizations:
     membership is managed in GitHub, not in a config file. The `gh` identity needs org
     **Members: read** on top of the usual repo access; without it the team read returns HTTP 403 or
     404 and gate-check reports an error naming the permission.
-  - **`operators: [login:id, ...]`** (passed as `--operators login:id,login:id`). For user-owned
+  - **`operators: [login:id, ...]`**. For user-owned
     repos, which have no teams. Each entry is a user login and its numeric account id
     (`gh api users/<login> --jq .id`); matching is by id. A `[bot]` login, `ghost`, or an entry
     without an id is rejected as a config error. Changing who may approve is then a reviewed config

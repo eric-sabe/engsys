@@ -700,6 +700,9 @@ function cmdInvoke(positionals, flags, { execFile = execFileSync } = {}) {
     // The approval must be for exactly this invoke: the target and kind are fixed, not caller flags.
     const target = `fleet-health:invoke:${serviceId}`;
     const kind = 'config';
+    // gate-check reads who counts as an operator from the repo's operator config, the source merge preflight uses
+    // (engsys#370). These flags and FLEET_OPERATORS_TEAM / FLEET_OPERATORS are passed on only as narrowing flags:
+    // gate-check ignores and reports any entry that is not in that source, so they can never add an operator.
     const opTeam = (typeof flags['operators-team'] === 'string' && flags['operators-team']) || process.env.FLEET_OPERATORS_TEAM || '';
     const ops = (typeof flags.operators === 'string' && flags.operators) || process.env.FLEET_OPERATORS || '';
     const checkArgs = [
@@ -719,7 +722,7 @@ function cmdInvoke(positionals, flags, { execFile = execFileSync } = {}) {
       String(kind),
     ];
     if (opTeam) checkArgs.push('--operators-team', String(opTeam));
-    else if (ops) checkArgs.push('--operators', String(ops));
+    if (ops) checkArgs.push('--operators', String(ops));
     try {
       execFile(process.execPath, checkArgs, {
         encoding: 'utf8',

@@ -1038,8 +1038,13 @@ clears.
 
 Every act that needs a human's say-so is a **gate**, and a gate opens only
 when `gate-check` verifies a qualifying operator approved it on GitHub.
-**Operator flag** below means `--operators-team <operators_team>` when the
-config sets it, else `--operators <operators, comma-joined login:id entries>`.
+gate-request and gate-check read who counts as an operator from the repo's
+operator config, the source preflight and `mm-act.sh merge` use: the default
+branch's `.claude/merge-monster.yml` or `.claude/engsys-operators.yml`, read
+through the GitHub API, plus the host Merge Monster config (engsys#370). Pass
+no operator flag. `--operators-team` and `--operators` only narrow that
+source; an entry not in it is ignored and reported, never added. An
+unreadable source is exit 1.
 `--requester`, `--target` and `--kind` are required on every check.
 Full rules: `docs/gate-check.md` in [engsys](https://github.com/eric-sabe/engsys/blob/main/docs/gate-check.md).
 Gated here:
@@ -1056,8 +1061,8 @@ Gated here:
    (a verdict-pending PR as soon as it is otherwise clean, see below):
    `<skill-dir>/scripts/mm-act.sh guard --repo <repo> --state-dir <state_dir>
    -- <skill-dir>/scripts/gate-request.sh --repo <repo> --pr N --kind <kind>
-   --target <repo>#N@<full head sha> --what "<one line: what happens>"
-   <operator flag>`. It prints `{id, url, author, owner}`; write
+   --target <repo>#N@<full head sha> --what "<one line: what happens>"`.
+   It prints `{id, url, author, owner}`; write
    them to `state.md` and the journal. Label
    `mm:blocked (operator gate)`. In a fleet session (`FEDERATION_FILE` set)
    gate-check reads the PR author: a fleet App's bot (`<github_app>[bot]`)
@@ -1090,7 +1095,7 @@ Gated here:
    keystone#4694 waited 20 minutes for the tick (engsys#272); the bus no
    longer re-emits READY/UNREADY for a stable parked PR, so an event there
    means something changed: `<skill-dir>/scripts/gate-check.sh --repo <repo> --pr N
-   --gate <id> <operator flag> --requester <author>
+   --gate <id> --requester <author>
    --target <repo>#N@<sha> --kind <kind>`.
    - exit **0** approved → record it (below), clear `mm:blocked`, continue
      the pipeline. Resolve the nudge too: `fleet notify --resolve --incident
