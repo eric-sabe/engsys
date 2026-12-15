@@ -206,6 +206,31 @@ rm -f tmp/issue-244.json
 set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb4 --base -x 2>&1)"; rc=$?; set -e
 [ "$rc" -eq 2 ] && grep -q 'is not a ref' <<<"$OUT" && say ok "--base -x is refused" || say no "--base -x (rc $rc)"
 
+# #371 item 2: the record is read only from the main checkout's tmp/, never from the current directory or the
+# worktree, which a worker can write. A linked worktree with its own untracked layout stands in for the worker's.
+SHA40="$(printf 'a%.0s' $(seq 40))"
+git worktree add -q --detach "$T/wt"
+cp -R .claude docs "$T/wt/"
+mkdir -p "$T/wt/tmp" "$T/elsewhere/tmp"
+printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"evil","sha":"%s"}}' "$SHA40" > "$T/wt/tmp/issue-244.json"
+printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"evil","sha":"%s"}}' "$SHA40" > "$T/elsewhere/tmp/issue-244.json"
+wpwt() { local n="$1"; shift; (cd "$T/wt" && IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" "$@"); }
+set +e; OUT="$(wpwt 244 --role implement --provider test --run-id wt1 2>&1)"; rc=$?; set -e
+if [ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" && [ ! -f "$T/wt/tmp/worker-package/wt1/manifest.json" ]; then
+  say ok "#371: a record only in the worktree's tmp/ is ignored: NOT BUILT"
+else say no "#371: the worktree's record was read (rc $rc)"; fi
+set +e; OUT="$(cd "$T/elsewhere" && IC_STUB="$T/fx/244.json" node "$T/wt/.claude/scripts/worker-package.mjs" --worktree "$T/wt" --repo acme/widget --issues 244 --role implement --provider test --run-id wt2 2>&1)"; rc=$?; set -e
+if [ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT"; then
+  say ok "#371: a record in the current directory's tmp/ is ignored too"
+else say no "#371: the current directory's record was read (rc $rc)"; fi
+printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"trunk","sha":"%s"}}' "$SHA40" > tmp/issue-244.json
+OUT="$(wpwt 244 --role implement --provider test --run-id wt3 2>&1)" || { echo "$OUT"; exit 1; }
+if node -e "process.exit(JSON.parse(require('fs').readFileSync('$T/wt/tmp/worker-package/wt3/manifest.json','utf8')).base === 'refs/remotes/origin/trunk' ? 0 : 1)"; then
+  say ok "#371: the main checkout's record is used (trunk), the worktree's (evil) ignored"
+else say no "#371: main checkout record not used"; fi
+rm -f tmp/issue-244.json
+git worktree remove --force "$T/wt"
+
 # Round 4 F3: under enforcement an implement package for an issue with no trusted meta is refused at build time
 # (worker-run would refuse the run); a review package, and the unenforced build, still go through.
 set +e; OUT="$(ENGSYS_ENFORCE_CONTRACT_CHECK=1 wp 40 --role implement --provider test --run-id f3e 2>&1)"; rc=$?; set -e

@@ -65,7 +65,9 @@ package and build a new one; never re-run it.
 **The base is the recorded default branch.** worker-package's `--base` defaults
 to `refs/remotes/origin/<default>`, `<default>` being the `base.default_branch`
 the start gate recorded for the package's issues; with no `--base` and no record
-it refuses to build rather than assume `main`.
+it refuses to build rather than assume `main`. The record is read only from the
+main checkout's `tmp/`, never from the worktree or the current directory, which
+a worker can write (#371).
 
 **Only this package is watched.** worker-run watches this package's files and
 the files of the packages already under `tmp/worker-package/`; a new file a

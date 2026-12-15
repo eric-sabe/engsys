@@ -147,11 +147,14 @@ const { parseIssueMeta } = contractCheck;
 
 // The base: --base, else the default branch the start gate recorded for these issues (base.default_branch in the
 // main checkout's tmp/issue-<n>.json), as refs/remotes/origin/<default>. Never an assumed `main`: the default branch
-// is not always main, and a collaborator can push a branch named main (review round 3 N9).
+// is not always main, and a collaborator can push a branch named main (review round 3 N9). The record is read only
+// from the main checkout, never from the current directory or the worktree (#371): a worker can write those, and a
+// record there could name any fetched branch as the base.
 if (base !== null && (base.startsWith('-') || /[\s\u0000-\u001f]/.test(base))) fatal(`--base ${JSON.stringify(base.slice(0, 120))} is not a ref.`, 'Pass a commit SHA or refs/remotes/origin/<default>.');
 if (base === null) {
 	const common = resolve(worktree, git('rev-parse', '--git-common-dir'));
-	const roots = [...new Set([basename(common) === '.git' ? dirname(common) : null, process.cwd()].filter(Boolean))];
+	// The main checkout holds the common .git directory; a bare or unusual layout has none, and then no record counts.
+	const roots = basename(common) === '.git' ? [dirname(common)] : [];
 	const named = new Set();
 	for (const n of issues) {
 		for (const r of roots) {
@@ -165,7 +168,7 @@ if (base === null) {
 	}
 	if (named.size !== 1) {
 		fatal(
-			named.size ? `the start-gate records name ${named.size} different default branches (${[...named].join(', ')}).` : 'no --base, and no start-gate record (tmp/issue-<n>.json with base.default_branch) for these issues.',
+			named.size ? `the start-gate records name ${named.size} different default branches (${[...named].join(', ')}).` : 'no --base, and no start-gate record (tmp/issue-<n>.json with base.default_branch, in the main checkout) for these issues.',
 			'Run `node <engsys-root>/scripts/start-gate.mjs <n> --repo <owner/name>` for each issue from the main checkout, or pass --base refs/remotes/origin/<default>.',
 		);
 	}

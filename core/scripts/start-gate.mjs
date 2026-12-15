@@ -14,12 +14,14 @@
 //     3. issue-contract.mjs fetch <n> --repo <owner/name>   (writes tmp/issue-<n>.json; its `warnings` are
 //        printed on stderr, for example `operator_source_default`);
 //     4. the default branch from the GitHub API (GET /repos/<owner/name>, `default_branch`), never from origin/HEAD,
-//        resolved to a commit SHA from exactly refs/remotes/origin/<default> with replace refs off;
+//        resolved to a commit SHA from exactly refs/remotes/origin/<default> with replace refs off, which must be the
+//        commit GitHub's API gives for that branch (GET /repos/<owner/name>/branches/<default>; #371), else exit 1;
 //     5. contract-check.mjs --phase start --spec-source git --base <that SHA> --issue-json tmp/issue-<n>.json
 //
 //   Exit 0 and silence when the issue passes. On contract-check exit 5 it looks up an open spec PR (head
-//   `spec/<slug>` or `spec/<fleet>/<slug>`, the slug taken from the issue's spec_refs path) and prints `G1`
-//   naming the PR, or `G1b`; exit 6 prints `G3` for each ignored bug-spec block, then `G2`; exit 7 prints `G4`;
+//   `spec/<slug>` or `spec/<fleet>/<slug>`, the slug taken from the issue's spec_refs path, that changes exactly the
+//   cited spec file and was opened by an operator or a registered fleet App; #371) and prints `G1` naming the PR, or
+//   `G1b`; exit 6 prints `G3` for each ignored bug-spec block, then `G2`; exit 7 prints `G4`;
 //   exit 8 prints `G5` naming the first path that hits; exit 9 prints `G6` (with its /file-issue clause). Messages go
 //   to stderr and the exit code is contract-check's. A failed fetch is exit 1, never 0. Exit 2 is bad arguments.
 //
@@ -54,10 +56,10 @@ import { parseArgs } from 'node:util';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { DEFAULT_BRANCH_RE, MAX_GLOB_LENGTH, MAX_SENSITIVE_GLOBS, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
-import { ghApiClient } from '../lib/gate-check.mjs';
+import { LOGIN_RE, ghApiClient, readTeamMembership } from '../lib/gate-check.mjs';
 import { scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { ISSUE_NUMBER_RE, REPO_RE, contractRecord, discoverMergeConfigs, fetchIssue, ghRunner, readCommittedConfig, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
+import { APP_SLUG_RE, ISSUE_NUMBER_RE, REPO_RE, authorTrust, contractRecord, discoverMergeConfigs, fetchIssue, ghRunner, loadOperatorConfig, readCommittedConfig, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
 import { defang } from '../lib/untrusted.mjs';
 
 const { parseYaml } = createRequire(import.meta.url)('../lib/yaml.cjs');
@@ -164,6 +166,37 @@ async function remoteTrackingSha(root, branch, env) {
   return commit.code === 0 && commit.stdout.trim() === sha ? sha : null;
 }
 
+/**
+ * The commit GitHub's API gives for the default branch (GET /repos/<repo>/branches/<branch>), the check on the clone's
+ * remote-tracking ref (#371): a worker that can write the clone's refs, or its fetch refspec, could otherwise choose the
+ * base. → { sha } | { error }
+ */
+async function githubBranchSha({ repo, branch, env }) {
+  const api = ghApiClient({ gh: ghRunner({ bin: resolveGh(env), env: childEnv(env) }) });
+  try {
+    const { status, json } = await api.request('GET', `/repos/${repo}/branches/${branch.split('/').map(encodeURIComponent).join('/')}`);
+    if (status !== 200) return { error: `GET /repos/${repo}/branches/${branch} gave HTTP ${status}` };
+    const sha = json?.commit?.sha;
+    return typeof sha === 'string' && SHA_RE.test(sha) ? { sha } : { error: `GET /repos/${repo}/branches/${branch} named no commit` };
+  } catch (e) {
+    return { error: oneLine(e?.message || e) };
+  }
+}
+
+/**
+ * Refuse a base that is not the commit GitHub has for the default branch (#371). The base stays the local ref's
+ * commit, so a clone that matches behaves as before. → true when they match; otherwise writes why and returns false.
+ */
+async function baseMatchesGitHub({ repo, def, base, env, err }) {
+  const gh = await githubBranchSha({ repo, branch: def, env });
+  if (gh.error) { err.write(`start-gate: cannot read ${def} from GitHub, so the base cannot be confirmed: ${gh.error}\n`); return false; }
+  if (gh.sha !== base) {
+    err.write(`start-gate: refs/remotes/origin/${def} is at ${base.slice(0, 12)}, but GitHub's ${def} is at ${gh.sha.slice(0, 12)}: the clone's remote-tracking ref is stale or was moved. Run \`git fetch origin\` (check the origin remote's fetch refspec) and re-run\n`);
+    return false;
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The bug branch's inputs (P6): the tracker and security_sensitive_globs, from the default branch
 // ---------------------------------------------------------------------------------------------
@@ -252,11 +285,59 @@ export function isSpecHead(head, slug) {
 }
 
 /**
- * The lowest-numbered open PR of this repository whose head is `spec/<slug>` or `spec/<fleet>/<slug>`.
- * A PR from a fork never counts: it does not hold the spec on a branch of this repository.
+ * May open PR `number` stand for the spec in G1 (#371, operator decision 2026-12-15)? It must be the shape
+ * land-spec.mjs makes, an open same-repo `spec/<slug>` branch changing exactly one file, `specPath` (added or
+ * modified, no rename), and its author must pass issue-contract's author rule (authorTrust) under the
+ * loadOperatorConfig source: an operator, or a registered fleet App or trusted_apps bot. A team member's membership
+ * and a pinned App's id are read live, as issue-contract reads them.
+ * → { ok: true } | { ok: false, why } | { error } (a read failed, or the author cannot be decided)
+ */
+async function specPrQualifies({ api, repo, number, specPath, slug, config }) {
+  const pr = await api.request('GET', `/repos/${repo}/pulls/${number}`);
+  if (pr.status !== 200) return { error: `GET /repos/${repo}/pulls/${number} gave HTTP ${pr.status}` };
+  const j = pr.json ?? {};
+  if (j.state !== 'open' || String(j.head?.repo?.full_name ?? '').toLowerCase() !== repo.toLowerCase() || !isSpecHead(j.head?.ref, slug)) {
+    return { ok: false, why: 'not an open spec branch of this repository' };
+  }
+  const files = await api.request('GET', `/repos/${repo}/pulls/${number}/files?per_page=100`);
+  if (files.status !== 200 || !Array.isArray(files.json)) return { error: `GET /repos/${repo}/pulls/${number}/files gave HTTP ${files.status}` };
+  // One page of up to 100: a PR that changes more files than one fails the length check either way.
+  const [f] = files.json;
+  if (files.json.length !== 1 || f?.filename !== specPath || !['added', 'modified'].includes(f?.status)) {
+    return { ok: false, why: `does not change exactly ${specPath}` };
+  }
+  const author = { type: j.user?.type, login: typeof j.user?.login === 'string' ? j.user.login : '', id: j.user?.id };
+  const membership = {};
+  const appIds = {};
+  if (author.type === 'User' && config.operatorsTeam && LOGIN_RE.test(author.login)) {
+    membership[author.login.toLowerCase()] = await readTeamMembership(api, config.operatorsTeam, author.login);
+  }
+  if (author.type === 'Bot') {
+    const app = author.login.replace(/\[bot\]$/i, '').toLowerCase();
+    if (APP_SLUG_RE.test(app) && Object.prototype.hasOwnProperty.call(config.fleetAppIds ?? {}, app)) {
+      let state = 'unreadable';
+      try {
+        const { status, json } = await api.request('GET', `/apps/${app}`);
+        if (status === 200 && Number.isSafeInteger(json?.id) && String(json?.slug ?? '').toLowerCase() === app) state = json.id;
+        else if (status === 404) state = 'none';
+      } catch { state = 'unreadable'; }
+      appIds[app] = state;
+    }
+  }
+  const trust = authorTrust(author, { ...config, appIds }, membership);
+  if (trust.trusted) return { ok: true };
+  if (trust.reason === 'unreadable') return { error: `the author of #${number} cannot be checked: ${oneLine(trust.detail, 200)}` };
+  return { ok: false, why: oneLine(trust.detail, 200) };
+}
+
+/**
+ * The lowest-numbered open PR of this repository whose head is `spec/<slug>` or `spec/<fleet>/<slug>` and that
+ * qualifies under specPrQualifies (#371): a decoy from someone else, or a PR that changes more than the spec, is never
+ * named. A PR from a fork never counts: it does not hold the spec on a branch of this repository. A read that fails
+ * before a qualifying PR is found is an error, so G1b ("has no open PR") is never a guess.
  * → { pr: number|null, error?: string }
  */
-async function findSpecPr({ repo, slug, cwd, env }) {
+async function findSpecPr({ repo, slug, specPath, cwd, env }) {
   const r = await run(resolveGh(env), ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '1000', '--json', 'number,headRefName,isCrossRepository'], { cwd, env, timeout: 60000 });
   if (r.code !== 0) return { pr: null, error: oneLine(r.stderr) || `gh pr list exited ${r.code}` };
   let list;
@@ -266,7 +347,18 @@ async function findSpecPr({ repo, slug, cwd, env }) {
     .filter((p) => p && p.isCrossRepository !== true && Number.isSafeInteger(p.number) && p.number > 0 && isSpecHead(p.headRefName, slug))
     .map((p) => p.number)
     .sort((a, b) => a - b);
-  return { pr: numbers[0] ?? null };
+  if (!numbers.length) return { pr: null };
+  const api = ghApiClient({ gh: ghRunner({ bin: resolveGh(env), env: childEnv(env) }) });
+  let config;
+  try { config = await loadOperatorConfig({ repo, env: childEnv(env), api }); } catch (e) { return { pr: null, error: oneLine(e?.message || e) }; }
+  if (config?.status !== 'ok') return { pr: null, error: `the operator source cannot be read, so no spec PR author can be checked: ${oneLine(config?.detail, 200)}` };
+  for (const number of numbers) {
+    let q;
+    try { q = await specPrQualifies({ api, repo, number, specPath, slug, config }); } catch (e) { q = { error: oneLine(e?.message || e) }; }
+    if (q.error) return { pr: null, error: q.error };
+    if (q.ok) return { pr: number };
+  }
+  return { pr: null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -313,6 +405,7 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
     err.write(`start-gate: the base, refs/remotes/origin/${def} (${base.slice(0, 12)}), is the checked-out HEAD${head.code !== 0 ? ' or HEAD cannot be read' : ''}: there is nothing to check. Commit the work on this branch first; if it is committed, the remote-tracking ref was moved: fetch again\n`);
     return 1;
   }
+  if (!(await baseMatchesGitHub({ repo, def, base, env, err }))) return 1;
   const tr = await trackerFor(contracts, root, base, env);
   if (tr.error) { err.write(`start-gate: cannot read the tracker setting: ${tr.error}\n`); return 1; }
   let sensitiveGlobs = [];
@@ -480,6 +573,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
   if (!def) { err.write(`start-gate: cannot resolve the default branch of ${repo}: ${defError}\n`); return 1; }
   const base = await remoteTrackingSha(root, def, env);
   if (!base) { err.write(`start-gate: refs/remotes/origin/${def} was not fetched, or is a symbolic ref; check the clone's origin remote and its fetch refspec\n`); return 1; }
+  if (!(await baseMatchesGitHub({ repo, def, base, env, err }))) return 1;
 
   // Record the base beside the contract, so a later contract-check on this file uses the default branch this gate
   // resolved, never a branch name a caller typed (review round 2, N1). Written atomically, like the fetch.
@@ -527,7 +621,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
       return rc;
     }
     for (const p of missing) {
-      const { pr, error } = await findSpecPr({ repo, slug: specSlug(p), cwd: root, env });
+      const { pr, error } = await findSpecPr({ repo, slug: specSlug(p), specPath: p, cwd: root, env });
       // A failed lookup checked nothing, so it says only that: G1b ("has no open PR") would be a guess.
       if (error) err.write(`start-gate: ${p} is not on ${def}, and the spec PR lookup failed: ${error}\n`);
       else err.write(`${pr ? MESSAGES.G1(n, pr) : MESSAGES.G1b(n, p, def)}\n`);
