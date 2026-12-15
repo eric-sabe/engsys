@@ -27,7 +27,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -604,5 +604,8 @@ console.log(`worker-package: role=${role} provider=${provider}${model ? ` model=
 console.log(`worker-package: PACKAGE_HASH=${packageHash.slice(0, 8)} (${Object.keys(fileHashes).length} files)`);
 // The full hash, for the conductor to keep and pass back to worker-run: the package itself is worker-writable.
 console.log(`worker-package: EXPECT_PACKAGE_HASH=${packageHash}`);
-// Absolute paths (round 2 N2): the hint must not send the conductor into the worktree to run it.
-console.log(`\nNext: node ${join(SCRIPT_DIR, 'worker-run.mjs')} --package ${resolve(pkgDir)} --expect-package-hash ${packageHash}`);
+// Run from the main checkout (round 2 N2): the package by absolute path, so the hint never sends the conductor into the
+// worktree, and worker-run by the path relative to the main checkout, which the shipped allowlist
+// (`Bash(node .claude/scripts/worker-run.mjs:*)`) matches. Run from elsewhere, the script path is absolute.
+const runner = relative(process.cwd(), join(SCRIPT_DIR, 'worker-run.mjs'));
+console.log(`\nNext: node ${runner && !runner.startsWith('..') && !isAbsolute(runner) ? runner : join(SCRIPT_DIR, 'worker-run.mjs')} --package ${resolve(pkgDir)} --expect-package-hash ${packageHash}`);
