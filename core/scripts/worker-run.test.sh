@@ -667,7 +667,8 @@ OPENV=(CLAUDE_CONFIG_DIR="$T/opcfg" COPILOT_HOME="$T/opcop")
 snapshot() { # the files a refused write must leave as they were
   { cat "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt" "$SB_HOME/.claude/settings.json" "$SB_HOME/.claude.json" \
       "$SB_HOME/.copilot/mcp-config.json" "$SB_HOME/.gemini/settings.json" "$T/opcfg/settings.json" "$T/opcop/mcp-config.json"
-    ls -a "$WT_GITDIR" "$WT_COMMON" "$SB_HOME" "$SB_HOME/.claude" "$SB_HOME/.copilot" "$SB_HOME/.gemini" "$T/opcfg" "$T/opcop" | grep -vx '.stub-action'; } | shasum
+    ls -a "$WT_GITDIR" "$WT_COMMON" "$SB_HOME/.claude" "$SB_HOME/.copilot" "$SB_HOME/.gemini" "$T/opcfg" "$T/opcop"
+    find "$SB_HOME" -maxdepth 1 ! -name .stub-action | sort; } | shasum
 }
 run_wt() { # $1=expected-exit $2=name $3=provider [env…] — an implement run in $T/wt; OUT, got
   local want="$1" name="$2" prov="$3"; shift 3
@@ -909,8 +910,8 @@ if [ "$SBX" = 1 ]; then
   wt_reset
 fi
 
-# The sandbox library itself: the state paths are pinned, the bwrap arguments bind the git dirs read-only after the
-# writable roots, and render.js records the same table.
+# The sandbox library itself: the private config homes and the write list are pinned, the bwrap arguments bind the git
+# dirs read-only after the writable roots, and render.js records the same table.
 check "each wrapped harness gets a private config home in the run's TMPDIR, seeded with credentials only" node --input-type=module -e '
 import assert from "node:assert/strict";
 const sb = await import(process.argv[1]);
@@ -929,8 +930,8 @@ for (const n of ["codex", "grok", "test", "mystery"]) assert.deepEqual(sb.privat
 const plan = sb.sandboxPlan({ worktree: "/w", gitDirs: ["/w/.git"], tmpDir: "/t", outputs: ["/p/transcript.txt"] });
 assert.deepEqual(plan.writable, [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file", path: "/p/transcript.txt" }]);
 const prof = sb.sandboxExecProfile(plan);
-for (const bad of [".claude", ".copilot", ".gemini", "(subpath \"/dev\")", "regex"]) assert.ok(!prof.includes(bad), `the profile names ${bad}`);
-for (const want of ["(deny network-outbound (remote unix-socket))", "(deny appleevent-send)", "com.apple.coreservices.launchservicesd", "(literal \"/dev/null\")"]) assert.ok(prof.includes(want), `the profile lacks ${want}`);
+for (const bad of [".claude", ".copilot", ".gemini", "(subpath \"/dev\")", "regex"]) assert.ok(!prof.includes(bad), "the profile names " + bad);
+for (const want of ["(deny network-outbound (remote unix-socket))", "(deny appleevent-send)", "com.apple.coreservices.launchservicesd", "(literal \"/dev/null\")"]) assert.ok(prof.includes(want), "the profile lacks " + want);
 ' "$T/scripts/workers/_sandbox.mjs"
 check "a state path that overlaps a git dir is refused" node --input-type=module -e '
 import assert from "node:assert/strict";
