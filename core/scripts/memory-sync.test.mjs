@@ -30,6 +30,8 @@ import {
   TAIL_MAX_EVENTS,
 } from './memory-sync.mjs';
 import { EVENTS_REF } from '../lib/memory/ref-store.mjs';
+import { hermeticGit } from '../lib/git-env.mjs';
+import { resolveCacheDir } from '../lib/memory/index-db.mjs';
 
 // engsys#266: each fleet writes its own namespace.
 const ERIC_EVENTS = 'refs/engsys/memory/fleet/eric/events';
@@ -1444,6 +1446,141 @@ describe('memory-sync writers: role split and the baton fence (F5)', () => {
       assert.match(errBuf.join(''), /pick one of/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// engsys#282: how cursors.json is keyed. A run with a valid --repo uses the slug, lowercased; a run without one
+// uses `_local:` plus the realpath of the repo's git common dir, so worktrees of one repo share a cursor and two
+// repos synced into one --cache-dir never do. A legacy `_local` entry is never read (review of #432).
+describe('cursors.json keys (engsys#282)', () => {
+  const GIT = ['-c', 'user.name=a', '-c', 'user.email=a@b.c'];
+  const NOW = () => Date.parse('2026-07-20T00:00:00Z');
+  // a repo whose reviewed branch (refs/remotes/origin/main) holds one commit per date, committed at that date
+  const gitRepo = (dates) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-keys-'));
+    hermeticGit(dir, [...GIT, 'init', '-q', '-b', 'main'], { isolateConfig: true });
+    for (const [i, date] of dates.entries()) {
+      fs.writeFileSync(path.join(dir, `f${i}.txt`), `${i}\n`);
+      hermeticGit(dir, [...GIT, 'add', '-A'], { isolateConfig: true });
+      hermeticGit(dir, [...GIT, 'commit', '-q', '-m', `commit ${i}`], { isolateConfig: true, env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+    }
+    hermeticGit(dir, [...GIT, 'update-ref', 'refs/remotes/origin/main', 'HEAD'], { isolateConfig: true });
+    return dir;
+  };
+  const rm = (...dirs) => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); };
+  const sync = (repoRoot, over = {}) => runMemorySync({ mode: 'delta', repoRoot, config: {}, prNodes: [], issueNodes: [], rebuildIndex: false, now: NOW, ...over });
+  const commonDir = (dir) => fs.realpathSync(path.dirname(resolveCacheDir(dir)));
+
+  it('two repos synced without --repo into one --cache-dir keep separate cursors, so an older commit in B is still ingested', async () => {
+    const a = gitRepo(['2026-07-10T00:00:00Z']);
+    const b = gitRepo(['2026-07-01T00:00:00Z']); // older than A's newest commit by more than the 48 h overlap
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-shared-'));
+    try {
+      assert.equal((await sync(a, { cacheDir: shared })).collectedCount, 1);
+      const rb = await sync(b, { cacheDir: shared });
+      assert.equal(rb.commitSinceIso, null, 'B has no cursor of its own yet');
+      assert.equal(rb.collectedCount, 1, "B's commit is ingested, not skipped by A's cursor");
+      assert.deepEqual(Object.keys(readCursors(shared)).sort(), [`_local:${commonDir(a)}`, `_local:${commonDir(b)}`].sort());
+    } finally {
+      rm(a, b, shared);
+    }
+  });
+
+  it('two worktrees of one repo, synced without --repo, share one cursor', async () => {
+    const a = gitRepo(['2026-07-10T00:00:00Z']);
+    const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-wt-'));
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-shared-'));
+    try {
+      hermeticGit(a, [...GIT, 'worktree', 'add', '-q', '--detach', path.join(wt, 'w')], { isolateConfig: true });
+      const ra = await sync(a, { cacheDir: shared });
+      const rw = await sync(path.join(wt, 'w'), { cacheDir: shared });
+      assert.equal(rw.commitSinceIso, computeOverlapSince(ra.cursorUpdatedAt), 'the worktree reads the cursor the main checkout wrote');
+      assert.deepEqual(Object.keys(readCursors(shared)), [`_local:${commonDir(a)}`]);
+    } finally {
+      rm(a, wt, shared);
+    }
+  });
+
+  it('--repo Owner/Repo and --repo owner/repo read and write one entry', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-case-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'cursors.json'), JSON.stringify({ 'owner/repo': { updatedAt: '2026-07-01T00:00:00Z', ghUpdatedAt: '2026-07-01T00:00:00Z' } }));
+      const r = await sync(dir, { repo: 'Owner/Repo', cacheDir: dir, exec: () => '' });
+      assert.equal(r.ghSinceIso, computeOverlapSince('2026-07-01T00:00:00Z'), 'Owner/Repo reads the owner/repo entry');
+      await sync(dir, { repo: 'owner/repo', cacheDir: dir, exec: () => '' });
+      assert.deepEqual(Object.keys(readCursors(dir)), ['owner/repo']);
+    } finally {
+      rm(dir);
+    }
+  });
+
+  it('an entry written under the slug as typed is still read while the lowercased key is absent, and the lowercased one wins', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-typed-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'cursors.json'), JSON.stringify({ 'Owner/Repo': { updatedAt: '2026-07-01T00:00:00Z', ghUpdatedAt: '2026-07-01T00:00:00Z' } }));
+      const r1 = await sync(dir, { repo: 'Owner/Repo', cacheDir: dir, exec: () => '' });
+      assert.equal(r1.ghSinceIso, computeOverlapSince('2026-07-01T00:00:00Z'));
+      assert.ok(Object.hasOwn(readCursors(dir), 'owner/repo'), 'the run writes the lowercased key');
+      fs.writeFileSync(path.join(dir, 'cursors.json'), JSON.stringify({
+        'Owner/Repo': { updatedAt: '2026-07-01T00:00:00Z', ghUpdatedAt: '2026-07-01T00:00:00Z' },
+        'owner/repo': { updatedAt: '2026-07-15T00:00:00Z', ghUpdatedAt: '2026-07-15T00:00:00Z' },
+      }));
+      const r2 = await sync(dir, { repo: 'Owner/Repo', cacheDir: dir, exec: () => '' });
+      assert.equal(r2.ghSinceIso, computeOverlapSince('2026-07-15T00:00:00Z'));
+    } finally {
+      rm(dir);
+    }
+  });
+
+  it("a legacy _local entry is never read, in the repo's own cache dir or a shared one (review of #432)", async () => {
+    // In a hub's own cache dir, siblings synced without --repo all wrote _local: adopting it would hand the hub a
+    // sibling's newer commit cursor and skip the hub's own older commits for good.
+    const hub = gitRepo(['2026-07-05T00:00:00Z']);
+    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-shared-'));
+    const legacy = JSON.stringify({ _local: { updatedAt: '2026-07-15T00:00:00Z', commitUpdatedAt: '2026-07-15T00:00:00Z' } });
+    try {
+      const own = resolveCacheDir(hub);
+      fs.mkdirSync(own, { recursive: true });
+      fs.writeFileSync(path.join(own, 'cursors.json'), legacy);
+      const rOwn = await sync(hub); // the default cache dir: the repo's own
+      assert.equal(rOwn.commitSinceIso, null, 'not adopted in the own cache dir: the first run rescans');
+      assert.equal(rOwn.collectedCount, 1, "the hub's own 07-05 commit is ingested, not skipped by a sibling's 07-15 cursor");
+      fs.writeFileSync(path.join(shared, 'cursors.json'), legacy);
+      const rShared = await sync(hub, { cacheDir: shared });
+      assert.equal(rShared.commitSinceIso, null, 'not adopted in a shared cache dir either');
+      assert.equal(rShared.collectedCount, 1);
+    } finally {
+      rm(hub, shared);
+    }
+  });
+
+  it('a new key holding something other than an object is skipped, and the legacy entry behind it is read', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-badentry-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'cursors.json'), JSON.stringify({
+        'owner/repo': 'not an entry',
+        'Owner/Repo': { updatedAt: '2026-07-01T00:00:00Z', ghUpdatedAt: '2026-07-01T00:00:00Z' },
+      }));
+      const r = await sync(dir, { repo: 'Owner/Repo', cacheDir: dir, exec: () => '' });
+      assert.equal(r.ghSinceIso, computeOverlapSince('2026-07-01T00:00:00Z'));
+    } finally {
+      rm(dir);
+    }
+  });
+
+  it('a key can never reach Object.prototype, and a cursors.json that is not an object reads as empty', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-sync-proto-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'cursors.json'), '{"__proto__": {"polluted": true}, "owner/repo": {"updatedAt": "x"}}');
+      const c = readCursors(dir);
+      assert.equal(({}).polluted, undefined);
+      assert.equal(Object.getPrototypeOf(c), null, 'a null-prototype object');
+      assert.ok(Object.hasOwn(c, 'owner/repo'));
+      fs.writeFileSync(path.join(dir, 'cursors.json'), '["owner/repo"]');
+      assert.deepEqual(Object.keys(readCursors(dir)), []);
+    } finally {
+      rm(dir);
     }
   });
 });
