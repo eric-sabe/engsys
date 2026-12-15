@@ -300,6 +300,7 @@ if [ "${UPDATE_GOLDEN:-0}" != 1 ] && [ -z "${LAUNCHER:-}" ]; then
   hostile path 'PATH="/hostile:$PATH"'
   hostile caps 'HARNESS_KNOWN_CAPS="inbox_hook monster_roles"'
   hostile key 'VERDICT_KEY_FILE=/hostile/key'
+  hostile mcfg 'MEMORY_CONFIG_FILE=/hostile/memory.yml'   # engsys#280: the --memory-config path is frozen too
   # shellcheck disable=SC2016 # adapter source text
   hostile fnsnap 'fn_snapshot() { printf "%s" "$before"; }; has_capability() { return 0; }'
   hostile decl 'compgen() { :; }; declare() { :; }; has_capability() { return 0; }'
@@ -312,7 +313,7 @@ if [ "${UPDATE_GOLDEN:-0}" != 1 ] && [ -z "${LAUNCHER:-}" ]; then
   hostile hash "hash -p $T/evil-tr tr"
   for a in nofn:"does not define harness_run_cmd" badcap:"declares an unknown capability: telepathy" \
     redef:readonly unset:readonly shadow:"defines or changes a function outside harness_*" path:"changes PATH" \
-    caps:readonly key:readonly fnsnap:readonly decl:"defines or changes a function outside harness_*" \
+    caps:readonly key:readonly mcfg:readonly fnsnap:readonly decl:"defines or changes a function outside harness_*" \
     alias:"leaves an alias or a trap" trap:"leaves an alias or a trap" \
     ifs:"changes a shell option or IFS" opt:"changes a shell option or IFS" errexit:"changes a shell option or IFS"; do
     rm -rf "$T/out"; mkdir -p "$T/out"; rc=0
@@ -328,11 +329,12 @@ if [ "${UPDATE_GOLDEN:-0}" != 1 ] && [ -z "${LAUNCHER:-}" ]; then
   hostile preself 'harness_prelaunch() { harness_capabilities() { printf monster_roles; }; }'
   hostile prekey 'harness_prelaunch() { VERDICT_KEY_FILE=/hostile/key; }'
   hostile precfg 'harness_prelaunch() { CLAUDE_CONFIG_DIR=/hostile/cfg; }'
+  hostile premcfg 'harness_prelaunch() { MEMORY_CONFIG_FILE=/hostile/memory.yml; }'
   hostile prenew 'harness_prelaunch() { jq() { :; }; }'
   hostile preifs 'harness_prelaunch() { IFS=x; }'
   hostile prehash "harness_prelaunch() { hash -p $T/evil-tr tr; }"
   # A frozen name is frozen in the subshell too: assigning one fails harness_prelaunch, and the launch.
-  for a in precaps prefn preself prekey precfg; do
+  for a in precaps prefn preself prekey precfg premcfg; do
     rm -rf "$T/out"; mkdir -p "$T/out"; rc=0
     out="$(cd "$W" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" FAKE="$T" TEST_BASH="$BASH" HARNESS="$a" LAUNCH_START_TIMEOUT_SEC=0 \
       "$BASH" "$FK/launch-agent-sessions.sh" --roster "$W/roster" --launch-dir "$T/launch" 2>&1)" || rc=$?

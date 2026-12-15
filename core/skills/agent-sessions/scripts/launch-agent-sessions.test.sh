@@ -436,8 +436,14 @@ lacks "…the fleet dir's memory.yml is not exported" "$script" "$T/fleet-cfg/me
 LAUNCH_EXTRA="--memory-config $MCFG" run copilot "acme-build|$W||--model opus|$W/memory.env" CLAUDE_CONFIG_DIR="$T/fleet-cfg"
 has "--memory-config: another claude_config_dir harness (copilot) gets it too" "$(cat "$T/launch-file.copy" 2>/dev/null || true)" "export ENGSYS_MEMORY_CONFIG=$MCFG && "
 lacks "--memory-config: the path is never typed into the window" "$(cat "$T/typed" 2>/dev/null || true)" "$MCFG"
-mkdir -p "$T/operator/dir.yml"
-for bad in "operator/memory.yml" "$T/operator/missing.yml" "$T/operator/dir.yml" ""; do
+mkdir -p "$T/operator/dir.yml" "$W/operator"
+# the relative path names a real file from the launcher's cwd ($W), so only the absolute-path rule can refuse it
+cp "$MCFG" "$W/operator/memory.yml"
+LAUNCH_EXTRA="--memory-config operator/memory.yml" run claude "$MEMLINE" CLAUDE_CONFIG_DIR="$T/fleet-cfg"
+if [ "$rc" -ne 0 ] && [ -z "$acts" ] && case "$err" in *"error: --memory-config needs an absolute path"*) true ;; *) false ;; esac; then
+  ok "--memory-config: a relative path is refused although it names an existing file"
+else no "--memory-config: a relative path to an existing file refused (rc $rc)" "$err | $acts"; fi
+for bad in "$T/operator/missing.yml" "$T/operator/dir.yml" ""; do
   LAUNCH_EXTRA="--memory-config $bad" run claude "$MEMLINE" CLAUDE_CONFIG_DIR="$T/fleet-cfg"
   if [ "$rc" -ne 0 ] && [ -z "$acts" ] && case "$err" in *"error: --memory-config"*) true ;; *) false ;; esac; then ok "--memory-config '${bad:-<missing value>}' refused before any window: $err"
   else no "--memory-config '${bad:-<missing value>}' refused before any window (rc $rc)" "$err | $acts"; fi
