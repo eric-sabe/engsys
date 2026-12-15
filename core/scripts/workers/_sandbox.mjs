@@ -84,13 +84,14 @@ export function privateHomes(name, tmp, env = process.env) {
  * counts too. deepseek is not listed: its adapter requires DEEPSEEK_API_KEY and passes it as ANTHROPIC_AUTH_TOKEN.
  *   anthropic: the claude CLI's OAuth token (`claude setup-token`) or an API key
  *   copilot:   the three the copilot CLI documents, in its order of precedence (`copilot help environment`)
- *   agy:       the Gemini API key the Antigravity CLI reads
+ *   agy:       the Gemini API keys the Antigravity CLI reads. Not AGY_ADC_AUTH: Application Default Credentials read a
+ *              credentials file outside the private home, and the sandbox opens no path for it (operator decision).
  */
 export const TOKEN_VARS = Object.freeze({
 	anthropic: Object.freeze(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']),
 	copilot: Object.freeze(['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']),
-	agy: Object.freeze(['GEMINI_API_KEY']),
-	antigravity: Object.freeze(['GEMINI_API_KEY']),
+	agy: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
+	antigravity: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
 });
 
 /**

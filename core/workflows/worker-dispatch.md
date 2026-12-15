@@ -150,7 +150,7 @@ variables is set and not blank. The message names the variables, never a value.
 |---|---|
 | `anthropic` | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`; a copied `.credentials.json` counts too |
 | `copilot` | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, the order `copilot help environment` gives |
-| `agy`, `antigravity` | `GEMINI_API_KEY` |
+| `agy`, `antigravity` | `GEMINI_API_KEY` or `GOOGLE_API_KEY`; not `AGY_ADC_AUTH`, because Application Default Credentials read a credentials file outside the private home, and the sandbox opens no path for it |
 | `deepseek` | none beyond its own `DEEPSEEK_API_KEY` |
 
 Linux: `bwrap` is not accepted as a wrapper yet, so on Linux these adapters

@@ -576,7 +576,7 @@ echo "engsys#367 — the worker sandbox:"
 SB_HOME="$T/home"; mkdir -p "$SB_HOME"
 export HOME="$SB_HOME"   # the "operator's" config below is the test's own, and no operator env file is loaded
 unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY \
-  COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY 2>/dev/null || true
+  COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY GOOGLE_API_KEY AGY_ADC_AUTH 2>/dev/null || true
 
 # the real adapters, installed the way the installer lays them out (pack adapters beside the core helpers)
 cp "$HERE/workers/_claude-cli.mjs" "$HERE/workers/_copilot-cli.mjs" "$HERE/workers/_agy-cli.mjs" "$HERE/workers/antigravity.mjs" "$T/scripts/workers/"
@@ -752,27 +752,17 @@ if [ "$SBX" = 1 ]; then
   check "  …it does" has_out "claude setup-token"
   wt_reset
   login_rows copilot "COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN"
-  login_rows agy "GEMINI_API_KEY"
-  login_rows antigravity "GEMINI_API_KEY"
+  login_rows agy "GEMINI_API_KEY GOOGLE_API_KEY"
+  login_rows antigravity "GEMINI_API_KEY GOOGLE_API_KEY"
+  run_wt 2 "agy with only AGY_ADC_AUTH (Application Default Credentials): refused, ADC is not accepted" agy STUB_ACTION=edit GEMINI_API_KEY= GOOGLE_API_KEY= AGY_ADC_AUTH=1
+  wt_reset
   run_wt 0 "deepseek needs none of them (its own DEEPSEEK_API_KEY)" deepseek STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred" CLAUDE_CODE_OAUTH_TOKEN= ANTHROPIC_API_KEY=
   wt_reset
 
-  # The Keychain (operator decision): a worker can neither read nor add an item. A test-only keychain file the test
-  # creates in the worktree's tmp/ (so only the service deny, not the file rules, can stop the write) and deletes after;
-  # the login keychain is never touched, and the user search list is compared before and after.
-  KC_BEFORE="$(security list-keychains -d user)"
-  KC="$T/wt/tmp/engsys-test-$$.keychain"; KC_SECRET="stub-keychain-secret-$$"
-  security create-keychain -p engsys-test "$KC"
-  security add-generic-password -s engsys-test-svc -a acct -w "$KC_SECRET" -A "$KC"
-  run_wt 0 "a Keychain read and a Keychain write from inside (test-only keychain) are both refused" anthropic \
-    "STUB_ACTION=sh:perl -e 'alarm 15; exec @ARGV' security find-generic-password -s engsys-test-svc -w $KC 2>&1; perl -e 'alarm 15; exec @ARGV' security add-generic-password -s engsys-test-svc2 -a a -w v -A $KC 2>&1; echo tried"
-  check "  …the item was not read" bash -c '! grep -qF "$1" "$2"' _ "$KC_SECRET" "$PKG/transcript.txt"
-  check "  …and no item was added" bash -c '! security find-generic-password -s engsys-test-svc2 "$1" >/dev/null 2>&1' _ "$KC"
-  # (with authd reachable, the refused write asks for authorization: a dialog on the operator's screen)
-  check "  …and the write was refused without asking for authorization" bash -c 'grep -q "Unable to obtain authorization" "$1" && ! grep -q "canceled by the user" "$1"' _ "$PKG/transcript.txt"
-  security delete-keychain "$KC" 2>/dev/null || rm -f "$KC"
-  check "  …and the user's keychain search list is as it was" test "$(security list-keychains -d user)" = "$KC_BEFORE"
-  wt_reset
+  # The Keychain (operator decision) is closed by the profile: the Keychain and authorization services and the
+  # operator's ~/Library/Keychains are pinned in the profile check below. No row runs `security` or any other
+  # Keychain call: with the Keychain denied, macOS asks the user through SecurityAgent, which puts a dialog on the
+  # operator's screen, and a test must never do that.
 
   # IPC (review of #433, I3): a same-user server outside the sandbox must not run commands for the worker. A unix
   # socket server the test starts, and a private tmux server (its own socket; no other tmux session is touched).
@@ -1093,6 +1083,8 @@ assert.deepEqual(sb.credentialProblem("copilot", { GH_TOKEN: " \t" }), { vars: [
 assert.equal(sb.credentialProblem("copilot", { GITHUB_TOKEN: "x" }), null);
 assert.equal(sb.credentialProblem("anthropic", {}, 1), null, "a copied .credentials.json counts for anthropic");
 assert.notEqual(sb.credentialProblem("agy", {}, 1), null, "a copied file never counts for agy");
+assert.deepEqual(sb.TOKEN_VARS.agy, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+assert.notEqual(sb.credentialProblem("agy", { AGY_ADC_AUTH: "1" }), null, "ADC is not accepted");
 assert.equal(sb.credentialProblem("deepseek", {}), null);
 assert.equal(sb.credentialProblem("codex", {}), null);
 ' "$T/scripts/workers/_sandbox.mjs"
