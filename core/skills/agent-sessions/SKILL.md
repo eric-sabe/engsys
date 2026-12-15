@@ -146,7 +146,11 @@ comparison outside the adapters). Each adapter defines, or the launch fails when
 The core decides with capabilities, never names: monster, broker, supervised and security-tier lines need
 `monster_roles` (security tier also `security_lane`); the verdict key needs `security_lane`, the memory signing key
 `memory_signing`, `ENGSYS_MM_CONFIG` `mm_config`, `CLAUDE_CONFIG_DIR` / `ENGSYS_MEMORY_CONFIG` `claude_config_dir`,
-and the messaging settings file `settings_file`. Today: claude declares all but `remote_control`; copilot
+and the messaging settings file `settings_file`. `ENGSYS_MEMORY_CONFIG` has two sources, both the launcher's own
+state, decided after the env file: `--memory-config <absolute path>` (engsys#280), on every `claude_config_dir` line,
+and otherwise the fleet dir's `memory.yml` on a line with a per-session login dir (engsys#262). An env file's or an
+inherited value never reaches a session. The launcher refuses a relative `--memory-config`, or one that is not an
+existing regular file, before any window opens. The fleet kit does not pass it. Today: claude declares all but `remote_control`; copilot
 `claude_config_dir inbox_hook`; antigravity `claude_config_dir remote_control inbox_hook`. Adding a harness is one
 new adapter file and its goldens; `scripts/fixtures/harness/fake.sh` is the test-only proof that nothing else changes.
 

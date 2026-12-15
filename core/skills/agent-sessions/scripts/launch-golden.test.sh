@@ -142,12 +142,13 @@ render() {
   local args=(--roster "${R_ROSTER:-$W/roster}" --launch-dir "$T/launch")
   [ "$vk" = off ] || args+=(--verdict-key-file "$KEYS/verdict.key")
   [ "$mk" = off ] || args+=(--memory-key-file "$KEYS/memory.key")
+  [ -z "${R_MEMORY_CONFIG:-}" ] || args+=(--memory-config "$R_MEMORY_CONFIG")   # engsys#280
   rm -rf "${T:?}/home" "${T:?}/out" "${T:?}/launch" "${T:?}/session" "${T:?}/agy-rc"; mkdir -p "$T/home" "$T/out"
   local rc=0 log
   # the launcher and the window's shell run in the bash running this test (printf %q output is bash's)
   log="$(cd "$W" && env -i "${envs[@]}" "$@" "$BASH" "$LAUNCH" "${args[@]}" 2>&1)" || rc=$?
   {
-    printf '# harness=%s config-dir=%s verdict-key=%s memory-key=%s%s\n' "$harness" "$mode" "$vk" "$mk" "${*:+ $*}"
+    printf '# harness=%s config-dir=%s verdict-key=%s memory-key=%s%s%s\n' "$harness" "$mode" "$vk" "$mk" "${R_MEMORY_CONFIG:+ memory-config=$R_MEMORY_CONFIG}" "${*:+ $*}"
     local n
     for n in ${R_NAMES:-$NAMES}; do
       printf '\n== %s\n' "$n"
@@ -191,6 +192,12 @@ for harness in claude copilot antigravity; do
     done
   done
 done
+# engsys#280: --memory-config names the operator's memory.yml; every claude_config_dir line exports it after the env
+# file, the per-session line in place of the fleet dir's own memory.yml
+echo "golden launch lines: --memory-config"
+MEMCFG="$T/operator/memory.yml"; mkdir -p "$T/operator"; echo 'repos: []' >"$MEMCFG"
+R_MEMORY_CONFIG="$MEMCFG" check claude "shared.memory-config" claude shared off off
+R_MEMORY_CONFIG="$MEMCFG" check claude "per-session.memory-config" claude per-session off off
 echo "golden launch lines: Antigravity remote control"
 check antigravity "remote-control.rc-on" antigravity shared off off AGY_REMOTE_CONTROL=1
 check antigravity "remote-control.autostart-on" antigravity shared off off AGY_REMOTE_CONTROL_AUTOSTART=1
@@ -238,6 +245,7 @@ if [ -z "${LAUNCHER:-}" ]; then
     check fake "$mode.verdict-on.memory-on" fake "$mode" on on
   done
   got="$(render fake per-session on on)"
+  got_mc="$(R_MEMORY_CONFIG="$MEMCFG" render fake per-session on on)"   # engsys#280: the flag grants nothing without claude_config_dir
   LAUNCH="$saved_launch"
   has_text "fake adapter: a plain session launches" "$got" "argv: fake --name acme-plain"
   has_text "fake adapter: merge monster refused" "$got" "refusing to launch 'acme-mm' (role=merge) on HARNESS=fake"
@@ -248,6 +256,9 @@ if [ -z "${LAUNCHER:-}" ]; then
   for v in ENGSYS_SECURITY_VERDICT_KEY_FILE ENGSYS_MEMORY_SIGNING_KEY_FILE ENGSYS_MM_CONFIG ENGSYS_MEMORY_CONFIG CLAUDE_CONFIG_DIR; do
     has_text "fake adapter: the plain session has no $v (no capability for it)" "$plain" "env: $v <unset>"
   done
+  plain_mc="$(printf '%s\n' "$got_mc" | awk '/^== acme-plain$/ { on = 1; next } /^== / { on = 0 } on')"
+  has_text "fake adapter: with --memory-config, the plain session still has no ENGSYS_MEMORY_CONFIG" "$plain_mc" "env: ENGSYS_MEMORY_CONFIG <unset>"
+  has_text "…and it did launch" "$plain_mc" "argv: fake --name acme-plain"
   if [ ! -e "$T/home/.claude" ]; then ok "fake adapter: no messaging settings file (no settings_file)"; else no "fake adapter: wrote a settings file"; fi
 fi
 
@@ -289,6 +300,7 @@ if [ "${UPDATE_GOLDEN:-0}" != 1 ] && [ -z "${LAUNCHER:-}" ]; then
   hostile path 'PATH="/hostile:$PATH"'
   hostile caps 'HARNESS_KNOWN_CAPS="inbox_hook monster_roles"'
   hostile key 'VERDICT_KEY_FILE=/hostile/key'
+  hostile mcfg 'MEMORY_CONFIG_FILE=/hostile/memory.yml'   # engsys#280: the --memory-config path is frozen too
   # shellcheck disable=SC2016 # adapter source text
   hostile fnsnap 'fn_snapshot() { printf "%s" "$before"; }; has_capability() { return 0; }'
   hostile decl 'compgen() { :; }; declare() { :; }; has_capability() { return 0; }'
@@ -301,7 +313,7 @@ if [ "${UPDATE_GOLDEN:-0}" != 1 ] && [ -z "${LAUNCHER:-}" ]; then
   hostile hash "hash -p $T/evil-tr tr"
   for a in nofn:"does not define harness_run_cmd" badcap:"declares an unknown capability: telepathy" \
     redef:readonly unset:readonly shadow:"defines or changes a function outside harness_*" path:"changes PATH" \
-    caps:readonly key:readonly fnsnap:readonly decl:"defines or changes a function outside harness_*" \
+    caps:readonly key:readonly mcfg:readonly fnsnap:readonly decl:"defines or changes a function outside harness_*" \
     alias:"leaves an alias or a trap" trap:"leaves an alias or a trap" \
     ifs:"changes a shell option or IFS" opt:"changes a shell option or IFS" errexit:"changes a shell option or IFS"; do
     rm -rf "$T/out"; mkdir -p "$T/out"; rc=0
@@ -317,11 +329,12 @@ if [ "${UPDATE_GOLDEN:-0}" != 1 ] && [ -z "${LAUNCHER:-}" ]; then
   hostile preself 'harness_prelaunch() { harness_capabilities() { printf monster_roles; }; }'
   hostile prekey 'harness_prelaunch() { VERDICT_KEY_FILE=/hostile/key; }'
   hostile precfg 'harness_prelaunch() { CLAUDE_CONFIG_DIR=/hostile/cfg; }'
+  hostile premcfg 'harness_prelaunch() { MEMORY_CONFIG_FILE=/hostile/memory.yml; }'
   hostile prenew 'harness_prelaunch() { jq() { :; }; }'
   hostile preifs 'harness_prelaunch() { IFS=x; }'
   hostile prehash "harness_prelaunch() { hash -p $T/evil-tr tr; }"
   # A frozen name is frozen in the subshell too: assigning one fails harness_prelaunch, and the launch.
-  for a in precaps prefn preself prekey precfg; do
+  for a in precaps prefn preself prekey precfg premcfg; do
     rm -rf "$T/out"; mkdir -p "$T/out"; rc=0
     out="$(cd "$W" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" FAKE="$T" TEST_BASH="$BASH" HARNESS="$a" LAUNCH_START_TIMEOUT_SEC=0 \
       "$BASH" "$FK/launch-agent-sessions.sh" --roster "$W/roster" --launch-dir "$T/launch" 2>&1)" || rc=$?
