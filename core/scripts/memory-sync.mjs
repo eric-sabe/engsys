@@ -1094,14 +1094,67 @@ export function ingestLocalCommits(
 // §7.5 Cursors & Delta Storage
 // ---------------------------------------------------------------------------
 
+// cursors.json holds one entry per repository (engsys#282, docs/memory-spec.md § 3.3). It is read into a
+// null-prototype object, and entries are looked up with own-property checks, so no key reaches Object.prototype.
 export function readCursors(cacheDir) {
-  if (!cacheDir) return {};
+  const cursors = Object.create(null);
+  if (!cacheDir) return cursors;
   const file = path.join(cacheDir, 'cursors.json');
+  let parsed;
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) || {};
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
-    return {};
+    return cursors;
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return cursors;
+  for (const k of Object.keys(parsed)) cursors[k] = parsed[k];
+  return cursors;
+}
+
+function realpathOr(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * The cursors.json key for a run (engsys#282): a valid `--repo` slug, lowercased, so `Owner/Repo` and
+ * `owner/repo` share one entry; without one, `_local:` plus the realpath of the repo's git common dir, so
+ * every worktree of a repository shares a cursor and two repositories never do (the repo root itself
+ * outside a git repo).
+ */
+export function cursorKey(repo, repoRoot) {
+  const slug = normalizeOptionalRepo(repo);
+  if (slug) return slug.toLowerCase();
+  const own = resolveCacheDir(repoRoot);
+  return `_local:${own ? realpathOr(path.dirname(own)) : realpathOr(repoRoot)}`;
+}
+
+/**
+ * The keys to read a run's entry under, in order: its own key, then a key an earlier engsys wrote. That is
+ * the slug as typed for a `--repo` run, and `_local` for a run without one, but only when `cacheDir` is the
+ * repo's own default cache dir, where `_local` can only be this repo's. In a shared `--cache-dir` it stays
+ * unread, and the first run there ingests from scratch.
+ */
+function cursorReadKeys({ repo, repoRoot, cacheDir, key }) {
+  const keys = [key];
+  const slug = normalizeOptionalRepo(repo);
+  if (slug) {
+    if (slug !== key) keys.push(slug);
+  } else {
+    const own = resolveCacheDir(repoRoot);
+    if (own && cacheDir && realpathOr(own) === realpathOr(cacheDir)) keys.push('_local');
+  }
+  return keys;
+}
+
+function readCursorEntry(cursors, keys) {
+  for (const k of keys) {
+    if (Object.hasOwn(cursors, k) && cursors[k] && typeof cursors[k] === 'object') return cursors[k];
+  }
+  return {};
 }
 
 export function writeCursors(cacheDir, cursors) {
@@ -1634,7 +1687,8 @@ export async function runMemorySync({
     };
   }
   const cursors = readCursors(cacheDir);
-  const repoCursor = cursors[repo || '_local'] || {};
+  const key = cursorKey(repo, repoRoot);
+  const repoCursor = readCursorEntry(cursors, cursorReadKeys({ repo, repoRoot, cacheDir, key }));
   const isInit = mode === 'init';
   const hasGhRepo = Boolean(normalizeOptionalRepo(repo));
 
@@ -1735,7 +1789,7 @@ export async function runMemorySync({
     ? nextGhCursor || (ghAdvance ? nextCommitCursor || nowIso : prevGhCursor)
     : nextCommitCursor || prevCommitCursor || nowIso;
 
-  cursors[repo || '_local'] = {
+  cursors[key] = {
     updatedAt: effectiveUpdatedAt,
     ghUpdatedAt: nextGhCursor || null,
     ghCappedStreak,

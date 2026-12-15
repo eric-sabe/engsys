@@ -139,6 +139,19 @@ directory is shared by every worktree, is never committed, and survives `git wor
 - `delta.jsonl`: events fetched since the last ref write (§7)
 - `cursors.json`, `quarantine.jsonl`, `injections.jsonl`
 
+`cursors.json` keeps one entry per repository, because `memory-sync --cache-dir` can point several
+repositories at one directory (engsys#282):
+
+- A run with a valid `--repo owner/name` is keyed by that slug, lowercased, so `Owner/Repo` and
+  `owner/repo` share one entry. An entry an earlier engsys wrote under the slug as typed is still read
+  while the lowercased key is absent.
+- A run without one is keyed `_local:` plus the realpath of the repo's git common dir, so every worktree
+  of a repository shares a cursor and two repositories never do.
+- An entry keyed plain `_local`, from before this rule, is read only in the repo's own default cache dir,
+  where it can only be that repo's. In a shared `--cache-dir` it is left unread, and each repo's first run
+  there has no commit cursor, so it ingests the newest 500 commits, as `--init` does.
+- Keys are read with own-property checks into a null-prototype object, so no key reaches `Object.prototype`.
+
 ## 4. Index: `core/lib/memory/index-db.mjs`
 
 - **Sources:** Class A files, plus the events from every configured repo's ref and the local delta.
