@@ -385,9 +385,12 @@ Four sources, merged by `loadConfig()` (memory-brief.mjs) and, for `repos`, `res
       cwd). A path inside the current repo checkout or any of its git worktrees (realpath, symlinks
       followed; the repo holding the brief's repo root and the one holding the cwd) is repo-controlled:
       it is refused, logged and never read, and the resolver falls through to the next source
-      (engsys#268). The fleet launcher exports `<fleet config dir>/memory.yml` here for a session on its own
-      per-session login dir (`<fleet dir>.sessions/<name>`, engsys#205), which has no `memory.yml`
-      of its own by design;
+      (engsys#268). The session launcher sets it from launcher state only, never from an env file. Given
+      `--memory-config <absolute path>` (engsys#280), it exports that path on every line of a harness with a
+      Claude config dir; a non-fleet launch names its memory config this way. Without the flag it exports
+      `<fleet config dir>/memory.yml` for a session on its own per-session login dir
+      (`<fleet dir>.sessions/<name>`, engsys#205), which has no `memory.yml` of its own by design. The
+      flag wins over that per-session default. The fleet kit does not pass the flag;
    2. `$CLAUDE_CONFIG_DIR/memory.yml`, the session's Claude Code config dir;
    3. `~/.claude/memory.yml`, Claude Code's default config dir, when `CLAUDE_CONFIG_DIR` is unset
       (an interactive session).

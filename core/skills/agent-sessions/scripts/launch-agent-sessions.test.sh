@@ -417,6 +417,33 @@ case "$script" in *". $W/memory.env && set +a && "*"export ENGSYS_MEMORY_CONFIG=
 lacks "…neither the env file's value nor an inherited one" "$script" "$T/inherited.yml"
 lacks "…" "$script" "export ENGSYS_MEMORY_CONFIG=$T/evil-memory.yml"
 
+# engsys#280: --memory-config <absolute path> names the operator's memory.yml for a launch. Like --memory-key-file it
+# comes from the launcher's command line only, and it is exported after the env file on every claude_config_dir line,
+# in place of the per-session line's fleet-dir memory.yml. An env file's or an inherited value never survives.
+MCFG="$T/operator/memory.yml"; mkdir -p "$T/operator"; echo 'repos: []' >"$MCFG"
+LAUNCH_EXTRA="--memory-config $MCFG" run claude "$MEMLINE" CLAUDE_CONFIG_DIR="$T/fleet-cfg" ENGSYS_MEMORY_CONFIG="$T/inherited.yml"
+script="$(cat "$T/launch-file.copy" 2>/dev/null || true)"
+case "$script" in *"unset ENGSYS_MEMORY_CONFIG && "*". $W/memory.env && set +a && "*"export ENGSYS_MEMORY_CONFIG=$MCFG && export CLAUDE_CONFIG_DIR=$T/fleet-cfg && "*) ok "--memory-config, shared dir: exported after the env file" ;; *) no "--memory-config, shared dir" "$err | $script" ;; esac
+lacks "…not the env file's value" "$script" "$T/evil-memory.yml"
+lacks "…not the launcher's inherited one" "$script" "$T/inherited.yml"
+LAUNCH_EXTRA="--memory-config $MCFG" run claude "$MEMLINE" CLAUDE_CONFIG_DIR=
+script="$(cat "$T/launch-file.copy" 2>/dev/null || true)"
+case "$script" in *". $W/memory.env && set +a && "*"export ENGSYS_MEMORY_CONFIG=$MCFG && unset CLAUDE_CONFIG_DIR && "*) ok "--memory-config, no config dir (~/.claude): exported too" ;; *) no "--memory-config, unset dir" "$err | $script" ;; esac
+LAUNCH_EXTRA="--memory-config $MCFG" run claude "$MEMLINE" CLAUDE_CONFIG_DIR="$T/fleet-cfg" ENGSYS_CONFIG_DIR_SESSIONS="$T/fleet-cfg.sessions"
+script="$(cat "$T/launch-file.copy" 2>/dev/null || true)"
+case "$script" in *". $W/memory.env && set +a && "*"export ENGSYS_MEMORY_CONFIG=$MCFG && export CLAUDE_CONFIG_DIR=$T/fleet-cfg.sessions/acme-mm && "*) ok "--memory-config, per-session dir: the flag's value, not the fleet dir's memory.yml" ;; *) no "--memory-config, per-session dir" "$err | $script" ;; esac
+lacks "…the fleet dir's memory.yml is not exported" "$script" "$T/fleet-cfg/memory.yml"
+LAUNCH_EXTRA="--memory-config $MCFG" run copilot "acme-build|$W||--model opus|$W/memory.env" CLAUDE_CONFIG_DIR="$T/fleet-cfg"
+has "--memory-config: another claude_config_dir harness (copilot) gets it too" "$(cat "$T/launch-file.copy" 2>/dev/null || true)" "export ENGSYS_MEMORY_CONFIG=$MCFG && "
+lacks "--memory-config: the path is never typed into the window" "$(cat "$T/typed" 2>/dev/null || true)" "$MCFG"
+mkdir -p "$T/operator/dir.yml"
+for bad in "operator/memory.yml" "$T/operator/missing.yml" "$T/operator/dir.yml" ""; do
+  LAUNCH_EXTRA="--memory-config $bad" run claude "$MEMLINE" CLAUDE_CONFIG_DIR="$T/fleet-cfg"
+  if [ "$rc" -ne 0 ] && [ -z "$acts" ] && case "$err" in *"error: --memory-config"*) true ;; *) false ;; esac; then ok "--memory-config '${bad:-<missing value>}' refused before any window: $err"
+  else no "--memory-config '${bad:-<missing value>}' refused before any window (rc $rc)" "$err | $acts"; fi
+done
+LAUNCH_EXTRA=""
+
 # F5: the memory signing key PATH reaches merge and maintain lines only, decided after the env file, and only when
 # the fleet passes one (--memory-key-file, from FLEET_MEMORY_SIGNING_KEY=on).
 MKEY="$T/memory-signing.key"
