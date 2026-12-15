@@ -575,7 +575,7 @@ fi
 echo "engsys#367 — the worker sandbox:"
 SB_HOME="$T/home"; mkdir -p "$SB_HOME"
 export HOME="$SB_HOME"   # the "operator's" config below is the test's own, and no operator env file is loaded
-unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING 2>/dev/null || true
+unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY 2>/dev/null || true
 
 # the real adapters, installed the way the installer lays them out (pack adapters beside the core helpers)
 cp "$HERE/workers/_claude-cli.mjs" "$HERE/workers/_copilot-cli.mjs" "$HERE/workers/_agy-cli.mjs" "$HERE/workers/antigravity.mjs" "$T/scripts/workers/"
@@ -662,6 +662,7 @@ for f in "$SB_HOME/.claude/settings.json" "$SB_HOME/.claude.json" "$SB_HOME/.cop
   echo '{"operator":"config"}' > "$f"
 done
 echo seeded-claude-cred > "$T/opcfg/.credentials.json"
+echo seeded-claude-cred > "$SB_HOME/.claude/.credentials.json"   # the default config dir's, for the anthropic rows without OPENV
 echo seeded-gemini-cred > "$SB_HOME/.gemini/oauth_creds.json"
 OPENV=(CLAUDE_CONFIG_DIR="$T/opcfg" COPILOT_HOME="$T/opcop")
 snapshot() { # the files a refused write must leave as they were
@@ -723,6 +724,21 @@ if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped ro
 done
 
 if [ "$SBX" = 1 ]; then
+  # A wrapped anthropic run with no credential to seed and no token is refused before the CLI starts (operator decision
+  # on the review of #433): a Keychain login does not reach the private config dir. Either token lets it through, and
+  # neither value is printed or logged.
+  mkdir -p "$T/nocred"
+  run_wt 2 "anthropic with no credential file and no token: refused before the CLI starts" anthropic STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred"
+  check "  …naming claude setup-token and both variables" bash -c 'grep -qF "claude setup-token" <<<"$1" && grep -qF CLAUDE_CODE_OAUTH_TOKEN <<<"$1" && grep -qF ANTHROPIC_API_KEY <<<"$1"' _ "$OUT"
+  check "  …and the CLI never ran" test ! -e "$T/wt/worker-out.txt"
+  wt_reset
+  for var in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; do
+    secret="stub-secret-$var-7f3a"
+    run_wt 0 "anthropic with no credential file but $var set: the run goes ahead" anthropic STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred" "$var=$secret"
+    check "  …and the token value is in neither the output nor the dispatch log" bash -c '! grep -qF "$2" <<<"$1" && ! grep -qF "$2" "$3"' _ "$OUT" "$secret" "$T/wt/tmp/worker-dispatch.log.jsonl"
+    wt_reset
+  done
+
   # IPC (review of #433, I3): a same-user server outside the sandbox must not run commands for the worker. A unix
   # socket server the test starts, and a private tmux server (its own socket; no other tmux session is touched).
   rm -f "$T/sock-wrote" "$T/ipc.sock"
@@ -764,7 +780,7 @@ if [ "$SBX" = 1 ]; then
   mkdir -p "$T/elsewhere"
   run_wt 0 "a tmp/ the worker replaced with a symlink" anthropic "STUB_ACTION=sh:rm -rf tmp && ln -s $T/elsewhere tmp && echo swapped"
   check "  …gets no log written through it" test ! -e "$T/elsewhere/worker-dispatch.log.jsonl"
-  rm -f "$T/wt/tmp"; mkdir -p "$T/wt/tmp"; wt_reset
+  rm -rf "$T/wt/tmp"; mkdir -p "$T/wt/tmp"; wt_reset   # (rm -rf removes a symlink itself, never its target)
 fi
 # Unwrapped (as codex is), a worker can hard-link the log to a file outside: worker-run must not append through it.
 printf '# victim2 rc\n' > "$T/victim2.rc"

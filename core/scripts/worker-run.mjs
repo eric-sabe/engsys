@@ -787,7 +787,7 @@ async function runContained(args) {
 			plan = sandboxLib.sandboxPlan({ worktree, gitDirs, tmpDir: privateTmp, outputs: [transcriptPath, lastMessagePath] });
 		} catch (e) {
 			rmSync(privateTmp, { recursive: true, force: true });
-			unavailable(`the sandbox for provider "${provider}" could not be built: ${e?.message || e}`, 'Fix the path it names (no harness state path may overlap a git dir), then re-run.');
+			unavailable(`the sandbox for provider "${provider}" could not be built: ${e?.message || e}`, 'Fix the path it names (neither the private TMPDIR nor an output file may overlap a git dir), then re-run.');
 		}
 		// bwrap binds files, so an output outside the worktree must exist before the run to be writable inside it.
 		if (wrapper.kind === 'bwrap') {
@@ -806,6 +806,17 @@ async function runContained(args) {
 			} catch {
 				/* not there: the CLI logs in another way (the keychain, an env token) or not at all */
 			}
+		}
+		// A claude login kept in the macOS Keychain is keyed to the config dir, so it does not reach the private home.
+		// With no credential file copied and no token in the environment, the anthropic CLI cannot log in: refuse before
+		// starting it (operator decision on the review of #433). Only the variable names are printed, never a value.
+		// deepseek authenticates with its own token; copilot and agy have no way to check without a model call.
+		if (provider === 'anthropic' && seeded.length === 0 && !process.env.CLAUDE_CODE_OAUTH_TOKEN && !process.env.ANTHROPIC_API_KEY) {
+			rmSync(privateTmp, { recursive: true, force: true });
+			unavailable(
+				'provider "anthropic" runs in the sandbox with a private claude config dir, and it has no credential: no .credentials.json was found to copy, and neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set (a Keychain login does not reach the private config dir).',
+				'Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then re-run; or route the work to another provider.',
+			);
 		}
 		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);
 		env = { ...process.env, TMPDIR: privateTmp, ...homes.env };

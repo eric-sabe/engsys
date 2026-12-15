@@ -124,8 +124,13 @@ skills or memory). Tokens in the environment reach the CLI as before
 in the macOS Keychain is keyed to the config dir for `claude` (`claude auth
 status` reports `loggedIn: false` for a fresh `CLAUDE_CONFIG_DIR`), so a wrapped
 `anthropic` run needs `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or
-`ANTHROPIC_API_KEY`. Whether a `copilot` or `agy` Keychain login survives the
-private home has not been checked against a real login yet.
+`ANTHROPIC_API_KEY`. When neither is set and no `.credentials.json` was copied,
+worker-run refuses the run (exit 2) before it starts the CLI, and the message
+names `claude setup-token` and both variables, never a value. `deepseek` uses
+its own token. `copilot` and `agy` have no login check that runs without a model
+call, so the operator checks their first wrapped run by hand: if its Keychain
+login does not reach the private home, the run fails its auth and exits 2, and
+`COPILOT_GITHUB_TOKEN` or `GEMINI_API_KEY` is the way through.
 
 Linux: `bwrap` is not accepted as a wrapper yet, so on Linux these adapters
 need `--allow-unsandboxed`. worker-run builds the bwrap arguments (its own pid,
