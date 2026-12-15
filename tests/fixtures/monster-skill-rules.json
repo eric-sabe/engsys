@@ -1203,11 +1203,6 @@
         "reason": "Role framing; SKILL.md intro keeps Phase 1 read-only, the phase: single-source-of-truth and never-silently-exceed rules; hard rules keep no PRs/labels/merge/migrations."
       },
       {
-        "unit": "read it first — it defines the repo, ledger issue, watch-surface poll intervals, the phase gate, disposition class lists, routing, the escalation channel, and operators_team or operators (§ operator gates)",
-        "section": "Prerequisites",
-        "reason": "Config/permission setup detail; SKILL.md § Prerequisites keeps the config location and setup command."
-      },
-      {
         "unit": "in-repo wins; neither → stop and ask. \"the config\" below means whichever file you loaded — record its absolute path at the top of state.md so a re-ground after /clear re-reads the same file",
         "section": "Prerequisites",
         "reason": "Config/permission setup detail; SKILL.md § Prerequisites keeps the config location and setup command."
@@ -1885,6 +1880,12 @@
         "reason": "Reworded in SKILL.md STOP handler."
       }
     ],
-    "superseded_ok": []
+    "superseded_ok": [
+      {
+        "unit": "read it first — it defines the repo, ledger issue, watch-surface poll intervals, the phase gate, disposition class lists, routing, the escalation channel, and operators_team or operators (§ operator gates)",
+        "section": "Prerequisites",
+        "reason": "engsys#370 (review-431 I2): maintenance-monster.yml no longer names the operators. gate-check reads them from the repo's one operator source, and phase-details § Prerequisites and § Operator gates say so; its operators keys only narrow."
+      }
+    ]
   }
 }

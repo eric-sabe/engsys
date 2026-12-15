@@ -729,7 +729,19 @@ function cmdInvoke(positionals, flags, { execFile = execFileSync } = {}) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
-      const errMsg = `gate check failed for '${approvedGate}': ${err.stderr ? String(err.stderr).trim() : err.message}`;
+      // gate-check's verdict says why, and where its operators came from (review-431 I2): on an instance repo with no
+      // committed operator config the source is the gh user default, which can never approve its own gate.
+      let verdict = '';
+      try {
+        const v = JSON.parse(String(err.stdout ?? ''));
+        if (v && typeof v === 'object') {
+          verdict = `${v.status ?? 'error'}${v.reason || v.message ? `: ${String(v.reason ?? v.message).slice(0, 300)}` : ''}` +
+            `${v.operator_source ? `; operator source: ${String(v.operator_source).slice(0, 200)}` : ''}` +
+            `${Array.isArray(v.operator_source_warnings) && v.operator_source_warnings.length ? ` (${v.operator_source_warnings.join(', ')})` : ''}`;
+        }
+      } catch { verdict = ''; }
+      const stderr = err.stderr ? String(err.stderr).trim() : '';
+      const errMsg = `gate check failed for '${approvedGate}': ${[verdict, stderr].filter(Boolean).join('; ') || err.message}`;
       if (flags.json) process.stdout.write(`${JSON.stringify({ ok: false, service: serviceId, error: errMsg })}\n`);
       else process.stderr.write(`fleet health invoke: ${errMsg}\n`);
       return 1;
