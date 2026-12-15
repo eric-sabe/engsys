@@ -585,12 +585,12 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
       const before = sb.gate(PR());
       assert.equal(before.code, 1, before.stderr);
       assert.deepEqual(json(before).undeclaredTouches, ['evil/x.sh']);
-      // The worker grafts trunk's real tip onto the commit that adds evil/x.sh: plain git now sees that commit as
-      // already on trunk, so `trunk...HEAD` would leave it out.
-      const tip = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      // The worker grafts the commit that adds evil/x.sh in under trunk's tip (and gives it the tip's own parents, so
+      // the history has no cycle): plain git now sees that commit as already on trunk, so `trunk...HEAD` leaves it out.
+      const [tip, ...parents] = gitC(sb.repo, ['rev-list', '--parents', '-n', '1', 'refs/remotes/origin/trunk']).trim().split(' ');
       const gitDir = gitC(sb.repo, ['rev-parse', '--absolute-git-dir']).trim();
       fs.mkdirSync(path.join(gitDir, 'info'), { recursive: true });
-      fs.writeFileSync(path.join(gitDir, 'info', 'grafts'), `${tip} ${evil}\n`);
+      fs.writeFileSync(path.join(gitDir, 'info', 'grafts'), `${[evil, ...parents].join(' ')}\n${[tip, ...parents, evil].join(' ')}\n`);
       assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: the graft does move plain git\'s merge base');
       const after = sb.gate(PR());
       assert.equal(after.code, 1, after.stderr);
