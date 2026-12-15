@@ -120,15 +120,15 @@ denied by name:
 | `pasteboard.1`, Universal Clipboard | the next paste into a terminal runs what the worker put there |
 | `dock.server` | the Dock |
 | `windowserver.active` | synthetic key and mouse events, where the terminal is trusted for them |
+| the Keychain: `SecurityServer`, the `securityd` services, `KeychainStasher`, `kcsharing`, `octagon`, `cloudkeychainproxy3`, `keychainsharingmessagingd`, and reads and writes under `~/Library/Keychains` | read the operator's items or add one |
+| authorization: `authd`, `security.agent`, `security.authhost` | a dialog on the operator's screen, which could ask for their password |
 
-Left open, each for a reason: the Keychain (securityd), because the CLIs keep
-their logins there, so a worker can add a login-keychain item or read one whose
-access list allows it without a prompt; cfprefsd reads; DNS; notifications;
-`launchctl` (a job submitted from inside does not run, and launchd's agent
-directories are outside the write list); and every other system service. A
-deny-by-default profile, with an allow list of the services the CLIs use, is the
-stronger form. It needs a traced run of each real CLI with a login, so it is a
-follow-up.
+Left open, each for a reason: `trustd` (TLS certificate checks); cfprefsd reads;
+DNS; notifications; `launchctl` (a job submitted from inside does not run, and
+launchd's agent directories are outside the write list); and every other system
+service. A deny-by-default profile, with an allow list of the services the CLIs
+use, is the stronger form. It needs a traced run of each real CLI with a login,
+so it is a follow-up.
 
 The harness CLI gets a private config home inside that TMPDIR, never the
 operator's: `claude` runs with `CLAUDE_CONFIG_DIR=<tmp>/claude`, `copilot` with
@@ -137,22 +137,21 @@ operator's: `claude` runs with `CLAUDE_CONFIG_DIR=<tmp>/claude`, `copilot` with
 `CLAUDE_CONFIG_DIR` or `COPILOT_HOME` the environment names) are not writable: a
 worker that could write them could plant a hook, an MCP server, a skill or a
 memory file that runs as the operator, outside the sandbox, the next time that
-CLI starts. The private home is seeded with credentials only: the `claude`
-`.credentials.json` and the `agy` `oauth_creds.json` and `google_accounts.json`
-are copied when they exist; nothing else (no settings, hooks, MCP servers,
-skills or memory). Tokens in the environment reach the CLI as before
-(`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `COPILOT_GITHUB_TOKEN`,
-`GH_TOKEN`, `GEMINI_API_KEY`, and deepseek's `ANTHROPIC_AUTH_TOKEN`). A login kept
-in the macOS Keychain is keyed to the config dir for `claude` (`claude auth
-status` reports `loggedIn: false` for a fresh `CLAUDE_CONFIG_DIR`), so a wrapped
-`anthropic` run needs `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or
-`ANTHROPIC_API_KEY`. When neither is set and no `.credentials.json` was copied,
-worker-run refuses the run (exit 2) before it starts the CLI, and the message
-names `claude setup-token` and both variables, never a value. `deepseek` uses
-its own token. `copilot` and `agy` have no login check that runs without a model
-call, so the operator checks their first wrapped run by hand: if its Keychain
-login does not reach the private home, the run fails its auth and exits 2, and
-`COPILOT_GITHUB_TOKEN` or `GEMINI_API_KEY` is the way through.
+CLI starts. Only the `claude` `.credentials.json` is copied into the private
+home, when it exists; nothing else (no settings, hooks, MCP servers, skills or
+memory).
+
+**Each wrapped adapter logs in from the environment.** The Keychain is closed
+inside the sandbox, so a login kept there does not reach the CLI. worker-run
+refuses the run (exit 2) before it starts the CLI unless one of the adapter's
+variables is set and not blank. The message names the variables, never a value.
+
+| Adapter | Variable (any one) |
+|---|---|
+| `anthropic` | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`; a copied `.credentials.json` counts too |
+| `copilot` | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, the order `copilot help environment` gives |
+| `agy`, `antigravity` | `GEMINI_API_KEY` |
+| `deepseek` | none beyond its own `DEEPSEEK_API_KEY` |
 
 Linux: `bwrap` is not accepted as a wrapper yet, so on Linux these adapters
 need `--allow-unsandboxed`. worker-run builds the bwrap arguments (its own pid,

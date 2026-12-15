@@ -23,6 +23,7 @@
 // `none` means worker-run must.
 
 import { existsSync, realpathSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
 export const WORKER_SANDBOX = Object.freeze({
@@ -52,12 +53,11 @@ const HARNESS = Object.freeze({ anthropic: 'claude', deepseek: 'claude', copilot
  * files copied into it. → { env: {VAR: path}, dirs: [path], seed: [{ from, to }] }. Fixed per harness, never from config:
  *   claude:  CLAUDE_CONFIG_DIR=<tmp>/claude (it holds .claude.json too); seeded with .credentials.json from the
  *            operator's config dir ($CLAUDE_CONFIG_DIR, else ~/.claude) when there is one
- *   copilot: COPILOT_HOME=<tmp>/copilot; nothing is copied (its login is the keychain or COPILOT_GITHUB_TOKEN/GH_TOKEN)
- *   agy:     HOME=<tmp>/home (the Antigravity CLI keeps ~/.gemini); seeded with ~/.gemini/oauth_creds.json and
- *            google_accounts.json when present
- * Credentials that live in the environment (CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, COPILOT_GITHUB_TOKEN, GH_TOKEN,
- * GEMINI_API_KEY; deepseek's ANTHROPIC_AUTH_TOKEN) reach the CLI as they did before. Nothing else of the operator's
- * config is copied: no settings, hooks, MCP servers, skills or memory.
+ *   copilot: COPILOT_HOME=<tmp>/copilot; nothing is copied
+ *   agy:     HOME=<tmp>/home (the Antigravity CLI keeps ~/.gemini); nothing is copied (the CLI keeps its login in the
+ *            Keychain and never reads gemini-cli's oauth_creds.json)
+ * The Keychain is closed inside the sandbox, so every other login comes from the environment (TOKEN_VARS). Nothing
+ * else of the operator's config is copied: no settings, hooks, MCP servers, skills or memory.
  */
 export function privateHomes(name, tmp, env = process.env) {
 	const harness = HARNESS[name];
@@ -73,11 +73,36 @@ export function privateHomes(name, tmp, env = process.env) {
 	}
 	if (harness === 'agy') {
 		const dir = join(tmp, 'home');
-		const gem = join(dir, '.gemini');
-		const seed = home ? ['oauth_creds.json', 'google_accounts.json'].map((f) => ({ from: join(home, '.gemini', f), to: join(gem, f) })) : [];
-		return { env: { HOME: dir }, dirs: [dir, gem], seed };
+		return { env: { HOME: dir }, dirs: [dir, join(dir, '.gemini')], seed: [] };
 	}
 	return { env: {}, dirs: [], seed: [] };
+}
+
+/**
+ * The environment variables that carry each wrapped adapter's login, since the Keychain is closed inside the sandbox
+ * (operator decision on the review of #433). Any one, non-blank, will do; for anthropic a copied .credentials.json
+ * counts too. deepseek is not listed: its adapter requires DEEPSEEK_API_KEY and passes it as ANTHROPIC_AUTH_TOKEN.
+ *   anthropic: the claude CLI's OAuth token (`claude setup-token`) or an API key
+ *   copilot:   the three the copilot CLI documents, in its order of precedence (`copilot help environment`)
+ *   agy:       the Gemini API key the Antigravity CLI reads
+ */
+export const TOKEN_VARS = Object.freeze({
+	anthropic: Object.freeze(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']),
+	copilot: Object.freeze(['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']),
+	agy: Object.freeze(['GEMINI_API_KEY']),
+	antigravity: Object.freeze(['GEMINI_API_KEY']),
+});
+
+/**
+ * Why a wrapped adapter has no login to run with, or null. `seededFiles` is how many credential files were copied into
+ * its private home. Names only the variables, never a value. An empty or whitespace-only value counts as missing.
+ */
+export function credentialProblem(name, env, seededFiles = 0) {
+	const vars = TOKEN_VARS[name];
+	if (!vars) return null;
+	if (name === 'anthropic' && seededFiles > 0) return null;
+	if (vars.some((v) => String(env[v] ?? '').trim() !== '')) return null;
+	return { vars: [...vars], fileCounts: name === 'anthropic' };
 }
 
 const BWRAP_PATHS = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'];
@@ -130,7 +155,7 @@ const within = (p, root) => p === root || p.startsWith(root.endsWith(sep) ? root
  * are the worktree, the private TMPDIR (which holds the harness's private config home) and the run's output files.
  * Throws when one of them other than the worktree overlaps a git dir.
  */
-export function sandboxPlan({ worktree, gitDirs, tmpDir, outputs = [] }) {
+export function sandboxPlan({ worktree, gitDirs, tmpDir, outputs = [], keychains = join(userInfo().homedir, 'Library', 'Keychains') }) {
 	const wt = realish(worktree);
 	const readOnly = [...new Set([join(wt, '.git'), ...gitDirs.map(realish)])];
 	const extra = [
@@ -142,7 +167,7 @@ export function sandboxPlan({ worktree, gitDirs, tmpDir, outputs = [] }) {
 			if (within(e.path, g) || within(g, e.path)) throw new Error(`the writable path ${e.path} overlaps the git dir ${g}`);
 		}
 	}
-	return { writable: [{ kind: 'dir', path: wt }, ...extra], readOnly };
+	return { writable: [{ kind: 'dir', path: wt }, ...extra], readOnly, keychains: realish(keychains) };
 }
 
 const sbString = (s) => {
@@ -151,8 +176,8 @@ const sbString = (s) => {
 };
 /**
  * macOS services a wrapped worker may not look up. None is needed to start the claude, copilot or agy CLI (each ran
- * `--version` under the profile with all of them denied). Left open: the Keychain (securityd, secd), because a CLI
- * keeps its login there; cfprefsd reads; DNS (mDNSResponder); notifications; and the rest of the system services.
+ * `--version` and `--help` under the profile with all of them denied). Left open: trustd (TLS), cfprefsd reads, DNS
+ * (mDNSResponder), notifications, and the rest of the system services.
  */
 export const SERVICES_DENIED = Object.freeze([
 	'com.apple.coreservices.launchservicesd', // `open`: start any app or URL handler outside the sandbox
@@ -167,6 +192,26 @@ export const SERVICES_DENIED = Object.freeze([
 	'com.apple.coreservices.uasharedpasteboardmanager.xpc', // Universal Clipboard
 	'com.apple.dock.server', // the Dock
 	'com.apple.windowserver.active', // the window server: synthetic key and mouse events if the terminal is trusted
+	// The Keychain (operator decision on the review of #433): read or add the operator's items. Logins come from the
+	// environment instead (TOKEN_VARS). trustd stays open: TLS certificate checks need it.
+	'com.apple.SecurityServer', // the file-based login keychain
+	'com.apple.securityd',
+	'com.apple.securityd.xpc', // the data-protection keychain (secd)
+	'com.apple.securityd.general',
+	'com.apple.securityd.system',
+	'com.apple.securityd.systemkeychain',
+	'com.apple.securityd.ckks',
+	'com.apple.securityd.sos',
+	'com.apple.security.KeychainStasher',
+	'com.apple.security.kcsharing',
+	'com.apple.security.octagon',
+	'com.apple.security.cloudkeychainproxy3',
+	'com.apple.keychainsharingmessagingd',
+	// Authorization: with the Keychain closed, a keychain write falls back to asking for authorization, which puts a
+	// dialog on the operator's screen (a worker could use one to ask for their password).
+	'com.apple.authd',
+	'com.apple.security.agent',
+	'com.apple.security.authhost',
 ]);
 
 /**
@@ -182,6 +227,8 @@ export function sandboxExecProfile(plan) {
 		'(deny file-write*)',
 		`(allow file-write* (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd") ${allow.join(' ')})`,
 		`(deny file-write* ${plan.readOnly.map((p) => `(subpath ${sbString(p)})`).join(' ')})`,
+		// The operator's keychain files, read or written directly rather than through securityd.
+		...(plan.keychains ? [`(deny file-read* file-write* (subpath ${sbString(plan.keychains)}))`] : []),
 		'(deny network-outbound (remote unix-socket))',
 		'(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
 		'(deny appleevent-send)',

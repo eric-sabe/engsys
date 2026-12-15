@@ -812,15 +812,16 @@ async function runContained(args) {
 				/* not there: the CLI logs in another way (the keychain, an env token) or not at all */
 			}
 		}
-		// A claude login kept in the macOS Keychain is keyed to the config dir, so it does not reach the private home.
-		// With no credential file copied and no token in the environment, the anthropic CLI cannot log in: refuse before
-		// starting it (operator decision on the review of #433). Only the variable names are printed, never a value.
-		// deepseek authenticates with its own token; copilot and agy have no way to check without a model call.
-		if (provider === 'anthropic' && seeded.length === 0 && !process.env.CLAUDE_CODE_OAUTH_TOKEN && !process.env.ANTHROPIC_API_KEY) {
+		// The Keychain is closed inside the sandbox, so a wrapped CLI logs in only from the environment (or, for claude, a
+		// copied .credentials.json). Without one it cannot run: refuse before starting it (operator decisions on the review
+		// of #433). Only the variable names are printed, never a value; a blank value counts as missing.
+		const missingLogin = sandboxLib.credentialProblem(provider, process.env, seeded.length);
+		if (missingLogin) {
 			removePrivateTmp();
+			const names = missingLogin.vars.join(' or ');
 			unavailable(
-				'provider "anthropic" runs in the sandbox with a private claude config dir, and it has no credential: no .credentials.json was found to copy, and neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set (a Keychain login does not reach the private config dir).',
-				'Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then re-run; or route the work to another provider.',
+				`provider "${provider}" runs in the sandbox, where the Keychain is closed, and it has no login: ${names} is not set (or is blank)${missingLogin.fileCounts ? ', and no .credentials.json was found to copy' : ''}.`,
+				`Export ${names}${provider === 'anthropic' ? ' (`claude setup-token` makes an OAuth token)' : ''}, then re-run; or route the work to another provider.`,
 			);
 		}
 		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);

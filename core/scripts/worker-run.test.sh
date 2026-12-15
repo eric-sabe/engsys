@@ -575,7 +575,8 @@ fi
 echo "engsys#367 — the worker sandbox:"
 SB_HOME="$T/home"; mkdir -p "$SB_HOME"
 export HOME="$SB_HOME"   # the "operator's" config below is the test's own, and no operator env file is loaded
-unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY 2>/dev/null || true
+unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY \
+  COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY 2>/dev/null || true
 
 # the real adapters, installed the way the installer lays them out (pack adapters beside the core helpers)
 cp "$HERE/workers/_claude-cli.mjs" "$HERE/workers/_copilot-cli.mjs" "$HERE/workers/_agy-cli.mjs" "$HERE/workers/antigravity.mjs" "$T/scripts/workers/"
@@ -649,6 +650,8 @@ chmod +x "$T/stubbin/harness-stub"
 for c in claude copilot agy; do ln -sf harness-stub "$T/stubbin/$c"; done
 SB_PATH="$T/stubbin:$PATH"
 export ENGSYS_COPILOT_BIN="$T/stubbin/copilot" ENGSYS_AGY_BIN="$T/stubbin/agy" DEEPSEEK_API_KEY=stub-not-a-key
+# The wrapped CLIs log in from the environment (the Keychain is closed inside the sandbox): stub values, never real ones.
+export COPILOT_GITHUB_TOKEN=stub-copilot-token GEMINI_API_KEY=stub-gemini-key
 
 # A linked worktree: `.git` is a file naming its gitdir ($T/repo/.git/worktrees/wt), and the common dir is $T/repo/.git.
 git -C "$T/repo" worktree add -q --detach "$T/wt" "$HEAD_SHA"
@@ -705,7 +708,7 @@ if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped ro
   check "  …its config home is private, inside that TMPDIR, never the operator's" bash -c '[ -n "$2" ] && [[ "$2" == "$1"/* ]]' _ "$TMPSEEN" "$STATESEEN"
   case "$prov" in
     anthropic|deepseek) check "  …seeded with the operator's claude credential" test "$CREDSEEN" = seeded-claude-cred ;;
-    agy|antigravity) check "  …seeded with the operator's gemini credential" test "$CREDSEEN" = seeded-gemini-cred ;;
+    agy|antigravity) check "  …and gemini-cli's oauth_creds.json is not copied (agy never reads it)" test -z "$CREDSEEN" ;;
   esac
   check "  …the receipt records the sandbox" grep -q '"sandbox":"sandbox-exec"' "$T/wt/tmp/worker-dispatch.log.jsonl"
   check "  …and the operator's own config is as it was" test "$(snapshot)" = "$before"
@@ -724,20 +727,52 @@ if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped ro
 done
 
 if [ "$SBX" = 1 ]; then
-  # A wrapped anthropic run with no credential to seed and no token is refused before the CLI starts (operator decision
-  # on the review of #433): a Keychain login does not reach the private config dir. Either token lets it through, and
-  # neither value is printed or logged.
+  # Logins (operator decisions on the review of #433): the Keychain is closed inside the sandbox, so each wrapped
+  # adapter needs its login in the environment (anthropic: or a copied .credentials.json). Without one, or with only
+  # blank values, the run is refused before the CLI starts, naming the variables. Each variable alone lets it through,
+  # and no value is ever printed or logged.
   mkdir -p "$T/nocred"
-  run_wt 2 "anthropic with no credential file and no token: refused before the CLI starts" anthropic STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred"
-  check "  …naming claude setup-token and both variables" bash -c 'grep -qF "claude setup-token" <<<"$1" && grep -qF CLAUDE_CODE_OAUTH_TOKEN <<<"$1" && grep -qF ANTHROPIC_API_KEY <<<"$1"' _ "$OUT"
-  check "  …and the CLI never ran" test ! -e "$T/wt/worker-out.txt"
-  wt_reset
-  for var in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; do
-    secret="stub-secret-$var-7f3a"
-    run_wt 0 "anthropic with no credential file but $var set: the run goes ahead" anthropic STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred" "$var=$secret"
-    check "  …and the token value is in neither the output nor the dispatch log" bash -c '! grep -qF "$2" <<<"$1" && ! grep -qF "$2" "$3"' _ "$OUT" "$secret" "$T/wt/tmp/worker-dispatch.log.jsonl"
+  login_rows() { # $1=provider $2=variables (space-separated) [env…] — the refusal row, then one pass row per variable
+    local prov="$1" vars="$2" v w; shift 2
+    local blank=(); for v in $vars; do blank+=("$v= "); done
+    run_wt 2 "$prov with no login in the environment (blank values): refused before the CLI starts" "$prov" STUB_ACTION=edit "$@" "${blank[@]}"
+    check "  …naming each variable" bash -c 'for v in $2; do grep -qF "$v" <<<"$1" || exit 1; done' _ "$OUT" "$vars"
+    check "  …and the CLI never ran" test ! -e "$T/wt/worker-out.txt"
     wt_reset
-  done
+    for v in $vars; do
+      local secret="stub-secret-$v-7f3a" set=()
+      for w in $vars; do if [ "$w" = "$v" ]; then set+=("$w=$secret"); else set+=("$w="); fi; done
+      run_wt 0 "$prov with only $v set: the run goes ahead" "$prov" STUB_ACTION=edit "$@" "${set[@]}"
+      check "  …and the value is in neither the output nor the dispatch log" bash -c '! grep -qF "$2" <<<"$1" && ! grep -qF "$2" "$3"' _ "$OUT" "$secret" "$T/wt/tmp/worker-dispatch.log.jsonl"
+      wt_reset
+    done
+  }
+  login_rows anthropic "CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY" CLAUDE_CONFIG_DIR="$T/nocred"
+  run_wt 2 "anthropic with no login: the message names claude setup-token" anthropic STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred" CLAUDE_CODE_OAUTH_TOKEN= ANTHROPIC_API_KEY=
+  check "  …it does" has_out "claude setup-token"
+  wt_reset
+  login_rows copilot "COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN"
+  login_rows agy "GEMINI_API_KEY"
+  login_rows antigravity "GEMINI_API_KEY"
+  run_wt 0 "deepseek needs none of them (its own DEEPSEEK_API_KEY)" deepseek STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred" CLAUDE_CODE_OAUTH_TOKEN= ANTHROPIC_API_KEY=
+  wt_reset
+
+  # The Keychain (operator decision): a worker can neither read nor add an item. A test-only keychain file the test
+  # creates in the worktree's tmp/ (so only the service deny, not the file rules, can stop the write) and deletes after;
+  # the login keychain is never touched, and the user search list is compared before and after.
+  KC_BEFORE="$(security list-keychains -d user)"
+  KC="$T/wt/tmp/engsys-test-$$.keychain"; KC_SECRET="stub-keychain-secret-$$"
+  security create-keychain -p engsys-test "$KC"
+  security add-generic-password -s engsys-test-svc -a acct -w "$KC_SECRET" -A "$KC"
+  run_wt 0 "a Keychain read and a Keychain write from inside (test-only keychain) are both refused" anthropic \
+    "STUB_ACTION=sh:perl -e 'alarm 15; exec @ARGV' security find-generic-password -s engsys-test-svc -w $KC 2>&1; perl -e 'alarm 15; exec @ARGV' security add-generic-password -s engsys-test-svc2 -a a -w v -A $KC 2>&1; echo tried"
+  check "  …the item was not read" bash -c '! grep -qF "$1" "$2"' _ "$KC_SECRET" "$PKG/transcript.txt"
+  check "  …and no item was added" bash -c '! security find-generic-password -s engsys-test-svc2 "$1" >/dev/null 2>&1' _ "$KC"
+  # (with authd reachable, the refused write asks for authorization: a dialog on the operator's screen)
+  check "  …and the write was refused without asking for authorization" bash -c 'grep -q "Unable to obtain authorization" "$1" && ! grep -q "canceled by the user" "$1"' _ "$PKG/transcript.txt"
+  security delete-keychain "$KC" 2>/dev/null || rm -f "$KC"
+  check "  …and the user's keychain search list is as it was" test "$(security list-keychains -d user)" = "$KC_BEFORE"
+  wt_reset
 
   # IPC (review of #433, I3): a same-user server outside the sandbox must not run commands for the worker. A unix
   # socket server the test starts, and a private tmux server (its own socket; no other tmux session is touched).
@@ -1038,19 +1073,28 @@ assert.deepEqual(sb.privateHomes("anthropic", "/t", env), claude);
 assert.deepEqual(sb.privateHomes("deepseek", "/t", env), claude);
 assert.deepEqual(sb.privateHomes("anthropic", "/t", { ...env, CLAUDE_CONFIG_DIR: "/c" }).seed, [{ from: "/c/.credentials.json", to: "/t/claude/.credentials.json" }]);
 assert.deepEqual(sb.privateHomes("copilot", "/t", { ...env, COPILOT_HOME: "/k" }), { env: { COPILOT_HOME: "/t/copilot" }, dirs: ["/t/copilot"], seed: [] });
-const agy = { env: { HOME: "/t/home" }, dirs: ["/t/home", "/t/home/.gemini"],
-  seed: [{ from: "/h/.gemini/oauth_creds.json", to: "/t/home/.gemini/oauth_creds.json" }, { from: "/h/.gemini/google_accounts.json", to: "/t/home/.gemini/google_accounts.json" }] };
+const agy = { env: { HOME: "/t/home" }, dirs: ["/t/home", "/t/home/.gemini"], seed: [] };
 assert.deepEqual(sb.privateHomes("agy", "/t", env), agy);
 assert.deepEqual(sb.privateHomes("antigravity", "/t", env), agy);
 for (const n of ["codex", "grok", "test", "mystery"]) assert.deepEqual(sb.privateHomes(n, "/t", env), { env: {}, dirs: [], seed: [] });
 // the writable list: the worktree, the private TMPDIR and the outputs; no operator config path, whatever the env names
-const plan = sb.sandboxPlan({ worktree: "/w", gitDirs: ["/w/.git"], tmpDir: "/t", outputs: ["/p/transcript.txt"] });
+const plan = sb.sandboxPlan({ worktree: "/w", gitDirs: ["/w/.git"], tmpDir: "/t", outputs: ["/p/transcript.txt"], keychains: "/k/Library/Keychains" });
 assert.deepEqual(plan.writable, [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file", path: "/p/transcript.txt" }]);
 const prof = sb.sandboxExecProfile(plan);
 for (const bad of [".claude", ".copilot", ".gemini", "(subpath \"/dev\")", "regex"]) assert.ok(!prof.includes(bad), "the profile names " + bad);
 for (const want of ["(deny network-outbound (remote unix-socket))", "(deny appleevent-send)", "com.apple.coreservices.launchservicesd", "(literal \"/dev/null\")",
   "(deny user-preference-write)", "(global-name \"com.apple.pasteboard.1\")", "(global-name \"com.apple.lsd.modifydb\")", "(global-name \"com.apple.backgroundtaskmanagementagent\")",
-  "(global-name \"com.apple.windowserver.active\")", "(deny network-outbound (remote ip \"localhost:*\"))"]) assert.ok(prof.includes(want), "the profile lacks " + want);
+  "(global-name \"com.apple.windowserver.active\")", "(deny network-outbound (remote ip \"localhost:*\"))",
+  "(global-name \"com.apple.SecurityServer\")", "(global-name \"com.apple.securityd.xpc\")", "(global-name \"com.apple.authd\")", "(global-name \"com.apple.security.agent\")", "(deny file-read* file-write* (subpath \"/k/Library/Keychains\"))"]) assert.ok(prof.includes(want), "the profile lacks " + want);
+assert.ok(!prof.includes("com.apple.trustd"), "trustd (TLS) must stay open");
+// the login each wrapped adapter needs, from the environment; blank counts as missing; a value is never echoed
+assert.deepEqual(sb.TOKEN_VARS.copilot, ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]);
+assert.deepEqual(sb.credentialProblem("copilot", { GH_TOKEN: " \t" }), { vars: ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"], fileCounts: false });
+assert.equal(sb.credentialProblem("copilot", { GITHUB_TOKEN: "x" }), null);
+assert.equal(sb.credentialProblem("anthropic", {}, 1), null, "a copied .credentials.json counts for anthropic");
+assert.notEqual(sb.credentialProblem("agy", {}, 1), null, "a copied file never counts for agy");
+assert.equal(sb.credentialProblem("deepseek", {}), null);
+assert.equal(sb.credentialProblem("codex", {}), null);
 ' "$T/scripts/workers/_sandbox.mjs"
 check "a state path that overlaps a git dir is refused" node --input-type=module -e '
 import assert from "node:assert/strict";
