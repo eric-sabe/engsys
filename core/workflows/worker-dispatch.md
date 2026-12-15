@@ -83,10 +83,45 @@ package file and every manifest field (role, issues, fix round, provider, baseâ€
 so a package changed in any way after it was built is refused, and worker-run
 re-checks `no_external` against the provider that actually runs.
 
-**The boundary is the provider sandbox.** A worker that can write the git
-common directory (hooks, objects, `refs/remotes/*`) or the conductor's own
-files defeats every check worker-run makes; keep the worker's writable roots
-to its worktree. **The provider sandbox must also end every worker process.**
+**The boundary is the sandbox, and `.git` is outside it.** A worker that can
+write the git common directory (hooks, objects, `refs/remotes/*`, the config) or
+the conductor's own files defeats every check worker-run makes. "Writable roots
+= the worktree" is not enough on its own, because the worktree holds `.git`: the
+sandbox must keep `<worktree>/.git`, the gitdir it names and the common dir
+read-only. Which sandbox a worker runs in (engsys#367; `providers.json` records
+it from a built-in table that no config can change):
+
+| Adapter | Sandbox |
+|---|---|
+| `codex` | its own (`--sandbox workspace-write`); worker-run does not wrap it |
+| `grok` | its own (the subscription route is read-only; the API route has no tools) |
+| `anthropic`, `deepseek` (the `claude` CLI) | worker-run's OS wrapper |
+| `copilot` | worker-run's OS wrapper |
+| `agy`, `antigravity` | worker-run's OS wrapper |
+
+The OS wrapper is `sandbox-exec` with a generated profile on macOS and `bwrap`
+on Linux. It runs the whole adapter process, so the CLI and everything it starts
+are inside it. Writes are allowed only to the worktree, a private per-run
+TMPDIR, the run's transcript and final-message files, and the harness's own
+state paths (`claude`: `$CLAUDE_CONFIG_DIR`, `~/.claude`, `~/.claude.json*`;
+`copilot`: `$COPILOT_HOME`, `~/.copilot`; `agy`: `~/.gemini`), never a path under
+the git dirs. The network stays open (the model APIs need it). On a host with no
+wrapper (Linux without bwrap, Windows) worker-run refuses those adapters (exit
+2, naming the missing wrapper) unless the run passes `--allow-unsandboxed`; such
+a run prints `sandbox=unsandboxed`, warns on stderr and records it in the
+dispatch log. The merge gate cannot tell the two apart, so a PR built by these
+adapters gets no pre-push credit either way.
+
+**worker-run checks the git layout on every adapter, wrapped or not.** Before
+the run it records `<worktree>/.git` (type, inode, mode and content) and `git
+rev-parse --git-dir --git-common-dir`; after the run, before it runs any git
+again, it refuses the run (exit 2) if either changed (a `.git` rewritten to name
+a gitdir the worker built). Every git call of worker-run's own runs with `-c
+core.fsmonitor=false -c core.hooksPath=/dev/null` and the scrubbed git
+environment (`lib/git-env.mjs`), so a worker that sets `core.fsmonitor` or
+`core.hooksPath` gets no command run by them.
+
+**The sandbox must also end every worker process.**
 worker-run's own containment is best effort: it runs the adapter in its own
 process group, gives that group a grace period (`ENGSYS_WORKER_GRACE_SEC`,
 default 5 s) to empty once the adapter returns, then ends it and refuses the

@@ -119,14 +119,20 @@ Claude Code session (conductor: judgment, gates, commits, merge authority)
   │
   ├─ builds work package            tmp/worker-package/<run-id>/
   ├─ dispatches via                 .claude/scripts/worker-run.mjs
-  │     --provider codex|deepseek|grok|anthropic
+  │     --provider codex|deepseek|grok|anthropic|copilot|agy|antigravity
   │     --role implement|review|critique|investigate
   │
-  ├─ adapters (thin, per provider pack)
-  │     codex      → codex exec  (proven; lifted from campos27)
+  ├─ adapters (thin, per provider pack)          sandbox (engsys#367)
+  │     codex      → codex exec  (proven; lifted from campos27)    its own
   │     deepseek   → claude -p, env-remapped to api.deepseek.com/anthropic
+  │                                                                worker-run's OS wrapper
   │     grok       → review/critique lane (harness confirmed at M2, § 10)
+  │                                                                its own (read-only / no tools)
   │     anthropic  → fresh claude -p / subagent under the same contract
+  │                                                                worker-run's OS wrapper
+  │     copilot    → copilot -p --yolo (#149)                      worker-run's OS wrapper
+  │     agy        → agy chat --mode agent (#149; alias antigravity)
+  │                                                                worker-run's OS wrapper
   │
   ├─ runner validates protocol      exit 0/1/2 + RECEIPT + STATUS|VERDICT
   ├─ orchestrator re-runs verify.md gates (source of truth)
@@ -151,7 +157,7 @@ like the installer. Per-provider adapters live beside it in
 ```text
 worker-run
   --role      implement | review | critique | investigate
-  --provider  codex | deepseek | grok | anthropic
+  --provider  codex | deepseek | grok | anthropic | copilot | agy | antigravity
   --package   tmp/worker-package/<run-id>     # § 4; required
   --worktree  <path>
   --base      <ref>                           # review/critique only
@@ -331,7 +337,17 @@ pack is selected. `engsys verify` gains a provider doctor: run each enabled
 adapter's `--check`, print the readiness matrix (binary, auth, model
 reachability, and for DeepSeek the returned-model assertion below).
 
-### 6.2 The four adapters
+### 6.2 The adapters
+
+Six providers have adapters: the four below, and `copilot` and `agy`
+(`antigravity`) from #149. `codex` and `grok` run in a sandbox of their own.
+`anthropic`, `deepseek`, `copilot` and `agy` run a harness CLI whose tool policy is
+only a prefix deny-list, so worker-run wraps each of them in its OS sandbox:
+`sandbox-exec` on macOS, `bwrap` on Linux, writes only to the worktree, a
+private TMPDIR and the harness's own state paths, with `<worktree>/.git`, the
+gitdir and the common dir read-only (engsys#367; `core/workflows/worker-dispatch.md`
+has the rule and the per-adapter list). `providers.json` records each worker's
+sandbox from a built-in table no config can change.
 
 **provider-codex** — the campos27 runners, generalized: `codex exec -m <model>
 --sandbox workspace-write`, stdin frame, `--output-last-message` for the footer.

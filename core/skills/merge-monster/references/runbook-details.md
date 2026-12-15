@@ -448,9 +448,11 @@ Both sides of the PR are read through the API at the SHAs `pulls/<n>` names
 `refs/remotes/*` ref, and no git runs in a tree a worker could have written.
 The session-side checks (`start-gate.mjs`, including `--phase pr`, and
 worker-run's contract check) are advisory: preflight is the authority and
-never counts a pre-push pass as evidence. A PR built by an unsandboxed worker
-adapter (`anthropic`, `deepseek`) gets no credit for pre-push checks until
-eric-sabe/engsys#367 is fixed.
+never counts a pre-push pass as evidence. A PR built by a worker adapter that
+runs no sandbox of its own (`anthropic`, `deepseek`, `copilot`, `agy`/`antigravity`)
+gets no credit for pre-push checks: worker-run wraps them in an OS sandbox, but
+a run can opt out with `--allow-unsandboxed`, and the merge gate cannot tell
+the two apart (eric-sabe/engsys#367).
 
 **When the contract check runs.** Whenever a closing issue's trusted meta is
 `schema: 2`, or any discovered merge config (the copy on the default branch,

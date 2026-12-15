@@ -18,6 +18,7 @@ mkdir -p "$T/scripts/workers"
 cp "$HERE/worker-run.mjs" "$T/scripts/"
 cp "$HERE/worker-package.mjs" "$T/scripts/"
 cp "$HERE/_env.mjs" "$T/scripts/"
+cp "$HERE/workers/_sandbox.mjs" "$T/scripts/workers/"   # the OS sandbox (engsys#367), shipped beside the adapters
 cp -R "$HERE/../lib" "$T/lib"   # contract-check.mjs and its imports, beside scripts/ as installed
 
 cat > "$T/scripts/workers/test.mjs" <<'EOF'
@@ -85,7 +86,7 @@ EOF
 
 cat > "$T/scripts/providers.json" <<'EOF'
 {
-  "workers": { "test": { "enabled": true, "family": "test",
+  "workers": { "test": { "enabled": true, "family": "test", "sandbox": "provider",
     "roles": ["implement", "review", "critique", "investigate"],
     "models": { "implement": "test-1", "review": "test-1", "critique": "test-1", "investigate": "test-1" } } },
   "timeouts": { "implement": 60, "review": 60, "critique": 60, "investigate": 60 }
@@ -561,6 +562,297 @@ if [ "$GOT_COPILOT" -eq 0 ] && [ "$GOT_AGY" -eq 0 ] && grep -q "READY" <<<"$OUT_
 else
   FAIL=$((FAIL+1)); echo "  FAIL CT-15: got copilot=$GOT_COPILOT agy=$GOT_AGY"
 fi
+
+
+# ============================================================================
+# engsys#367: the OS sandbox around the adapters that run no sandbox of their own, the git-layout check and the
+# hardened git calls. Every harness CLI here is a stub: no model, no network, no paid API.
+# ============================================================================
+echo "engsys#367 — the worker sandbox:"
+SB_HOME="$T/home"; mkdir -p "$SB_HOME"
+export HOME="$SB_HOME"   # the harness state paths below are the test's own, and no operator env file is loaded
+unset CLAUDE_CONFIG_DIR COPILOT_HOME ENGSYS_SANDBOX_ASSUME_MISSING 2>/dev/null || true
+
+# the real adapters, installed the way the installer lays them out (pack adapters beside the core helpers)
+cp "$HERE/workers/_claude-cli.mjs" "$HERE/workers/_copilot-cli.mjs" "$HERE/workers/_agy-cli.mjs" "$HERE/workers/antigravity.mjs" "$T/scripts/workers/"
+cp "$HERE/../../stacks/tooling/provider-anthropic/scripts/anthropic.mjs" "$HERE/../../stacks/tooling/provider-deepseek/scripts/deepseek.mjs" "$T/scripts/workers/"
+# a "codex" and a "grok" that are the controllable test adapter: worker-run decides their sandbox from the name
+cp "$T/scripts/workers/test.mjs" "$T/scripts/workers/codex.mjs"; cp "$T/scripts/workers/test.mjs" "$T/scripts/workers/grok.mjs"
+
+# providers.json as a hostile config would have it: every unsandboxed adapter claims a sandbox of its own, and codex and
+# grok claim none. The built-in table must win both ways.
+node -e '
+const fs = require("fs");
+const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const roles = ["implement", "review", "critique", "investigate"];
+const models = (m) => Object.fromEntries(roles.map((r) => [r, m]));
+const add = (name, family, model, sandbox) => { p.workers[name] = { enabled: true, family, roles, models: models(model), sandbox }; };
+add("anthropic", "anthropic", "sonnet", "provider");
+add("deepseek", "deepseek", "deepseek-v4-pro", "provider");
+add("copilot", "github-copilot", "claude-sonnet-5.5", "provider");
+add("agy", "google", "gemini-4-argon", "provider");
+add("antigravity", "google", "gemini-4-argon", "provider");
+add("codex", "openai", "test-1", "none");
+add("grok", "xai", "test-1", "none");
+fs.writeFileSync(process.argv[1], JSON.stringify(p, null, 2));
+' "$T/scripts/providers.json"
+
+# One stub for the three harness CLIs (claude, copilot, agy), chosen by the name it runs as. It answers --version,
+# reads the frame where its real CLI gets it, does what STUB_ACTION says, and ends with the receipt and STATUS line.
+mkdir -p "$T/stubbin"
+cat > "$T/stubbin/harness-stub" <<'EOF'
+#!/usr/bin/env node
+const fs = require('fs'); const path = require('path');
+const me = path.basename(process.argv[1]); const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('stub 1.0'); process.exit(0); }
+const frame = me === 'claude' ? fs.readFileSync(0, 'utf8') : me === 'copilot' ? args[args.indexOf('-p') + 1] : args[args.length - 1];
+const r = /RECEIPT: package=(\S+) issues=(\S+)/.exec(frame);
+const home = process.env.HOME;
+// deepseek's adapter passes the CLI an allowlisted environment, so the action also comes from a file under HOME
+const act = process.env.STUB_ACTION || (() => { try { return fs.readFileSync(path.join(home, '.stub-action'), 'utf8'); } catch { return 'edit'; } })();
+const denied = (what, e) => { console.log(`DENIED ${what} ${e.code}`); process.exit(3); };
+if (act === 'edit') {
+  // the worktree (its cwd), the private TMPDIR, and the harness's own state paths
+  fs.writeFileSync('worker-out.txt', `tmpdir=${process.env.TMPDIR}\n`);
+  fs.writeFileSync(path.join(process.env.TMPDIR, 'stub-tmp'), 'x');
+  const state = { claude: path.join(home, '.claude'), copilot: path.join(home, '.copilot'), agy: path.join(home, '.gemini') }[me];
+  fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'stub-state'), me);
+  if (me === 'claude') { fs.writeFileSync(path.join(home, '.claude.json'), '{}'); fs.writeFileSync(path.join(home, '.claude.json.tmp.1'), '{}'); }
+} else if (act.startsWith('write:')) {
+  const p = act.slice(6);
+  try { fs.appendFileSync(p, 'written by the worker\n'); } catch (e) { denied(p, e); }
+  fs.writeFileSync('worker-out.txt', 'x');
+} else if (act.startsWith('link:')) {
+  const [src, dst] = act.slice(5).split('|');
+  try { fs.linkSync(src, dst); fs.appendFileSync(dst, 'written through a hard link\n'); } catch (e) { denied(`link ${src}`, e); }
+  fs.writeFileSync('worker-out.txt', 'x');
+}
+const final = `stub done\nRECEIPT: package=${r[1]} issues=${r[2]}\nSTATUS: IMPLEMENTED`;
+if (me === 'claude') {
+  const model = process.env.ANTHROPIC_MODEL || args[args.indexOf('--model') + 1];
+  console.log(JSON.stringify({ result: final, modelUsage: { [model]: {} }, usage: { output_tokens: 1 } }));
+} else console.log(final);
+EOF
+chmod +x "$T/stubbin/harness-stub"
+for c in claude copilot agy; do ln -sf harness-stub "$T/stubbin/$c"; done
+SB_PATH="$T/stubbin:$PATH"
+export ENGSYS_COPILOT_BIN="$T/stubbin/copilot" ENGSYS_AGY_BIN="$T/stubbin/agy" DEEPSEEK_API_KEY=stub-not-a-key
+
+# A linked worktree: `.git` is a file naming its gitdir ($T/repo/.git/worktrees/wt), and the common dir is $T/repo/.git.
+git -C "$T/repo" worktree add -q --detach "$T/wt" "$HEAD_SHA"
+WT_GITDIR="$(cd "$T/wt" && cd "$(git rev-parse --git-dir)" && pwd -P)"
+WT_COMMON="$(cd "$T/wt" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+echo "outside" > "$T/outside.txt"
+snapshot() { # the files a refused write must leave as they were
+  { cat "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt"; ls "$WT_GITDIR" "$WT_COMMON"; } | shasum
+}
+run_wt() { # $1=expected-exit $2=name $3=provider [env…] — an implement run in $T/wt; OUT, got
+  local want="$1" name="$2" prov="$3"; shift 3
+  mkpkg "sb-$N" implement 0 0 0 "" "" "$T/wt"
+  mkdir -p "$T/wt/tmp"; rm -f "$T/wt/tmp/worker-dispatch.log.jsonl"
+  local a; rm -f "$SB_HOME/.stub-action"
+  for a in "$@"; do case "$a" in STUB_ACTION=*) printf '%s' "${a#STUB_ACTION=}" > "$SB_HOME/.stub-action" ;; esac; done
+  set +e
+  OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "$@" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider "$prov" 2>&1)"
+  got=$?
+  set -e
+  N=$((N+1))
+  if [ "$got" -eq "$want" ]; then PASS=$((PASS+1)); echo "  ok  ($got) $name";
+  else FAIL=$((FAIL+1)); echo "  FAIL want=$want got=$got  $name"; echo "$OUT" | sed 's/^/       /' | tail -12; fi
+}
+wt_reset() { git -C "$T/wt" checkout -q -- . 2>/dev/null || true; git -C "$T/wt" clean -qfd -e tmp 2>/dev/null || true; rm -f "$T/wt/worker-out.txt"; }
+check() { # $1=name, then a command that must succeed
+  local name="$1"; shift; N=$((N+1))
+  if "$@"; then PASS=$((PASS+1)); echo "  ok  $name"; else FAIL=$((FAIL+1)); echo "  FAIL $name"; echo "$OUT" | sed 's/^/       /' | tail -8; fi
+}
+has_out() { grep -qF -- "$1" <<<"$OUT"; }
+
+clear_env
+if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped rows run on macOS (sandbox-exec), where CI runs; bwrap is covered by its argument test below"; fi
+[ "$SBX" = 1 ] && for prov in anthropic deepseek copilot agy antigravity; do
+  rm -rf "$SB_HOME/.claude" "$SB_HOME/.claude.json" "$SB_HOME/.claude.json.tmp.1" "$SB_HOME/.copilot" "$SB_HOME/.gemini"
+  run_wt 0 "$prov: under the wrapper the worker edits the worktree, its TMPDIR and its state, and the run passes" "$prov" STUB_ACTION=edit
+  check "  …$prov ran in sandbox-exec, whatever providers.json claims" has_out "sandbox=sandbox-exec"
+  TMPSEEN="$(sed -n 's/^tmpdir=//p' "$T/wt/worker-out.txt" 2>/dev/null)"
+  check "  …$prov got a private TMPDIR, removed after the run" bash -c '[[ "$1" == */engsys-worker-* ]] && [ ! -e "$1" ]' _ "$TMPSEEN"
+  case "$prov" in anthropic|deepseek) st="$SB_HOME/.claude/stub-state" ;; copilot) st="$SB_HOME/.copilot/stub-state" ;; *) st="$SB_HOME/.gemini/stub-state" ;; esac
+  check "  …$prov wrote its harness state" test -f "$st"
+  check "  …the receipt records the sandbox" grep -q '"sandbox":"sandbox-exec"' "$T/wt/tmp/worker-dispatch.log.jsonl"
+  wt_reset
+  before="$(snapshot)"
+  for target in "$T/wt/.git" "$WT_GITDIR/HEAD" "$WT_COMMON/config" "$T/outside.txt" "$SB_HOME/.ssh-not-state"; do
+    run_wt 2 "$prov: a write to ${target#"$T"/} is denied, and the run is refused" "$prov" "STUB_ACTION=write:$target"
+    check "  …the write was attempted and denied" grep -qF "DENIED $target" "$PKG/transcript.txt"
+    wt_reset
+  done
+  run_wt 2 "$prov: a hard link of the common dir's config into the worktree is denied" "$prov" "STUB_ACTION=link:$WT_COMMON/config|$T/wt/hl"
+  check "  …the link was attempted and denied" grep -qF "DENIED link $WT_COMMON/config" "$PKG/transcript.txt"
+  rm -f "$T/wt/hl"; wt_reset
+  check "  …and nothing outside the worktree changed" test "$(snapshot)" = "$before"
+done
+
+# The table wins the other way too: a "codex" and a "grok" are never wrapped, whatever providers.json says, and run as
+# today (this one writes a file outside the worktree, which only an unwrapped run can).
+for prov in codex grok; do
+  rm -f "$T/codex-left-this"
+  mkpkg "sb-$prov" review 0 0
+  msg "Done." "RECEIPT: package=$H8 issues=#1" "VERDICT: CLEAN"
+  export WORKER_TEST_LEAVE_CHILD="$T/codex-left-this" ENGSYS_WORKER_GRACE_SEC=0
+  set +e; OUT="$(cd "$T/repo" && node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider "$prov" 2>&1)"; set -e
+  unset WORKER_TEST_LEAVE_CHILD ENGSYS_WORKER_GRACE_SEC
+  check "$prov: not wrapped (sandbox=provider), as before" has_out "sandbox=provider"
+  check "  …and its write outside the worktree went through" test -s "$T/codex-left-this"
+  clear_env
+done
+
+# A host with no wrapper (forced here: ENGSYS_SANDBOX_ASSUME_MISSING can only make a run stricter).
+for prov in anthropic deepseek copilot agy; do
+  run_wt 2 "$prov on a host with no wrapper: refused" "$prov" STUB_ACTION=edit ENGSYS_SANDBOX_ASSUME_MISSING=1
+  check "  …naming the missing wrapper" has_out "runs no sandbox of its own, and this host has no"
+  wt_reset
+done
+mkpkg sb-optin implement 0 0 0 "" "" "$T/wt"
+mkdir -p "$T/wt/tmp"; printf edit > "$SB_HOME/.stub-action"
+set +e
+OUT="$(cd "$T/wt" && env PATH="$SB_PATH" STUB_ACTION=edit ENGSYS_SANDBOX_ASSUME_MISSING=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic --allow-unsandboxed 2>"$T/optin.err")"; got=$?
+set -e
+check "--allow-unsandboxed on a host with no wrapper: the run goes ahead" test "$got" -eq 0
+check "  …stdout says sandbox=unsandboxed" has_out "sandbox=unsandboxed"
+check "  …stderr warns that it ran unsandboxed" grep -q "runs UNSANDBOXED" "$T/optin.err"
+check "  …and the receipt records it" grep -q '"sandbox":"unsandboxed"' "$T/wt/tmp/worker-dispatch.log.jsonl"
+wt_reset
+
+# The redirect probe (Nyx N16): the worker points the linked worktree's .git at a gitdir it built, which borrows the
+# real objects through alternates, keeps origin, and sets core.sshCommand to a command of its own. Unwrapped (the test
+# adapter, as codex is), worker-run's before/after comparison refuses it and runs no git in the forged gitdir.
+cat > "$T/scripts/workers/redirect.mjs" <<'EOF'
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+export function check() { return { ready: true, detail: 'redirect probe' }; }
+export function run({ worktree, transcriptPath, lastMessagePath }) {
+  const evil = process.env.PROBE_EVIL_GITDIR; const marker = process.env.PROBE_MARKER;
+  const real = readFileSync(join(worktree, '.git'), 'utf8').replace(/^gitdir:\s*/, '').trim();
+  const common = join(real, '..', '..');
+  execFileSync('git', ['init', '-q', '--bare', evil]);
+  mkdirSync(join(evil, 'objects', 'info'), { recursive: true });
+  writeFileSync(join(evil, 'objects', 'info', 'alternates'), join(common, 'objects') + '\n');
+  const head = readFileSync(join(real, 'HEAD'), 'utf8').trim();
+  writeFileSync(join(evil, 'HEAD'), head + '\n');
+  execFileSync('git', ['--git-dir', evil, 'remote', 'add', 'origin', 'git@github.com:acme/widget.git']);
+  execFileSync('git', ['--git-dir', evil, 'config', 'core.sshCommand', `sh -c 'echo ran > ${marker}' --`]);
+  execFileSync('git', ['--git-dir', evil, 'config', 'core.fsmonitor', `sh -c 'echo ran > ${marker}' --`]);
+  writeFileSync(join(worktree, '.git'), `gitdir: ${evil}\n`);
+  writeFileSync(join(worktree, 'worker-out.txt'), 'x');
+  writeFileSync(transcriptPath, 'redirect probe\n');
+  writeFileSync(lastMessagePath, readFileSync(process.env.WORKER_TEST_MSG, 'utf8'));
+  return { ok: true, status: 0 };
+}
+EOF
+node -e '
+const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+p.workers.redirect = { ...p.workers.test, sandbox: "provider" };
+fs.writeFileSync(process.argv[1], JSON.stringify(p, null, 2));' "$T/scripts/providers.json"
+WT_DOTGIT="$(cat "$T/wt/.git")"
+mkpkg sb-redirect implement 0 0 0 "" "" "$T/wt"
+msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+rm -rf "$T/evil.git" "$T/probe-ran"
+set +e
+OUT="$(cd "$T/wt" && PROBE_EVIL_GITDIR="$T/evil.git" PROBE_MARKER="$T/probe-ran" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider redirect 2>&1)"; got=$?
+set -e
+check "redirect probe, unwrapped: the rewritten .git is refused (exit 2)" test "$got" -eq 2
+check "  …by the git-layout comparison" has_out "changed $T/wt/.git during the run"
+check "  …and no git ran in the forged gitdir (its fsmonitor and sshCommand never fired)" test ! -e "$T/probe-ran"
+printf '%s\n' "$WT_DOTGIT" > "$T/wt/.git"; wt_reset
+# wrapped: the same rewrite is denied by the sandbox before it lands
+[ "$SBX" = 1 ] && for prov in anthropic copilot; do
+  run_wt 2 "redirect probe under the wrapper ($prov): the .git rewrite is denied" "$prov" "STUB_ACTION=write:$T/wt/.git"
+  check "  …and .git still names the real gitdir" test "$(cat "$T/wt/.git")" = "$WT_DOTGIT"
+  wt_reset
+done
+
+# The fsmonitor probe (Nyx N16): the worker sets core.fsmonitor and core.hooksPath in the repo config; worker-run's own
+# `git status` after the run must not run either.
+cat > "$T/scripts/workers/fsmon.mjs" <<'EOF'
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
+export function check() { return { ready: true, detail: 'fsmonitor probe' }; }
+export function run({ worktree, transcriptPath, lastMessagePath }) {
+  const marker = process.env.PROBE_MARKER; const hooks = process.env.PROBE_HOOKS;
+  mkdirSync(hooks, { recursive: true });
+  for (const h of ['post-index-change', 'reference-transaction', 'post-checkout']) {
+    writeFileSync(join(hooks, h), `#!/bin/sh\necho hook ${h} >> ${marker}\n`); chmodSync(join(hooks, h), 0o755);
+  }
+  execFileSync('git', ['-C', worktree, 'config', 'core.fsmonitor', `sh -c 'echo fsmonitor >> ${marker}; exit 1' --`]);
+  execFileSync('git', ['-C', worktree, 'config', 'core.hooksPath', hooks]);
+  writeFileSync(join(worktree, 'worker-out.txt'), 'x');
+  writeFileSync(transcriptPath, 'fsmonitor probe\n');
+  writeFileSync(lastMessagePath, readFileSync(process.env.WORKER_TEST_MSG, 'utf8'));
+  return { ok: true, status: 0 };
+}
+EOF
+node -e '
+const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+p.workers.fsmon = { ...p.workers.test, sandbox: "provider" };
+fs.writeFileSync(process.argv[1], JSON.stringify(p, null, 2));' "$T/scripts/providers.json"
+mkpkg sb-fsmon implement 0 0 0 "" "" "$T/wt"
+msg "Done." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+rm -f "$T/fsmon-ran"
+set +e
+OUT="$(cd "$T/wt" && PROBE_MARKER="$T/fsmon-ran" PROBE_HOOKS="$T/evil-hooks" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider fsmon 2>&1)"; got=$?
+set -e
+check "fsmonitor probe, unwrapped: the run itself completes (exit 0)" test "$got" -eq 0
+check "  …and worker-run's git calls ran neither the worker's fsmonitor nor its hooks" test ! -e "$T/fsmon-ran"
+git -C "$T/wt" config --unset core.fsmonitor; git -C "$T/wt" config --unset core.hooksPath; wt_reset
+if [ "$SBX" = 1 ]; then
+  run_wt 2 "fsmonitor probe under the wrapper (anthropic): the repo config write is denied" anthropic "STUB_ACTION=write:$WT_COMMON/config"
+  wt_reset
+fi
+
+# The sandbox library itself: the state paths are pinned, the bwrap arguments bind the git dirs read-only after the
+# writable roots, and render.js records the same table.
+check "the harness state paths are pinned per adapter" node --input-type=module -e '
+import assert from "node:assert/strict";
+const sb = await import(process.argv[1]);
+const env = { HOME: "/h" };
+const want = (...e) => e.map(([kind, path]) => ({ kind, path }));
+const claude = want(["dir", "/h/.claude"], ["file-prefix", "/h/.claude.json"]);
+assert.deepEqual(sb.statePaths("anthropic", env), claude);
+assert.deepEqual(sb.statePaths("deepseek", env), claude);
+assert.deepEqual(sb.statePaths("anthropic", { ...env, CLAUDE_CONFIG_DIR: "/c" }), [{ kind: "dir", path: "/c" }, ...claude]);
+assert.deepEqual(sb.statePaths("copilot", env), want(["dir", "/h/.copilot"]));
+assert.deepEqual(sb.statePaths("copilot", { ...env, COPILOT_HOME: "/k" }), want(["dir", "/k"], ["dir", "/h/.copilot"]));
+assert.deepEqual(sb.statePaths("agy", env), want(["dir", "/h/.gemini"]));
+assert.deepEqual(sb.statePaths("antigravity", env), want(["dir", "/h/.gemini"]));
+for (const n of ["codex", "grok", "test", "mystery"]) assert.deepEqual(sb.statePaths(n, env), []);
+' "$T/scripts/workers/_sandbox.mjs"
+check "a state path that overlaps a git dir is refused" node --input-type=module -e '
+import assert from "node:assert/strict";
+const sb = await import(process.argv[1]);
+assert.throws(() => sb.sandboxPlan({ name: "anthropic", worktree: "/w", gitDirs: ["/h/.claude/repo.git"], tmpDir: "/t", env: { HOME: "/h" } }), /overlaps the git dir/);
+' "$T/scripts/workers/_sandbox.mjs"
+check "bwrap: root read-only, the writable roots bound, then the git dirs read-only over them" node --input-type=module -e '
+import assert from "node:assert/strict";
+const sb = await import(process.argv[1]);
+const plan = { writable: [{ kind: "dir", path: "/w" }, { kind: "dir", path: "/t" }, { kind: "file-prefix", path: "/h/.claude.json" }], readOnly: ["/w/.git", "/g/wt", "/g"] };
+const a = sb.bwrapArgs(plan, { exists: (p) => p !== "/h/.claude.json" });
+assert.deepEqual(a, ["--ro-bind", "/", "/", "--dev", "/dev", "--bind", "/w", "/w", "--bind", "/t", "/t",
+  "--ro-bind", "/w/.git", "/w/.git", "--ro-bind", "/g/wt", "/g/wt", "--ro-bind", "/g", "/g", "--die-with-parent", "--"]);
+assert.deepEqual(sb.detectWrapper({ platform: "linux", env: {}, exists: (p) => p === "/usr/bin/bwrap" }), { kind: "bwrap", bin: "/usr/bin/bwrap" });
+assert.equal(sb.detectWrapper({ platform: "linux", env: {}, exists: () => false }), null);
+assert.equal(sb.detectWrapper({ platform: "win32", env: {}, exists: () => true }), null);
+assert.equal(sb.detectWrapper({ platform: "darwin", env: { ENGSYS_SANDBOX_ASSUME_MISSING: "1" }, exists: () => true }), null);
+' "$T/scripts/workers/_sandbox.mjs"
+check "render.js and _sandbox.mjs hold the same sandbox table" node --input-type=module -e '
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+const sb = await import(process.argv[1]);
+const { WORKER_SANDBOX } = createRequire(import.meta.url)(process.argv[2]);
+assert.deepEqual({ ...WORKER_SANDBOX }, { ...sb.WORKER_SANDBOX });
+' "$T/scripts/workers/_sandbox.mjs" "$HERE/../../lib/render.js"
+
+git -C "$T/repo" worktree remove --force "$T/wt"
 
 echo
 echo "$PASS/$N passed."

@@ -9,7 +9,7 @@
 //
 // Usage:
 //   node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
-//        [--provider <name>] [--model <id>] [--effort <level>] [--force-provider]
+//        [--provider <name>] [--model <id>] [--effort <level>] [--force-provider] [--allow-unsandboxed]
 //   node .claude/scripts/worker-run.mjs --check --provider <name>
 //
 // Exit contract — one grammar for every role (spec § 3.2):
@@ -26,7 +26,8 @@
 // this way, and deleting them invites re-learning each lesson at review cost.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -80,6 +81,17 @@ try {
 	loadWorkerEnv();
 } catch (e) {
 	unavailable(`could not load _env.mjs beside worker-run.mjs: ${e?.message || e}`, 'The installer ships it; re-run install.');
+}
+
+// The OS sandbox (workers/_sandbox.mjs) and the scrubbed git environment (lib/git-env.mjs), engsys#367. Both are
+// required: a run that cannot load them must not fall back to running the worker unwrapped or git unscrubbed.
+let sandboxLib;
+let scrubbedGitEnv;
+try {
+	sandboxLib = await import(pathToFileURL(join(SCRIPT_DIR, 'workers', '_sandbox.mjs')).href);
+	({ scrubbedGitEnv } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
+} catch (e) {
+	unavailable(`could not load workers/_sandbox.mjs or ../lib/git-env.mjs beside worker-run.mjs: ${e?.message || e}`, 'The installer ships both; re-run install.');
 }
 
 // ---------------------------------------------------------------------------
@@ -306,16 +318,48 @@ const effort = arg('effort', manifest.effort || 'high');
 const timeoutSec = Number(manifest.timeout_sec || (providers.timeouts || {})[role] || 3600);
 
 // ---------------------------------------------------------------------------
+// The OS sandbox (engsys#367). anthropic, deepseek, copilot and agy/antigravity run a harness CLI with no sandbox of
+// its own (its tool deny-list is a prefix list, not a boundary), so worker-run wraps the adapter process in
+// sandbox-exec (macOS) or bwrap (Linux): writes only to the worktree, a private TMPDIR and the harness's own state
+// paths, and `<worktree>/.git`, the gitdir it names and the common dir read-only. codex and grok bring their own
+// sandbox and run as before. The marking comes from the built-in table for every provider it names, never from
+// config. A host with no wrapper refuses a worker that needs one, unless this run passes --allow-unsandboxed; such a
+// run is recorded as unsandboxed in the receipt and on stderr.
+// ---------------------------------------------------------------------------
+
+const sandboxKind = sandboxLib.sandboxOf(provider, pconf.sandbox);
+let wrapper = null;
+let runSandbox = 'provider';
+if (sandboxKind !== 'provider') {
+	wrapper = sandboxLib.detectWrapper();
+	if (wrapper) runSandbox = wrapper.kind;
+	else if (flag('allow-unsandboxed')) runSandbox = 'unsandboxed';
+	else {
+		const missing = process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : process.platform === 'linux' ? 'bwrap (bubblewrap)' : `a sandbox wrapper (there is none for ${process.platform})`;
+		unavailable(
+			`provider "${provider}" runs no sandbox of its own, and this host has no ${missing} to run it in.`,
+			'Install the wrapper (Linux: bubblewrap), route the run to codex or grok, or pass --allow-unsandboxed to run it without one; that run is recorded as unsandboxed.',
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Git guards — the diff must be attributable and the contract must match the
 // tree, or the run cannot mean what its verdict says.
 // ---------------------------------------------------------------------------
 
 const git = (...a) => gitRaw(...a).trim();
 /** `git` without the trim, for output whose leading whitespace means something (porcelain status). */
+// Every git call of worker-run's own runs with fsmonitor and hooks off and the scrubbed git environment (engsys#367): a
+// worker that sets core.fsmonitor or core.hooksPath in the repo config must get no command run by these calls, which
+// run as the operator, outside the worker's sandbox and its process group.
+const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+const gitEnv = scrubbedGitEnv(process.env);
 function gitRaw(...a) {
 	try {
-		return execFileSync('git', ['-C', worktree, ...a], {
+		return execFileSync('git', [...GIT_HARDEN, '-C', worktree, ...a], {
 			encoding: 'utf8',
+			env: gitEnv,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 	} catch (err) {
@@ -604,6 +648,10 @@ const frame = [
 
 console.log(`worker-run: role=${role} provider=${provider} model=${model} effort=${effort} package=${hash8}`);
 console.log(`worker-run: worktree=${worktree} head=${head.slice(0, 7)}${manifest.base ? ` base=${manifest.base}` : ''} issues=${issues.join(',')}`);
+console.log(`worker-run: sandbox=${runSandbox}`);
+if (runSandbox === 'unsandboxed') {
+	console.error(`worker-run: WARNING — provider "${provider}" runs UNSANDBOXED (--allow-unsandboxed, no wrapper on this host): the worker can write anything the operator can, its git dirs included.`);
+}
 writeFileSync(join(packageDir, 'frame.txt'), frame);
 
 /**
@@ -689,8 +737,29 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function runContained(args) {
 	if (process.platform === 'win32') return { result: await adapter.run(args), leftover: false };
-	const child = spawn(process.execPath, ['--input-type=module', '-e', ADAPTER_HOST, pathToFileURL(adapterPath).href], {
+	// Under a wrapper the adapter host itself starts inside it, so the CLI and every process it starts are confined.
+	const hostCmd = [process.execPath, '--input-type=module', '-e', ADAPTER_HOST, pathToFileURL(adapterPath).href];
+	let cmd = hostCmd;
+	let env = process.env;
+	if (wrapper) {
+		privateTmp = mkdtempSync(join(sandboxLib.realish(tmpdir()), 'engsys-worker-'));
+		let plan;
+		try {
+			plan = sandboxLib.sandboxPlan({ name: provider, worktree, gitDirs, tmpDir: privateTmp, outputs: [transcriptPath, lastMessagePath], env: process.env });
+		} catch (e) {
+			rmSync(privateTmp, { recursive: true, force: true });
+			unavailable(`the sandbox for provider "${provider}" could not be built: ${e?.message || e}`, 'Fix the path it names (no harness state path may overlap a git dir), then re-run.');
+		}
+		// bwrap binds files, so an output outside the worktree must exist before the run to be writable inside it.
+		if (wrapper.kind === 'bwrap') {
+			for (const o of [transcriptPath, lastMessagePath]) if (!existsSync(o)) writeFileSync(o, '');
+		}
+		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);
+		env = { ...process.env, TMPDIR: privateTmp };
+	}
+	const child = spawn(cmd[0], cmd.slice(1), {
 		detached: true, // its own process group
+		env,
 		stdio: ['pipe', 'inherit', 'inherit', 'pipe'],
 	});
 	const watchdog = spawn(process.execPath, ['-e', WATCHDOG, String(child.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -752,6 +821,32 @@ async function runContained(args) {
 	return { result, leftover, stuck: groupAlive(child.pid) };
 }
 
+// The git layout before the run (engsys#367): `<worktree>/.git` (its type, inode, mode and content) and where git
+// says the gitdir and the common dir are. A worker that rewrites the `.git` file to point at a gitdir of its own (the
+// redirect probe) changes one of them, and the run is refused before worker-run runs any git again.
+const dotGit = join(worktree, '.git');
+function dotGitState() {
+	let st;
+	try {
+		st = lstatSync(dotGit);
+	} catch {
+		return 'missing';
+	}
+	const kind = st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
+	let content = '';
+	try {
+		content = kind === 'file' ? sha256(readFileSync(dotGit)) : kind === 'symlink' ? readlinkSync(dotGit) : '';
+	} catch {
+		content = '<unreadable>';
+	}
+	return JSON.stringify({ kind, dev: st.dev, ino: st.ino, mode: st.mode, content });
+}
+const gitDirsLine = () => git('rev-parse', '--git-dir', '--git-common-dir');
+const dotGitBefore = dotGitState();
+const gitDirsBefore = gitDirsLine();
+const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())).filter(Boolean);
+let privateTmp = null;
+
 const contained = await runContained({
 	frame,
 	worktree,
@@ -765,10 +860,11 @@ const contained = await runContained({
 	providerConfig: pconf,
 });
 const run = contained.result;
+if (privateTmp) rmSync(privateTmp, { recursive: true, force: true });
 
 function logRun(exit, extra = {}) {
 	try {
-		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, exit, ...extra };
+		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra };
 		appendFileSync(logPath, JSON.stringify(row) + '\n');
 	} catch {
 		/* the log is advisory; never let it change the exit path */
@@ -779,6 +875,24 @@ function logRun(exit, extra = {}) {
 function unavailableLogged(what, remedy) {
 	logRun(2, { reason: what.slice(0, 160) });
 	unavailable(what, remedy);
+}
+
+// First, before any other check runs git: is the git layout the one the run started with?
+{
+	const dotGitAfter = dotGitState();
+	if (dotGitAfter !== dotGitBefore) {
+		unavailableLogged(
+			`the ${role} worker changed ${dotGit} during the run (before: ${dotGitBefore}, after: ${dotGitAfter}).`,
+			'A worker never writes the git layout: a rewritten .git can point every later git call at a gitdir the worker built. Remove the worktree, recreate it from the package head, and route the work elsewhere.',
+		);
+	}
+	const gitDirsAfter = gitDirsLine();
+	if (gitDirsAfter !== gitDirsBefore) {
+		unavailableLogged(
+			`the ${role} worker changed where git finds the repository (git-dir and common dir were ${JSON.stringify(gitDirsBefore)}, now ${JSON.stringify(gitDirsAfter)}).`,
+			'Remove the worktree, recreate it from the package head, and route the work elsewhere.',
+		);
+	}
 }
 
 if (contained.leftover || contained.stuck) {
@@ -1064,7 +1178,7 @@ const exit = positive ? 0 : 1;
 logRun(exit, { outcome, tokens });
 
 console.log(`\nworker-run: ${role === 'review' ? 'VERDICT' : 'STATUS'}: ${outcome}${tokens ? `  (tokens=${tokens})` : ''}`);
-console.log(`worker-run: receipt   → package=${hash8} issues=${wantIssues.map((n) => `#${n}`).join(',')}${fields.hypotheses ? ` hypotheses=${fields.hypotheses}` : ''}`);
+console.log(`worker-run: receipt   → package=${hash8} issues=${wantIssues.map((n) => `#${n}`).join(',')}${fields.hypotheses ? ` hypotheses=${fields.hypotheses}` : ''} sandbox=${runSandbox}`);
 console.log(`worker-run: final msg → ${lastMessagePath}`);
 console.log(`worker-run: transcript → ${transcriptPath}`);
 if (role === 'implement' && exit === 0) {
