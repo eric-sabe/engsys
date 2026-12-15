@@ -124,3 +124,53 @@ test("the same command listed twice keeps a result per occurrence", async () => 
     rmSync(state, { recursive: true, force: true });
   }
 });
+
+// engsys#437: the suites that took over 60 s alone in CI (run 49645082927, macOS, 2 workers) are marked slow.
+const SLOW_IN_CI = [
+  "core/fleet/test/fleet.test.sh",
+  "core/skills/merge-monster/scripts/mm-preflight.test.sh",
+  "core/skills/merge-monster/scripts/monster-bus.test.sh",
+  "lib/commands.test.mjs",
+  "core/fleet/test/host-roles.test.sh",
+  "core/skills/agent-sessions/scripts/fleet-supervisor.test.sh",
+  "core/scripts/land-spec.test.mjs",
+  "core/fleet/test/verify.test.sh",
+  "core/templates/repo-gates/test/repo-gates.test.sh",
+  "core/scripts/start-gate.test.mjs",
+  "core/scripts/explore-checkpoint.test.mjs",
+  "core/scripts/explore-start.test.mjs",
+];
+
+test("engsys#437: every suite that took over 60 s in CI is marked slow", () => {
+  const unmarked = SLOW_IN_CI.filter((file) => {
+    const entry = SUITES.find(([cmd]) => cmd.split(/\s+/).includes(file));
+    assert.ok(entry, `${file} is in SUITES`);
+    return !entry[1]?.slow;
+  });
+  assert.deepEqual(unmarked, []);
+});
+
+test("engsys#437: slow suites start before the others, the longest first", async () => {
+  const base = sandbox();
+  const log = sandbox();
+  try {
+    const span = (name, secs) => `echo "start ${name}" >> "${log}/log"; sleep ${secs}; echo "end ${name}" >> "${log}/log"`;
+    // listed out of order on purpose: the scheduler, not the list, decides what starts first
+    const suites = [
+      { cmd: span("fast1", 0.05) },
+      { cmd: span("slow10", 0.3), slow: 10 },
+      { cmd: span("fast2", 0.05) },
+      { cmd: span("slow50", 0.3), slow: 50 },
+      { cmd: span("slow30", 0.3), slow: 30 },
+    ];
+    const r = await runSuites(suites, { jobs: 2, env: { PATH: process.env.PATH }, base, ...quiet });
+    assert.ok(r.every((x) => x.code === 0));
+    const starts = readFileSync(join(log, "log"), "utf8").trim().split("\n").filter((l) => l.startsWith("start ")).map((l) => l.slice(6));
+    assert.deepEqual(new Set(starts.slice(0, 2)), new Set(["slow50", "slow30"]), `the two longest start first: ${starts.join(", ")}`);
+    assert.equal(starts[2], "slow10", `then the next slow one: ${starts.join(", ")}`);
+    assert.deepEqual(new Set(starts.slice(3)), new Set(["fast1", "fast2"]));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+    rmSync(log, { recursive: true, force: true });
+  }
+});
