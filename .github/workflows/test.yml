@@ -82,4 +82,6 @@ jobs:
           git config --global init.defaultBranch main
 
       - name: Run tests
+        env:
+          ENGSYS_TEST_JOBS: '4'
         run: npm test
