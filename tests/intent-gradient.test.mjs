@@ -470,8 +470,10 @@ describe('SPEC-2026-INTENT-GRADIENT argv only (#323)', () => {
     }
     assert.match(src, /GIT_LITERAL_PATHSPECS: '1'/);
     assert.match(src, /GIT_NO_REPLACE_OBJECTS: '1'/);
-    // GIT_INDEX_FILE is set after the scrub, never taken from the caller.
-    assert.ok(src.indexOf('...scrubbedGitEnv(env)') < src.indexOf('GIT_INDEX_FILE: index'));
+    // GIT_INDEX_FILE is set after the scrub, never taken from the caller. The scrubbed env goes through historyLockedEnv
+    // (no replace refs, no grafts, no commit-graph; engsys#371 review round 2 N1).
+    const scrub = src.indexOf('...historyLockedEnv(scrubbedGitEnv(env))');
+    assert.ok(scrub >= 0 && scrub < src.indexOf('GIT_INDEX_FILE: index'));
   });
 
   it('CT-IG-22 control: a scanned file that is absent is reported, so removing land-spec.mjs fails the presence check', () => {

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { forgeCommitGraph } from '../../tests/fixtures/start-gate/forge-commit-graph.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MAX_PR_BODY_CHARS, MESSAGES, isSpecHead, readCapped, readPrBodyFile, specSlug } from './start-gate.mjs';
@@ -595,6 +596,26 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
       const after = sb.gate(PR());
       assert.equal(after.code, 1, after.stderr);
       assert.deepEqual(json(after).undeclaredTouches, ['evil/x.sh'], 'the gate ignores the graft');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('#371 review round 2 N1: a forged commit-graph cannot move the merge base past an undeclared file', () => {
+    const sb = prSandbox();
+    try {
+      sb.commit({ 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': TIER_S('shipped', 'S', undefined, 'Shipped in #12.') });
+      const before = sb.gate(PR());
+      assert.deepEqual([before.code, json(before).undeclaredTouches], [1, ['evil/x.sh']], before.stderr);
+      // The worker slips evil in under trunk's tip, as the tip's parent's parent, as the graph tells it.
+      forgeCommitGraph(sb.repo, gitC, { commit: evil, under: gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk^']).trim() });
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git follows the forged graph');
+      assert.ok(!gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']).includes('evil/x.sh'), 'control: plain git\'s trunk...HEAD leaves evil/x.sh out');
+      const after = sb.gate(PR());
+      assert.equal(after.code, 1, after.stderr);
+      assert.deepEqual(json(after).undeclaredTouches, ['evil/x.sh'], 'the gate ignores the forged graph');
     } finally {
       sb.done();
     }

@@ -60,6 +60,27 @@ export function scrubbedGitEnv(base = process.env, opts = {}) {
 }
 
 /**
+ * `env` with one more environment-scoped git config entry (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`),
+ * appended after any entries `env` already carries, so a fleet session's own entries (its bot identity, its credential
+ * helper) are kept. Environment-scoped config outranks every config file, the repository's `.git/config` included.
+ */
+export function appendGitConfig(env, key, value) {
+  const raw = String(env?.GIT_CONFIG_COUNT ?? '');
+  const n = /^\d{1,4}$/.test(raw) ? Number(raw) : 0;
+  return { ...env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: key, [`GIT_CONFIG_VALUE_${n}`]: value };
+}
+
+/**
+ * The environment additions that keep a gate's view of history its own (engsys#371 review): no `refs/replace/*`, no
+ * `info/grafts` file, and no commit-graph, whose parent lists git trusts without checking them against the commits
+ * (a forged `.git/objects/info/commit-graph` moves a merge base just as a graft does). `env` is the environment the
+ * child will otherwise get; its own `GIT_CONFIG_*` entries are kept.
+ */
+export function historyLockedEnv(env) {
+  return appendGitConfig({ ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' }, 'core.commitGraph', 'false');
+}
+
+/**
  * Run `git <args>` in `cwd` hermetically and return stdout as a string (throws on a non-zero exit,
  * like `execFileSync`). Repo-location variables are scrubbed, so it acts on `cwd`, never on an
  * inherited `GIT_DIR`.

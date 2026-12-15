@@ -57,7 +57,7 @@ import os from 'node:os';
 import { createRequire } from 'node:module';
 import { DEFAULT_BRANCH_RE, MAX_GLOB_LENGTH, MAX_SENSITIVE_GLOBS, requiredSpec, verifyContract } from '../lib/contract-check.mjs';
 import { LOGIN_RE, ghApiClient, readTeamMembership } from '../lib/gate-check.mjs';
-import { scrubbedGitEnv } from '../lib/git-env.mjs';
+import { historyLockedEnv, scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { APP_SLUG_RE, ISSUE_NUMBER_RE, REPO_RE, authorTrust, contractRecord, discoverMergeConfigs, fetchIssue, ghRunner, loadOperatorConfig, readCommittedConfig, resolveGh, warningRemedy, writeIssueDoc } from '../lib/issue-contract.mjs';
 import { defang } from '../lib/untrusted.mjs';
@@ -122,11 +122,12 @@ const MAX_G3 = 5;
 
 /** Run `file args` and resolve { code, stdout, stderr } whatever happens; never rejects. */
 /**
- * The environment of every child: repo-location variables scrubbed, `refs/replace/*` never honoured, and no grafts
- * file (review-435 M1: git honours <git-dir>/info/grafts even with GIT_NO_REPLACE_OBJECTS, so a worker could move the
- * merge base past an undeclared file). The same value land-spec and explore-start use.
+ * The environment of every child: repo-location variables scrubbed, `refs/replace/*` never honoured, no grafts file and
+ * no commit-graph (review-435 M1 and round 2 N1: git honours <git-dir>/info/grafts and objects/info/commit-graph even with
+ * GIT_NO_REPLACE_OBJECTS, so a worker could move the merge base past an undeclared file). Its GIT_CONFIG_* entries are
+ * kept, with core.commitGraph=false appended. land-spec and explore-start use the same historyLockedEnv.
  */
-const childEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' });
+const childEnv = (env) => historyLockedEnv(scrubbedGitEnv(env));
 
 function run(file, args, { cwd, env, timeout = 120000 }) {
   return new Promise((resolve) => {

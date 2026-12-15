@@ -1352,6 +1352,25 @@ describe('engsys#370: the operator flags only narrow the operator source', () =>
     assert.ok(team.api.calls.includes('GET /orgs/acme/teams/fleet-operators/memberships/bob'), 'the denier\'s membership is read');
   });
 
+  test('review-431 round 2 m2: --operators narrows review approvals on a merge gate, and the early-approvals note', async () => {
+    const MG = 'merge-370';
+    const margs = (...flags) => ['check', '--repo', REPO, '--pr', String(PR), '--gate', MG, ...flags, '--requester', BOT.login, '--kind', 'merge', '--target', TGT];
+    const routesOf = (reviews) => withUsers(prRoutes([requestComment(MG, 'merge')], { reviews }));
+    const cfg = { operators: ['alice:101', 'bob:102'] };
+    const aliceOnly = await run(margs('--operators', 'bob:102'), routesOf([review(ALICE, 'APPROVED', SHA, T(5))]), cfg);
+    assert.equal(aliceOnly.code, EXIT.WAITING, 'alice is an operator, but the flag kept only bob as an approver');
+    assert.match(JSON.stringify(aliceOnly.verdict.ignored), /not among the approvers --operators kept/);
+    const control = await run(margs(), routesOf([review(ALICE, 'APPROVED', SHA, T(5))]), cfg);
+    assert.equal(control.code, EXIT.APPROVED, 'control: unflagged, alice\'s review approves');
+    const both = await run(margs('--operators', 'bob:102'), routesOf([review(ALICE, 'APPROVED', SHA, T(5)), review(BOB, 'APPROVED', SHA, T(6))]), cfg);
+    assert.equal(both.code, EXIT.APPROVED, both.err);
+    assert.equal(both.verdict.approval.actor, 'bob');
+    const early = await run(margs('--operators', 'bob:102'), routesOf([review(ALICE, 'APPROVED', SHA, T(-8)), review(BOB, 'APPROVED', SHA, T(-5))]), cfg);
+    assert.equal(early.code, EXIT.WAITING);
+    assert.deepEqual(early.verdict.early_approvals.actors, ['bob'], 'the narrowed-out operator is not named as an early approver');
+    assert.match(early.verdict.reason, /1 earlier approval on this head \(by @bob\) doesn't count/);
+  });
+
   test('review-431 I2: the verdict says where the operators came from, with the source\'s warnings', async () => {
     const dflt = await run(ARGS(), listRoutes([ALICE]), { source: 'gh_user', operators: ['alice:101'], warnings: ['operator_source_default'] });
     assert.match(dflt.verdict.operator_source, /^operators allowlist \(gh user default: no operator config on the default branch\)$/);

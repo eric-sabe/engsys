@@ -54,7 +54,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { ghApiClient } from '../lib/gate-check.mjs';
-import { scrubbedGitEnv } from '../lib/git-env.mjs';
+import { historyLockedEnv, scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { CONTRACT_TOKENS, REPO_RE, ghRunner, resolveGh, slugFromRemote } from '../lib/issue-contract.mjs';
 import { MARKER as NYX_REVIEW_MARKER } from '../lib/security-verdict.mjs';
@@ -373,7 +373,7 @@ function runGit(args, { cwd, env, index, input, timeout = 120000 }) {
     // The scrub comes first; the private index file (the one location variable this script sets) comes after it.
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...historyLockedEnv(scrubbedGitEnv(env)), GIT_NAMESPACE: undefined, GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,

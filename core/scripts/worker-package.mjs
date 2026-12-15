@@ -27,7 +27,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -157,6 +157,17 @@ if (base === null) {
 	// whose tmp/ holds a record of its choosing (review-435 M2). The cwd must be a main checkout (its git dir is the
 	// common one), and the worktree must be that checkout itself or one of its registered worktrees.
 	const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+	// Round 2 N2: the cwd must also lie outside --worktree. Inside it, a worker that swaps its `.git` file for a standalone
+	// `.git` directory passes the main-checkout test below with a tmp/ of its own. The conductor names --worktree, so
+	// the worker cannot move it; with no --worktree the worktree is the cwd itself, which is refused too.
+	const cwdReal = real(process.cwd());
+	const wtReal = real(worktree);
+	if (cwdReal === wtReal || cwdReal.startsWith(wtReal.endsWith(sep) ? wtReal : wtReal + sep)) {
+		fatal(
+			`no --base, and worker-package is running from inside the worktree it packages (${wtReal}), where a worker can write, so the start-gate record cannot be read.`,
+			'Run worker-package from the main checkout with --worktree <path> (worker-dispatch.md), or pass --base refs/remotes/origin/<default>.',
+		);
+	}
 	const gitEnv = { ...process.env };
 	for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']) delete gitEnv[k];
 	const here = (...a) => {
@@ -593,4 +604,5 @@ console.log(`worker-package: role=${role} provider=${provider}${model ? ` model=
 console.log(`worker-package: PACKAGE_HASH=${packageHash.slice(0, 8)} (${Object.keys(fileHashes).length} files)`);
 // The full hash, for the conductor to keep and pass back to worker-run: the package itself is worker-writable.
 console.log(`worker-package: EXPECT_PACKAGE_HASH=${packageHash}`);
-console.log(`\nNext: node .claude/scripts/worker-run.mjs --package ${join('tmp', 'worker-package', runId)} --expect-package-hash ${packageHash}`);
+// Absolute paths (round 2 N2): the hint must not send the conductor into the worktree to run it.
+console.log(`\nNext: node ${join(SCRIPT_DIR, 'worker-run.mjs')} --package ${resolve(pkgDir)} --expect-package-hash ${packageHash}`);

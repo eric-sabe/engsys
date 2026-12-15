@@ -190,14 +190,17 @@ node -e "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('$P/contract
   process.exit(d.repo==='acme/widget' && d.number===244 && d.contract.metaSource==='body' && Array.isArray(d.contract.meta.touches) && Array.isArray(d.contract.ignored) && typeof d.contract.restrict==='object' && typeof m.files['contract/issue-244.contract.json']==='string' ? 0 : 1)" \
   && say ok "the resolved contract is in the package, hashed in the manifest" || say no "contract/issue-244.contract.json missing or malformed"
 
-# Round 3 N9: no assumed `main`. Without --base the base is the start gate's recorded default branch.
-wpnb() { local n="$1"; shift; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" "$@"; }
+# Round 3 N9: no assumed `main`. Without --base the base is the start gate's recorded default branch. The conductor
+# runs worker-package from the main checkout with --worktree (#371 review round 2 N2), so these do too.
+git worktree add -q --detach "$T/nbwt"
+cp -R .claude docs "$T/nbwt/"
+wpnb() { local n="$1"; shift; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --worktree "$T/nbwt" --repo acme/widget --issues "$n" "$@"; }
 set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb1 2>&1)"; rc=$?; set -e
-[ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" && [ ! -f tmp/worker-package/nb1/manifest.json ] \
+[ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" && [ ! -f "$T/nbwt/tmp/worker-package/nb1/manifest.json" ] \
   && say ok "no --base and no start-gate record: NOT BUILT, no assumed main (round 3 N9)" || say no "no --base fell back to something (rc $rc)"
 mkdir -p tmp && printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"trunk","sha":"%s"}}' "$(printf 'a%.0s' $(seq 40))" > tmp/issue-244.json
 OUT="$(wpnb 244 --role implement --provider test --run-id nb2 2>&1)" || { echo "$OUT"; exit 1; }
-node -e "process.exit(JSON.parse(require('fs').readFileSync('tmp/worker-package/nb2/manifest.json','utf8')).base === 'refs/remotes/origin/trunk' ? 0 : 1)" \
+node -e "process.exit(JSON.parse(require('fs').readFileSync('$T/nbwt/tmp/worker-package/nb2/manifest.json','utf8')).base === 'refs/remotes/origin/trunk' ? 0 : 1)" \
   && say ok "the recorded default branch is the base: refs/remotes/origin/trunk" || say no "recorded base not used"
 printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"-x","sha":"%s"}}' "$(printf 'a%.0s' $(seq 40))" > tmp/issue-244.json
 set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb3 2>&1)"; rc=$?; set -e
@@ -205,6 +208,12 @@ set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb3 2>&1)"; rc
 rm -f tmp/issue-244.json
 set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb4 --base -x 2>&1)"; rc=$?; set -e
 [ "$rc" -eq 2 ] && grep -q 'is not a ref' <<<"$OUT" && say ok "--base -x is refused" || say no "--base -x (rc $rc)"
+NEXT="$(wpnb 244 --role implement --provider test --run-id nb5 --base refs/remotes/origin/main 2>&1 | grep '^Next:')"
+RP="$(cd "$T" && pwd -P)"
+if grep -Eq "^Next: node ($T|$RP)/proj/\.claude/scripts/worker-run\.mjs --package ($T|$RP)/nbwt/tmp/worker-package/nb5 --expect-package-hash [0-9a-f]{64}$" <<<"$NEXT"; then
+  say ok "round 2 N2: the Next: hint names worker-run and the package by absolute path"
+else say no "the Next: hint is not absolute: $NEXT"; fi
+git worktree remove --force "$T/nbwt"
 
 # #371 item 2: the record is read only from the main checkout's tmp/, never from the current directory or the
 # worktree, which a worker can write. A linked worktree with its own untracked layout stands in for the worker's.
@@ -224,7 +233,7 @@ if [ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" &&
 else say no "#371: the worktree's record was read (rc $rc)"; fi
 for from in "$T/wt" "$T/elsewhere"; do
   set +e; OUT="$(cd "$from" && IC_STUB="$T/fx/244.json" node "$T/proj/.claude/scripts/worker-package.mjs" --worktree "$T/wt" --repo acme/widget --issues 244 --role implement --provider test --run-id wt2 2>&1)"; rc=$?; set -e
-  if [ "$rc" -eq 2 ] && grep -q 'not running from a main checkout' <<<"$OUT"; then
+  if [ "$rc" -eq 2 ] && grep -Eq 'not running from a main checkout|running from inside the worktree it packages' <<<"$OUT"; then
     say ok "#371: run from $(basename "$from") (not a main checkout): refused, its tmp/ record never read"
   else say no "#371: run from $(basename "$from") was not refused (rc $rc)"; fi
 done
@@ -251,6 +260,28 @@ set +e; OUT="$(wpmain 244 "$T/ewt" --role implement --provider test --run-id wt5
 if [ "$rc" -eq 2 ] && grep -q 'is not a worktree of the main checkout' <<<"$OUT"; then
   say ok "review-435 M2: a --worktree registered in another repository is refused"
 else say no "review-435 M2: a foreign worktree was accepted (rc $rc)"; fi
+# review-435 round 2 N2: the worker swaps its worktree's .git file for a standalone .git directory, so a run from
+# inside it passes git-dir == common-dir, with the worker's own tmp/ record (evil). Run from there it is refused.
+mv "$T/wt/.git" "$T/wt.gitfile.saved"
+git -C "$T/wt" init -q
+git -C "$T/wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m w
+git -C "$T/wt" remote add origin git@github.com:acme/widget.git
+for wtarg in "$T/wt" . ""; do
+  flags=(); label=""; if [ -n "$wtarg" ]; then flags=(--worktree "$wtarg"); label="--worktree $wtarg"; fi
+  set +e; OUT="$(cd "$T/wt" && IC_STUB="$T/fx/244.json" node "$T/proj/.claude/scripts/worker-package.mjs" "${flags[@]}" --repo acme/widget --issues 244 --role implement --provider test --run-id wt6 2>&1)"; rc=$?; set -e
+  if [ "$rc" -eq 2 ] && grep -q 'running from inside the worktree it packages' <<<"$OUT" && [ ! -f "$T/wt/tmp/worker-package/wt6/manifest.json" ]; then
+    say ok "review-435 round 2 N2: run from inside an attacked worktree (${label:-no --worktree}): refused"
+  else say no "review-435 round 2 N2: run from inside the attacked worktree (${label:-no --worktree}) was not refused (rc $rc)"; fi
+done
+set +e; OUT="$(mkdir -p "$T/wt/sub" && cd "$T/wt/sub" && IC_STUB="$T/fx/244.json" node "$T/proj/.claude/scripts/worker-package.mjs" --worktree "$T/wt" --repo acme/widget --issues 244 --role implement --provider test --run-id wt7 2>&1)"; rc=$?; set -e
+if [ "$rc" -eq 2 ] && grep -q 'running from inside the worktree it packages' <<<"$OUT"; then
+  say ok "review-435 round 2 N2: run from a subdirectory of the worktree: refused"
+else say no "review-435 round 2 N2: a subdirectory of the worktree was not refused (rc $rc)"; fi
+rm -rf "$T/wt/.git"; mv "$T/wt.gitfile.saved" "$T/wt/.git"
+set +e; OUT="$(wpnb2() { IC_STUB="$T/fx/244.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues 244 "$@"; }; wpnb2 --role implement --provider test --run-id wt8 2>&1)"; rc=$?; set -e
+if [ "$rc" -eq 2 ] && grep -q 'running from inside the worktree it packages' <<<"$OUT"; then
+  say ok "review-435 round 2 N2: no --worktree and no --base (the cwd packages itself): refused"
+else say no "review-435 round 2 N2: the cwd packaged itself with its own record (rc $rc)"; fi
 rm -f tmp/issue-244.json
 git worktree remove --force "$T/wt"
 git -C "$T/evilrepo" worktree remove --force "$T/ewt"
