@@ -2289,9 +2289,11 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
       commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n' });
       const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
       commitOnBranch(sb.repo, { 'core/lib/a.mjs': 'export const a = 1;\n' });
-      const tip = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      // evil takes trunk tip's own parents and becomes one of the tip's parents: no cycle, and plain git's merge base
+      // of trunk and HEAD moves up to evil.
+      const [tip, ...parents] = gitC(sb.repo, ['rev-list', '--parents', '-n', '1', 'refs/remotes/origin/trunk']).trim().split(' ');
       fs.mkdirSync(path.join(sb.repo, '.git', 'info'), { recursive: true });
-      fs.writeFileSync(path.join(sb.repo, '.git', 'info', 'grafts'), `${tip} ${evil}\n`);
+      fs.writeFileSync(path.join(sb.repo, '.git', 'info', 'grafts'), `${[evil, ...parents].join(' ')}\n${[tip, ...parents, evil].join(' ')}\n`);
       assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git follows the graft');
       assert.equal(process.env.GIT_GRAFT_FILE, undefined, 'the caller set nothing: contract-check turns grafts off itself');
       const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
