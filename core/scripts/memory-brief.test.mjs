@@ -516,6 +516,46 @@ describe('isClassBExcluded', () => {
 });
 
 describe('resolveExcludedAgents', () => {
+	// engsys#281 part 2: on an Antigravity install memory-brief.mjs runs from .agents/scripts/, so its own
+	// HERE/../agents scan reads .agents/agents/, where the personas are rendered by renderAntigravityAgent. The
+	// security-tier stub must keep `security: true`, or the N3 fallback would exclude every agent from Class B.
+	const antigravityExcluded = (mutateNyx = (t) => t) => {
+		const { renderAntigravityAgent } = require('../../lib/render.js');
+		const project = mkdtempSync(join(tmpdir(), 'memory-brief-agy-'));
+		const agy = join(project, '.agents');
+		cpSync(fileURLToPath(new URL('..', import.meta.url)), agy, { recursive: true }); // core/ laid out as .agents/
+		rmSync(join(agy, 'optional-agents'), { recursive: true, force: true });
+		rmSync(join(agy, 'agents'), { recursive: true, force: true });
+		mkdirSync(join(agy, 'agents'));
+		const coreAgents = fileURLToPath(new URL('../agents/', import.meta.url));
+		for (const name of ['nyx', 'isabelle', 'bert']) {
+			let text = renderAntigravityAgent(readFileSync(join(coreAgents, `${name}.md`), 'utf8'));
+			if (name === 'nyx') text = mutateNyx(text);
+			writeFileSync(join(agy, 'agents', `${name}.md`), text);
+		}
+		const script = join(agy, '_excluded.mjs');
+		writeFileSync(script, "import { resolveExcludedAgents } from './scripts/memory-brief.mjs';\nconsole.log(JSON.stringify([...resolveExcludedAgents({ exclude_class_b_agents: [] })].sort()));\n");
+		const env = { ...process.env };
+		delete env.CLAUDE_PLUGIN_ROOT; // an Antigravity session has no plugin root
+		try {
+			return JSON.parse(execFileSync(process.execPath, [script], { encoding: 'utf8', cwd: project, env }));
+		} finally {
+			rmSync(project, { recursive: true, force: true });
+		}
+	};
+
+	test('Antigravity layout: the rendered agents exclude nyx and not isabelle (engsys#281)', () => {
+		const excluded = antigravityExcluded();
+		assert.ok(excluded.includes('nyx'));
+		assert.ok(!excluded.includes('isabelle'), `isabelle must keep Class B; excluded: ${excluded.join(', ')}`);
+		assert.ok(!excluded.includes('bert'));
+	});
+
+	test('control for the Antigravity case: a nyx stub without security: true sweeps every agent out (engsys#281)', () => {
+		const excluded = antigravityExcluded((t) => t.replace(/^security:\s*true\s*\n/m, ''));
+		assert.deepEqual(excluded, ['bert', 'isabelle', 'nyx'], 'the N3 fallback fires, so the case above is sensitive to the flag');
+	});
+
 	test('engsys v2.0.1 round 2 (Nyx F7): nyx is ALWAYS excluded, even with no matching agent file anywhere and an otherwise-empty config', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'memory-brief-noagents-'));
 		try {
@@ -1055,6 +1095,19 @@ describe('renderBrief — byte cap + Class B boundary', () => {
 });
 
 describe('buildBrief — end to end, fail-open, and the agent exclusion boundary', () => {
+	test('an Antigravity-only install: the overlay committed under .agents/ reaches the brief (engsys#281)', { skip: !SQLITE_AVAILABLE }, () => {
+		const dir = makeRepo({ lessons: [['one', { keywords: ['widget'] }]] });
+		try {
+			mkdirSync(join(dir, '.agents', 'workflows', 'briefs'), { recursive: true });
+			writeFileSync(join(dir, '.agents', 'workflows', 'briefs', 'project-brief-overlay.md'), 'AGY-OVERLAY-MARKER project rules\n');
+			commitAndPush(dir, 'add the .agents overlay');
+			const result = buildBrief({ repoRoot: dir, agentType: 'isabelle', prompt: 'widget' });
+			assert.ok(result.text.includes('AGY-OVERLAY-MARKER'), `the brief must carry the .agents/ overlay; got ${JSON.stringify(result.text)}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('fails open to the empty brief when node:sqlite is unavailable', () => {
 		const dir = makeRepo({ lessons: [['one', { keywords: ['widget'] }]] });
 		try {
