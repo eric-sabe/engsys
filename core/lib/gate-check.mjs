@@ -49,8 +49,8 @@
 // (`user.login`, `user.id`, `user.type`) plus a live read of the operator source, never from text.
 // The operator source is `operators_team` when set (live team membership, state active), else the
 // `operators` allowlist of `login:id` pins (matched on the numeric account id, and a live
-// GET /user/{id} says type User). Neither set: fail closed. `restrictIds` (from narrowOperatorSource) narrows either
-// to the listed account ids.
+// GET /user/{id} says type User). Neither set: fail closed. `approverIds` (from narrowOperatorSource) narrows who may
+// approve to the listed account ids; a deny is still judged against the whole source.
 //
 // Self-approval. The identity running the check (GET /user) and the gate request's author can never
 // approve, deny, or clear an objection, even when they are operators: an agent whose `gh` runs as an
@@ -109,11 +109,12 @@ export function operatorSource({ operatorsTeam, operators } = {}) {
 
 /**
  * The operator source of `config` (the shape of issue-contract's loadOperatorConfig: `operatorsTeam`, `operators`),
- * narrowed by the CLI flags, never widened (engsys#370). A team flag that is not the source's team is ignored. An
- * `operators` entry whose id is not on a list source is ignored; with a team source the entries are kept as
- * `restrictIds`, so an approval counts only from an active member who is also listed. Each ignored flag is named in
- * `ignored`. Throws when the source names no operator, on a malformed flag, and when --operators keeps no one.
- * → { operatorsTeam, operators, restrictIds, restrictEntries, ignored }
+ * with the CLI flags narrowing who may APPROVE, never widening it (engsys#370). The source itself is kept whole: a deny,
+ * a dismissal and the self check are judged against it (review-431 I1). A team flag that is not the source's team is
+ * ignored. An `operators` entry whose id is not on a list source is ignored; the rest become `approverIds`, and with a
+ * list source `approverEntries` take the source's own logins. Each ignored flag is named in `ignored`. Throws when the
+ * source names no operator, on a malformed flag, and when --operators keeps no one.
+ * → { operatorsTeam, operators, approverIds, approverEntries, ignored }
  */
 export function narrowOperatorSource(config, { operatorsTeam, operators } = {}) {
   const source = operatorSource({ operatorsTeam: config?.operatorsTeam ?? null, operators: Array.isArray(config?.operators) ? config.operators : [] });
@@ -121,8 +122,8 @@ export function narrowOperatorSource(config, { operatorsTeam, operators } = {}) 
   const out = {
     operatorsTeam: source.type === 'team' ? source.team : null,
     operators: source.type === 'list' ? source.entries.map((e) => `${e.login}:${e.id}`) : [],
-    restrictIds: null,
-    restrictEntries: null,
+    approverIds: null,
+    approverEntries: null,
     ignored: [],
   };
   const team = typeof operatorsTeam === 'string' ? operatorsTeam.trim() : '';
@@ -138,13 +139,9 @@ export function narrowOperatorSource(config, { operatorsTeam, operators } = {}) 
       else kept.push(e);
     }
     if (!kept.length) throw new Error(`--operators keeps no operator of the source (${source.label}); gate-check fails closed`);
-    if (source.type === 'list') {
-      const ids = new Set(kept.map((e) => e.id));
-      out.operators = source.entries.filter((e) => ids.has(e.id)).map((e) => `${e.login}:${e.id}`);
-    } else {
-      out.restrictIds = [...new Set(kept.map((e) => e.id))];
-      out.restrictEntries = kept;
-    }
+    const ids = new Set(kept.map((e) => e.id));
+    out.approverIds = [...ids];
+    out.approverEntries = source.type === 'list' ? source.entries.filter((e) => ids.has(e.id)) : kept;
   }
   return out;
 }
@@ -232,12 +229,11 @@ export function renderGateRequest({ id, kind, target, what, operatorsTeam, opera
   // the allowlist are then named without an @, so they are not pinged, and any of them can still approve.
   const own = owner && LOGIN_RE.test(owner.login ?? '') && FLEET_RE.test(owner.fleet ?? '') ? owner : null;
   const at = own ? '' : '@';
-  // A team narrowed by --operators (engsys#370) names the listed accounts too, as the check accepts only them.
-  const only = src?.type === 'team' && Array.isArray(restrictTo) && restrictTo.length
-    ? restrictTo.filter((e) => LOGIN_RE.test(e?.login ?? '')).map((e) => `${at}${e.login}`) : [];
+  // Approvers narrowed by --operators (engsys#370) are named instead, as the check accepts only them.
+  const only = Array.isArray(restrictTo) && restrictTo.length ? restrictTo.filter((e) => LOGIN_RE.test(e?.login ?? '')).map((e) => `${at}${e.login}`) : [];
   const who = src?.type === 'team'
     ? (only.length ? `a member of ${at}${src.team} who is one of ${only.join(', ')}` : `a member of ${at}${src.team}`)
-    : src?.type === 'list' ? `an operator (${src.entries.map((e) => `${at}${e.login}`).join(', ')})` : 'an operator';
+    : src?.type === 'list' ? `an operator (${(only.length ? only : src.entries.map((e) => `${at}${e.login}`)).join(', ')})` : 'an operator';
   const lines = [
     `<!-- gate-request id="${id}" kind="${kind}" target="${target}" -->`,
     `### Gate request \`${id}\` (${kind})`,
@@ -380,14 +376,15 @@ export function evaluateGate(facts, opts) {
     if (facts.pr.state !== 'open') return fail(gate, `the PR is ${facts.pr.merged ? 'merged' : facts.pr.state}; a ${request.kind} gate needs an open PR`, base);
   }
   base.floor = { at: new Date(floor).toISOString(), source: floorSource };
-  const restrictIds = Array.isArray(opts.restrictIds) ? opts.restrictIds : null;
-  base.operator_source = restrictIds ? `${source.label}, narrowed to account ids ${restrictIds.join(', ')}` : source.label;
+  // --operators narrows who may APPROVE only (review-431 I1): a deny, a change-request dismissal and the self check are
+  // judged against the whole source, so a flag can never turn a denied gate into an approved one.
+  const approverIds = Array.isArray(opts.approverIds) ? opts.approverIds : null;
+  base.operator_source = approverIds ? `${source.label}; approvals only from account ids ${approverIds.join(', ')}` : source.label;
   base.caller = facts.caller.type === 'app' ? 'app' : facts.caller.login;
 
   /** Is `user` an operator per the configured source (identity only; no self/author exclusion)? */
   const isOperator = (user) => {
     if (!isHumanUser(user)) return 'actor is not a human User account';
-    if (restrictIds && !restrictIds.includes(user.id)) return 'not among the accounts --operators kept (the flag narrows the operator source)';
     if (source.type === 'list' && !source.ids.includes(user.id)) return 'not on the operators allowlist (matched by account id)';
     const state = facts.members.get(user.login);
     if (state === undefined) return source.type === 'team' ? 'team membership was not read' : 'user account was not verified';
@@ -403,6 +400,8 @@ export function evaluateGate(facts, opts) {
     if (user && sameLogin(user.login, rc.user?.login)) return 'actor is the author of the gate request';
     return isOperator(user);
   };
+  /** May `user` approve: qualifies, and is among the approvers --operators kept, when the flag was given. */
+  const approves = (user) => qualifies(user) ?? (approverIds && !approverIds.includes(user?.id) ? 'not among the approvers --operators kept (the flag narrows approvals only)' : null);
   if (facts.caller.type === 'user' && isOperator(facts.caller.user) === null) base.self_is_operator = true;
   const ignored = [];
   const ignore = (actor, via, url, reason) => ignored.push({ actor: actor ?? null, via, url: url ?? null, reason });
@@ -461,7 +460,7 @@ export function evaluateGate(facts, opts) {
       if (r.commit_id !== prTarget.sha) { ignore(r.user.login, 'review', url, `approval is on ${String(r.commit_id).slice(0, 12)}, not the gate's head`); continue; }
       const at = ts(r.submitted_at);
       if (!(at > floor)) { ignore(r.user.login, 'review', url, `approval is not newer than the ${floorSource}`); continue; }
-      const why = qualifies(r.user);
+      const why = approves(r.user);
       if (why) { ignore(r.user.login, 'review', url, why); continue; }
       if (!approval || at > ts(approval.submitted_at)) approval = r;
     }
@@ -476,7 +475,7 @@ export function evaluateGate(facts, opts) {
         .filter((r) => r.state === 'APPROVED' && r.commit_id === prTarget.sha).map((r) => r.user.login));
       const early = (facts.reviews ?? []).filter((r) => r.state === 'APPROVED' && r.commit_id === prTarget.sha
         && stillApproving.has(r.user?.login)
-        && Number.isFinite(ts(r.submitted_at)) && !(ts(r.submitted_at) > floor) && qualifies(r.user) === null);
+        && Number.isFinite(ts(r.submitted_at)) && !(ts(r.submitted_at) > floor) && approves(r.user) === null);
       const reason = `no qualifying review approval on ${prTarget.sha.slice(0, 12)} newer than the ${floorSource}`;
       if (!early.length) return waiting(reason);
       const actors = [...new Set(early.map((r) => r.user.login))];
@@ -514,7 +513,7 @@ export function evaluateGate(facts, opts) {
     if (facts.edited?.get(c.id) !== false) { ignore(c.user?.login, 'comment', c.html_url, 'could not verify the comment is unedited'); continue; }
     const at = ts(c.created_at);
     if (!(at > floor)) { ignore(c.user?.login, 'comment', c.html_url, `approval is not newer than the ${floorSource}`); continue; }
-    const why = qualifies(c.user);
+    const why = approves(c.user);
     if (why) { ignore(c.user?.login, 'comment', c.html_url, why); continue; }
     if (!approval) approval = c; // comments are oldest-first; the first qualifying one opens the gate
   }
@@ -740,7 +739,7 @@ async function membership(api, operatorsTeam, login) {
 }
 
 /** Read everything `evaluateGate` needs. Throws on any API problem (the CLI turns that into exit 1). */
-export async function collectFacts(api, { repo, number, thread, operatorsTeam, operators, gate, restrictIds = null }) {
+export async function collectFacts(api, { repo, number, thread, operatorsTeam, operators, gate }) {
   const source = operatorSource({ operatorsTeam, operators });
   if (!source) throw new Error('neither operators_team nor operators is configured; gate-check fails closed');
   if (source.type === 'team') {
@@ -791,8 +790,7 @@ export async function collectFacts(api, { repo, number, thread, operatorsTeam, o
   for (const d of facts.dismissals.values()) add(d.actor);
   if (caller.type === 'user') add(caller.user);
   for (const [login, u] of users) {
-    if (Array.isArray(restrictIds) && !restrictIds.includes(u.id)) facts.members.set(login, 'none'); // narrowed out: no API call
-    else if (source.type === 'team') facts.members.set(login, await membership(api, source.team, login));
+    if (source.type === 'team') facts.members.set(login, await membership(api, source.team, login));
     else if (source.ids.includes(u.id)) facts.members.set(login, await liveUserById(api, u.id));
     else facts.members.set(login, 'none'); // not listed: no API call needed
   }
@@ -825,10 +823,10 @@ function validateCheck(opts, needSource) {
 export async function checkGate(api, opts) {
   try {
     const { number, thread } = validateCheck(opts, true);
-    if (opts.restrictIds != null && (!Array.isArray(opts.restrictIds) || !opts.restrictIds.length || !opts.restrictIds.every((x) => Number.isSafeInteger(x) && x > 0))) {
-      throw new TypeError('restrictIds must be a non-empty list of account ids');
+    if (opts.approverIds != null && (!Array.isArray(opts.approverIds) || !opts.approverIds.length || !opts.approverIds.every((x) => Number.isSafeInteger(x) && x > 0))) {
+      throw new TypeError('approverIds must be a non-empty list of account ids');
     }
-    const facts = await collectFacts(api, { repo: opts.repo, number, thread, operatorsTeam: opts.operatorsTeam, operators: opts.operators, gate: opts.gate, restrictIds: opts.restrictIds ?? null });
+    const facts = await collectFacts(api, { repo: opts.repo, number, thread, operatorsTeam: opts.operatorsTeam, operators: opts.operators, gate: opts.gate });
     return evaluateGate(facts, opts);
   } catch (err) {
     return fail(opts.gate ?? null, err?.message ?? String(err));
@@ -862,7 +860,7 @@ export async function postGateRequest(api, opts) {
   const { number, thread } = validateCommon(opts, false);
   const id = opts.gate ?? newGateId(opts.kind);
   const owner = await prOwner(api, { repo: opts.repo, number, thread, resolveOwner: opts.resolveOwner });
-  const body = renderGateRequest({ id, kind: opts.kind, target: opts.target, what: opts.what, operatorsTeam: opts.operatorsTeam, operators: opts.operators, restrictTo: opts.restrictEntries ?? null, thread, requestedAt: operatorRequestedAt(opts.env ?? process.env), owner });
+  const body = renderGateRequest({ id, kind: opts.kind, target: opts.target, what: opts.what, operatorsTeam: opts.operatorsTeam, operators: opts.operators, restrictTo: opts.approverEntries ?? null, thread, requestedAt: operatorRequestedAt(opts.env ?? process.env), owner });
   const comments = await listAll(api, `/repos/${opts.repo}/issues/${number}/comments`, 'reading comments');
   if (comments.some((c) => parseGateRequest(c.body)?.id === id)) throw new Error(`a gate request with id "${id}" already exists on ${opts.repo}#${number}`);
   if (opts.dryRun) return { id, dry_run: true, owner, body };
@@ -911,12 +909,43 @@ async function defaultLoadOperators({ repo, env, api }) {
   return ic.loadOperatorConfig({ repo, env, api });
 }
 
-/** Load and narrow the operator source for the CLI. Throws on an unreadable source or a flag that keeps no one. */
+/** Where loadOperatorConfig found the operators, in words (review-431 I2), so a refusal can say why. */
+function operatorOrigin(cfg) {
+  const files = Array.isArray(cfg?.files) && cfg.files.length ? cfg.files.join(', ') : null;
+  if (cfg?.source === 'gh_user') return 'gh user default: no operator config on the default branch';
+  if (cfg?.source === 'merge_monster') return `merge-monster.yml${files ? `: ${files}` : ''}`;
+  if (cfg?.source === 'engsys_operators') return `engsys-operators.yml${files ? `: ${files}` : ''}`;
+  return String(cfg?.source ?? 'unknown');
+}
+
+/** What an operator-source warning means for a gate, and what to do. */
+const OPERATOR_WARNING = {
+  operator_source_default: 'the gh user running the check is the sole operator, and gate-check never accepts its own approval: commit .claude/engsys-operators.yml (or operators in .claude/merge-monster.yml) on the default branch. maintenance-monster.yml is not an operator source; its operators keys only narrow, as flags',
+  operator_source_empty: 'the operator config names no operator, so no gate can open',
+};
+
+/**
+ * Load and narrow the operator source for the CLI. Throws on an unreadable source, a flag that keeps no one, and
+ * (review-431 M1) a team-source --operators entry whose login is not the live login of its account id, so the request
+ * and the check always name the same people.
+ */
 async function cliOperators(opts, { api, env, loadOperators }) {
   if (!REPO_RE.test(opts.repo ?? '')) throw new TypeError(`--repo must be owner/name, got ${JSON.stringify(opts.repo)}`);
   const cfg = await loadOperators({ repo: opts.repo, env, api });
   if (cfg?.status !== 'ok') throw new Error(`operator_source_unreadable: ${cfg?.detail ?? 'the operator source could not be read'}; gate-check fails closed`);
-  return narrowOperatorSource(cfg, { operatorsTeam: opts.operatorsTeam, operators: opts.operators });
+  const narrowed = narrowOperatorSource(cfg, { operatorsTeam: opts.operatorsTeam, operators: opts.operators });
+  if (narrowed.operatorsTeam && narrowed.approverEntries) {
+    for (const e of narrowed.approverEntries) {
+      const { status, json } = await api.request('GET', `/user/${e.id}`);
+      if (status !== 200 && status !== 404) throw new Error(`HTTP ${status} reading account ${e.id} for --operators ${e.login}:${e.id}`);
+      const live = status === 200 && json?.type === 'User' && json?.id === e.id ? String(json.login ?? '') : null;
+      if (!live || live.toLowerCase() !== e.login.toLowerCase()) {
+        throw new Error(`--operators ${e.login}:${e.id}: account ${e.id} is ${live ? `@${live}` : 'not a live User'}, so the request and the check would name different people; fix the entry`);
+      }
+    }
+  }
+  const warnings = (Array.isArray(cfg.warnings) ? cfg.warnings : []).filter((w) => typeof w === 'string');
+  return { ...narrowed, origin: operatorOrigin(cfg), warnings };
 }
 
 export async function main(argv, { api = ghApiClient(), out = process.stdout, err = process.stderr, env = process.env, loadOperators = defaultLoadOperators } = {}) {
@@ -949,26 +978,34 @@ export async function main(argv, { api = ghApiClient(), out = process.stdout, er
   try {
     // Bad input fails before the operator source is read, so it costs no API call.
     if (cmd === 'check') validateCheck(opts, false);
-    else validateCommon(opts, false);
+    else {
+      validateCommon(opts, false);
+      if (!opts.kind || !opts.target) throw new TypeError('request needs --kind and --target');
+    }
     source = await cliOperators(opts, { api, env, loadOperators });
   } catch (e) {
     if (cmd === 'check') out.write(JSON.stringify(fail(opts.gate ?? null, e?.message ?? String(e)), null, 2) + '\n');
     err.write(`gate-check: ${e?.message ?? e}\n`);
     return EXIT.ERROR;
   }
-  for (const i of source.ignored) err.write(`gate-check: warning: ignored ${i}; the operator flags only narrow the source\n`);
-  const narrowed = { ...opts, operatorsTeam: source.operatorsTeam ?? undefined, operators: source.operators, restrictIds: source.restrictIds, restrictEntries: source.restrictEntries };
-  const ignored = source.ignored.length ? { operator_flags_ignored: source.ignored } : {};
+  for (const i of source.ignored) err.write(`gate-check: warning: ignored ${i}; the operator flags only narrow who may approve\n`);
+  for (const w of source.warnings) err.write(`gate-check: warning: ${w}${OPERATOR_WARNING[w] ? `: ${OPERATOR_WARNING[w]}` : ''}\n`);
+  const narrowed = { ...opts, operatorsTeam: source.operatorsTeam ?? undefined, operators: source.operators, approverIds: source.approverIds, approverEntries: source.approverEntries };
+  // Where the operators came from, and its warnings, ride on every answer (review-431 I2).
+  const about = {
+    ...(source.ignored.length ? { operator_flags_ignored: source.ignored } : {}),
+    ...(source.warnings.length ? { operator_source_warnings: source.warnings } : {}),
+  };
   if (cmd === 'check') {
-    const verdict = { ...(await checkGate(api, narrowed)), ...ignored };
+    const v = await checkGate(api, narrowed);
+    const verdict = { ...v, operator_source: v.operator_source ? `${v.operator_source} (${source.origin})` : source.origin, ...about };
     out.write(JSON.stringify(verdict, null, 2) + '\n');
     if (verdict.status === 'error') err.write(`gate-check: ${verdict.message}\n`);
     return verdict.exit;
   }
   try {
-    if (!opts.kind || !opts.target) throw new TypeError('request needs --kind and --target');
     const res = await postGateRequest(api, { ...narrowed, env, resolveOwner: await registryOwnerResolver(env, err) });
-    out.write(JSON.stringify({ ...res, ...ignored }, null, 2) + '\n');
+    out.write(JSON.stringify({ ...res, operator_source: source.origin, ...about }, null, 2) + '\n');
     return 0;
   } catch (e) {
     err.write(`gate-check: ${e.message}\n`);

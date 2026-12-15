@@ -1291,6 +1291,39 @@ describe('Trust boundary (engsys v2.0.1): registry location, probe execution, ga
     }
   });
 
+  test('review-431 I2: a refused invoke says where gate-check\'s operators came from', async () => {
+    const state = makeTmpDir('fhd-state-');
+    try {
+      fs.writeFileSync(
+        path.join(state, 'fleet-health.yml'),
+        ['version: 1', 'board: { repo: acme/fleet, issue: 9 }', 'services:', '  svc-a:', '    probe: { adapter: observed }',
+          '    invoke: { kind: gh-run-list, params: { status: queued, limit: 3 } }', ''].join('\n'),
+      );
+      const outLines = [];
+      await withEnv({ ...CLEAN_FLEET_ENV, FLEET_STATE: state }, async () => {
+        const execFile = () => {
+          const e = new Error('Command failed: exit 3');
+          e.stdout = JSON.stringify({ status: 'waiting', exit: 3, reason: 'no qualifying "/approve x" comment', operator_source: 'operators allowlist (gh user default: no operator config on the default branch)', operator_source_warnings: ['operator_source_default'] });
+          e.stderr = 'gate-check: warning: operator_source_default: the gh user running the check is the sole operator';
+          throw e;
+        };
+        const write = process.stdout.write;
+        process.stdout.write = (x) => { outLines.push(String(x)); return true; };
+        try {
+          assert.equal(await runCli(['invoke', 'svc-a', '--approved-gate', 'config-20261017000000-abcd', '--json'], { execFile }), 1);
+        } finally {
+          process.stdout.write = write;
+        }
+      });
+      const res = JSON.parse(outLines.join('').trim().split('\n').pop());
+      assert.equal(res.ok, false);
+      assert.match(res.error, /waiting: no qualifying .*; operator source: operators allowlist \(gh user default: no operator config on the default branch\) \(operator_source_default\)/);
+      assert.match(res.error, /the gh user running the check is the sole operator/);
+    } finally {
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
+
   test('a board body is accepted only from a trusted numeric editor ID', () => {
     const tmp = makeTmpDir();
     try {
