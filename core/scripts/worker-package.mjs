@@ -25,9 +25,9 @@
 // package that cannot be built honestly must not be built at all.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -152,9 +152,50 @@ const { parseIssueMeta } = contractCheck;
 // record there could name any fetched branch as the base.
 if (base !== null && (base.startsWith('-') || /[\s\u0000-\u001f]/.test(base))) fatal(`--base ${JSON.stringify(base.slice(0, 120))} is not a ref.`, 'Pass a commit SHA or refs/remotes/origin/<default>.');
 if (base === null) {
-	const common = resolve(worktree, git('rev-parse', '--git-common-dir'));
-	// The main checkout holds the common .git directory; a bare or unusual layout has none, and then no record counts.
-	const roots = basename(common) === '.git' ? [dirname(common)] : [];
+	// The main checkout is worker-package's own working directory, where the conductor runs it (worker-dispatch.md),
+	// never what the worktree's `.git` file names: a worker can rewrite that file and point it at another repository
+	// whose tmp/ holds a record of its choosing (review-435 M2). The cwd must be a main checkout (its git dir is the
+	// common one), and the worktree must be that checkout itself or one of its registered worktrees.
+	const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+	const gitEnv = { ...process.env };
+	for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']) delete gitEnv[k];
+	const here = (...a) => {
+		try {
+			return execFileSync('git', ['-C', process.cwd(), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv }).trim();
+		} catch {
+			return null;
+		}
+	};
+	const dirs = here('rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir');
+	const top = here('rev-parse', '--show-toplevel');
+	const [gitDir, commonDir] = (dirs ?? '').split('\n');
+	if (!dirs || !top || !gitDir || !commonDir || real(gitDir) !== real(commonDir)) {
+		fatal(
+			'no --base, and worker-package is not running from a main checkout, so the start-gate record cannot be read (it is read only from the main checkout, never from a worktree).',
+			'Run worker-package from the main checkout (the conductor\'s own, as worker-dispatch.md shows) with --worktree <path>, or pass --base refs/remotes/origin/<default>.',
+		);
+	}
+	const common = real(commonDir);
+	if (real(worktree) !== real(top)) {
+		const want = real(join(worktree, '.git'));
+		let registered = false;
+		try {
+			for (const name of readdirSync(join(common, 'worktrees'))) {
+				let named = '';
+				try { named = readFileSync(join(common, 'worktrees', name, 'gitdir'), 'utf8').trim(); } catch { continue; }
+				if (named && real(named) === want) { registered = true; break; }
+			}
+		} catch {
+			registered = false;
+		}
+		if (!registered) {
+			fatal(
+				`--worktree ${worktree} is not a worktree of the main checkout ${top}, so its start-gate record does not apply.`,
+				'Create the worktree from this checkout (git worktree add), or pass --base refs/remotes/origin/<default>.',
+			);
+		}
+	}
+	const roots = [real(top)];
 	const named = new Set();
 	for (const n of issues) {
 		for (const r of roots) {

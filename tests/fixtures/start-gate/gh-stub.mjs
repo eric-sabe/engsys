@@ -9,8 +9,9 @@
 //            { "prs": [{ "number", "headRefName", "isCrossRepository" }], "prError": "<stderr text>",
 //              "markdown": { "<body>": "<html>" }, "markdownError": "<stderr text>",
 //              "bare": "<path of the bare origin, whose branches GitHub's /branches/<b> answers>" }
-//            A `prs` entry may also carry `user` ({ login, id, type }), `files` ([{ filename, status, previous_filename }])
-//            and `state`, which GET /repos/<repo>/pulls/<n> and its /files answer (#371).
+//            A `prs` entry may also carry `user` ({ login, id, type }), `files` ([{ filename, status, previous_filename }]),
+//            `state`, `baseRefName` (default trunk) and `baseRepo`, which GET /repos/<repo>/pulls/<n> and its /files
+//            answer (#371).
 //   IC_LOG   every invocation's argv is appended as one JSON line.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -71,7 +72,8 @@ if (argv[0] === 'api' && argv[1] === '-i' && /^\/repos\/[^/]+\/[^/]+\/branches\/
       const json = m[3]
         ? files
         : { number: pr.number, state: pr.state ?? 'open', user: pr.user ?? { login: 'solo', id: 42, type: 'User' }, changed_files: files.length,
-          head: { ref: pr.headRefName, repo: { full_name: pr.isCrossRepository ? 'fork/widget' : m[1] } } };
+          head: { ref: pr.headRefName, repo: { full_name: pr.isCrossRepository ? 'fork/widget' : m[1] } },
+          base: { ref: pr.baseRefName ?? 'trunk', repo: { full_name: pr.baseRepo ?? m[1] } } };
       fs.writeSync(1, `HTTP/2.0 200 X\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(json)}`);
       process.exit(0);
     }

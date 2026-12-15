@@ -27,7 +27,8 @@ how confident a disposition looks.
 - The config exists — see **Config location** below (start from `config.example.yml`
   next to this file). **Read it first** — it defines the repo, ledger issue,
   watch-surface poll intervals, the `phase` gate, disposition class lists,
-  routing, the escalation channel, and `operators_team` or `operators` (§ Operator gates).
+  routing, and the escalation channel. It does not name the operators: gate-check reads them from the repo's
+  operator source (§ Operator gates); this file's `operators_team` and `operators` can only narrow it.
 - **Config location**: `.claude/maintenance-monster.yml` in this repo if it exists;
   otherwise `maintenance-monster.yml` in the **fleet config dir** named in your session
   context — a line like `fleet config dir: /abs/path`, usually passed as this
@@ -671,8 +672,14 @@ with a tier alias.
 Same mechanism as **§ Operator gates in
 [<engsys-root>/skills/merge-monster/SKILL.md](../../merge-monster/SKILL.md)**
 (scripts `<engsys-root>/skills/merge-monster/scripts/gate-request.sh` and
-`gate-check.sh`, rules in `docs/gate-check.md`), with your config's
-`operators_team` (or `operators` list). Gated here:
+`gate-check.sh`, rules in `docs/gate-check.md`). The operators come from the
+repo's one operator source, the one merge preflight uses: `operators` or
+`operators_team` in `.claude/merge-monster.yml` or `.claude/engsys-operators.yml`
+on the default branch, or the host Merge Monster config. `maintenance-monster.yml`
+is not an operator source; its `operators_team` and `operators` only narrow it,
+as `--operators-team` / `--operators`. With no source on the default branch the
+verdict's `operator_source` says `gh user default` and every gate stays shut:
+commit the operator file. Gated here:
 
 | Act | `--kind` | Thread | Human does |
 |---|---|---|---|

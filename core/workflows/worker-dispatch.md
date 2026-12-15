@@ -66,8 +66,13 @@ package and build a new one; never re-run it.
 to `refs/remotes/origin/<default>`, `<default>` being the `base.default_branch`
 the start gate recorded for the package's issues; with no `--base` and no record
 it refuses to build rather than assume `main`. The record is read only from the
-main checkout's `tmp/`, never from the worktree or the current directory, which
-a worker can write (#371).
+main checkout's `tmp/`, never from the worktree, which a worker can write (#371).
+The main checkout is worker-package's own working directory: run it from the
+main checkout with `--worktree <path>`, as above. It refuses when that directory
+is not a main checkout, or when `--worktree` is not that checkout or one of its
+registered worktrees. This holds against a worker that rewrites its worktree's
+`.git` file to name another repository whose `tmp/` holds a record of its
+choosing; it does not hold against a worker that can write the main checkout.
 
 **Only this package is watched.** worker-run watches this package's files and
 the files of the packages already under `tmp/worker-package/`; a new file a

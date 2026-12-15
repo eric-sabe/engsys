@@ -45,7 +45,7 @@
 // and resolves its own copy of the issue and is the authority.
 //
 // NA-IG-10: every git, gh and node spawn is execFile with an argument array and scrubbedGitEnv() plus
-// GIT_NO_REPLACE_OBJECTS=1; the issue number, repo, branch and slug are validated before they reach argv, and
+// GIT_NO_REPLACE_OBJECTS=1 and no grafts file; the issue number, repo, branch and slug are validated before they reach argv, and
 // nothing reaches a shell string.
 
 import { execFile } from 'node:child_process';
@@ -121,8 +121,12 @@ const MAX_G3 = 5;
 // ---------------------------------------------------------------------------------------------
 
 /** Run `file args` and resolve { code, stdout, stderr } whatever happens; never rejects. */
-/** The environment of every child: repo-location variables scrubbed, and `refs/replace/*` never honoured. */
-const childEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' });
+/**
+ * The environment of every child: repo-location variables scrubbed, `refs/replace/*` never honoured, and no grafts
+ * file (review-435 M1: git honours <git-dir>/info/grafts even with GIT_NO_REPLACE_OBJECTS, so a worker could move the
+ * merge base past an undeclared file). The same value land-spec and explore-start use.
+ */
+const childEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' });
 
 function run(file, args, { cwd, env, timeout = 120000 }) {
   return new Promise((resolve) => {
@@ -286,18 +290,22 @@ export function isSpecHead(head, slug) {
 
 /**
  * May open PR `number` stand for the spec in G1 (#371, operator decision 2026-12-15)? It must be the shape
- * land-spec.mjs makes, an open same-repo `spec/<slug>` branch changing exactly one file, `specPath` (added or
- * modified, no rename), and its author must pass issue-contract's author rule (authorTrust) under the
+ * land-spec.mjs makes, an open same-repo `spec/<slug>` branch into the default branch `def`, changing exactly one
+ * file, `specPath` (added or modified, no rename), and its author must pass issue-contract's author rule (authorTrust) under the
  * loadOperatorConfig source: an operator, or a registered fleet App or trusted_apps bot. A team member's membership
  * and a pinned App's id are read live, as issue-contract reads them.
  * → { ok: true } | { ok: false, why } | { error } (a read failed, or the author cannot be decided)
  */
-async function specPrQualifies({ api, repo, number, specPath, slug, config }) {
+async function specPrQualifies({ api, repo, number, specPath, slug, config, def }) {
   const pr = await api.request('GET', `/repos/${repo}/pulls/${number}`);
   if (pr.status !== 200) return { error: `GET /repos/${repo}/pulls/${number} gave HTTP ${pr.status}` };
   const j = pr.json ?? {};
   if (j.state !== 'open' || String(j.head?.repo?.full_name ?? '').toLowerCase() !== repo.toLowerCase() || !isSpecHead(j.head?.ref, slug)) {
     return { ok: false, why: 'not an open spec branch of this repository' };
+  }
+  // Merging it must land the spec on the default branch (review-435 M3): a PR retargeted elsewhere does not approve it.
+  if (j.base?.ref !== def || String(j.base?.repo?.full_name ?? '').toLowerCase() !== repo.toLowerCase()) {
+    return { ok: false, why: `its base is not ${def} of this repository` };
   }
   const files = await api.request('GET', `/repos/${repo}/pulls/${number}/files?per_page=100`);
   if (files.status !== 200 || !Array.isArray(files.json)) return { error: `GET /repos/${repo}/pulls/${number}/files gave HTTP ${files.status}` };
@@ -337,7 +345,7 @@ async function specPrQualifies({ api, repo, number, specPath, slug, config }) {
  * before a qualifying PR is found is an error, so G1b ("has no open PR") is never a guess.
  * → { pr: number|null, error?: string }
  */
-async function findSpecPr({ repo, slug, specPath, cwd, env }) {
+async function findSpecPr({ repo, slug, specPath, def, cwd, env }) {
   const r = await run(resolveGh(env), ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '1000', '--json', 'number,headRefName,isCrossRepository'], { cwd, env, timeout: 60000 });
   if (r.code !== 0) return { pr: null, error: oneLine(r.stderr) || `gh pr list exited ${r.code}` };
   let list;
@@ -354,7 +362,7 @@ async function findSpecPr({ repo, slug, specPath, cwd, env }) {
   if (config?.status !== 'ok') return { pr: null, error: `the operator source cannot be read, so no spec PR author can be checked: ${oneLine(config?.detail, 200)}` };
   for (const number of numbers) {
     let q;
-    try { q = await specPrQualifies({ api, repo, number, specPath, slug, config }); } catch (e) { q = { error: oneLine(e?.message || e) }; }
+    try { q = await specPrQualifies({ api, repo, number, specPath, slug, config, def }); } catch (e) { q = { error: oneLine(e?.message || e) }; }
     if (q.error) return { pr: null, error: q.error };
     if (q.ok) return { pr: number };
   }
@@ -415,7 +423,9 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
     sensitiveGlobs = sg.globs;
   }
   const saved = process.env.GIT_NO_REPLACE_OBJECTS;
+  const savedGraft = process.env.GIT_GRAFT_FILE;
   process.env.GIT_NO_REPLACE_OBJECTS = '1'; // verifyContract's diff and test-file scan run git in this process
+  process.env.GIT_GRAFT_FILE = '/dev/null/no-grafts';
   let res;
   try {
     res = verifyContract({
@@ -425,6 +435,7 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
     });
   } finally {
     if (saved === undefined) delete process.env.GIT_NO_REPLACE_OBJECTS; else process.env.GIT_NO_REPLACE_OBJECTS = saved;
+    if (savedGraft === undefined) delete process.env.GIT_GRAFT_FILE; else process.env.GIT_GRAFT_FILE = savedGraft;
   }
   out.write(`${JSON.stringify({ ...res, base: { default_branch: def, sha: base } }, null, 2)}\n`);
   for (const w of res.warnings) err.write(`start-gate: warning: ${w}\n`);
@@ -621,7 +632,7 @@ export async function main(argv, { out = process.stdout, err = process.stderr, e
       return rc;
     }
     for (const p of missing) {
-      const { pr, error } = await findSpecPr({ repo, slug: specSlug(p), specPath: p, cwd: root, env });
+      const { pr, error } = await findSpecPr({ repo, slug: specSlug(p), specPath: p, def, cwd: root, env });
       // A failed lookup checked nothing, so it says only that: G1b ("has no open PR") would be a guess.
       if (error) err.write(`start-gate: ${p} is not on ${def}, and the spec PR lookup failed: ${error}\n`);
       else err.write(`${pr ? MESSAGES.G1(n, pr) : MESSAGES.G1b(n, p, def)}\n`);

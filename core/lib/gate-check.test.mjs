@@ -907,6 +907,12 @@ describe('M3: dismissed change requests', () => {
     assert.equal(v.status, 'approved');
   });
 
+  test('review-431 I1: a dismissal by an operator outside --operators\' approvers still counts (the flag narrows approvals only)', () => {
+    const cr = review(MALLORY, 'DISMISSED', SHA, T(6));
+    const v = evaluateGate(prFacts([req()], { reviews: [review(ALICE, 'APPROVED', SHA, T(5)), cr], dismissals: dismissal(cr, BOB) }), OPTS(G, 'merge', { approverIds: [101] }));
+    assert.equal(v.status, 'approved', v.reason);
+  });
+
   test('a dismissal by the checking identity does not count, even if it is an operator', () => {
     const cr = review(MALLORY, 'DISMISSED', SHA, T(6));
     const v = evaluateGate(
@@ -1222,6 +1228,11 @@ describe('engsys#370: the operator flags only narrow the operator source', () =>
     for (const u of [ALICE, BOB, MALLORY]) routes[`GET /user/${u.id}`] = { status: 200, json: { login: u.login, id: u.id, type: 'User' } };
     return routes;
   };
+  /** GET /user/{id} for the test users, which a team-source --operators entry is checked against (review-431 M1). */
+  const withUsers = (routes) => {
+    for (const u of [ALICE, BOB, MALLORY]) routes[`GET /user/${u.id}`] = { status: 200, json: { login: u.login, id: u.id, type: 'User' } };
+    return routes;
+  };
   const run = async (argv, routes, cfg) => {
     const api = fakeApi(routes);
     const out = sink();
@@ -1240,9 +1251,9 @@ describe('engsys#370: the operator flags only narrow the operator source', () =>
     assert.match(mixed.err, /warning: ignored --operators mallory:103/);
     assert.ok(!mixed.api.calls.includes('GET /user/103'), 'the ignored entry is never looked up');
     // With a team source the flag narrows to members: a listed non-member still does not count.
-    const team = await run(ARGS('--operators', 'mallory:103'), prRoutes([requestComment(G, 'deploy'), comment(MALLORY, `/approve ${G}`, T(5))]), { operatorsTeam: TEAM });
+    const team = await run(ARGS('--operators', 'mallory:103'), withUsers(prRoutes([requestComment(G, 'deploy'), comment(MALLORY, `/approve ${G}`, T(5))])), { operatorsTeam: TEAM });
     assert.equal(team.code, EXIT.WAITING);
-    assert.match(team.verdict.operator_source, /narrowed to account ids 103/);
+    assert.match(team.verdict.operator_source, /approvals only from account ids 103/);
     // A team flag can never name another team.
     const evilRoutes = prRoutes([requestComment(G, 'deploy'), comment(MALLORY, `/approve ${G}`, T(5))]);
     evilRoutes['GET /orgs/acme/teams/evil'] = { status: 200, json: { slug: 'evil' } };
@@ -1262,10 +1273,10 @@ describe('engsys#370: the operator flags only narrow the operator source', () =>
     assert.equal(list.verdict.operator_flags_ignored, undefined, 'nothing ignored: bob is an operator');
     const listBob = await run(ARGS('--operators', 'bob:102'), listRoutes([BOB]), { operators: ['alice:101', 'bob:102'] });
     assert.equal(listBob.code, EXIT.APPROVED, 'positive control: the kept operator approves');
-    const team = await run(ARGS('--operators', 'bob:102'), prRoutes([requestComment(G, 'deploy'), comment(ALICE, `/approve ${G}`, T(5))], { members: { alice: ACTIVE } }), { operatorsTeam: TEAM });
+    const team = await run(ARGS('--operators', 'bob:102'), withUsers(prRoutes([requestComment(G, 'deploy'), comment(ALICE, `/approve ${G}`, T(5))], { members: { alice: ACTIVE } })), { operatorsTeam: TEAM });
     assert.equal(team.code, EXIT.WAITING, 'alice is an active member, but the flag left her out');
-    assert.ok(!team.api.calls.some((c) => c.endsWith('/memberships/alice')), 'a narrowed-out account costs no membership read');
-    const teamBob = await run(ARGS('--operators', 'bob:102'), prRoutes([requestComment(G, 'deploy'), comment(BOB, `/approve ${G}`, T(5))], { members: { bob: ACTIVE } }), { operatorsTeam: TEAM });
+    assert.match(JSON.stringify(team.verdict.ignored), /not among the approvers --operators kept/);
+    const teamBob = await run(ARGS('--operators', 'bob:102'), withUsers(prRoutes([requestComment(G, 'deploy'), comment(BOB, `/approve ${G}`, T(5))], { members: { bob: ACTIVE } })), { operatorsTeam: TEAM });
     assert.equal(teamBob.code, EXIT.APPROVED, 'positive control: a listed active member approves');
   });
 
@@ -1306,7 +1317,7 @@ describe('engsys#370: the operator flags only narrow the operator source', () =>
 
   test('AC4: request names the operators the check accepts, narrowed the same way', async () => {
     const req = async (flags, cfg) => {
-      const api = fakeApi({ [`GET /repos/${REPO}/issues/${PR}/comments`]: [] });
+      const api = fakeApi(withUsers({ [`GET /repos/${REPO}/issues/${PR}/comments`]: [] }));
       const out = sink();
       const code = await main(['request', '--repo', REPO, '--pr', String(PR), '--kind', 'deploy', '--target', TGT, '--what', 'deploy', '--gate', G, ...flags, '--dry-run'], { api, out, err: sink(), loadOperators: SOURCE(cfg) });
       assert.equal(code, 0);
@@ -1327,28 +1338,91 @@ describe('engsys#370: the operator flags only narrow the operator source', () =>
     assert.deepEqual(api.calls, []);
   });
 
+  test('review-431 I1: --operators narrows approvals only; a deny from a narrowed-out operator still closes the gate', async () => {
+    const cs = () => [comment(BOB, `/deny ${G} no`, T(4)), comment(ALICE, `/approve ${G}`, T(5))];
+    const listOf = () => { const r = prRoutes([requestComment(G, 'deploy'), ...cs()]); return withUsers(r); };
+    const whole = await run(ARGS(), listOf(), { operators: ['alice:101', 'bob:102'] });
+    assert.equal(whole.code, EXIT.DENIED, 'control: unflagged, bob\'s deny closes the gate');
+    const list = await run(ARGS('--operators', 'alice:101'), listOf(), { operators: ['alice:101', 'bob:102'] });
+    assert.equal(list.code, EXIT.DENIED, 'list source: narrowing to alice does not drop bob\'s deny');
+    assert.equal(list.verdict.denial.actor, 'bob');
+    const teamOf = () => withUsers(prRoutes([requestComment(G, 'deploy'), ...cs()], { members: { alice: ACTIVE, bob: ACTIVE } }));
+    const team = await run(ARGS('--operators', 'alice:101'), teamOf(), { operatorsTeam: TEAM });
+    assert.equal(team.code, EXIT.DENIED, 'team source: the same');
+    assert.ok(team.api.calls.includes('GET /orgs/acme/teams/fleet-operators/memberships/bob'), 'the denier\'s membership is read');
+  });
+
+  test('review-431 I2: the verdict says where the operators came from, with the source\'s warnings', async () => {
+    const dflt = await run(ARGS(), listRoutes([ALICE]), { source: 'gh_user', operators: ['alice:101'], warnings: ['operator_source_default'] });
+    assert.match(dflt.verdict.operator_source, /^operators allowlist \(gh user default: no operator config on the default branch\)$/);
+    assert.deepEqual(dflt.verdict.operator_source_warnings, ['operator_source_default']);
+    assert.match(dflt.err, /warning: operator_source_default: the gh user running the check is the sole operator.*maintenance-monster\.yml is not an operator source/);
+    const file = await run(ARGS(), listRoutes([ALICE]), { source: 'engsys_operators', files: ['acme/app@main:.claude/engsys-operators.yml'], operators: ['alice:101'] });
+    assert.equal(file.verdict.operator_source, 'operators allowlist (engsys-operators.yml: acme/app@main:.claude/engsys-operators.yml)');
+    assert.equal(file.verdict.operator_source_warnings, undefined);
+    const errored = await run(['check', '--repo', REPO, '--pr', String(PR), '--gate', G, '--requester', BOT.login, '--kind', 'deploy', '--target', TGT], { ...listRoutes([]), [`GET /repos/${REPO}/pulls/${PR}`]: { status: 502, json: {} } }, { source: 'gh_user', operators: ['alice:101'], warnings: ['operator_source_default'] });
+    assert.equal(errored.verdict.status, 'error');
+    assert.equal(errored.verdict.operator_source, 'gh user default: no operator config on the default branch', 'an error verdict says it too');
+    const req = await (async () => {
+      const out = sink();
+      await main(['request', '--repo', REPO, '--pr', String(PR), '--kind', 'deploy', '--target', TGT, '--what', 'x', '--gate', G, '--dry-run'], { api: fakeApi({ [`GET /repos/${REPO}/issues/${PR}/comments`]: [] }), out, err: sink(), loadOperators: SOURCE({ source: 'gh_user', operators: ['alice:101'], warnings: ['operator_source_default'] }) });
+      return JSON.parse(out.text);
+    })();
+    assert.deepEqual([req.operator_source, req.operator_source_warnings], ['gh user default: no operator config on the default branch', ['operator_source_default']]);
+  });
+
+  test('review-431 M1: a team-source --operators entry must be its account\'s live login, so the request and the check agree', async () => {
+    for (const flag of ['mallory:101', 'alice:999']) {
+      const routes = withUsers(prRoutes([requestComment(G, 'deploy'), comment(ALICE, `/approve ${G}`, T(5))], { members: { alice: ACTIVE } }));
+      const r = await run(ARGS('--operators', flag), routes, { operatorsTeam: TEAM });
+      assert.equal(r.code, EXIT.ERROR, flag);
+      assert.match(r.err, new RegExp(`--operators ${flag}: account ${flag.split(':')[1]} is (@alice|not a live User), so the request and the check would name different people`));
+      const out = sink();
+      const err = sink();
+      const code = await main(['request', '--repo', REPO, '--pr', String(PR), '--kind', 'deploy', '--target', TGT, '--what', 'x', '--gate', G, '--operators', flag, '--dry-run'], { api: fakeApi(withUsers({ [`GET /repos/${REPO}/issues/${PR}/comments`]: [] })), out, err, loadOperators: SOURCE({ operatorsTeam: TEAM }) });
+      assert.equal(code, EXIT.ERROR, `request ${flag}`);
+      assert.equal(out.text, '', 'nothing rendered');
+    }
+    const capital = withUsers(prRoutes([requestComment(G, 'deploy'), comment(ALICE, `/approve ${G}`, T(5))], { members: { alice: ACTIVE } }));
+    capital['GET /user/101'] = { status: 200, json: { login: 'Alice', id: 101, type: 'User' } };
+    const ok = await run(ARGS('--operators', 'alice:101'), capital, { operatorsTeam: TEAM });
+    assert.equal(ok.code, EXIT.APPROVED, 'positive control: the live login, in any case');
+    const down = await run(ARGS('--operators', 'alice:101'), { ...prRoutes([requestComment(G, 'deploy')]), 'GET /user/101': { status: 502, json: {} } }, { operatorsTeam: TEAM });
+    assert.equal(down.code, EXIT.ERROR, 'an unreadable account fails closed');
+  });
+
+  test('request checks --kind and --target before reading the operator source', async () => {
+    const err = sink();
+    assert.equal(await main(['request', '--repo', REPO, '--pr', String(PR), '--what', 'x'], { api: {}, out: sink(), err, loadOperators: () => assert.fail('the source is read after the input checks') }), EXIT.ERROR);
+    assert.match(err.text, /request needs --kind and --target/);
+  });
+
   test('narrowOperatorSource: never widens, throws on a malformed flag or source', () => {
-    assert.deepEqual(narrowOperatorSource({ operators: ['alice:101'] }), { operatorsTeam: null, operators: ['alice:101'], restrictIds: null, restrictEntries: null, ignored: [] });
-    assert.deepEqual(narrowOperatorSource({ operators: ['alice:101', 'bob:102'] }, { operators: 'Alice2:101' }).operators, ['alice:101'], 'matched by id, labelled from the source');
+    assert.deepEqual(narrowOperatorSource({ operators: ['alice:101'] }), { operatorsTeam: null, operators: ['alice:101'], approverIds: null, approverEntries: null, ignored: [] });
+    const n = narrowOperatorSource({ operators: ['alice:101', 'bob:102'] }, { operators: 'Alice2:101' });
+    assert.deepEqual(n.operators, ['alice:101', 'bob:102'], 'the source stays whole: denies are judged against it');
+    assert.deepEqual([n.approverIds, n.approverEntries.map((e) => e.login)], [[101], ['alice']], 'approvers matched by id, labelled from the source');
     assert.equal(narrowOperatorSource({ operatorsTeam: TEAM }, { operatorsTeam: TEAM.toUpperCase() }).ignored.length, 0, 'the same team in another case');
     assert.throws(() => narrowOperatorSource({ operators: [] }), /names no operator/);
     assert.throws(() => narrowOperatorSource({ operatorsTeam: TEAM }, { operatorsTeam: 'no-slash' }), /org\/team-slug/);
     assert.throws(() => narrowOperatorSource({ operatorsTeam: TEAM }, { operators: 'alice' }), /login:numeric-id/);
   });
 
-  test('evaluateGate applies the restriction itself, even to an active member', () => {
+  test('evaluateGate applies the restriction itself, to approvals only', () => {
     const facts = prFacts([requestComment(G, 'deploy'), comment(ALICE, `/approve ${G}`, T(5))]);
     const opts = { gate: G, operatorsTeam: TEAM, requester: BOT.login, kind: 'deploy', target: TGT };
     assert.equal(evaluateGate(facts, opts).status, 'approved', 'positive control: alice is an active member');
-    const v = evaluateGate(facts, { ...opts, restrictIds: [102] });
+    const v = evaluateGate(facts, { ...opts, approverIds: [102] });
     assert.equal(v.status, 'waiting');
-    assert.match(JSON.stringify(v.ignored), /not among the accounts --operators kept/);
+    assert.match(JSON.stringify(v.ignored), /not among the approvers --operators kept/);
+    const denied = evaluateGate(prFacts([requestComment(G, 'deploy'), comment(BOB, `/deny ${G} no`, T(4)), comment(ALICE, `/approve ${G}`, T(5))]), { ...opts, approverIds: [101] });
+    assert.equal(denied.status, 'denied', 'bob is outside the approvers but still an operator: his deny counts');
   });
 
   test('checkGate refuses a malformed restriction before any API call', async () => {
     const api = { request: () => assert.fail('API called'), graphql: () => assert.fail('API called') };
-    for (const restrictIds of [[], ['101'], [0], 'x']) {
-      assert.equal((await checkGate(api, { ...CHECK(G, 'deploy'), restrictIds })).status, 'error', JSON.stringify(restrictIds));
+    for (const approverIds of [[], ['101'], [0], 'x']) {
+      assert.equal((await checkGate(api, { ...CHECK(G, 'deploy'), approverIds })).status, 'error', JSON.stringify(approverIds));
     }
   });
 });

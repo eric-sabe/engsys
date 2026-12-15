@@ -2283,6 +2283,24 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     }
   });
 
+  it('#371 review M1: an info/grafts file cannot move the merge base of base...HEAD past an undeclared file', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBranch(sb.repo, { 'core/lib/a.mjs': 'export const a = 1;\n' });
+      const tip = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      fs.mkdirSync(path.join(sb.repo, '.git', 'info'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, '.git', 'info', 'grafts'), `${tip} ${evil}\n`);
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git follows the graft');
+      assert.equal(process.env.GIT_GRAFT_FILE, undefined, 'the caller set nothing: contract-check turns grafts off itself');
+      const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(r.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(r.undeclaredTouches));
+    } finally {
+      sb.done();
+    }
+  });
+
   it('M2 (#407): each unnamed file\'s error gives the exact path to write, and says when the body used a short name or a sibling', () => {
     const files = ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'core/lib2/issue-contract.mjs', 'docs/x.md'];
     const r = check('### Co-commit justification\n\n- `SKILL.md` and `merge-monster/SKILL.md`: the docs.\n- `core/lib2/issue-contract.mjs` and its test: the fix.\n', files);

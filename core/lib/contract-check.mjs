@@ -1154,7 +1154,9 @@ export function recordedBaseProblem(root, { default_branch: branch, sha }, { pha
 /** A full commit SHA (SHA-1 or SHA-256). */
 const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** git reads that must never follow `refs/replace/*` (a replace ref would swap the object a SHA names). */
-const NO_REPLACE = Object.freeze({ GIT_NO_REPLACE_OBJECTS: '1' });
+// No replace refs and no grafts file: git honours <git-dir>/info/grafts even with GIT_NO_REPLACE_OBJECTS=1, and a graft
+// can move the merge base of `<base>...HEAD` past a commit (review-435 M1).
+const NO_REPLACE = Object.freeze({ GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' });
 
 /**
  * Why `ref` is not acceptable as a base, or null when it is. A base is a full commit SHA or a fully qualified

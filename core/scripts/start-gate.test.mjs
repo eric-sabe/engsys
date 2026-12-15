@@ -576,6 +576,30 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
     }
   });
 
+  test('#371 review M1: an info/grafts file cannot move the merge base past an undeclared file', () => {
+    const sb = prSandbox();
+    try {
+      sb.commit({ 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': TIER_S('shipped', 'S', undefined, 'Shipped in #12.') });
+      const before = sb.gate(PR());
+      assert.equal(before.code, 1, before.stderr);
+      assert.deepEqual(json(before).undeclaredTouches, ['evil/x.sh']);
+      // The worker grafts trunk's real tip onto the commit that adds evil/x.sh: plain git now sees that commit as
+      // already on trunk, so `trunk...HEAD` would leave it out.
+      const tip = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      const gitDir = gitC(sb.repo, ['rev-parse', '--absolute-git-dir']).trim();
+      fs.mkdirSync(path.join(gitDir, 'info'), { recursive: true });
+      fs.writeFileSync(path.join(gitDir, 'info', 'grafts'), `${tip} ${evil}\n`);
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: the graft does move plain git\'s merge base');
+      const after = sb.gate(PR());
+      assert.equal(after.code, 1, after.stderr);
+      assert.deepEqual(json(after).undeclaredTouches, ['evil/x.sh'], 'the gate ignores the graft');
+    } finally {
+      sb.done();
+    }
+  });
+
   test('round 4 N10: a base equal to HEAD (no commits on the branch, or origin moved to HEAD) is exit 1, never a pass', () => {
     const sb = prSandbox();
     try {
@@ -1123,11 +1147,19 @@ describe('#371: G1 names only a land-spec-shaped spec PR from an operator or a r
   test('the PR is read again through the REST API: a fork head, a closed PR or another head there is not named', () => {
     const base = { number: 9, headRefName: 'spec/demo', isCrossRepository: false };
     const rest = (over) => ({ more: { rest: { '/repos/acme/widget/pulls/9': { status: 200, json: {
-      number: 9, state: 'open', user: { login: 'solo', id: 42, type: 'User' }, changed_files: 1, head: { ref: 'spec/demo', repo: { full_name: 'acme/widget' } }, ...over } } } } });
+      number: 9, state: 'open', user: { login: 'solo', id: 42, type: 'User' }, changed_files: 1, head: { ref: 'spec/demo', repo: { full_name: 'acme/widget' } },
+      base: { ref: 'trunk', repo: { full_name: 'acme/widget' } }, ...over } } } } });
     assert.equal(gate([base], rest({})), G1(9), 'positive control: the same answer, written out, is named');
     assert.equal(gate([base], rest({ head: { ref: 'spec/demo', repo: { full_name: 'mallory/widget' } } })), G1B);
     assert.equal(gate([base], rest({ state: 'closed' })), G1B);
     assert.equal(gate([base], rest({ head: { ref: 'feature/x', repo: { full_name: 'acme/widget' } } })), G1B);
+  });
+
+  test('#371 review M3: a spec PR retargeted to another base branch or repository is not named', () => {
+    const pr = { number: 9, headRefName: 'spec/demo', isCrossRepository: false };
+    assert.equal(gate([pr]), G1(9), 'control: base trunk of acme/widget');
+    assert.equal(gate([{ ...pr, baseRefName: 'release' }]), G1B);
+    assert.equal(gate([{ ...pr, baseRepo: 'mallory/widget' }]), G1B);
   });
 
   test('when no open PR qualifies, G1b prints with its current wording', () => {

@@ -81,18 +81,19 @@ fix_attempts_max: 2 # fix-agent dispatches per finding before escalating
 suppression:
   signoff_label: risk-accepted # the visible record of a VERIFIED risk-accepted gate; a label alone approves nothing
 
-# GitHub team (org/team-slug) whose members approve operator gates on GitHub
-# (risk acceptance, expert-assisted and never-auto handoffs). Checked live by
-# merge-monster/scripts/gate-check.sh (docs/gate-check.md). Unset → every gate
-# stays shut (fail closed). The gh identity needs org Members: read.
-operators_team: "" # e.g. acme/fleet-operators
-# For a user-owned repo (no teams): list operators as login:account-id instead
-# (id from `gh api users/<login> --jq .id`; matching is by id, so a rename or a
-# squatted old login can't change who approves). Used only when operators_team is
-# empty; each id is checked live (GET /user/{id} is a User). Neither set → fail
-# closed. Use a closed, owner-managed team with no child teams: members of child
-# teams count as team members.
-operators: [] # e.g. [alice:1234567, bob:7654321]
+# Who approves operator gates on GitHub (risk acceptance, expert-assisted and
+# never-auto handoffs) is NOT set here. gate-check reads it from the repo's one
+# operator source, the one merge preflight uses (docs/gate-check.md): `operators`
+# or `operators_team` in .claude/merge-monster.yml or .claude/engsys-operators.yml
+# on the default branch, read through the GitHub API, or the host Merge Monster
+# config. Put the operators there. With none, the gh user running the check is
+# the sole operator, and it can never approve its own gate, so every gate stays
+# shut and the verdict says `gh user default`.
+# The two keys below may only NARROW that source, passed to gate-check.sh as
+# --operators-team / --operators: an entry that is not in the source is ignored
+# and reported, never added. Leave them empty to use the source whole.
+operators_team: "" # e.g. acme/fleet-operators (must be the source's own team)
+operators: [] # e.g. [alice:1234567] (login:account-id, each in the source)
 
 # Standing false-positive policies (optional; omit to keep every dismissal behind `risk-accepted`).
 # The operator signs off ONCE, on a reviewed change that adds the policy, instead of per alert.

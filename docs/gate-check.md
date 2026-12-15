@@ -177,13 +177,21 @@ Both commands read the operator source themselves (engsys#370), from issue-contr
 `.claude/merge-monster.yml` or `.claude/engsys-operators.yml` on the default branch, read through the
 GitHub API, plus the host Merge Monster config (`ENGSYS_MM_CONFIG`, or the fleet config directory
 copy), which may replace the committed list (#419); with neither, the authenticated `gh` user. An
-unreadable source is exit 1. The operator flags only narrow that source:
+unreadable source is exit 1. `maintenance-monster.yml` is not an operator source. The operator flags only
+narrow who may **approve**, never who may deny:
 - `--operators-team` that is not the source's team is ignored;
 - an `--operators` entry whose account id is not on a list source is ignored;
-- with a team source, `--operators` keeps only the listed accounts among the team's active members;
+- the kept `--operators` accounts are the only ones whose approval counts. A `/deny`, a change-request
+  dismissal and the self check are still judged against the whole source, so a flag can never turn a
+  denied gate into an approved one;
+- with a team source, each `--operators` entry must be the live login of its account id (`GET /user/{id}`),
+  else exit 1, so the request and the check name the same people;
 - a flag that keeps no operator is exit 1.
 Each ignored entry is printed as a warning and listed in `operator_flags_ignored`. With no flags the
-source is used whole, and the request names exactly the operators the check accepts.
+source is used whole, and the request names exactly the operators the check accepts. The verdict's
+`operator_source` says where the operators came from (`gh user default: no operator config on the
+default branch`, or the file), and the source's warnings, such as `operator_source_default`, are listed in
+`operator_source_warnings` and printed on stderr, so a gate that stays shut says why.
 
 `request` prints `{id, url, comment_id, author, owner}`; record `author` and pass it as `--requester` on
 every later check. `owner` (engsys#238): when `FEDERATION_FILE` names the fleet registry and the PR's
