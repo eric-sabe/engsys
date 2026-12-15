@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-14T06:29:47.803Z",
+  "generatedAt": "2026-12-15T06:20:55.402Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-14",
+    "to": "2026-12-15",
     "bucket": "week"
   },
   "repoCount": 55,
   "totals": {
-    "issuesOpened": 5024,
-    "issuesClosed": 4509,
-    "commits": 8700,
-    "prsMerged": 2850,
-    "locAdded": 5711266,
-    "locRemoved": 879943
+    "issuesOpened": 5051,
+    "issuesClosed": 4536,
+    "commits": 8746,
+    "prsMerged": 2860,
+    "locAdded": 5727521,
+    "locRemoved": 880160
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1168,14 +1168,14 @@
     },
     {
       "weekStart": "2026-12-14",
-      "issuesOpened": 0,
-      "issuesClosed": 3,
-      "commits": 4,
-      "prsMerged": 3,
-      "locAdded": 3985,
-      "locRemoved": 786,
-      "locAddedViaPR": 3985,
-      "locAddedDirect": 0,
+      "issuesOpened": 27,
+      "issuesClosed": 30,
+      "commits": 50,
+      "prsMerged": 13,
+      "locAdded": 20240,
+      "locRemoved": 1003,
+      "locAddedViaPR": 16330,
+      "locAddedDirect": 3910,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
       "agentCommits": 0,
@@ -1543,7 +1543,7 @@
     "2026-12-11": 185,
     "2026-12-12": 628,
     "2026-12-13": 40,
-    "2026-12-14": 4
+    "2026-12-14": 50
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -1589,11 +1589,11 @@
     "Python": 37223045,
     "JavaScript": 17036502,
     "HTML": 8707012,
-    "Shell": 6191693,
+    "Shell": 6192310,
     "Kotlin": 5354722,
     "Java": 4319841,
     "PLpgSQL": 4006644,
-    "Rust": 1622311,
+    "Rust": 2145449,
     "Bicep": 1132589,
     "Svelte": 1017111,
     "Swift": 911634,
@@ -1625,9 +1625,9 @@
         "issuesOpened": 96,
         "issuesClosed": 214,
         "commits": 366,
-        "prsMerged": 85,
-        "locAdded": 167726,
-        "locRemoved": 15857
+        "prsMerged": 82,
+        "locAdded": 167651,
+        "locRemoved": 15853
       },
       "series": [
         {
@@ -2737,11 +2737,11 @@
           "issuesOpened": 0,
           "issuesClosed": 3,
           "commits": 4,
-          "prsMerged": 3,
-          "locAdded": 3985,
-          "locRemoved": 786,
-          "locAddedViaPR": 3985,
-          "locAddedDirect": 0,
+          "prsMerged": 0,
+          "locAdded": 3910,
+          "locRemoved": 782,
+          "locAddedViaPR": 0,
+          "locAddedDirect": 3910,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
           "agentCommits": 0,
@@ -2781,12 +2781,12 @@
         "2026-12-06": 40,
         "2026-12-05": 28,
         "2026-12-04": 23,
-        "2026-12-14": 4,
         "2026-12-13": 17,
         "2026-12-12": 79,
         "2026-12-11": 32,
         "2026-12-10": 45,
-        "2026-12-09": 20
+        "2026-12-09": 20,
+        "2026-12-14": 4
       },
       "agentDaily": {
         "2026-10-18": 5,
@@ -50289,12 +50289,12 @@
       "_id": "45b5a317",
       "alias": "Lanky Raccoon",
       "totals": {
-        "issuesOpened": 67,
-        "issuesClosed": 67,
-        "commits": 216,
-        "prsMerged": 15,
-        "locAdded": 44492,
-        "locRemoved": 3403
+        "issuesOpened": 94,
+        "issuesClosed": 94,
+        "commits": 262,
+        "prsMerged": 28,
+        "locAdded": 60822,
+        "locRemoved": 3624
       },
       "series": [
         {
@@ -50353,18 +50353,38 @@
           "agentPrsReviewedByYou": 0,
           "agentLocAdded": 0,
           "agentLocRemoved": 0
+        },
+        {
+          "weekStart": "2026-12-14",
+          "issuesOpened": 27,
+          "issuesClosed": 27,
+          "commits": 46,
+          "prsMerged": 13,
+          "locAdded": 16330,
+          "locRemoved": 221,
+          "locAddedViaPR": 16330,
+          "locAddedDirect": 0,
+          "agentIssuesOpened": 0,
+          "agentIssuesClosed": 0,
+          "agentCommits": 0,
+          "agentPrsMerged": 0,
+          "agentPrsMergedByYou": 0,
+          "agentPrsReviewedByYou": 0,
+          "agentLocAdded": 0,
+          "agentLocRemoved": 0
         }
       ],
       "daily": {
         "2026-10-23": 22,
         "2026-10-22": 8,
         "2026-10-29": 87,
-        "2026-10-28": 99
+        "2026-10-28": 99,
+        "2026-12-14": 46
       },
       "agentDaily": {},
       "languages": {
-        "Rust": 1050789,
-        "Shell": 6065
+        "Rust": 1573927,
+        "Shell": 6682
       }
     },
     {
