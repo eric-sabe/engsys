@@ -60,6 +60,11 @@ export const MAX_FILES = 3000;
  */
 export const MAX_BLOB_READS = 100;
 export const TOO_MANY_SPECS = `too many spec files to validate: this PR needs more than ${MAX_BLOB_READS} spec reads through the contents API`;
+/**
+ * The most closing issues of this repository one run fetches (review-436 follow-up). Each costs several API calls to
+ * decide its trust, and a PR body can name up to 100, so past this the issue contract concludes failure unread.
+ */
+export const MAX_CLOSING_ISSUES = 20;
 /** The check run names (Architecture § 8, #372). */
 export const CHECK = Object.freeze({ GATED: 'spec gate: operator approval needed', SPEC: 'spec gate', CONTRACT: 'issue contract' });
 /** A spec_only path: a top-level docs/specs/<name>.md, as preflight's DOCS_ONLY_RE. */
@@ -245,6 +250,7 @@ async function issueContract({ api, gh, repo, pull, files, closing, env, cwd, bu
   try { source = await committedOperatorSource(api, repo); } catch (e) { return { failure: `the operator config on the default branch could not be read: ${e?.message ?? e}` }; }
   if (source.neutral) return { neutral: source.neutral };
   if (!closing.issues.length) return { neutral: 'the PR closes no issue of this repository, so there is no contract to check' };
+  if (closing.issues.length > MAX_CLOSING_ISSUES) return { tooManyClosing: closing.issues.length };
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-gate-home-'));
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-gate-run-'));
   try {
@@ -327,6 +333,9 @@ export function specGateRun({ gate, validation = { errors: [], warnings: [] }, e
  */
 export function contractRun(result) {
   if (result.neutral) return { name: CHECK.CONTRACT, conclusion: 'neutral', title: 'The issue contract was not checked', summary: result.neutral };
+  if (result.tooManyClosing) {
+    return { name: CHECK.CONTRACT, conclusion: 'failure', title: 'Too many closing issues to check', summary: `The issue contract does not pass: this PR closes ${Number(result.tooManyClosing)} issues of this repository, and it checks at most ${MAX_CLOSING_ISSUES} (each costs several API reads to decide its trust). None was fetched. Close fewer issues per PR.` };
+  }
   if (result.failure === TOO_MANY_SPECS) return { name: CHECK.CONTRACT, conclusion: 'failure', title: 'Too many spec files to validate', summary: `The issue contract does not pass: ${TOO_MANY_SPECS}. Split the PR.` };
   if (result.failure) return { name: CHECK.CONTRACT, conclusion: 'failure', title: 'The issue contract could not be checked', summary: `The issue contract could not be checked, so it does not pass: ${code(result.failure)}` };
   const v = result.verdict;

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CHECK, MAX_BLOB_READS, MAX_FILES, TOO_MANY_SPECS, classifySpecGate, code, main, report } from './spec-gate-report.mjs';
+import { CHECK, MAX_BLOB_READS, MAX_CLOSING_ISSUES, MAX_FILES, TOO_MANY_SPECS, classifySpecGate, code, main, report } from './spec-gate-report.mjs';
 
 const REPO = 'acme/widget';
 const BASE = 'b'.repeat(40);
@@ -338,6 +338,21 @@ describe('#372 review-436 fixes', () => {
     const fails = await run(world({ closing: [{ number: 1 }, { number: 2 }], issues: { 1: META1, 2: 'No meta here.' }, files: files('lib/outside.ts') }));
     assert.equal(fails.contract.conclusion, 'failure', 'a failing checked issue still fails');
     assert.match(fails.contract.summary, /\*\*Not checked\*\*.*#2/);
+  });
+});
+
+describe('#372 review-436 follow-up: the closing issue cap', () => {
+  test('more than MAX_CLOSING_ISSUES closing issues of this repository: failure, and no issue is fetched', async () => {
+    const many = (n) => Array.from({ length: n }, (_, i) => ({ number: i + 1 }));
+    const bodies = (n) => Object.fromEntries(many(n).map((c) => [c.number, META1]));
+    const over = await run(world({ closing: many(MAX_CLOSING_ISSUES + 1), issues: bodies(MAX_CLOSING_ISSUES + 1) }));
+    assert.deepEqual([over.contract.conclusion, over.contract.title], ['failure', 'Too many closing issues to check']);
+    assert.match(over.contract.summary, /this PR closes 21 issues of this repository, and it checks at most 20/);
+    assert.deepEqual(issueReads(over.calls), [], 'none was fetched');
+    const at = await run(world({ closing: many(MAX_CLOSING_ISSUES), issues: bodies(MAX_CLOSING_ISSUES) }));
+    assert.equal(at.contract.conclusion, 'success', 'control: 20 trusted closing issues are checked');
+    const foreign = await run(world({ closing: [...many(1), ...Array.from({ length: 30 }, (_, i) => ({ number: 100 + i, repo: 'other/repo' }))], issues: bodies(1) }));
+    assert.equal(foreign.contract.conclusion, 'success', 'closing issues of other repositories are never fetched, so they do not count');
   });
 });
 
