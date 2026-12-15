@@ -208,28 +208,52 @@ set +e; OUT="$(wpnb 244 --role implement --provider test --run-id nb4 --base -x 
 
 # #371 item 2: the record is read only from the main checkout's tmp/, never from the current directory or the
 # worktree, which a worker can write. A linked worktree with its own untracked layout stands in for the worker's.
+# worker-package runs from the main checkout (the conductor's cwd, worker-dispatch.md) with --worktree; review-435 M2:
+# the main checkout is that cwd, never what the worktree's .git file names.
 SHA40="$(printf 'a%.0s' $(seq 40))"
 git worktree add -q --detach "$T/wt"
 cp -R .claude docs "$T/wt/"
 mkdir -p "$T/wt/tmp" "$T/elsewhere/tmp"
-printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"evil","sha":"%s"}}' "$SHA40" > "$T/wt/tmp/issue-244.json"
-printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"evil","sha":"%s"}}' "$SHA40" > "$T/elsewhere/tmp/issue-244.json"
-wpwt() { local n="$1"; shift; (cd "$T/wt" && IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --repo acme/widget --issues "$n" "$@"); }
-set +e; OUT="$(wpwt 244 --role implement --provider test --run-id wt1 2>&1)"; rc=$?; set -e
+rec() { printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"%s","sha":"%s"}}' "$2" "$SHA40" > "$1/tmp/issue-244.json"; }
+rec "$T/wt" evil; rec "$T/elsewhere" evil
+wpmain() { local n="$1" wt="$2"; shift 2; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --worktree "$wt" --repo acme/widget --issues "$n" "$@"; }
+base_of() { node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('$1/tmp/worker-package/$2/manifest.json','utf8')).base)" 2>/dev/null; }
+set +e; OUT="$(wpmain 244 "$T/wt" --role implement --provider test --run-id wt1 2>&1)"; rc=$?; set -e
 if [ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" && [ ! -f "$T/wt/tmp/worker-package/wt1/manifest.json" ]; then
   say ok "#371: a record only in the worktree's tmp/ is ignored: NOT BUILT"
 else say no "#371: the worktree's record was read (rc $rc)"; fi
-set +e; OUT="$(cd "$T/elsewhere" && IC_STUB="$T/fx/244.json" node "$T/wt/.claude/scripts/worker-package.mjs" --worktree "$T/wt" --repo acme/widget --issues 244 --role implement --provider test --run-id wt2 2>&1)"; rc=$?; set -e
-if [ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT"; then
-  say ok "#371: a record in the current directory's tmp/ is ignored too"
-else say no "#371: the current directory's record was read (rc $rc)"; fi
-printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"trunk","sha":"%s"}}' "$SHA40" > tmp/issue-244.json
-OUT="$(wpwt 244 --role implement --provider test --run-id wt3 2>&1)" || { echo "$OUT"; exit 1; }
-if node -e "process.exit(JSON.parse(require('fs').readFileSync('$T/wt/tmp/worker-package/wt3/manifest.json','utf8')).base === 'refs/remotes/origin/trunk' ? 0 : 1)"; then
+for from in "$T/wt" "$T/elsewhere"; do
+  set +e; OUT="$(cd "$from" && IC_STUB="$T/fx/244.json" node "$T/proj/.claude/scripts/worker-package.mjs" --worktree "$T/wt" --repo acme/widget --issues 244 --role implement --provider test --run-id wt2 2>&1)"; rc=$?; set -e
+  if [ "$rc" -eq 2 ] && grep -q 'not running from a main checkout' <<<"$OUT"; then
+    say ok "#371: run from $(basename "$from") (not a main checkout): refused, its tmp/ record never read"
+  else say no "#371: run from $(basename "$from") was not refused (rc $rc)"; fi
+done
+rec "$T/proj" trunk
+OUT="$(wpmain 244 "$T/wt" --role implement --provider test --run-id wt3 2>&1)" || { echo "$OUT"; exit 1; }
+if [ "$(base_of "$T/wt" wt3)" = refs/remotes/origin/trunk ]; then
   say ok "#371: the main checkout's record is used (trunk), the worktree's (evil) ignored"
 else say no "#371: main checkout record not used"; fi
+# review-435 M2: the worker rewrites its worktree's .git file to name another repository, whose tmp/ says evil.
+git -C "$T" init -q evilrepo
+git -C "$T/evilrepo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m evil
+git -C "$T/evilrepo" remote add origin git@github.com:acme/widget.git
+mkdir -p "$T/evilrepo/tmp"; rec "$T/evilrepo" evil
+git -C "$T/evilrepo" worktree add -q --detach "$T/ewt"
+cp "$T/wt/.git" "$T/wt.git.saved"; cp "$T/ewt/.git" "$T/wt/.git"
+set +e; OUT="$(wpmain 244 "$T/wt" --role implement --provider test --run-id wt4 2>&1)"; rc=$?; set -e
+got="$(base_of "$T/wt" wt4)"
+if [ "$got" != refs/remotes/origin/evil ] && { [ "$rc" -ne 0 ] || [ "$got" = refs/remotes/origin/trunk ]; }; then
+  say ok "review-435 M2: a .git file redirected to another repository never picks the base (rc $rc, base ${got:-none})"
+else say no "review-435 M2: the redirected .git file picked the base ${got:-none} (rc $rc)"; fi
+cp "$T/wt.git.saved" "$T/wt/.git"
+cp -R .claude docs "$T/ewt/"
+set +e; OUT="$(wpmain 244 "$T/ewt" --role implement --provider test --run-id wt5 2>&1)"; rc=$?; set -e
+if [ "$rc" -eq 2 ] && grep -q 'is not a worktree of the main checkout' <<<"$OUT"; then
+  say ok "review-435 M2: a --worktree registered in another repository is refused"
+else say no "review-435 M2: a foreign worktree was accepted (rc $rc)"; fi
 rm -f tmp/issue-244.json
 git worktree remove --force "$T/wt"
+git -C "$T/evilrepo" worktree remove --force "$T/ewt"
 
 # Round 4 F3: under enforcement an implement package for an issue with no trusted meta is refused at build time
 # (worker-run would refuse the run); a review package, and the unenforced build, still go through.
