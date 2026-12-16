@@ -188,19 +188,32 @@ async function pool(suites, jobs, opts, results) {
   await Promise.all(Array.from({ length: Math.min(jobs, suites.length) }, worker));
 }
 
+// SUITES as the runner's suite records ({ cmd, serial, slow }), filtered by substring. `slow` is the mark's
+// seconds as a number (0 when unmarked), which is what the scheduler sorts on (engsys#437).
+export function suiteList(filters = [], list = SUITES) {
+  return list
+    .map(([cmd, opts = {}]) => ({ cmd, serial: opts.serial, slow: Number(opts.slow) || 0 }))
+    .filter(({ cmd }) => !filters.length || filters.some((f) => cmd.includes(f)));
+}
+
+// The order the parallel workers take the non-serial suites in: slow ones first, the highest `slow` seconds
+// first (a stable sort, so ties keep their order), then the rest in list order.
+export function parallelOrder(suites) {
+  const parallel = suites.filter((s) => !s.serial);
+  const slow = parallel.filter((s) => s.slow).sort((a, b) => Number(b.slow) - Number(a.slow));
+  return [...slow, ...parallel.filter((s) => !s.slow)];
+}
+
 // Run `suites` ({ cmd, serial?, slow? }) and return their results in the order given. jobs === 1: one at a
-// time, in order, output live. Otherwise: the non-serial suites on `jobs` workers (slow ones first, the
-// highest `slow` seconds first; the sort is stable, so ties keep their order), then the serial ones alone,
-// one at a time.
+// time, in order, output live. Otherwise: the non-serial suites on `jobs` workers, in parallelOrder, then
+// the serial ones alone, one at a time.
 export async function runSuites(suites, { jobs, env = cleanEnv(), base = tmpdir(), cwd = ROOT, write = (s) => process.stdout.write(s) }) {
   const results = new Map();
   if (jobs === 1) {
     await pool(suites, 1, { env, base, cwd, live: true, write }, results);
   } else {
     const opts = { env, base, cwd, live: false, write };
-    const parallel = suites.filter((s) => !s.serial);
-    const slow = parallel.filter((s) => s.slow).sort((a, b) => Number(b.slow) - Number(a.slow));
-    await pool([...slow, ...parallel.filter((s) => !s.slow)], jobs, opts, results);
+    await pool(parallelOrder(suites), jobs, opts, results);
     await pool(suites.filter((s) => s.serial), 1, opts, results);
   }
   return suites.map((s) => results.get(s));
@@ -209,7 +222,7 @@ export async function runSuites(suites, { jobs, env = cleanEnv(), base = tmpdir(
 async function main(argv) {
   const list = argv.includes("--list");
   const filters = argv.filter((a) => !a.startsWith("--"));
-  const suites = SUITES.map(([cmd, opts = {}]) => ({ cmd, serial: opts.serial, slow: Number(opts.slow) || 0 })).filter(({ cmd }) => !filters.length || filters.some((f) => cmd.includes(f)));
+  const suites = suiteList(filters);
   if (list) { console.log(suites.map((s) => s.cmd).join("\n")); return 0; }
   if (!suites.length) { console.error(`run-tests: no suite matches ${filters.join(", ")}`); return 2; }
 

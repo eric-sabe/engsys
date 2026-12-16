@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hermeticGit } from "../core/lib/git-env.mjs";
-import { SUITES, cleanEnv, jobCount, runSuites } from "./run-tests.mjs";
+import { SUITES, cleanEnv, jobCount, parallelOrder, runSuites, suiteList } from "./run-tests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sandbox = () => mkdtempSync(join(tmpdir(), "run-tests-test-"));
@@ -141,13 +141,23 @@ const SLOW_IN_CI = [
   "core/scripts/explore-start.test.mjs",
 ];
 
-test("engsys#437: every suite that took over 60 s in CI is marked slow", () => {
+test("engsys#437: every suite that took over 60 s in CI is marked slow, with its seconds", () => {
   const unmarked = SLOW_IN_CI.filter((file) => {
     const entry = SUITES.find(([cmd]) => cmd.split(/\s+/).includes(file));
     assert.ok(entry, `${file} is in SUITES`);
-    return !entry[1]?.slow;
+    const slow = entry[1]?.slow;
+    return !(typeof slow === "number" && slow > 60);
   });
-  assert.deepEqual(unmarked, []);
+  assert.deepEqual(unmarked, [], "each needs { slow: <its seconds alone in CI> }, a number over 60");
+  const bad = SUITES.filter(([, opts]) => opts && "slow" in opts && !(Number.isFinite(opts.slow) && opts.slow > 0)).map(([cmd]) => cmd);
+  assert.deepEqual(bad, [], "every slow mark is a positive number of seconds");
+});
+
+test("engsys#437: the real suite list starts fleet.test.sh, then mm-preflight.test.sh", () => {
+  const order = parallelOrder(suiteList()).map((s) => s.cmd);
+  assert.match(order[0], /core\/fleet\/test\/fleet\.test\.sh$/);
+  assert.match(order[1], /core\/skills\/merge-monster\/scripts\/mm-preflight\.test\.sh$/);
+  assert.deepEqual(suiteList(["mm-preflight"]).map((s) => s.slow), [351], "suiteList keeps the mark's seconds");
 });
 
 test("engsys#437: slow suites start before the others, the longest first", async () => {
