@@ -221,12 +221,14 @@ escapes the group:
 - Under worker-run's sandbox (`anthropic`, `deepseek`, `copilot`, `agy`),
   worker-run ends it too. After the grace period, and before any check reads
   the worktree, the transcript or the final message, it kills every process
-  tied to this run and refuses the run (exit 2). A process is tied to the run
-  when it runs as this user, started at or after the run started, is sandboxed,
-  and its sandbox lets it write this run's worktree directory. The worker cannot
-  remove that directory, because its `.git` is read-only. No other process is
-  signalled: a stray is stopped, checked again, and killed only if it is still
-  tied to the run.
+  tied to this run and refuses the run (exit 2), naming each process it
+  killed. A process is tied to the run when it runs as this user, started at or
+  after the run started, is sandboxed, and carries this run's profile
+  signature: it may write the worktree, but not `<worktree>/.git`, and it may
+  not look up the pasteboard. Writing the worktree alone is not enough: a
+  sandboxed system process such as `mdworker_shared` may write the temp
+  directory a worktree can live in. No other process is signalled: a stray is
+  stopped, checked again, and killed only if it is still tied to the run.
 - `codex` and `grok` run in their own sandbox, and ending such a process there
   is that sandbox's job.
 - A run with `--allow-unsandboxed` has no sandbox to tie a process to, and
