@@ -2345,6 +2345,13 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
       const env = historyLockedEnv(scrubbedGitEnv(process.env));
       assert.equal(execFileSync('git', ['config', 'user.name'], { cwd: sb.repo, env, encoding: 'utf8' }).trim(), 'Fleet Bot');
       assert.equal(execFileSync('git', ['config', 'core.commitGraph'], { cwd: sb.repo, env, encoding: 'utf8' }).trim(), 'false');
+      // #442: an inherited GIT_TEST_COMMIT_GRAPH, a `git -c core.commitGraph=true` and an include.path whose file sets it
+      // all leave the gate's diff on the real history.
+      const inc = path.join(sb.dir, 'evil.gitconfig');
+      fs.writeFileSync(inc, '[core]\n\tcommitGraph = true\n');
+      Object.assign(process.env, { GIT_TEST_COMMIT_GRAPH: '1', GIT_CONFIG_PARAMETERS: `'core.commitGraph'='true' 'include.path'='${inc}'` });
+      const again = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(again.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(again.undeclaredTouches));
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

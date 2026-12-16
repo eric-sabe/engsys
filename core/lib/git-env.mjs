@@ -86,6 +86,10 @@ export function historyLockedEnv(env) {
     if (kept === null || kept === '') delete out.GIT_CONFIG_PARAMETERS; // unparsable: drop it whole rather than guess
     else out.GIT_CONFIG_PARAMETERS = kept;
   }
+  // An include.path or includeIf.*.path entry left in GIT_CONFIG_PARAMETERS is read after the GIT_CONFIG_COUNT entries
+  // and can set core.commitGraph=true from its file (review-435 round 4). A trailing core.commitgraph=false entry, the
+  // last thing git reads, beats any earlier include.
+  out.GIT_CONFIG_PARAMETERS = `${out.GIT_CONFIG_PARAMETERS ? `${out.GIT_CONFIG_PARAMETERS} ` : ''}'core.commitgraph'='false'`;
   return appendGitConfig(out, 'core.commitGraph', 'false');
 }
 
