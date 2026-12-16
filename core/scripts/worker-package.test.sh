@@ -268,7 +268,7 @@ git -C "$T/wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m w
 git -C "$T/wt" remote add origin git@github.com:acme/widget.git
 for wtarg in "$T/wt" . ""; do
   flags=(); label=""; if [ -n "$wtarg" ]; then flags=(--worktree "$wtarg"); label="--worktree $wtarg"; fi
-  set +e; OUT="$(cd "$T/wt" && IC_STUB="$T/fx/244.json" node "$T/proj/.claude/scripts/worker-package.mjs" "${flags[@]}" --repo acme/widget --issues 244 --role implement --provider test --run-id wt6 2>&1)"; rc=$?; set -e
+  set +e; OUT="$(cd "$T/wt" && IC_STUB="$T/fx/244.json" node "$T/proj/.claude/scripts/worker-package.mjs" ${flags[@]+"${flags[@]}"} --repo acme/widget --issues 244 --role implement --provider test --run-id wt6 2>&1)"; rc=$?; set -e
   if [ "$rc" -eq 2 ] && grep -q 'running from inside the worktree it packages' <<<"$OUT" && [ ! -f "$T/wt/tmp/worker-package/wt6/manifest.json" ]; then
     say ok "review-435 round 2 N2: run from inside an attacked worktree (${label:-no --worktree}): refused"
   else say no "review-435 round 2 N2: run from inside the attacked worktree (${label:-no --worktree}) was not refused (rc $rc)"; fi
