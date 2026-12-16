@@ -1094,6 +1094,22 @@ EOF
   case "$ROOT_TMP" in */engsys-worker-*) rm -rf "$ROOT_TMP" ;; esac
   move_back; wt_reset
 
+  # A second layer (review of #433, round 6): a worktree path with a `<path>.run-*` sibling git lists is one worker-run
+  # moved away, an old path by construction, whatever is at it now. Here a real worktree is added back at the old path
+  # (as an operator could, by hand); worker-package and a worker-run that follows no worktree.json still refuse it.
+  KEEP_RELOCATED=1 run_wt 0 "old path: a wrapped run moves the worktree" anthropic STUB_ACTION=edit "${OPENV[@]}"
+  OLDPATH_MOVED="$MOVED_WT"
+  git -C "$T/repo" worktree add -q --detach "$T/wt" "$HEAD_SHA"
+  set +e; OUT="$(cd "$T" && node "$T/scripts/worker-package.mjs" --role review --provider codex --worktree "$T/wt" --issues 1 --repo acme/widget --base "$HEAD_SHA" 2>&1)"; got=$?; set -e
+  check "  …a listed worktree added back at the old path: worker-package refuses (exit 2), naming the moved worktree" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "is an old path: worker-run moved it after a sandboxed run to $2," <<<"$3"' _ "$got" "$OLDPATH_MOVED" "$OUT"
+  mkpkg "sb-oldpath-$N" implement 0 0 0 "" "" "$T/wt"
+  msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+  set +e; OUT="$(cd "$T" && env WORKER_TEST_MUTATE=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider codex 2>&1)"; got=$?; set -e
+  check "  …and worker-run with codex on a package for it refuses (exit 2), naming the moved worktree" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "is an old path: worker-run moved it after a sandboxed run to $2," <<<"$3"' _ "$got" "$OLDPATH_MOVED" "$OUT"
+  clear_env; git -C "$T/repo" worktree remove --force "$T/wt"; MOVED_WT="$OLDPATH_MOVED"; move_back; wt_reset
+
   # I9 (review of #433, round 5): a process run 1 left behind still has run 1's profile, which allows run 1's two
   # output files by path. Every run writes its outputs into a directory of its own, so a later run of the same package,
   # whether it follows worktree.json or falls back to another provider, writes nowhere run 1's profile allowed. The

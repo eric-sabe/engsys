@@ -93,6 +93,17 @@ try {
 } catch (e) {
 	fatal(`could not load ../lib/git-env.mjs beside worker-package.mjs: ${e?.message || e}`, 'The installer ships it; re-run install.');
 }
+// A path with a `<path>.run-*` sibling git lists is one worker-run moved away: an old path by construction, whatever
+// is at it now (review of #433, round 6).
+{
+	const moved = movedWorktrees(worktree);
+	if (moved.length && isListedWorktree(worktree)) {
+		fatal(
+			`--worktree ${worktree} is an old path: worker-run moved it after a sandboxed run to ${moved.join(', ')}, which git lists beside it, whatever is at ${worktree} now.`,
+			`Pass --worktree ${moved[0]}. If you recreated ${worktree} on purpose, remove the moved worktree first (git worktree remove).`,
+		);
+	}
+}
 if (!isListedWorktree(worktree)) {
 	const moved = movedWorktrees(worktree);
 	// A subfolder of a listed worktree (the conductor ran this from one, with no --worktree): name the top.

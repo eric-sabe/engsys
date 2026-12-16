@@ -201,12 +201,22 @@ let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocat
 	if (to && to.startsWith(`${worktree}.run-`) && isListedWorktree(to)) {
 		console.error(`worker-run: the package's worktree ${worktree} was moved by an earlier run; using ${to} (from ${recordPath}).`);
 		worktree = to;
-	} else if (!isListedWorktree(worktree)) {
+	} else {
+		// Not following a record: a path with a `<path>.run-*` sibling git lists is one worker-run moved away, so it is an
+		// old path by construction, whatever is at it now (review of #433, round 6). Then it must be a listed worktree.
 		const moved = movedWorktrees(worktree);
-		unavailable(
-			`the package's worktree ${worktree} is not a worktree git lists${existsSync(worktree) ? ' (something exists at that path, but git does not list it)' : ''}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}${record ? ` ${recordPath} names ${to ?? 'no path'}, which is not a worktree git lists beside it.` : ''}`,
-			moved.length ? 'Build a new package with --worktree set to the path on worker-run\'s "Next:" line.' : 'Check the package worktree.',
-		);
+		if (moved.length && isListedWorktree(worktree)) {
+			unavailable(
+				`the package's worktree ${worktree} is an old path: worker-run moved it after a sandboxed run to ${moved.join(', ')}, which git lists beside it, whatever is at ${worktree} now.`,
+				`Build a new package with --worktree ${moved[0]}. If you recreated ${worktree} on purpose, remove the moved worktree first (git worktree remove).`,
+			);
+		}
+		if (!isListedWorktree(worktree)) {
+			unavailable(
+				`the package's worktree ${worktree} is not a worktree git lists${existsSync(worktree) ? ' (something exists at that path, but git does not list it)' : ''}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}${record ? ` ${recordPath} names ${to ?? 'no path'}, which is not a worktree git lists beside it.` : ''}`,
+				moved.length ? 'Build a new package with --worktree set to the path on worker-run\'s "Next:" line.' : 'Check the package worktree.',
+			);
+		}
 	}
 }
 // A path under a worktree worker-run moved is inside the subpath rule of the profile of the run that moved it. Before

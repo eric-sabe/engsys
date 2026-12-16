@@ -256,6 +256,9 @@ escapes the group:
 - **Never move a worker's worktree back to its original path, or create
   anything there.** The sandbox profile of a process that is still running names
   the original path, so it would regain write access to whatever is put there.
+  worker-run and worker-package refuse a worktree path that has a moved
+  `<path>.run-*` worktree beside it, whatever is there now. To reuse the path on
+  purpose, remove the moved worktree first (`git worktree remove`).
 - `codex` and `grok` run in their own sandbox, and such a process there is that
   sandbox's to end.
 - A run with `--allow-unsandboxed` has no sandbox, and nothing stops such a
