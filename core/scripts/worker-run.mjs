@@ -186,8 +186,8 @@ const provider = arg('provider', manifest.provider);
 let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocate())
 // A wrapped run moves the worktree to <worktree>.run-<random> and records where in the package's worktree.json
 // (relocate()). A later run of the same package follows that record whenever git lists its `to` as a worktree, whether
-// or not something exists at the old path: a process the worker left behind can recreate the old path (review of #433,
-// round 4, M8). A `to` that is not a sibling of the old path is not one relocate() wrote. Without such a `to`, the old
+// or not something exists at the old path (review of #433, round 4, M8). The profile now denies the worktree path
+// itself, so a process the worker left behind cannot recreate the old path; these checks are the second line. A `to` that is not a sibling of the old path is not one relocate() wrote. Without such a `to`, the old
 // path is used only if it is itself a worktree git lists (the operator recreated it there); otherwise the run is refused.
 {
 	const recordPath = join(packageDir, 'worktree.json');
@@ -209,11 +209,12 @@ let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocat
 		);
 	}
 }
-// A path under a worktree worker-run moved is still inside the sandbox profile of the run that moved it (its subpath
-// rule names the old worktree), so a process that run left behind can write there: recreate a package (a verbatim copy
-// passes --expect-package-hash), then rewrite whatever a later run writes beside it (review of #433, round 6, I9b). A
-// package or --out under the manifest's worktree when this run follows worktree.json, or under any path that has a
-// `<path>.run-*` sibling git lists, is refused, naming where it is now.
+// A path under a worktree worker-run moved is inside the subpath rule of the profile of the run that moved it. Before
+// that profile denied the worktree path itself, a process the run left behind could recreate the old path and a package
+// in it (a verbatim copy passes --expect-package-hash), then rewrite whatever a later run wrote beside it (review of
+// #433, round 6, I9b). The root literal now stops that; as a second line, a package or --out under the manifest's
+// worktree when this run follows worktree.json, or under any path that has a `<path>.run-*` sibling git lists, is
+// refused, naming where it is now.
 const manifestWorktree = resolve(manifest.worktree);
 /** `p` with its nearest existing ancestor resolved by the OS (symlinks, and the case the volume stores), the rest kept. */
 function canon(p) {

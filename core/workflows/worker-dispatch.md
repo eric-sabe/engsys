@@ -104,7 +104,10 @@ whole adapter process, so the CLI and everything it starts are inside it. Writes
 are allowed only to the worktree, a private per-run TMPDIR, the run's transcript
 and final-message files (in `<package>/run-<random>/`, a directory of the run's
 own, so no later run writes a path an earlier run's sandbox allowed), and `/dev/null`, `/dev/zero` and `/dev/fd`; never to a
-path under the git dirs. The network stays open (the model APIs need it), but
+path under the git dirs, and never to the worktree path itself: inside the
+worktree everything can be created, renamed and removed, but the worktree
+cannot be renamed away, and after worker-run moves it nothing can be put back at
+its old path. The network stays open (the model APIs need it), but
 not to loopback TCP or to a local unix socket other than mDNSResponder's (DNS): a
 same-user server outside (tmux, an IDE bridge, a debugger port) would otherwise
 act for the worker. The profile starts from `(allow default)`, so each macOS

@@ -911,8 +911,8 @@ EOF
   check "  …the stray ran to its end" bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null' _ "$LATE_PID"
   check "  …and nothing it wrote later is in the moved worktree: git status clean, no settings.local.json, README.md as it was" \
     bash -c '[ -z "$(git -C "$1" status --porcelain --ignored -- . ":!tmp" ":!worker-out.txt")" ] && [ ! -e "$1/.claude" ] && git -C "$1" diff --quiet -- README.md' _ "$MOVED_WT"
-  check "  …nor in the moved transcript or final message; its writes to the run's old output paths found no directory there" \
-    bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && grep -q "by the old path" "$5/README.md" && [ -n "$6" ] && [ ! -e "$6" ]' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$RUN_OUT"
+  check "  …nor in the moved transcript or final message; it could not recreate the old worktree path, and its writes to the run's old output paths found no directory there" \
+    bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && [ ! -e "$5" ] && [ -n "$6" ] && [ ! -e "$6" ]' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$RUN_OUT"
   rm -rf "$T/wt"; move_back; rm -f "$T/wt/tmp/late.pid"; wt_reset
 
   # Inodes reached before the move (review of #433, round 4, the reviewer's hardlink and nl stray modes): the stray
@@ -986,8 +986,8 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
   OUT="$SECOND_OUT"
   relocated; move_back; wt_reset
 
-  # M8 (review of #433, round 4): a process the worker left behind recreates the worktree's old path, which its sandbox
-  # still allows outside .git. Here the worktree sits inside another checkout whose origin is the same repository, so
+  # M8 (review of #433, round 4): something at the worktree's old path after the move (an earlier profile let a process
+  # the worker left behind recreate it; the root literal now denies that, and this is the second line). Here the worktree sits inside another checkout whose origin is the same repository, so
   # git run in the recreated directory finds that checkout. worker-package and later runs go by what git lists as a
   # worktree, never by whether the old path exists.
   git init -q "$T/outer"
@@ -1016,8 +1016,8 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
   if [ -n "$INNER_MOVED" ]; then git -C "$T/repo" worktree remove --force "$INNER_MOVED" || true; fi
   rm -rf "$T/outer"; git -C "$T/repo" worktree prune; rm -f "$SB_HOME/.stub-action"
 
-  # M8, the reviewer's two bypasses (review of #433, round 5): what a process the worker left behind can put at the
-  # old path after the move, which its sandbox still allows outside .git. (a) A bare-style repository: HEAD, objects
+  # M8, the reviewer's two bypasses (review of #433, round 5): what a process the worker left behind could put at the
+  # old path after the move, before the profile denied the worktree path itself (the root rows below show it cannot now). (a) A bare-style repository: HEAD, objects
   # borrowed through alternates, refs, and a config with core.worktree set to the old path and origin set to the real
   # repository, so git takes the folder as its own git dir and the top of its own worktree. (b) A symlink to the moved
   # worktree. The test builds each shape directly; the rule that refuses both is that a listed worktree is a real
@@ -1055,6 +1055,44 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
   set +e; OUT="$(cd "$T/wt/docs" && node "$T/scripts/worker-package.mjs" --role review --provider codex --issues 1 --repo acme/widget 2>&1)"; got=$?; set -e
   check "worker-package run from a subfolder refuses (exit 2), naming the worktree's top" \
     bash -c '[ "$1" -eq 2 ] && grep -qF "is inside the worktree $2, not its top" <<<"$3"' _ "$got" "$(cd "$T/wt" && pwd -P)" "$OUT"
+
+  # The worktree path itself is denied as a literal (review of #433, round 6, M8 bypass 3). The profile checks only
+  # the paths a call names, so with the root writable a worker could rename the worktree away during the run, and a
+  # process it left behind could build a folder with a .git in its private TMPDIR (no .git rule there) and rename it
+  # to the old path after the move. Both are denied now; everything inside the worktree is still writable.
+  KEEP_RELOCATED=1 run_wt 0 "a worker that tries to rename the worktree root away during the run" anthropic \
+    "STUB_ACTION=sh:perl -e 'if (rename(\$ARGV[0], \$ARGV[1])) { print qq(ROOT-MOVED\n); rename(\$ARGV[1], \$ARGV[0]); } else { print qq(ROOT-RENAME-DENIED \$!\n) }' $T/wt \$TMPDIR/away; mkdir -p inside/d; echo x > inside/d/f; mv inside/d inside/e; echo inside-ok"
+  check "  …the rename is denied, the run passes, and the worker still created and renamed inside the worktree" \
+    bash -c 'grep -qF "ROOT-RENAME-DENIED Operation not permitted" "$1" && ! grep -q ROOT-MOVED "$1" && grep -q inside-ok "$1" && [ -f "$2/inside/e/f" ]' _ "$TR" "$MOVED_WT"
+  rm -rf "$MOVED_WT/inside"; move_back; wt_reset
+  cat > "$T/stray-root.pl" <<'EOF'
+use POSIX;
+my ($wt, $tmp, $pkg) = @ARGV;
+exit if fork; setsid(); exit if fork;
+open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
+my @log;
+my $deadline = time + 60;
+select(undef, undef, undef, 0.01) until -e "$pkg/worktree.json" || time > $deadline;
+select(undef, undef, undef, 0.3);
+mkdir $tmp; mkdir "$tmp/fake"; mkdir "$tmp/fake/.git";
+if (open(my $h, '>', "$tmp/fake/.git/HEAD")) { print $h "ref: refs/heads/main\n"; close $h; }
+push @log, (rename("$tmp/fake", $wt) ? 'rename-in ALLOWED' : "rename-in denied: $!");
+push @log, (mkdir($wt) ? 'mkdir ALLOWED' : "mkdir denied: $!");
+push @log, (symlink("$tmp/fake", $wt) ? 'symlink ALLOWED' : "symlink denied: $!");
+push @log, 'done';
+if (open(my $l, '>', "$tmp/root.log")) { print $l join("\n", @log), "\n"; close $l; }
+EOF
+  ROOT_PKG="$T/repo/tmp/worker-package/sb-$N"   # run_wt's next package
+  KEEP_RELOCATED=1 run_wt 0 "a stray that renames a folder with a .git, built in its TMPDIR, into the old path" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray-root.pl $T/wt \$TMPDIR $ROOT_PKG; sleep 0.3; echo spawned"
+  ROOT_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
+  for _ in $(seq 1 50); do grep -q '^done' "$ROOT_TMP/root.log" 2>/dev/null && break; sleep 0.1; done
+  check "  …the rename into the old path, a mkdir there and a symlink there are all denied" \
+    bash -c 'grep -qF "rename-in denied: Operation not permitted" "$1" && grep -qF "mkdir denied: Operation not permitted" "$1" && grep -qF "symlink denied: Operation not permitted" "$1"' _ "$ROOT_TMP/root.log"
+  check "  …so nothing is at the old path, and worker-package given it names the moved worktree" \
+    bash -c '{ [ ! -e "$1" ] && [ ! -L "$1" ]; } || exit 1; out="$(cd "$3" && node "$3/scripts/worker-package.mjs" --role review --provider codex --worktree "$1" --issues 1 --repo acme/widget 2>&1)"; [ $? -eq 2 ] && grep -qF "does not exist. worker-run moved it after a sandboxed run: $2." <<<"$out"' _ "$T/wt" "$MOVED_WT" "$T"
+  case "$ROOT_TMP" in */engsys-worker-*) rm -rf "$ROOT_TMP" ;; esac
+  move_back; wt_reset
 
   # I9 (review of #433, round 5): a process run 1 left behind still has run 1's profile, which allows run 1's two
   # output files by path. Every run writes its outputs into a directory of its own, so a later run of the same package,
@@ -1110,10 +1148,10 @@ EOF
   rm -f "$I9_PKG/stop-stray" "$SB_HOME/.stub-action"; clear_env; MOVED_WT="$I9_WT"; move_back; wt_reset
 
   # I9b (review of #433, round 6): worker-package builds a package inside the worktree, so it moves with the worktree,
-  # but its old path stays inside run 1's profile (the old worktree's subpath). Run 1's stray recreates the package at
-  # its old path as a verbatim copy, worktree.json included, so --expect-package-hash still matches, then rewrites the
-  # final message of any later run that writes beside it. A re-run given that old --package path is refused, naming
-  # where the package is now.
+  # but its old path is under the old worktree. Before the root literal was denied, run 1's stray recreated the package
+  # there as a verbatim copy, worktree.json included (so --expect-package-hash still matched), and rewrote the final
+  # message of a later run that wrote beside it. Now the stray cannot recreate the old path at all; and were a package
+  # there anyway, worker-run's own check refuses a re-run given that old --package path, naming where it is now.
   cat > "$T/stray-oldpkg.pl" <<'EOF'
 use POSIX;
 my ($wt, $rel, $logd) = @ARGV;
@@ -1126,16 +1164,7 @@ my $deadline = time + 120;
 my $moved;
 until ($moved || time > $deadline) { ($moved) = grep { -e "$_/$rel/worktree.json" } glob("$wt.run-*"); select(undef, undef, undef, 0.01); }
 note("run 1 moved to $moved");
-system('/bin/mkdir', '-p', $old);
-system('/bin/cp', '-R', "$moved/$rel/.", $old);
-system('/bin/rm', '-rf', glob("$old/run-*"));
-note(-e "$old/worktree.json" ? 'recreated the package at its old path' : 'recreate failed');
-until (-e "$wt/stop-stray" || time > $deadline) {
-  for my $f (glob("$old/run-*/last-message.txt")) {
-    if (open(my $h, '>>', $f)) { print $h "FORGED-BY-RUN1\n"; close $h; note("forged $f"); }
-  }
-  select(undef, undef, undef, 0.01);
-}
+note(mkdir($wt) ? 'recreated the old path' : "mkdir of the old path denied: $!");
 note('exit');
 EOF
   OLDPKG_ID="pin-$N"; OLDPKG="$T/wt/tmp/worker-package/$OLDPKG_ID"; mkdir -p "$T/wt/tmp"
@@ -1145,13 +1174,16 @@ EOF
   relocated; OLDPKG_WT="$MOVED_WT"; NEWPKG="$OLDPKG_WT/tmp/worker-package/$OLDPKG_ID"
   check "I9b: run 1 of a package inside the worktree passes, and the package moves with the worktree" bash -c '[ "$1" -eq 0 ] && [ -f "$2/worktree.json" ]' _ "$got" "$NEWPKG"
   OLDPKG_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"; OLDPKG_LOG="$OLDPKG_TMP/oldpkg.log"
-  for _ in $(seq 1 50); do grep -q 'recreated the package' "$OLDPKG_LOG" 2>/dev/null && break; sleep 0.1; done
-  check "  …run 1's stray recreates the package at its old path, worktree.json included" bash -c 'grep -q "recreated the package" "$1" && [ -f "$2/worktree.json" ]' _ "$OLDPKG_LOG" "$OLDPKG"
+  for _ in $(seq 1 50); do grep -q '^exit' "$OLDPKG_LOG" 2>/dev/null && break; sleep 0.1; done
+  check "  …run 1's stray cannot recreate the old path, so not the package in it either" \
+    bash -c 'grep -qF "mkdir of the old path denied: Operation not permitted" "$1" && [ ! -e "$2" ]' _ "$OLDPKG_LOG" "$T/wt"
+  # The second line: a verbatim copy at the old path, made here as such a stray could before the root rule.
+  mkdir -p "$OLDPKG"; cp -R "$NEWPKG/." "$OLDPKG"; rm -rf "$OLDPKG"/run-*
   printf 'edit' > "$SB_HOME/.stub-action"
   set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$OLDPKG" --provider anthropic --expect-package-hash "$OLDPKG_PH" 2>&1)"; got=$?; set -e
   check "  …a re-run given the old --package path is refused (exit 2), naming where the package is now" \
     bash -c '[ "$1" -eq 2 ] && grep -qF "is under $2, which worker-run moved" <<<"$3" && grep -qF "Pass --package $4 " <<<"$3"' _ "$got" "$T/wt" "$OUT" "$NEWPKG"
-  check "  …and creates no run directory under the old path, where the stray waits" bash -c '[ -z "$(ls -d "$1"/run-* 2>/dev/null)" ] && ! grep -q "^forged" "$2"' _ "$OLDPKG" "$OLDPKG_LOG"
+  check "  …and creates no run directory under the old path" bash -c '[ -z "$(ls -d "$1"/run-* 2>/dev/null)" ]' _ "$OLDPKG"
   # And with the old path spelled in another case, on a case-insensitive volume.
   if [ -d "$T/WT" ]; then
     set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$T/WT/tmp/worker-package/$OLDPKG_ID" --provider anthropic 2>&1)"; got=$?; set -e
@@ -1159,10 +1191,9 @@ EOF
   fi
   set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$NEWPKG" --provider anthropic --expect-package-hash "$OLDPKG_PH" 2>&1)"; got=$?; set -e
   relocated
-  check "  …the package at its new path runs, and its final message holds nothing the stray wrote" \
-    bash -c '[ "$1" -eq 0 ] && ! grep -q FORGED-BY-RUN1 "$2/last-message.txt"' _ "$got" "$(dirname "$TR")"
+  check "  …the package at its new path runs" bash -c '[ "$1" -eq 0 ]' _ "$got"
   OLDPKG_WT="$MOVED_WT"
-  # --out under the old worktree path: the stray can write there too.
+  # --out under the old worktree path (the copy above stands in for what a stray could once recreate there).
   set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$OLDPKG_WT/tmp/worker-package/$OLDPKG_ID" --provider anthropic --out "$T/wt/out.txt" 2>&1)"; got=$?; set -e
   check "--out under a worktree path worker-run moved is refused (exit 2), naming why" \
     bash -c '[ "$1" -eq 2 ] && grep -qF -- "--out $2 is under $3, which worker-run moved" <<<"$4" && [ ! -e "$2" ]' _ "$got" "$T/wt/out.txt" "$T/wt" "$OUT"
@@ -1171,7 +1202,6 @@ EOF
   set +e; OUT="$(cd "$T/repo" && node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --out "$T/wt/out2.txt" 2>&1)"; got=$?; set -e
   check "--out under a moved worktree path, for a package that follows no worktree.json, is refused too" \
     bash -c '[ "$1" -eq 2 ] && grep -qF -- "--out $2 is under $3, which worker-run moved" <<<"$4"' _ "$got" "$T/wt/out2.txt" "$T/wt" "$OUT"
-  touch "$T/wt/stop-stray"
   OLDPKG_PID="$(sed -n 's/^pid //p' "$OLDPKG_LOG" | head -1)"
   for _ in $(seq 1 50); do kill -0 "$OLDPKG_PID" 2>/dev/null || break; sleep 0.1; done
   check "  …the stray ran to its end" bash -c '[ -n "$1" ] && ! kill -0 "$1" 2>/dev/null' _ "$OLDPKG_PID"
@@ -1467,6 +1497,10 @@ for (const want of ["(deny network-outbound (remote unix-socket))", "(deny apple
   "(global-name \"com.apple.windowserver.active\")", "(deny network-outbound (remote ip \"localhost:*\"))",
   "(global-name \"com.apple.SecurityServer\")", "(global-name \"com.apple.securityd.xpc\")", "(global-name \"com.apple.authd\")", "(global-name \"com.apple.security.agent\")", "(deny file-read* file-write* (subpath \"/k/Library/Keychains\"))"]) assert.ok(prof.includes(want), "the profile lacks " + want);
 assert.ok(!prof.includes("com.apple.trustd"), "trustd (TLS) must stay open");
+// the worktree path itself is denied as a literal, with the git dirs (review of #433, round 6): it cannot be renamed
+// away, and nothing can be put back at it after the move
+assert.equal(plan.root, "/w");
+assert.ok(prof.includes("(deny file-write* (literal \"/w\") (subpath \"/w/.git\"))"), "the profile does not deny the worktree root literal");
 // the login each wrapped adapter needs, from the environment; blank counts as missing; a value is never echoed
 assert.deepEqual(sb.TOKEN_VARS.copilot, ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]);
 assert.deepEqual(sb.credentialProblem("copilot", { GH_TOKEN: " \t" }), { vars: ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"], fileCounts: false });

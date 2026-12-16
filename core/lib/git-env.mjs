@@ -97,12 +97,14 @@ const nativeReal = (p) => {
 
 /**
  * Whether `p` is the top of a worktree that git lists (engsys#367, review of #433, rounds 4 and 5, M8). worker-run
- * moves a sandboxed run's worktree away, and a process the worker left behind can still write the old path outside
- * `.git`, so existence proves nothing. Every condition must hold:
+ * moves a sandboxed run's worktree away. The sandbox profile denies the worktree path itself, so a process the worker
+ * left behind cannot recreate the old path, but existence must prove nothing either way. Every condition must hold:
  *   - `p` is a directory, not a symlink, and its real path is its real parent joined with its own name (the name may
  *     differ in case only, on a case-insensitive volume);
- *   - `p/.git` exists. The worker's sandbox denies that path (any case), so no process it left behind can make one:
- *     without it, git in `p` would take a repository the process built there, or one that encloses `p`;
+ *   - `p/.git` exists. Without it, git in `p` would take a repository a process built there, or one that encloses
+ *     `p`. No process a sandboxed worker left behind can put one there: its profile denies writes to `<worktree>/.git`
+ *     and to the worktree path itself as a literal, so after worker-run moves the worktree that process cannot mkdir,
+ *     symlink or rename anything into the old path (a folder it built elsewhere with a .git included);
  *   - `git rev-parse --show-toplevel` in `p` names `p`;
  *   - `git worktree list --porcelain`, run against that repository's common dir, lists `p` and does not mark it
  *     prunable.

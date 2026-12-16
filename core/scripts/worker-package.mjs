@@ -70,9 +70,9 @@ const provider = arg('provider') ?? fatal('--provider is required.', 'codex | de
 const worktree = resolve(arg('worktree', process.cwd()));
 // After a run in its sandbox, worker-run moves the worktree to <worktree>.run-<random> (engsys#367) and prints the new
 // path. A package built for the old path would be built for nothing: name where it went instead of guessing. The test
-// is whether git lists the path as a worktree, never whether the path exists (review of #433, round 4, M8): a process
-// the worker left behind can recreate the old path, which its sandbox still allows outside .git, and git run there
-// finds whatever repository encloses it.
+// is whether git lists the path as a worktree, never whether the path exists (review of #433, round 4, M8): something
+// at the old path that is not the worktree would let git find whatever repository encloses it. The sandbox profile
+// also denies the worktree path itself, so a process the worker left behind cannot recreate it.
 let isListedWorktree;
 let movedWorktrees;
 let hermeticTop;
