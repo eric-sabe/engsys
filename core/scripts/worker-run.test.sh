@@ -1238,6 +1238,16 @@ EOF
   check "--out inside the worktree is refused (exit 2), naming why" bash -c '[ "$1" -eq 2 ] && grep -qF "is inside the worktree or the package" <<<"$2"' _ "$got" "$OUT"
   rm -f "$SB_HOME/.stub-action" "$T/out-copy.txt"; wt_reset
 
+  # The private TMPDIR's cleanup leaves a hard-linked file alone. The worker links README.md into its TMPDIR and leaves
+  # an immutable file there, so a plain rm fails and the cleanup unlocks the TMPDIR first. Unlocking the link too would
+  # make README.md u+rwx, and the moved worktree's clone would keep that mode. (This raced in the hard-link stray row.)
+  KEEP_RELOCATED=1 run_wt 0 "a worker that hard-links README.md into its TMPDIR beside an immutable file" anthropic \
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; ln README.md \$TMPDIR/readme-link && echo x > \$TMPDIR/locked && chflags uchg \$TMPDIR/locked && echo set"
+  LINK_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
+  check "  …the TMPDIR is gone, and README.md in the moved worktree keeps its mode and content" \
+    bash -c 'grep -qx set "$3" && [ -n "$2" ] && [ ! -e "$2" ] && [ "$(stat -f %Lp "$1/README.md")" = 644 ] && git -C "$1" diff --quiet -- README.md' _ "$MOVED_WT" "$LINK_TMP" "$TR"
+  move_back; wt_reset
+
   # M11 (review of #433, round 5): the clone pass's edges.
   # User flags: a uchg and a uappnd file and a uchg directory the worker leaves do not survive onto the clones.
   KEEP_RELOCATED=1 run_wt 0 "uchg and uappnd files and a uchg directory the worker leaves" anthropic \

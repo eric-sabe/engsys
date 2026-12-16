@@ -1070,14 +1070,22 @@ function removePrivateTmp() {
 	if (!privateTmp) return;
 	const dir = privateTmp;
 	privateTmp = null;
+	// Directories, and regular files with one link only. A file the worker hard-linked in from the worktree shares its
+	// inode with the worktree's file, and a change of flags, ACL or mode here would carry over to it (and so into the
+	// moved worktree's clone). A linked file needs none of this to be unlinked, unless it is immutable itself. Symlinks
+	// are skipped: chmod and chflags would follow them. Directories are fixed as find reaches them, before it reads them.
+	const fix = (p, cmd) => {
+		spawnSync('/usr/bin/find', [p, '-type', 'd', '-exec', ...cmd, '{}', ';'], { stdio: 'ignore' });
+		spawnSync('/usr/bin/find', [p, '-type', 'f', '-links', '1', '-exec', ...cmd, '{}', '+'], { stdio: 'ignore' });
+	};
 	const unlock = (p) => {
 		// Twice: a flag inside a directory the worker made unreadable is reached only once its mode is back.
 		for (let i = 0; i < 2; i++) {
 			if (process.platform === 'darwin') {
-				spawnSync('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', p], { stdio: 'ignore' });
-				spawnSync('/bin/chmod', ['-R', '-N', p], { stdio: 'ignore' });
+				fix(p, ['/usr/bin/chflags', 'nouchg,nouappnd']);
+				fix(p, ['/bin/chmod', '-N']);
 			}
-			spawnSync('/bin/chmod', ['-R', 'u+rwx', p], { stdio: 'ignore' });
+			fix(p, ['/bin/chmod', 'u+rwx']);
 		}
 	};
 	const rm = (p) => {
