@@ -270,10 +270,12 @@ escapes the group:
    the paths it printed, and build the review package with that path as
    `--worktree` (worker-package refuses the old path and names the new one). The
    old path is gone, or holds only files a stray process recreated, which
-   nothing reads: worker-run and worker-package accept a path only when git
-   lists it as a worktree, never because it exists, so git never runs there and
-   finds a repository that encloses it. Then commit per issue from the worker's per-issue file
-   map, one commit per issue, each ending with the trailer:
+   nothing reads: worker-run and worker-package accept a path only when it is a
+   real directory (not a symlink) with a `.git`, which the sandbox never lets a
+   worker create, and git lists it as a worktree. Existence alone never counts,
+   so neither a repository a stray builds there nor one that encloses the path
+   is taken for the worktree. Then commit per issue from the worker's per-issue
+   file map, one commit per issue, each ending with the trailer:
 
    ```text
    Worker: <provider>/<model>

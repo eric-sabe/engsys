@@ -1003,6 +1003,46 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
   if [ -n "$INNER_MOVED" ]; then git -C "$T/repo" worktree remove --force "$INNER_MOVED" || true; fi
   rm -rf "$T/outer"; git -C "$T/repo" worktree prune; rm -f "$SB_HOME/.stub-action"
 
+  # M8, the reviewer's two bypasses (review of #433, round 5): what a process the worker left behind can put at the
+  # old path after the move, which its sandbox still allows outside .git. (a) A bare-style repository: HEAD, objects
+  # borrowed through alternates, refs, and a config with core.worktree set to the old path and origin set to the real
+  # repository, so git takes the folder as its own git dir and the top of its own worktree. (b) A symlink to the moved
+  # worktree. The test builds each shape directly; the rule that refuses both is that a listed worktree is a real
+  # directory with a .git, which that sandbox can never create.
+  KEEP_RELOCATED=1 run_wt 0 "M8 shapes: a wrapped run moves the worktree" anthropic STUB_ACTION=edit "${OPENV[@]}"
+  SHAPE_MOVED="$MOVED_WT"
+  mkdir -p "$T/wt/objects/info" "$T/wt/refs/heads" "$T/wt/refs/remotes/origin"
+  printf '%s\n' "$WT_COMMON/objects" > "$T/wt/objects/info/alternates"
+  printf '%s\n' "$HEAD_SHA" > "$T/wt/HEAD"; printf '%s\n' "$HEAD_SHA" > "$T/wt/refs/remotes/origin/main"
+  printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = %s\n[remote "origin"]\n\turl = git@github.com:acme/widget.git\n' "$T/wt" > "$T/wt/config"
+  check "  …(a) git takes a bare-style repository at the old path as the top of its own worktree" \
+    bash -c '[ "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$1" && pwd -P)" ]' _ "$T/wt"
+  for shape in a b; do
+    if [ "$shape" = b ]; then rm -rf "$T/wt"; ln -s "$SHAPE_MOVED" "$T/wt"; fi
+    set +e; OUT="$(cd "$T" && node "$T/scripts/worker-package.mjs" --role review --provider codex --worktree "$T/wt" --issues 1 --repo acme/widget --base "$HEAD_SHA" 2>&1)"; got=$?; set -e
+    check "  …($shape) worker-package given the old path refuses (exit 2), naming where the worktree went, and builds nothing" \
+      bash -c '[ "$1" -eq 2 ] && grep -qF "worker-run moved it after a sandboxed run: $2." <<<"$3" && [ -z "$(ls "$2/tmp/worker-package" 2>/dev/null | grep "^review-")" ]' _ "$got" "$SHAPE_MOVED" "$OUT"
+    mkpkg "sb-shape-$shape-$N" implement 0 0 0 "" "" "$T/wt"
+    msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+    set +e; OUT="$(cd "$T" && env WORKER_TEST_MUTATE=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider codex 2>&1)"; got=$?; set -e
+    check "  …($shape) worker-run with codex on a package for the old path refuses (exit 2), naming where the worktree went" \
+      bash -c '[ "$1" -eq 2 ] && grep -qF "is not a worktree git lists" <<<"$3" && grep -qF "worker-run moved it after a sandboxed run: $2." <<<"$3"' _ "$got" "$SHAPE_MOVED" "$OUT"
+    clear_env
+  done
+  rm -f "$T/wt"; MOVED_WT="$SHAPE_MOVED"; move_back; wt_reset
+  # A sibling named like a moved worktree that git does not list (a plain directory, or a symlink to the real one) is
+  # never named.
+  KEEP_RELOCATED=1 run_wt 0 "a wrapped run moves the worktree again" anthropic STUB_ACTION=edit "${OPENV[@]}"
+  mkdir "$T/wt.run-decoy"; ln -s "$MOVED_WT" "$T/wt.run-link"
+  set +e; OUT="$(cd "$T" && node "$T/scripts/worker-package.mjs" --role review --provider codex --worktree "$T/wt" --issues 1 --repo acme/widget 2>&1)"; got=$?; set -e
+  check "  …worker-package names only the listed worktree, not a decoy directory or a symlink beside it" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "worker-run moved it after a sandboxed run: $2." <<<"$3"' _ "$got" "$MOVED_WT" "$OUT"
+  rmdir "$T/wt.run-decoy"; rm -f "$T/wt.run-link"; move_back; wt_reset
+  # Run from a subfolder of a worktree with no --worktree, worker-package names the top.
+  set +e; OUT="$(cd "$T/wt/docs" && node "$T/scripts/worker-package.mjs" --role review --provider codex --issues 1 --repo acme/widget 2>&1)"; got=$?; set -e
+  check "worker-package run from a subfolder refuses (exit 2), naming the worktree's top" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "is inside the worktree $2, not its top" <<<"$3"' _ "$got" "$(cd "$T/wt" && pwd -P)" "$OUT"
+
   # I9 (review of #433, round 5): a process run 1 left behind still has run 1's profile, which allows run 1's two
   # output files by path. Every run writes its outputs into a directory of its own, so a later run of the same package,
   # whether it follows worktree.json or falls back to another provider, writes nowhere run 1's profile allowed. The

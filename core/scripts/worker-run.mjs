@@ -28,7 +28,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	chmodSync, closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
-	readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
+	readlinkSync, renameSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
@@ -90,9 +90,11 @@ try {
 // required: a run that cannot load them must not fall back to running the worker unwrapped or git unscrubbed.
 let sandboxLib;
 let scrubbedGitEnv;
+let isListedWorktree; // the worktree check (review of #433, M8): never by existence; see git-env.mjs
+let movedWorktrees;
 try {
 	sandboxLib = await import(pathToFileURL(join(SCRIPT_DIR, 'workers', '_sandbox.mjs')).href);
-	({ scrubbedGitEnv } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
+	({ scrubbedGitEnv, isListedWorktree, movedWorktrees } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
 } catch (e) {
 	unavailable(`could not load workers/_sandbox.mjs or ../lib/git-env.mjs beside worker-run.mjs: ${e?.message || e}`, 'The installer ships both; re-run install.');
 }
@@ -100,38 +102,6 @@ try {
 const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
 const gitEnv = scrubbedGitEnv(process.env);
 
-/**
- * Whether `p` is the top of a worktree that git lists: `git rev-parse --show-toplevel` there names `p` itself, and
- * `git worktree list --porcelain`, run against that repository's common dir, lists `p` and does not mark it prunable.
- * Both git calls are hardened. A directory that merely exists is not enough (review of #433, round 4, M8): a process
- * the worker left behind can recreate the worktree's old path after relocate() moved it, because its sandbox still
- * allows writes there outside .git, and git run in that directory finds whatever repository encloses it.
- */
-function isListedWorktree(p) {
-	const g = (...a) => execFileSync('git', [...GIT_HARDEN, ...a], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
-	try {
-		const real = realpathSync(p);
-		const [top, common] = g('-C', real, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir').trim().split('\n');
-		if (!top || !common || realpathSync(top) !== real) return false;
-		return g('--git-dir', common, 'worktree', 'list', '--porcelain')
-			.split('\n\n')
-			.map((block) => block.split('\n'))
-			.some((lines) => !lines.some((l) => /^prunable( |$)/.test(l)) && lines.some((l) => l.startsWith('worktree ') && sandboxLib.realish(l.slice(9)) === real));
-	} catch {
-		return false;
-	}
-}
-/** The `<p>.run-*` siblings that are listed worktrees: where relocate() moved `p`. The sandbox cannot create them. */
-function movedSiblings(p) {
-	try {
-		return readdirSync(dirname(p))
-			.filter((n) => n.startsWith(`${basename(p)}.run-`))
-			.map((n) => join(dirname(p), n))
-			.filter(isListedWorktree);
-	} catch {
-		return [];
-	}
-}
 
 // ---------------------------------------------------------------------------
 // Adapter + config loading. Adapters live beside this script; providers.json
@@ -232,7 +202,7 @@ let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocat
 		console.error(`worker-run: the package's worktree ${worktree} was moved by an earlier run; using ${to} (from ${recordPath}).`);
 		worktree = to;
 	} else if (!isListedWorktree(worktree)) {
-		const moved = movedSiblings(worktree);
+		const moved = movedWorktrees(worktree);
 		unavailable(
 			`the package's worktree ${worktree} is not a worktree git lists${existsSync(worktree) ? ' (something exists at that path, but git does not list it)' : ''}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}${record ? ` ${recordPath} names ${to ?? 'no path'}, which is not a worktree git lists beside it.` : ''}`,
 			moved.length ? 'Build a new package with --worktree set to the path on worker-run\'s "Next:" line.' : 'Check the package worktree.',
