@@ -866,14 +866,15 @@ EOF
   # Stray processes (review of #433, round 3, I6; the reviewer's probe D with short sleeps): a worker that double-forks
   # and calls setsid leaves its process group but not the sandbox. worker-run kills it before any check reads the
   # worktree, the transcript or the final message, and refuses the run. Processes it cannot tie to this run's sandbox
-  # (an unsandboxed one, and one in another sandbox, both started by the test) are left alone.
-  printf '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "%s"))' "$(cd "$T" && pwd -P)/elsewhere" > "$T/other.sb"
+  # are left alone: an unsandboxed one, and one in another sandbox that may write the whole worktree, .git included
+  # (as a sandboxed system process such as mdworker_shared may), both started by the test.
+  printf '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "%s"))' "$(cd "$T/wt" && pwd -P)" > "$T/other.sb"
   sandbox-exec -f "$T/other.sb" sleep 60 & OTHER_SBX=$!
   sleep 60 & OTHER_PLAIN=$!
   rm -f "$T/wt/tmp/late.pid"; PKG_T="$T/repo/tmp/worker-package/sb-$N/transcript.txt"   # run_wt's next package
   run_wt 2 "a worker's double-forked, setsid process that writes later: killed, and the run refused" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
     "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; close STDOUT; close STDERR; sleep 4; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"late edit\\n\"; close G; open(H, \">>$PKG_T\"); print H \"late\\n\"; close H;'; sleep 0.5; echo spawned"
-  check "  …named as a process left outside its group, killed" has_out "outside its process group, still in the sandbox; 1 were killed"
+  check "  …named as a process left outside its group, killed" has_out "outside its process group, still in the sandbox; 1 were killed: "
   LATE_PID="$(cat "$T/wt/tmp/late.pid" 2>/dev/null || echo none)"; rm -f "$T/wt/tmp/late.pid"
   TRANSCRIPT_SUM="$(shasum < "$PKG/transcript.txt")"
   sleep 5
@@ -1123,6 +1124,15 @@ assert.deepEqual(sb.TOKEN_VARS.agy, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
 assert.notEqual(sb.credentialProblem("agy", { AGY_ADC_AUTH: "1" }), null, "ADC is not accepted");
 assert.equal(sb.credentialProblem("deepseek", {}), null);
 assert.equal(sb.credentialProblem("codex", {}), null);
+// a stray is tied to the run only by the whole profile signature (0 allowed, 1 denied)
+assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 1, pasteboard: 1 }), true);
+assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 0, pasteboard: 1 }), false, "mdworker_shared, seen on a worktree in the temp dir");
+assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 0, pasteboard: 0 }), false, "an app with folder access");
+assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 1, pasteboard: 0 }), false);
+assert.equal(sb.tiedToRun({ sandboxed: 0, worktree: 0, git: 0, pasteboard: 0 }), false, "unsandboxed");
+assert.deepEqual(sb.sandboxStrays({ worktree: "/w", ageSec: 10, uid: 7, self: 1,
+  ps: () => [{ pid: 2, uid: 7, age: 3 }, { pid: 3, uid: 8, age: 3 }, { pid: 4, uid: 7, age: 99 }, { pid: 1, uid: 7, age: 1 }],
+  check: (w, pids) => { assert.deepEqual(pids, [2]); return [{ pid: 2, sandboxed: 1, worktree: 0, git: 1, pasteboard: 1 }]; } }).length, process.platform === "darwin" ? 1 : 0);
 ' "$T/scripts/workers/_sandbox.mjs"
 check "a state path that overlaps a git dir is refused" node --input-type=module -e '
 import assert from "node:assert/strict";

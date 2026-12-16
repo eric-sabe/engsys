@@ -902,8 +902,10 @@ async function runContained(args) {
 			const tied = new Set(sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() }));
 			for (const pid of found) {
 				if (tied.has(pid)) {
+					// Named in the refusal: what it was, captured while it is stopped.
+					const ps = spawnSync('/bin/ps', ['-o', 'etime=,command=', '-p', String(pid)], { encoding: 'utf8' });
+					strays.push(`${pid} (${String(ps.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 160) || 'gone'})`);
 					signal(pid, 'SIGKILL');
-					strays.push(pid);
 				} else signal(pid, 'SIGCONT');
 			}
 			await sleepMs(50);
@@ -1088,7 +1090,7 @@ function unavailableLogged(what, remedy) {
 
 if (contained.strays?.length || contained.straysLeft?.length) {
 	unavailableLogged(
-		`the ${role} worker left process(es) running outside its process group, still in the sandbox${contained.straysLeft.length ? `; ${contained.straysLeft.length} could not be killed (pids ${contained.straysLeft.join(', ')})` : `; ${contained.strays.length} were killed`}.`,
+		`the ${role} worker left process(es) running outside its process group, still in the sandbox${contained.straysLeft.length ? `; ${contained.straysLeft.length} could not be killed (pids ${contained.straysLeft.join(', ')})` : `; ${contained.strays.length} were killed`}: ${contained.strays.join('; ')}.`,
 		'A worker must end every process it starts: one that outlives the run can rewrite files after every check. Reset the worktree, rebuild the package, and re-run (or route to another provider).',
 	);
 }
