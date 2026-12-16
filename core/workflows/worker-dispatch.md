@@ -223,16 +223,26 @@ escapes the group:
   signals no process it cannot tie to itself for certain. Instead, after the
   run, before any check reads them, it moves the worktree (`git worktree move`)
   to `<worktree>.run-<random>`, and the transcript and final message to
-  `<package>/run-<random>/`. The sandbox allows neither new path. Any file a
-  process still holds open under the new paths is replaced with a fresh copy, so
-  a descriptor opened before the move writes to a file no path names. worker-run
-  prints the new paths (its `Next:` line names the worktree), records them in
-  the package's `worktree.json` (a later run of the same package follows it),
-  and every later check uses them; `git worktree list` shows the new path. The
-  process can still read, and use the network, until it exits. It can no longer
-  change anything worker-run or the conductor reads or commits. Writes it makes
-  to the old paths land where nothing reads them. A wrapped run therefore needs
-  a linked worktree; worker-run refuses a main checkout up front.
+  `<package>/run-<random>/`. The sandbox allows neither new path. A file the
+  process reached before the move (a descriptor or mapping it holds, or a hard
+  link it made elsewhere) still names the same inode, so every regular file under
+  the new paths is then replaced with an APFS clone (`cp -c`, the tree cloned
+  whole and swapped in). Each old inode is left reachable only through what the
+  stray holds, which nothing reads, and every file must end with one link.
+  Clones share blocks, so this is cheap and sparse files stay sparse. Off APFS,
+  worker-run refuses the run. The replacement also gives a new file to any
+  process of the operator's that holds a file there open, which is low risk:
+  nothing should hold a worker's worktree open. worker-run prints the new paths
+  (its `Next:` line names the worktree), records them in the package's
+  `worktree.json` (a later run of the same package follows it), and every later
+  check uses them; `git worktree list` shows the new path. The process can still
+  read, and use the network, until it exits. It can no longer change anything
+  worker-run or the conductor reads or commits, and writes it makes to the old
+  paths land where nothing reads them. A wrapped run therefore needs a linked
+  worktree; worker-run refuses a main checkout up front.
+- **Never move a worker's worktree back to its original path, or create
+  anything there.** The sandbox profile of a process that is still running names
+  the original path, so it would regain write access to whatever is put there.
 - `codex` and `grok` run in their own sandbox, and such a process there is that
   sandbox's to end.
 - A run with `--allow-unsandboxed` has no sandbox, and nothing stops such a

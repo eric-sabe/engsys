@@ -885,7 +885,7 @@ EOF
   KEEP_RELOCATED=1 run_wt 0 "a worker's double-forked, setsid process that writes later: the run passes, and the stray is left running" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
     "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; open(HELD, \">>README.md\"); select(HELD); \$|=1; select(STDOUT); close STDOUT; close STDERR; sleep 4; print HELD \"through a held descriptor\\n\"; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"by relative path\\n\"; close G; system(\"mkdir\", \"-p\", \"$T/wt\"); open(O, \">>$T/wt/README.md\"); print O \"by the old path\\n\"; close O; open(H, \">>$OLD_TR\"); print H \"late\\n\"; close H; open(L, \">>$OLD_LM\"); print L \"STATUS: late\\n\"; close L; sleep 1;'; sleep 0.5; echo spawned"
   check "  …the worktree, transcript and final message moved to fresh paths" bash -c '[ -n "$1" ] && [ -d "$1" ] && [[ "$1" == "$2".run-* ]] && [[ "$3" == */run-*/transcript.txt ]]' _ "$MOVED_WT" "$T/wt" "$TR"
-  check "  …a file the stray held open was replaced with a fresh copy" has_out "file(s) a process still held open were replaced with fresh copies"
+  check "  …every file under the moved paths was replaced with a clone" has_out "every file under the moved paths was replaced with a clone"
   check "  …the package records the move" grep -q "\"to\": \"$MOVED_WT\"" "$PKG/worktree.json"
   check "  …the Next: line names the new path" has_out "Next: work in $MOVED_WT "
   check "  …git worktree list shows the new path, not the old one" bash -c 'l="$(git -C "$1" worktree list --porcelain)"; { grep -qxF "worktree $2" <<<"$l" || grep -qxF "worktree $(cd "$2" && pwd -P)" <<<"$l"; } && ! grep -qE "^worktree .*/wt$" <<<"$l"' _ "$T/repo" "$MOVED_WT"
@@ -898,6 +898,58 @@ EOF
   check "  …nor in the moved transcript or final message, though it wrote the old paths" \
     bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && grep -q "by the old path" "$5/README.md" && grep -q late "$6" && grep -q "STATUS: late" "$7"' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$OLD_TR" "$OLD_LM"
   rm -rf "$T/wt"; move_back; rm -f "$T/wt/tmp/late.pid"; wt_reset
+
+  # Inodes reached before the move (review of #433, round 4, the reviewer's hardlink and nl stray modes): the stray
+  # keeps a hard link to README.md in its private TMPDIR (re-made until the move), and holds a descriptor on a file
+  # named "evil<newline>name" beside a decoy "evil\nname". After the move it writes through both. The clone pass leaves
+  # each old inode reachable only through the stray, so the moved worktree is unchanged; every file there has one link.
+  cat > "$T/stray.pl" <<'EOF'
+use POSIX;
+my ($wt, $tmp, $pkg) = @ARGV;
+exit if fork; setsid(); exit if fork;
+open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
+open(my $r, '>', "$wt/evil\nname"); print $r "original\n"; close $r;
+open(my $d, '>', "$wt/evil\\nname"); print $d "decoy\n"; close $d;
+open(my $held, '>>', "$wt/evil\nname"); select($held); $| = 1; select(STDOUT);
+open(my $p, '>', "$wt/tmp/stray.pid"); print $p $$; close $p;
+my $deadline = time + 60;
+until (-e "$pkg/worktree.json" || time > $deadline) {
+  if (-e "$wt/README.md") { mkdir $tmp; unlink "$tmp/h"; link("$wt/README.md", "$tmp/h"); }
+  if (-e "$pkg/last-message.txt") { mkdir $tmp; unlink "$tmp/lm"; link("$pkg/last-message.txt", "$tmp/lm"); }
+  select(undef, undef, undef, 0.01);
+}
+sleep 1;
+print $held "WRITTEN AFTER THE CHECKS\n";
+if (open(my $h, '>>', "$tmp/h")) { print $h "via hard link\n"; close $h; }
+if (open(my $l, '>>', "$tmp/lm")) { print $l "VERDICT: FORGED-AFTER-READ\n"; close $l; }
+EOF
+  STRAY_PKG="$T/repo/tmp/worker-package/sb-$N"   # run_wt's next package
+  KEEP_RELOCATED=1 run_wt 0 "a stray with a hard link made before the move, and a held file with a newline in its name" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray.pl $T/wt \$TMPDIR $STRAY_PKG; sleep 0.5; echo spawned"
+  STRAY_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
+  STRAY_PID="$(cat "$MOVED_WT/tmp/stray.pid" 2>/dev/null || echo none)"
+  for _ in $(seq 1 80); do kill -0 "$STRAY_PID" 2>/dev/null || break; sleep 0.1; done
+  check "  …the stray wrote through its hard link (to the old inode)" grep -q "via hard link" "$STRAY_TMP/h"
+  check "  …yet README.md in the moved worktree is unchanged" git -C "$MOVED_WT" diff --quiet -- README.md
+  check "  …and so is the held file with the newline, beside its decoy" bash -c '[ "$(cat "$1/evil
+name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
+  check "  …and every file in the moved worktree has one link" bash -c '[ -z "$(find "$1" -type f -links +1 -print -quit)" ]' _ "$MOVED_WT"
+  check "  …the stray also wrote through a hard link to the final message, yet the moved final message is unchanged" \
+    bash -c 'grep -q FORGED-AFTER-READ "$1/lm" && ! grep -q FORGED "$2/last-message.txt"' _ "$STRAY_TMP" "$(dirname "$TR")"
+  rm -rf "$STRAY_TMP" "$MOVED_WT/evil"* "$MOVED_WT/tmp/stray.pid"; move_back; wt_reset
+
+  # A sparse file stays sparse (review M6): clones share blocks, so a 1 GiB sparse file the worker leaves costs nothing.
+  KEEP_RELOCATED=1 run_wt 0 "a 1 GiB sparse file the worker leaves" anthropic "STUB_ACTION=sh:dd if=/dev/zero of=sparse.bin bs=1 count=0 seek=1073741824 2>&1; echo made"
+  check "  …still uses almost no disk after the clone pass" bash -c '[ -f "$1/sparse.bin" ] && [ "$(du -k "$1/sparse.bin" | cut -f1)" -lt 10240 ]' _ "$MOVED_WT"
+  rm -f "$MOVED_WT/sparse.bin"; move_back; wt_reset
+
+  # The move is hardened (review M7): a core.fsmonitor in the repository config runs on an unhardened `git worktree move`.
+  rm -f "$T/fsmon-move"
+  git -C "$T/repo" config core.fsmonitor "sh -c 'echo ran >> $T/fsmon-move; exit 1' --"
+  KEEP_RELOCATED=1 run_wt 0 "a core.fsmonitor in the repository config" anthropic STUB_ACTION=edit "${OPENV[@]}"
+  git -C "$T/repo" config --unset core.fsmonitor   # before this test's own (unhardened) move back
+  check "  …is not run by worker-run's git worktree move (or any of its git calls)" test ! -e "$T/fsmon-move"
+  move_back; wt_reset
 
   # A wrapped run needs a linked worktree: a main checkout cannot be moved without breaking the worktrees linked to it.
   mkpkg "sb-main-$N" implement 0 0 0 "" "" "$T/repo"

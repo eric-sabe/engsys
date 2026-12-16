@@ -1059,9 +1059,12 @@ function unavailableLogged(what, remedy) {
 // only. Moving the worktree (`git worktree move`, run against the common dir the worker cannot write, hardened) and
 // the transcript and final message to fresh paths with a random suffix, which the profile does not name, leaves it
 // nothing it can write that worker-run or the conductor reads: a write by path to the new place is denied, and one to
-// the old place lands in a path nothing reads. A file it opened for writing before the move keeps that descriptor,
-// so every file any process holds open under the new paths (lsof) is replaced with a fresh copy: the descriptor then
-// writes to a file no path names. No process is signalled. The process can still read, and use the network, until it
+// the old place lands in a path nothing reads. An inode it reached before the move (a descriptor or mmap it holds, a
+// hard link it made elsewhere) moves with the tree, so every regular file under the new paths is then replaced with
+// an APFS clone: each old inode is left reachable only through what the stray holds, which nothing reads (review of
+// #433, round 4, I7 and I8; no lsof, whose escaped names misled an earlier pass). Clones share blocks,
+// so this is cheap and a sparse file stays sparse (M6). Where cloning fails (not APFS), the run is refused. Afterwards
+// every file must have one link. No process is signalled. The process can still read, and use the network, until it
 // exits.
 // ---------------------------------------------------------------------------
 function relocate() {
@@ -1106,50 +1109,83 @@ function relocate() {
 	for (const p of movedOutputs) runOutputs.add(p);
 	for (const p of [transcriptPath, lastMessagePath]) runOutputs.add(p);
 	runOutputs.add(join(packageDir, 'frame.txt'));
-	const held = heldFiles([newWt, ...outDirs.values(), transcriptPath, lastMessagePath].map((p) => sandboxLib.realish(p)));
-	if (held === null) {
+	// Each root is cloned whole beside itself with `cp -c -R -p` (clonefile per file; symlinks copied as symlinks, not
+	// followed; hard links inside the tree become separate files), then swapped in by two renames. `cp -c` falls back to
+	// a full copy off APFS, so the volume is checked first. Node's own clone flag does not clone on macOS.
+	const roots = [newWt, ...outDirs.values()];
+	const notApfs = roots.filter((r) => volumeType(r) !== 'apfs');
+	if (notApfs.length) {
 		unavailableLogged(
-			'lsof could not list the files processes hold open, so a process the worker left behind could still write the moved worktree through a descriptor it opened before the move.',
+			`the moved worktree is not on APFS (${notApfs.join(', ')}), so its files cannot be replaced with clones, and a process the worker left behind could still write one through an inode it reached before the move.`,
+			'Keep worktrees for wrapped runs on an APFS volume, recreate this one, and re-run.',
+		);
+	}
+	for (const r of roots) {
+		const clone = `${r}.clone-${rand}`;
+		const old = `${r}.old-${rand}`;
+		// User flags a worker set (uchg, uappnd) would be copied onto the clones; it owns nothing else here.
+		spawnSync('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', r], { stdio: 'ignore' });
+		const cp = spawnSync('/bin/cp', ['-c', '-R', '-p', r, clone], { encoding: 'utf8' });
+		if (cp.status !== 0) {
+			unavailableLogged(
+				`${r} could not be replaced with a clone (cp -c: ${String(cp.stderr || cp.error?.message || cp.status).trim().slice(0, 300)}); a process the worker left behind could still write a file there through an inode it reached before the move.`,
+				'Remove the worktree, recreate it, and re-run.',
+			);
+		}
+		renameSync(r, old);
+		renameSync(clone, r);
+		spawnSync('/bin/chmod', ['-R', 'u+rwx', old], { stdio: 'ignore' });
+		try {
+			rmSync(old, { recursive: true, force: true });
+		} catch {
+			console.error(`worker-run: WARNING: could not remove ${old} (the tree as it was before the clone pass; nothing reads it). Remove it by hand.`);
+		}
+	}
+	const files = [];
+	const walk = (dir) => {
+		for (const e of readdirSync(dir, { withFileTypes: true })) {
+			const abs = join(dir, e.name);
+			if (e.isDirectory()) walk(abs);
+			else if (e.isFile()) files.push(abs);
+		}
+	};
+	for (const r of roots) walk(r);
+	const linked = files.filter((f) => {
+		try {
+			return lstatSync(f).nlink !== 1;
+		} catch {
+			return true;
+		}
+	});
+	if (linked.length) {
+		unavailableLogged(
+			`after the clone pass, ${linked.length} file(s) under the moved paths still have another link or are gone: ${linked.slice(0, 3).map((f) => JSON.stringify(f)).join(', ')}.`,
 			'Remove the worktree, recreate it, and re-run.',
 		);
 	}
-	for (const f of held) {
-		try {
-			const st = lstatSync(f);
-			if (!st.isFile()) continue;
-			const fresh = join(dirname(f), `.${basename(f)}.fresh-${rand}`);
-			copyFileSync(f, fresh, fsc.COPYFILE_EXCL);
-			chmodSync(fresh, st.mode & 0o7777);
-			renameSync(fresh, f);
-		} catch (e) {
-			unavailableLogged(`${f} is held open by a process and could not be replaced with a fresh copy: ${e?.message || e}`, 'Remove the worktree, recreate it, and re-run.');
-		}
-	}
-	relocated = { from: oldWt, to: newWt, transcript: transcriptPath, last_message: lastMessagePath, replaced: held.length };
+	relocated = { from: oldWt, to: newWt, transcript: transcriptPath, last_message: lastMessagePath, cloned: files.length };
 	console.log(`worker-run: moved out of the sandbox's reach: worktree → ${newWt}`);
 	console.log(`worker-run: moved out of the sandbox's reach: transcript → ${transcriptPath}`);
 	console.log(`worker-run: moved out of the sandbox's reach: final msg → ${lastMessagePath}`);
-	if (held.length) console.log(`worker-run: ${held.length} file(s) a process still held open were replaced with fresh copies.`);
+	console.log(`worker-run: every file under the moved paths was replaced with a clone (${files.length} file(s)), so no inode reached before the move is read.`);
 	// The package points at the new place too: a later run of this package, and the conductor, read it.
 	writeFileSync(join(packageDir, 'worktree.json'), JSON.stringify(relocated, null, 2) + '\n');
 	runOutputs.add(join(packageDir, 'worktree.json'));
 	packageAreaBefore.delete(join(packageDir, 'worktree.json')); // an earlier run's record, now rewritten by this one
 }
 
-/** The files under `roots` (real paths) that any other process of this user holds open, per lsof; null if lsof fails. */
-function heldFiles(roots) {
-	const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-u', String(process.getuid()), '-F', 'pn'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 120000 });
-	if (r.error || r.signal || !r.stdout) return null;
-	const out = new Set();
-	let pid = 0;
-	for (const line of r.stdout.split('\n')) {
-		if (line[0] === 'p') pid = Number(line.slice(1));
-		else if (line[0] === 'n' && pid !== process.pid) {
-			const name = line.slice(1);
-			if (roots.some((root) => name === root || name.startsWith(root + '/'))) out.add(name);
-		}
+/** The file system type of the volume holding `p` (`mount` output, longest mount point that contains it), or ''. */
+function volumeType(p) {
+	const real = sandboxLib.realish(p);
+	const r = spawnSync('/sbin/mount', [], { encoding: 'utf8' });
+	let best = { len: -1, type: '' };
+	for (const line of String(r.stdout || '').split('\n')) {
+		const m = /^.+? on (.+) \(([^,)]+)/.exec(line);
+		if (!m) continue;
+		const mp = m[1];
+		if ((real === mp || real.startsWith(mp.endsWith('/') ? mp : mp + '/')) && mp.length > best.len) best = { len: mp.length, type: m[2] };
 	}
-	return [...out];
+	return best.type;
 }
 
 // First, before any other check runs git: is the git layout the one the run started with?
