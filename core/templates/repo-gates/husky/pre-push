@@ -57,9 +57,14 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set +o posix
 set -u
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_EXTERNAL_DIFF
-# No grafts file and no replace refs: either could make a commit the merge base that hides a control path. The graft
+# No grafts file, no replace refs and no commit-graph: each could make a commit the merge base that hides a control
+# path (a forged .git/objects/info/commit-graph lists parents git trusts without reading the commits). The graft
 # path cannot exist, so git reads no grafts and prints no deprecation hint (as explore-start.mjs runGit does).
+# core.commitGraph=false is appended to GIT_CONFIG_PARAMETERS (git's -c list), which git reads last, so it outranks
+# GIT_CONFIG_COUNT entries and any core.commitGraph an outer `git -c` set; the other inherited entries are kept.
 export GIT_GRAFT_FILE=/dev/null/no-grafts GIT_NO_REPLACE_OBJECTS=1
+unset GIT_TEST_COMMIT_GRAPH
+export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.commitgraph=false'"
 
 REMOTE="${1:-}"
 REFUSED=0

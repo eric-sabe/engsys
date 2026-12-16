@@ -1425,6 +1425,9 @@ Decisions recorded before closeout:
   `.config/lefthook`, each also with `-local`, in `.yml`, `.yaml`, `.json`, `.jsonc` and `.toml`
   (§ 5 writes them as `lefthook*.<ext>`, `.lefthook*` and `.config/lefthook*`).
 - **Promote and Nyx git commands.** The documented pre-pass and Nyx's input commands also set
-  `GIT_GRAFT_FILE=/dev/null/no-grafts`, as the P10 scripts and the pre-push hook do.
+  `GIT_GRAFT_FILE=/dev/null/no-grafts` and `-c core.commitGraph=false`, as the P10 scripts, the pre-push
+  hook and `git-prune-contained-branches.sh` do. A forged `.git/objects/info/commit-graph` lists parents
+  that git trusts without reading the commits, so it can move a merge base as a graft can; neither
+  `GIT_GRAFT_FILE` nor `GIT_NO_REPLACE_OBJECTS` turns it off (#442).
 - **Symlinks.** The checkpoint and resume refuse a committed symlink that is absolute or whose target
   resolves outside the worktree; one that stays inside is allowed (§ 5).

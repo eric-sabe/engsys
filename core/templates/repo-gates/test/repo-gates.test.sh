@@ -1252,10 +1252,37 @@ for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
   echo "5. worktree bootstrap [$SH]"
   t_bootstrap
 done
+# #442: a forged commit-graph (.git/objects/info/commit-graph) lists parents git trusts without reading the commits, so
+# it moves the merge base as a graft does, and neither GIT_GRAFT_FILE nor GIT_NO_REPLACE_OBJECTS turns it off. The
+# commit that adds a control path is slipped in under trunk's tip; the hook still sees the real history and refuses.
+FORGE="$CORE/../tests/fixtures/start-gate/forge-commit-graph.mjs"
+forge_graph() { # <repo> <commit> <under>: rewrite the graph so <commit> reads as <under>'s first parent
+  node --input-type=module -e '
+    const [forge, repo, commit, under] = process.argv.slice(1);
+    const { forgeCommitGraph } = await import(forge);
+    const { execFileSync } = await import("node:child_process");
+    forgeCommitGraph(repo, (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8" }), { commit, under });
+  ' -- "$FORGE" "$@"
+}
+t_hooks_commit_graph() { # <runner> <tag>
+  local H="$1" tag="$2-cg" evil tip trunk_sha
+  hook_repo "$tag"
+  h_branch spike/cg; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  evil="$(sha_of HEAD)"; echo more >>"$HR/README.md"; commit "$HR" tip
+  tip="$(sha_of HEAD)"; trunk_sha="$(sha_of origin/trunk)"
+  forge_graph "$HR" "$evil" "$trunk_sha"
+  eq "  #442 [$tag] (the setup): the forged commit-graph makes the evil commit the merge base" "$evil" "$(git -C "$HR" merge-base "$trunk_sha" "$tip" 2>/dev/null)"
+  eq "  #442 [$tag] (the setup): ...so plain git's diff from it hides the control path" "README.md" "$(git -C "$HR" diff --name-only "$(git -C "$HR" merge-base "$trunk_sha" "$tip")" "$tip")"
+  run_hook "$H" "refs/heads/spike/cg $tip refs/heads/spike/cg $ZERO${NL}"
+  h_refused "#442 [$tag]: spike/cg adding .github/workflows/evil.yml is refused with a forged commit-graph that moves the merge base" "NA-IG-8: spike/cg changes the control path .github/workflows/evil.yml"
+  run_hook "$H" "refs/heads/spike/cg $tip refs/heads/spike/cg $ZERO${NL}" GIT_TEST_COMMIT_GRAPH=1 GIT_CONFIG_PARAMETERS="'core.commitGraph'='true'"
+  h_refused "#442 [$tag]: ...also when the environment asks for the graph (GIT_TEST_COMMIT_GRAPH, git -c core.commitGraph=true)" "NA-IG-8: spike/cg changes the control path .github/workflows/evil.yml"
+}
 for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
   echo "3. husky pre-push [$H]"
   t_hooks "$H" "$HTAG"
+  t_hooks_commit_graph "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -1990,6 +2017,28 @@ pat="fee""dfrwd|key""stone|ff-eng""sys|ff""-fleet|#[0-9]{3,}|orb""start|@feed"
 scan_targets=("$GATES_DIR" "$PRUNE" "$PRUNE_C" "$CORE/skills/github-actions/SKILL.md" "$CORE/skills/pre-push/SKILL.md")
 hits="$(grep -rniE "$pat" "${scan_targets[@]}" 2>/dev/null | grep -v '/test/repo-gates.test.sh:' || true)"
 if [ -z "$hits" ]; then ok "no product-specific names or issue numbers"; else bad "neutrality" "$hits"; fi
+
+echo "7b. every history walk that turns off replace refs also turns off the commit-graph (#442)"
+# A code file that sets GIT_NO_REPLACE_OBJECTS (or --no-replace-objects) must also set core.commitGraph=false, or take
+# its environment from git-env.mjs's historyLockedEnv. Two fleet files are exempt: they read one path at one commit
+# (rev-parse <ref>:<path>, rev-parse HEAD^{commit}) and walk no history. Each documented command line that turns off
+# replace refs carries core.commitGraph=false on the same line.
+ROOT_DIR="$(cd "$CORE/.." && pwd -P)"
+cg_exempt=" core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
+cg_bad=""
+while IFS= read -r f; do
+  rel="${f#"$ROOT_DIR"/}"
+  case "$rel" in *.test.*|*/test/*|tests/*) continue ;; esac
+  case "$cg_exempt" in *" $rel "*) continue ;; esac
+  grep -qiE 'core\.commitGraph|historyLockedEnv' "$f" || cg_bad="$cg_bad $rel"
+done < <(grep -rlE 'GIT_NO_REPLACE_OBJECTS|no-replace-objects' "$ROOT_DIR/core" "$ROOT_DIR/lib" "$ROOT_DIR/scripts" \
+  --include='*.sh' --include='*.mjs' --include='*.js' --include='*.cjs' --include='*.tmpl' --include='*.yml' --include='pre-push' 2>/dev/null)
+eq "#442: no gate, hook or prune script turns off replace refs without the commit-graph" "" "$cg_bad"
+cg_lines="$(grep -rnE 'no-replace-objects' "$ROOT_DIR/core/agents" "$ROOT_DIR/core/workflows" "$ROOT_DIR/core/commands" "$ROOT_DIR/core/skills" "$ROOT_DIR/docs" --include='*.md' 2>/dev/null | grep -v 'core\.commitGraph=false' || true)"
+eq "#442: every documented command that turns off replace refs also passes -c core.commitGraph=false" "" "$cg_lines"
+for f in "$GATES_DIR/husky/pre-push" "$PRUNE_C" "$CORE/agents/nyx.md" "$CORE/workflows/explore-workflow.md"; do
+  check "#442: $(basename "$f") turns off the commit-graph" grep -qi 'core.commitGraph=false' "$f"
+done
 
 echo
 echo "repo-gates tests: $PASS passed, $FAIL failed"

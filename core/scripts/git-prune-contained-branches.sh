@@ -73,10 +73,13 @@ command -v jq >/dev/null 2>&1 || { echo "jq not found: nothing is deleted." >&2;
 # git on this clone only: no inherited GIT_DIR (a hook exports it) or any other variable that points git at
 # another repository, work tree, index, object store or ref namespace. The operator's own git settings (an SSH
 # command, credential helpers) stay: the deletes are pushed as the operator.
+# History as the commits hold it: no replace refs, no grafts file and no commit-graph, any of which could make
+# an uncontained tip's parent read as final_sha. `-c core.commitGraph=false` comes last in git's -c list, so it
+# outranks any inherited setting; GIT_TEST_COMMIT_GRAPH is unset.
 LOCATION_VARS='GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE GIT_QUARANTINE_PATH'
 G=(env)
-for v in $LOCATION_VARS; do G+=(-u "$v"); done
-G+=(GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 git)
+for v in $LOCATION_VARS GIT_TEST_COMMIT_GRAPH; do G+=(-u "$v"); done
+G+=(GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts git -c core.commitGraph=false)
 
 TOP="$("${G[@]}" rev-parse --show-toplevel 2>/dev/null)" || { echo "Not inside a git work tree." >&2; exit 1; }
 cd "$TOP"
@@ -111,7 +114,9 @@ const { parseSpecFrontmatter, inspectSpecLifecycle } = await import(pathToFileUR
 const env = { ...process.env };
 for (const k of process.env.LOCATION_VARS.split(" ")) delete env[k];
 env.GIT_NO_REPLACE_OBJECTS = "1";
-const git = (args) => execFileSync("git", args, { env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+env.GIT_GRAFT_FILE = "/dev/null/no-grafts";
+delete env.GIT_TEST_COMMIT_GRAPH;
+const git = (args) => execFileSync("git", ["-c", "core.commitGraph=false", ...args], { env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 const str = (v) => (typeof v === "string" ? v : v === undefined || v === null ? null : String(v));
 const specs = [];
 // Every blob under docs/specs/, at any depth and any mode: a file that names a branch in `branch:` counts as a candidate even when

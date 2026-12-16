@@ -14,7 +14,8 @@ import crypto from 'node:crypto';
 
 const NONE = 0x70000000;
 
-export function forgeCommitGraph(repo, gitC, { commit, under }) {
+/** Write the graph, let `edit(d, index, entry)` rewrite it, zero every generation number and fix the checksum. */
+function rewriteGraph(repo, gitC, edit) {
   gitC(repo, ['-c', 'commitGraph.generationVersion=1', 'commit-graph', 'write', '--reachable']);
   const gitDir = gitC(repo, ['rev-parse', '--absolute-git-dir']).trim();
   const file = path.join(gitDir, 'objects', 'info', 'commit-graph');
@@ -30,13 +31,32 @@ export function forgeCommitGraph(repo, gitC, { commit, under }) {
     throw new Error(`${sha} is not in the commit-graph`);
   };
   const entry = (i) => cdat + 36 * i;
-  const c = index(commit);
-  const u = index(under);
-  d.writeUInt32BE(d.readUInt32BE(entry(u) + 20), entry(c) + 20); // commit's first parent := under's first parent
-  d.writeUInt32BE(NONE, entry(c) + 24);
-  d.writeUInt32BE(c, entry(u) + 20); // under's first parent := commit
+  edit(d, index, entry);
   for (let i = 0; i < count; i++) d.writeUInt32BE(d.readUInt32BE(entry(i) + 28) & 3, entry(i) + 28); // no generation numbers
   crypto.createHash('sha1').update(d.subarray(0, d.length - 20)).digest().copy(d, d.length - 20);
   fs.chmodSync(file, 0o644); // git writes it read-only
   fs.writeFileSync(file, d);
+}
+
+export function forgeCommitGraph(repo, gitC, { commit, under }) {
+  rewriteGraph(repo, gitC, (d, index, entry) => {
+    const c = index(commit);
+    const u = index(under);
+    d.writeUInt32BE(d.readUInt32BE(entry(u) + 20), entry(c) + 20); // commit's first parent := under's first parent
+    d.writeUInt32BE(NONE, entry(c) + 24);
+    d.writeUInt32BE(c, entry(u) + 20); // under's first parent := commit
+  });
+}
+
+/**
+ * forgeFirstParent(repo, gitC, { commit, parent }) (#442): git reads `commit`'s one parent as `parent`, whatever the
+ * object says, as `git rev-list --parents` and `git diff-tree <commit>` see it. No cycle when `parent` is not a
+ * descendant of `commit`.
+ */
+export function forgeFirstParent(repo, gitC, { commit, parent }) {
+  rewriteGraph(repo, gitC, (d, index, entry) => {
+    const c = index(commit);
+    d.writeUInt32BE(index(parent), entry(c) + 20);
+    d.writeUInt32BE(NONE, entry(c) + 24);
+  });
 }
