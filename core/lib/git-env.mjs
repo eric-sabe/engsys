@@ -181,8 +181,8 @@ export function isListedWorktree(p, opts = {}) {
  * isListedWorktree accepts a path that differs only in case on a volume that ignores case, so this must find `<wt>.run-*`
  * for `<WT>` there too (review of #433, round 6). An entry spelled differently counts only when the volume folds case
  * for that very name: `<p's name>.run-<rest>`, looked up with lstat (no symlink followed), is the same entry (device and
- * inode). That holds whatever letters the parent's name has, and a symlink or a second entry on a volume that keeps case
- * apart never passes. `opts.lstat` replaces lstatSync for that lookup, for tests.
+ * inode), and neither lookup is a symlink. That holds whatever letters the parent's name has, and a symlink or a second
+ * entry on a volume that keeps case apart never passes. `opts.lstat` replaces lstatSync for that lookup, for tests.
  */
 export function movedWorktrees(p, opts = {}) {
   const abs = resolve(p);
@@ -193,7 +193,7 @@ export function movedWorktrees(p, opts = {}) {
     try {
       const a = lst(join(dir, n));
       const b = lst(join(dir, prefix + n.slice(prefix.length)));
-      return a.dev === b.dev && a.ino === b.ino;
+      return !a.isSymbolicLink() && !b.isSymbolicLink() && a.dev === b.dev && a.ino === b.ino;
     } catch {
       return false;
     }

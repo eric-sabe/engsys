@@ -225,6 +225,11 @@ describe('isListedWorktree and movedWorktrees (engsys#367)', () => {
     // As on a volume that keeps case apart: the name spelled as asked is another entry (or a symlink, seen by lstat).
     const apart = (q) => (q === upper ? { dev: 1, ino: 1 } : fs.lstatSync(q));
     assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: apart }), []);
+    // As on a volume that keeps case apart, with a symlink of that name pointing to the moved worktree: stat would see
+    // the worktree's own device and inode through it, lstat sees a symlink. Never counted.
+    const real = fs.lstatSync(moved);
+    const asLink = (q) => (q === upper ? { dev: real.dev, ino: real.ino, isSymbolicLink: () => true } : fs.lstatSync(q));
+    assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: asLink }), []);
     // As on a volume that folds case: the same entry.
     const folded = (q) => fs.lstatSync(q === upper ? moved : q);
     assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: folded }), [moved]);
