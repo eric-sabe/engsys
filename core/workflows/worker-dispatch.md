@@ -226,7 +226,10 @@ escapes the group:
   to `<worktree>.run-<random>`, and the run's output directory (transcript and
   final message) to a fresh `<package>/run-<random>/`. The sandbox allows neither
   new path. `--out` gets a copy of the transcript after the move and must be
-  outside the worktree and the package. A file the
+  outside the worktree and the package. A `--package` or `--out` under a path
+  worker-run moved is refused, naming where it is now: the run that moved it
+  may have left a process that can still write there (a package built inside
+  the worktree moved with it; pass its new path). A file the
   process reached before the move (a descriptor or mapping it holds, or a hard
   link it made elsewhere) still names the same inode, so every regular file under
   the new paths is then replaced with an APFS clone (`cp -c`, the tree cloned

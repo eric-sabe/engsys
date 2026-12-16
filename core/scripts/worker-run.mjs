@@ -28,11 +28,11 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	chmodSync, closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
-	readlinkSync, renameSync, rmSync, writeFileSync, writeSync,
+	readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -206,6 +206,47 @@ let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocat
 		unavailable(
 			`the package's worktree ${worktree} is not a worktree git lists${existsSync(worktree) ? ' (something exists at that path, but git does not list it)' : ''}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}${record ? ` ${recordPath} names ${to ?? 'no path'}, which is not a worktree git lists beside it.` : ''}`,
 			moved.length ? 'Build a new package with --worktree set to the path on worker-run\'s "Next:" line.' : 'Check the package worktree.',
+		);
+	}
+}
+// A path under a worktree worker-run moved is still inside the sandbox profile of the run that moved it (its subpath
+// rule names the old worktree), so a process that run left behind can write there: recreate a package (a verbatim copy
+// passes --expect-package-hash), then rewrite whatever a later run writes beside it (review of #433, round 6, I9b). A
+// package or --out under the manifest's worktree when this run follows worktree.json, or under any path that has a
+// `<path>.run-*` sibling git lists, is refused, naming where it is now.
+const manifestWorktree = resolve(manifest.worktree);
+/** `p` with its nearest existing ancestor resolved by the OS (symlinks, and the case the volume stores), the rest kept. */
+function canon(p) {
+	const rest = [];
+	for (let cur = resolve(p); ; cur = dirname(cur)) {
+		try {
+			return join(realpathSync.native(cur), ...rest.reverse());
+		} catch {
+			if (dirname(cur) === cur) return resolve(p);
+			rest.push(basename(cur));
+		}
+	}
+}
+function underMovedPath(p) {
+	const within = (q, root) => q === root || q.startsWith(root + '/');
+	for (const abs of new Set([resolve(p), canon(p)])) {
+		for (const old of new Set([manifestWorktree, canon(manifestWorktree)])) {
+			if (worktree !== manifestWorktree && within(abs, old)) return { at: old, to: worktree, now: join(worktree, relative(old, abs)) };
+		}
+		for (let a = abs; ; a = dirname(a)) {
+			const moved = movedWorktrees(a);
+			if (moved.length) return { at: a, to: moved[0], now: join(moved[0], relative(a, abs)) };
+			if (dirname(a) === a) break;
+		}
+	}
+	return null;
+}
+{
+	const m = underMovedPath(packageDir);
+	if (m) {
+		unavailable(
+			`the package ${packageDir} is under ${m.at}, which worker-run moved after a sandboxed run (to ${m.to}). A process that run left behind can still write there, so the package may be its copy, and this run's outputs would land where it can reach them.`,
+			`Pass --package ${m.now} (the package moved with the worktree), or build a new package with --worktree ${m.to}.`,
 		);
 	}
 }
@@ -652,6 +693,13 @@ if (outCopy) {
 		unavailable(
 			`--out ${outCopy} is inside the worktree or the package, which the worker (or a process an earlier run left behind) can write.`,
 			'Pass an --out path outside both, or leave --out off and read the transcript at the path worker-run prints.',
+		);
+	}
+	const m = underMovedPath(outCopy);
+	if (m) {
+		unavailable(
+			`--out ${outCopy} is under ${m.at}, which worker-run moved after a sandboxed run (to ${m.to}); a process that run left behind can still write there.`,
+			'Pass an --out path outside every worktree, or leave --out off and read the transcript at the path worker-run prints.',
 		);
 	}
 	rmSync(outCopy, { force: true });

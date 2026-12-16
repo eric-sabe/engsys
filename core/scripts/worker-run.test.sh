@@ -270,6 +270,7 @@ export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 run_case 0 "implement with attributable changes" --package "$PKG"
 
+
 # 13b. A package whose contract was ignored or unreadable (manifest issue_contract) is
 #      missing_issue_meta, never a skipped contract check: 2 under enforcement, an error line otherwise.
 clear_env; mkpkg c13b implement 0 0 1
@@ -709,6 +710,17 @@ check() { # $1=name, then a command that must succeed
 }
 has_out() { grep -qF -- "$1" <<<"$OUT"; }
 
+# --out is written to a fresh file and renamed into place (review of #433, round 6): a hard link the worker
+# made at the --out path during the run is replaced, never written through to the file it names.
+clear_env; mkpkg c13out implement 0 0
+echo original > "$T/out-target.txt"; rm -f "$T/out-link.txt"
+export WORKER_TEST_MUTATE=1 WORKER_TEST_SH="ln -f '$T/out-target.txt' '$T/out-link.txt'"
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 0 "--out with a hard link the worker made there during the run" --package "$PKG" --out "$T/out-link.txt"
+check "  …the file the link named is unchanged, and --out is a file of its own holding the transcript" \
+  bash -c '[ "$(cat "$1")" = original ] && [ "$(stat -f %i "$1")" != "$(stat -f %i "$2")" ] && grep -qF "copied to --out $2" <<<"$3"' _ "$T/out-target.txt" "$T/out-link.txt" "$OUT"
+rm -f "$T/out-target.txt" "$T/out-link.txt"; clear_env
+
 clear_env
 if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped rows run on macOS (sandbox-exec), where CI runs; bwrap is covered by its argument test below"; fi
 [ "$SBX" = 1 ] && for prov in anthropic deepseek copilot agy antigravity; do
@@ -919,8 +931,9 @@ open(my $held, '>>', "$wt/evil\nname"); select($held); $| = 1; select(STDOUT);
 open(my $p, '>', "$wt/tmp/stray.pid"); print $p $$; close $p;
 my $deadline = time + 60;
 until (-e "$pkg/worktree.json" || time > $deadline) {
-  if (-e "$wt/README.md") { mkdir $tmp; unlink "$tmp/h"; link("$wt/README.md", "$tmp/h"); }
-  if (-e "$rd/last-message.txt") { mkdir $tmp; unlink "$tmp/lm"; link("$rd/last-message.txt", "$tmp/lm"); }
+  # Each link is made beside and renamed into place, so h and lm never go missing between two passes.
+  if (-e "$wt/README.md") { mkdir $tmp; unlink "$tmp/h.new"; if (link("$wt/README.md", "$tmp/h.new")) { rename("$tmp/h.new", "$tmp/h"); open(my $f, '>', "$tmp/ready"); close $f; } }
+  if (-e "$rd/last-message.txt") { mkdir $tmp; unlink "$tmp/lm.new"; rename("$tmp/lm.new", "$tmp/lm") if link("$rd/last-message.txt", "$tmp/lm.new"); }
   select(undef, undef, undef, 0.01);
 }
 sleep 1;
@@ -930,7 +943,7 @@ if (open(my $l, '>>', "$tmp/lm")) { print $l "VERDICT: FORGED-AFTER-READ\n"; clo
 EOF
   STRAY_PKG="$T/repo/tmp/worker-package/sb-$N"   # run_wt's next package
   KEEP_RELOCATED=1 run_wt 0 "a stray with a hard link made before the move, and a held file with a newline in its name" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
-    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray.pl $T/wt \$TMPDIR $STRAY_PKG; sleep 0.5; echo spawned"
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray.pl $T/wt \$TMPDIR $STRAY_PKG; i=0; while [ ! -e \$TMPDIR/ready ] && [ \$i -lt 200 ]; do sleep 0.05; i=\$((i+1)); done; echo spawned"
   STRAY_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
   STRAY_PID="$(cat "$MOVED_WT/tmp/stray.pid" 2>/dev/null || echo none)"
   for _ in $(seq 1 80); do kill -0 "$STRAY_PID" 2>/dev/null || break; sleep 0.1; done
@@ -1096,6 +1109,75 @@ EOF
   case "$I9_TMP" in */engsys-worker-*) rm -rf "$I9_TMP" ;; esac
   rm -f "$I9_PKG/stop-stray" "$SB_HOME/.stub-action"; clear_env; MOVED_WT="$I9_WT"; move_back; wt_reset
 
+  # I9b (review of #433, round 6): worker-package builds a package inside the worktree, so it moves with the worktree,
+  # but its old path stays inside run 1's profile (the old worktree's subpath). Run 1's stray recreates the package at
+  # its old path as a verbatim copy, worktree.json included, so --expect-package-hash still matches, then rewrites the
+  # final message of any later run that writes beside it. A re-run given that old --package path is refused, naming
+  # where the package is now.
+  cat > "$T/stray-oldpkg.pl" <<'EOF'
+use POSIX;
+my ($wt, $rel, $logd) = @ARGV;
+exit if fork; setsid(); exit if fork;
+open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
+my @log;
+sub note { push @log, "@_"; mkdir $logd; if (open(my $l, '>', "$logd/oldpkg.log")) { print $l "pid $$\n", join("\n", @log), "\n"; close $l; } }
+my $old = "$wt/$rel";
+my $deadline = time + 120;
+my $moved;
+until ($moved || time > $deadline) { ($moved) = grep { -e "$_/$rel/worktree.json" } glob("$wt.run-*"); select(undef, undef, undef, 0.01); }
+note("run 1 moved to $moved");
+system('/bin/mkdir', '-p', $old);
+system('/bin/cp', '-R', "$moved/$rel/.", $old);
+system('/bin/rm', '-rf', glob("$old/run-*"));
+note(-e "$old/worktree.json" ? 'recreated the package at its old path' : 'recreate failed');
+until (-e "$wt/stop-stray" || time > $deadline) {
+  for my $f (glob("$old/run-*/last-message.txt")) {
+    if (open(my $h, '>>', $f)) { print $h "FORGED-BY-RUN1\n"; close $h; note("forged $f"); }
+  }
+  select(undef, undef, undef, 0.01);
+}
+note('exit');
+EOF
+  OLDPKG_ID="pin-$N"; OLDPKG="$T/wt/tmp/worker-package/$OLDPKG_ID"; mkdir -p "$T/wt/tmp"
+  OLDPKG_PH="$(node "$T/mkpkg.mjs" "$OLDPKG" "$T/wt" "$HEAD_SHA" implement 0 0 0 "" "" "")"
+  printf '%s' "sh:echo tmp=\$TMPDIR; perl $T/stray-oldpkg.pl $T/wt tmp/worker-package/$OLDPKG_ID \$TMPDIR; sleep 0.3; echo spawned" > "$SB_HOME/.stub-action"
+  set +e; OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$OLDPKG" --provider anthropic --expect-package-hash "$OLDPKG_PH" 2>&1)"; got=$?; set -e
+  relocated; OLDPKG_WT="$MOVED_WT"; NEWPKG="$OLDPKG_WT/tmp/worker-package/$OLDPKG_ID"
+  check "I9b: run 1 of a package inside the worktree passes, and the package moves with the worktree" bash -c '[ "$1" -eq 0 ] && [ -f "$2/worktree.json" ]' _ "$got" "$NEWPKG"
+  OLDPKG_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"; OLDPKG_LOG="$OLDPKG_TMP/oldpkg.log"
+  for _ in $(seq 1 50); do grep -q 'recreated the package' "$OLDPKG_LOG" 2>/dev/null && break; sleep 0.1; done
+  check "  …run 1's stray recreates the package at its old path, worktree.json included" bash -c 'grep -q "recreated the package" "$1" && [ -f "$2/worktree.json" ]' _ "$OLDPKG_LOG" "$OLDPKG"
+  printf 'edit' > "$SB_HOME/.stub-action"
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$OLDPKG" --provider anthropic --expect-package-hash "$OLDPKG_PH" 2>&1)"; got=$?; set -e
+  check "  …a re-run given the old --package path is refused (exit 2), naming where the package is now" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "is under $2, which worker-run moved" <<<"$3" && grep -qF "Pass --package $4 " <<<"$3"' _ "$got" "$T/wt" "$OUT" "$NEWPKG"
+  check "  …and creates no run directory under the old path, where the stray waits" bash -c '[ -z "$(ls -d "$1"/run-* 2>/dev/null)" ] && ! grep -q "^forged" "$2"' _ "$OLDPKG" "$OLDPKG_LOG"
+  # And with the old path spelled in another case, on a case-insensitive volume.
+  if [ -d "$T/WT" ]; then
+    set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$T/WT/tmp/worker-package/$OLDPKG_ID" --provider anthropic 2>&1)"; got=$?; set -e
+    check "--package under the moved path spelled in another case is refused too" bash -c '[ "$1" -eq 2 ] && grep -qF "which worker-run moved" <<<"$2"' _ "$got" "$OUT"
+  fi
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$NEWPKG" --provider anthropic --expect-package-hash "$OLDPKG_PH" 2>&1)"; got=$?; set -e
+  relocated
+  check "  …the package at its new path runs, and its final message holds nothing the stray wrote" \
+    bash -c '[ "$1" -eq 0 ] && ! grep -q FORGED-BY-RUN1 "$2/last-message.txt"' _ "$got" "$(dirname "$TR")"
+  OLDPKG_WT="$MOVED_WT"
+  # --out under the old worktree path: the stray can write there too.
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$OLDPKG_WT/tmp/worker-package/$OLDPKG_ID" --provider anthropic --out "$T/wt/out.txt" 2>&1)"; got=$?; set -e
+  check "--out under a worktree path worker-run moved is refused (exit 2), naming why" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF -- "--out $2 is under $3, which worker-run moved" <<<"$4" && [ ! -e "$2" ]' _ "$got" "$T/wt/out.txt" "$T/wt" "$OUT"
+  # The same rule holds without worktree.json: a package for another worktree, with --out under the moved path.
+  mkpkg "c-anc-$N" review 0 0
+  set +e; OUT="$(cd "$T/repo" && node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --out "$T/wt/out2.txt" 2>&1)"; got=$?; set -e
+  check "--out under a moved worktree path, for a package that follows no worktree.json, is refused too" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF -- "--out $2 is under $3, which worker-run moved" <<<"$4"' _ "$got" "$T/wt/out2.txt" "$T/wt" "$OUT"
+  touch "$T/wt/stop-stray"
+  OLDPKG_PID="$(sed -n 's/^pid //p' "$OLDPKG_LOG" | head -1)"
+  for _ in $(seq 1 50); do kill -0 "$OLDPKG_PID" 2>/dev/null || break; sleep 0.1; done
+  check "  …the stray ran to its end" bash -c '[ -n "$1" ] && ! kill -0 "$1" 2>/dev/null' _ "$OLDPKG_PID"
+  case "$OLDPKG_TMP" in */engsys-worker-*) rm -rf "$OLDPKG_TMP" ;; esac
+  rm -rf "$T/wt" "$OLDPKG_WT/tmp/worker-package/$OLDPKG_ID"; MOVED_WT="$OLDPKG_WT"; move_back; rm -f "$SB_HOME/.stub-action"; wt_reset
+
   # --out is never named in a profile: it must lie outside the worktree and the package, and it gets a copy of the
   # transcript once the run's outputs are out of the sandbox's reach.
   rm -f "$T/out-copy.txt"
@@ -1137,6 +1219,7 @@ EOF
 import assert from "node:assert/strict";
 const sb = await import(process.argv[1]);
 const mount = [
+  "decoy on /System/Volumes/Data/Users/u/fat (apfs, local) on /x (hfs, local)", // contains " on <mp> (" but is not its line
   "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",
   "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)",
   "/dev/disk9s1 on /System/Volumes/Data/Users/u/fat (msdos, local, nodev, nosuid, noowners)",
