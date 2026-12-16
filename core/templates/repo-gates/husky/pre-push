@@ -31,7 +31,11 @@
 #             commits and is not checked. If the merge base cannot be computed,
 #             the push is refused. Grafts, replace refs, a shallow file and the
 #             commit-graph are off, so none can move the merge base past a
-#             control path. This hook folds ASCII case only, and a
+#             control path. In a real shallow clone (a CI checkout with
+#             fetch-depth 1) the history is cut off, so a tag push, a push whose
+#             source is not refs/heads/*, and a contained push are refused there
+#             (see the README: fetch-depth: 0, or HUSKY=0 for CI pushes). This
+#             hook folds ASCII case only, and a
 #             case-insensitive disk (APFS) also folds Unicode
 #             (.huſky/ is .husky/ there), so a contained push that changes any
 #             path holding a non-ASCII byte is refused too: contained branches
@@ -61,9 +65,15 @@ unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PA
 # No grafts file, no replace refs, no shallow file and no commit-graph: each could make a commit the merge base that
 # hides a control path (a planted .git/shallow cuts history; a forged .git/objects/info/commit-graph lists parents and
 # root-tree ids git trusts without reading the commits). The graft and shallow paths cannot exist, so git reads
-# neither and prints no deprecation hint (as explore-start.mjs runGit does); a real shallow clone then fails closed.
+# neither and prints no deprecation hint (as explore-start.mjs runGit does). In a real shallow clone git then walks
+# into parents the clone lacks, so a tag push, a push whose source is not refs/heads/*, and a contained push are
+# refused there; SHALLOW, read before the override, only explains such a refusal and never relaxes one.
 # core.commitGraph=false is appended to GIT_CONFIG_PARAMETERS (git's -c list), which git reads last, so it outranks
 # GIT_CONFIG_COUNT entries and any core.commitGraph an outer `git -c` set; the other inherited entries are kept.
+SHALLOW=""
+shallow_path="$(git rev-parse --git-path shallow 2>/dev/null)" && [ -n "$shallow_path" ] && [ -f "$shallow_path" ] && SHALLOW=1
+# shellcheck disable=SC2016 # the backticks are literal: they quote a command in the message
+SHALLOW_HINT='this is a shallow clone; run `git fetch --unshallow`, or use fetch-depth: 0 in CI, or set HUSKY=0 for CI pushes'
 export GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow GIT_NO_REPLACE_OBJECTS=1
 unset GIT_TEST_COMMIT_GRAPH
 export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.commitgraph=false'"
@@ -245,7 +255,11 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
               [ -n "$b" ] && add_names "$b"
             done <<<"$tips"
           else
-            refuse "cannot list the branches that hold commit $(q "$lsha") (git for-each-ref --contains failed); refusing rather than guessing that none is contained"
+            if [ -n "$SHALLOW" ]; then
+              refuse "cannot list the branches that hold commit $(q "$lsha"): $SHALLOW_HINT"
+            else
+              refuse "cannot list the branches that hold commit $(q "$lsha") (git for-each-ref --contains failed); refusing rather than guessing that none is contained"
+            fi
             continue
           fi
         fi
@@ -284,6 +298,8 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       refuse "NA-IG-8: cannot check the control paths of $(q "$contained"): $(no_default_msg)"
     elif [ "$crc" = 4 ]; then
       refuse "NA-IG-8: cannot diff $(q "$contained") against its merge base with the default branch $(q "$DEFAULT")"
+    elif [ "$crc" != 0 ] && [ -n "$SHALLOW" ]; then
+      refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"): $SHALLOW_HINT"
     elif [ "$crc" != 0 ]; then
       refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"); refusing rather than checking an empty diff"
     elif [ -n "$hits" ]; then

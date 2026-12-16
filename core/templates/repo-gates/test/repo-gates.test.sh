@@ -1307,12 +1307,37 @@ t_hooks_shallow() { # <runner> <tag>
   h_refused "#442 review M1 [$tag]: a planted .git/shallow does not hide the revert" "NA-IG-8: spike/sh changes the control path .github/workflows/ci.yml"
   rm -f "$HR/.git/shallow"
 }
+# #442 review round 2: a real shallow clone, as a CI checkout with fetch-depth 1 is. The hook ignores the shallow file
+# (a planted one is the attack above), so git walks into parents the clone lacks and a tag push is refused. The refusal
+# says the clone is shallow and what to do, never only that a git command failed. The full clone is the control.
+# shellcheck disable=SC2016 # the backticks are literal: the hook's message quotes a command
+SHALLOW_MSG='this is a shallow clone; run `git fetch --unshallow`, or use fetch-depth: 0 in CI, or set HUSKY=0 for CI pushes'
+t_hooks_depth1() { # <runner> <tag>
+  local H="$1" tag="$2-d1" full c tip i
+  hook_repo "$tag"; full="$HR"
+  git -C "$HR" checkout -q trunk
+  for i in 1 2 3; do echo "$i" >>"$HR/README.md"; commit "$HR" "trunk $i"; done
+  git -C "$HR" push -q origin trunk
+  c="$T/hk-$tag.depth1"; git clone -q --depth 1 "file://$HO" "$c" 2>/dev/null
+  eq "  #442 review round 2 [$tag] (the setup): the CI-style clone is shallow" true "$(git -C "$c" rev-parse --is-shallow-repository)"
+  HR="$c"; echo x >"$HR/release.txt"; commit "$HR" release; git -C "$HR" tag v1; tip="$(sha_of HEAD)"
+  run_hook "$H" "refs/tags/v1 $tip refs/tags/v1 $ZERO${NL}"
+  h_refused "#442 review round 2 [$tag]: a tag push from a depth-1 clone is refused, and the message says the clone is shallow" "cannot list the branches that hold commit $tip: $SHALLOW_MSG"
+  git -C "$HR" checkout -q -b spike/d1
+  run_hook "$H" "refs/heads/spike/d1 $tip refs/heads/spike/d1 $ZERO${NL}"
+  h_refused "#442 review round 2 [$tag]: a contained push from a depth-1 clone says the clone is shallow too" "cannot compute the merge base of spike/d1 with the default branch trunk: $SHALLOW_MSG"
+  HR="$full"; echo x >"$HR/release.txt"; commit "$HR" release; git -C "$HR" tag v1; tip="$(sha_of HEAD)"
+  run_hook "$H" "refs/tags/v1 $tip refs/tags/v1 $ZERO${NL}"
+  h_passed "#442 review round 2 [$tag] (the control): the same tag push from the full clone passes"
+  lacks "  …and says nothing about a shallow clone" "shallow" "$HOUT"
+}
 for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
   echo "3. husky pre-push [$H]"
   t_hooks "$H" "$HTAG"
   t_hooks_commit_graph "$H" "$HTAG"
   t_hooks_shallow "$H" "$HTAG"
+  t_hooks_depth1 "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -2049,31 +2074,42 @@ hits="$(grep -rniE "$pat" "${scan_targets[@]}" 2>/dev/null | grep -v '/test/repo
 if [ -z "$hits" ]; then ok "no product-specific names or issue numbers"; else bad "neutrality" "$hits"; fi
 
 echo "7b. every history walk that turns off replace refs also turns off the commit-graph (#442)"
-# Each site that turns off replace refs (an assignment of GIT_NO_REPLACE_OBJECTS in any language, or --no-replace-objects)
+# Each site that turns off replace refs (GIT_NO_REPLACE_OBJECTS set in any language, as an assignment or as the first
+# argument of a call such as setenv("GIT_NO_REPLACE_OBJECTS", ...); --no-replace-objects; core.useReplaceRefs=false)
 # must turn off the commit-graph in the same statement: core.commitGraph=false (as -c, a GIT_CONFIG_* pair or a
-# GIT_CONFIG_PARAMETERS entry) or historyLockedEnv( on that line or the next three, comments removed, and no
-# core.commitGraph=true there. Every tracked text file of the repo is scanned, whatever its extension, except tests.
+# GIT_CONFIG_PARAMETERS entry) or historyLockedEnv( on that line or the next three, comments removed, and nothing there
+# that turns the graph back on (core.commitGraph set to true, yes, on or 1, or a bare -c core.commitGraph, which git
+# reads as true). Every tracked text file of the repo is scanned, whatever its extension, except tests. In .js, .mjs,
+# .cjs and .ts files only // starts a comment (a " #" there may sit inside a string). This is a heuristic: a site built
+# by indirection (a variable that holds the name, a concatenated name) is not seen, and the window is four lines.
 # Exempt by name: git-env.mjs, which defines historyLockedEnv and whose own tests pin it, and two fleet files that read
 # one path at one commit (rev-parse <ref>:<path>, rev-parse HEAD^{commit}) and walk no history.
-CG_SITE_RE='GIT_NO_REPLACE_OBJECTS[]"'"'"']*[[:space:]]*[=:]|--no-replace-objects'
-CG_OK_RE='core\.commitgraph(["'"'"' =:,]|git_config_value_[0-9]+)*false|historylockedenv\('
-CG_TRUE_RE='core\.commitgraph(["'"'"' =:,]|git_config_value_[0-9]+)*true'
+CG_SITE_RE='GIT_NO_REPLACE_OBJECTS[]"'"'"']*[[:space:]]*[=:,)]|--no-replace-objects|core\.usereplacerefs(["'"'"' =:,]|git_config_value_[0-9]+[^0-9])*false'
+# The separator never ends inside git_config_value_<n>, so GIT_CONFIG_VALUE_11 is not read as the value 1.
+CG_SEP='(["'"'"' =:,]|git_config_value_[0-9]+[^0-9])*'
+CG_OK_RE="core\\.commitgraph${CG_SEP}false|historylockedenv\\("
+CG_TRUE_RE="core\\.commitgraph${CG_SEP}(true|yes|on|1)([^[:alnum:]]|\$)|-c[\"']?[[:space:],]+[\"']?core\\.commitgraph[\"']?([[:space:],]|\$)"
 cg_exempt=" core/lib/git-env.mjs core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
-cg_uncomment() { sed -E 's#(^|[[:space:]])//.*$##; s/(^|[[:space:]])#.*$//'; }
+cg_uncomment() { # <rel>: stdin without its comments
+  case "$1" in
+    *.js | *.mjs | *.cjs | *.ts) sed -E 's#(^|[[:space:]])//.*$##' ;;
+    *) sed -E 's#(^|[[:space:]])//.*$##; s/(^|[[:space:]])#.*$//' ;;
+  esac
+}
 cg_scan() { # <root>: prints "SITE <rel>" for each file with a site and "BAD <rel>:<line>" for each site without the lock
   local root="$1" rel n win seen
   while IFS= read -r rel; do
     case "$rel" in tests/*|*/test/*|*.test.*|node_modules/*|*/node_modules/*) continue ;; esac
-    grep -IqE "$CG_SITE_RE" "$root/$rel" 2>/dev/null || continue
+    grep -IqiE "$CG_SITE_RE" "$root/$rel" 2>/dev/null || continue
     seen=0
     while IFS=: read -r n _; do
       # A mention inside a comment is no site; a lock inside a comment is no lock.
-      grep -qE "$CG_SITE_RE" <<<"$(sed -n "${n}p" "$root/$rel" | cg_uncomment)" || continue
+      grep -qiE "$CG_SITE_RE" <<<"$(sed -n "${n}p" "$root/$rel" | cg_uncomment "$rel")" || continue
       [ "$seen" = 1 ] || { echo "SITE $rel"; seen=1; }
       case "$cg_exempt" in *" $rel "*) continue ;; esac
-      win="$(sed -n "${n},$((n + 3))p" "$root/$rel" | cg_uncomment | tr '[:upper:]' '[:lower:]')"
+      win="$(sed -n "${n},$((n + 3))p" "$root/$rel" | cg_uncomment "$rel" | tr '[:upper:]' '[:lower:]')"
       if ! grep -qE "$CG_OK_RE" <<<"$win" || grep -qE "$CG_TRUE_RE" <<<"$win"; then echo "BAD $rel:$n"; fi
-    done < <(grep -nE "$CG_SITE_RE" "$root/$rel")
+    done < <(grep -niE "$CG_SITE_RE" "$root/$rel")
   done < <(if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -C "$root" ls-files; else (cd "$root" && find . -type f | sed 's#^\./##'); fi)
 }
 ROOT_DIR="$(cd "$CORE/.." && pwd -P)"
@@ -2095,12 +2131,34 @@ printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGra
 grep -v '^export GIT_CONFIG_PARAMETERS=' "$GATES_DIR/husky/pre-push" >"$CGE/pp-no-append-with-comment"
 printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false merge-base a b\n' >"$CGE/ok.sh"
 printf '# GIT_NO_REPLACE_OBJECTS=1 is mentioned here only\n' >"$CGE/mention.sh"
+# Review round 2: call-style sites, core.useReplaceRefs=false, the graph turned back on by yes, 1 or a bare -c, and a
+# " #" inside a JavaScript string, which is no comment there.
+printf 'setenv("GIT_NO_REPLACE_OBJECTS", "1", 1);\nexeclp("git", "git", "merge-base", a, b, NULL);\n' >"$CGE/setenv.c"
+printf 'os.environ.setdefault("GIT_NO_REPLACE_OBJECTS", "1")\nsubprocess.run(["git", "merge-base", a, b])\n' >"$CGE/pyset.py"
+printf 'os.putenv("GIT_NO_REPLACE_OBJECTS")\nsubprocess.run(["git", "merge-base", a, b])\n' >"$CGE/putenv.py"
+printf 'git -c core.useReplaceRefs=false merge-base a b\n' >"$CGE/userepl.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=yes merge-base a b\n' >"$CGE/yes.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=1 merge-base a b\n' >"$CGE/one.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c CORE.COMMITGRAPH=On merge-base a b\n' >"$CGE/on.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph merge-base a b\n' >"$CGE/bare.sh"
+printf "execFileSync('git', ['-c', 'core.commitGraph=false', '-c', 'core.commitGraph', 'merge-base', a, b], { env: { GIT_NO_REPLACE_OBJECTS: '1' } });\n" >"$CGE/bare.mjs"
+printf "const s = ' #'; process.env.GIT_NO_REPLACE_OBJECTS = '1'; execFileSync('git', ['merge-base', a, b]);\n" >"$CGE/hashstr.mjs"
+# ...and their controls: a lock that core.useReplaceRefs=false carries too, a GIT_CONFIG_VALUE_<n> with two digits.
+printf 'git -c core.useReplaceRefs=false -c core.commitGraph=false merge-base a b\n' >"$CGE/userepl-ok.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=12 GIT_CONFIG_KEY_11=core.commitGraph GIT_CONFIG_VALUE_11=false git merge-base a b\n' >"$CGE/count11-ok.sh"
 cge_out="$(cg_scan "$CGE")"
 for f in bin/install x.bash y.py z.yaml comment.sh comment.mjs true.sh both.sh pp-no-append-with-comment; do
   has "#442 review M2: the scan flags the evader $f" "BAD $f:" "$cge_out"
 done
+for f in setenv.c pyset.py putenv.py userepl.sh yes.sh one.sh on.sh bare.sh bare.mjs hashstr.mjs; do
+  has "#442 review round 2: the scan flags the evader $f" "BAD $f:" "$cge_out"
+done
 lacks "#442 review M2 (the control): a site with the lock passes" "BAD ok.sh" "$cge_out"
 lacks "#442 review M2 (the control): a mention inside a comment is no site" "mention.sh" "$cge_out"
+for f in userepl-ok.sh count11-ok.sh; do
+  has "#442 review round 2 (the control): the scan sees $f" "SITE $f" "$cge_out"
+  lacks "  …and passes it" "BAD $f:" "$cge_out"
+done
 for f in "$GATES_DIR/husky/pre-push" "$PRUNE_C" "$CORE/agents/nyx.md" "$CORE/workflows/explore-workflow.md"; do
   check "#442: $(basename "$f") turns off the commit-graph" grep -qi 'core.commitGraph=false' "$f"
 done

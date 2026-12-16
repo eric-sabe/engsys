@@ -114,7 +114,7 @@ URL="$("${G[@]}" remote get-url origin 2>/dev/null)" || { echo "origin has no UR
 STORE="$(mktemp -d "${TMPDIR:-/tmp}/prune-contained.XXXXXX")" || { echo "no temporary store: nothing is deleted." >&2; exit 1; }
 S=("${GENV[@]}" GIT_SHALLOW_FILE=/dev/null/no-shallow git -c core.commitGraph=false -c fetch.writeCommitGraph=false --git-dir="$STORE")
 "${S[@]}" init --quiet --bare >/dev/null || { echo "could not create the store: nothing is deleted." >&2; exit 1; }
-"${S[@]}" fetch --quiet --no-tags "$URL" "+refs/heads/$DEFAULT:refs/prune/default" \
+"${S[@]}" fetch --quiet --no-tags -- "$URL" "+refs/heads/$DEFAULT:refs/prune/default" \
   '+refs/heads/spike/*:refs/prune/heads/spike/*' '+refs/heads/proto/*:refs/prune/heads/proto/*' \
   || { echo "could not fetch origin into the run's store: nothing is deleted." >&2; exit 1; }
 DEFAULT_SHA="$("${S[@]}" rev-parse --verify --quiet "refs/prune/default^{commit}")" \
