@@ -174,8 +174,8 @@ const within = (p, root) => p === root || p.startsWith(root.endsWith(sep) ? root
 /**
  * The plan for one wrapped run: { writable: [{kind, path}], readOnly: [path], root }, every path real. The writable
  * paths are the worktree, the private TMPDIR (which holds the harness's private config home) and the run's output
- * files. `root` is the worktree path itself, which is denied as a literal (sandboxExecProfile). Throws when a writable
- * path other than the worktree overlaps a git dir.
+ * files. `root` is the worktree path itself and `tmpRoot` the private TMPDIR's, both denied as literals
+ * (sandboxExecProfile). Throws when a writable path other than the worktree overlaps a git dir.
  */
 export function sandboxPlan({ worktree, gitDirs, tmpDir, outputs = [], keychains = join(userInfo().homedir, 'Library', 'Keychains') }) {
 	const wt = realish(worktree);
@@ -189,7 +189,7 @@ export function sandboxPlan({ worktree, gitDirs, tmpDir, outputs = [], keychains
 			if (within(e.path, g) || within(g, e.path)) throw new Error(`the writable path ${e.path} overlaps the git dir ${g}`);
 		}
 	}
-	return { writable: [{ kind: 'dir', path: wt }, ...extra], readOnly, root: wt, keychains: realish(keychains) };
+	return { writable: [{ kind: 'dir', path: wt }, ...extra], readOnly, root: wt, tmpRoot: realish(tmpDir), keychains: realish(keychains) };
 }
 
 const sbString = (s) => {
@@ -247,6 +247,10 @@ export const SERVICES_DENIED = Object.freeze([
  * (TMPDIR has no `.git` rule). With the literal denied, everything inside the worktree can still be created, renamed
  * and removed, but the root cannot be renamed, removed, recreated or replaced, so nothing a worker leaves can put a
  * worktree, a package or an --out file back at the old path. The one loss is utime on the root folder.
+ *
+ * The private TMPDIR's own path is denied as a literal for the same reason (review of #433, round 6, M13): inside it
+ * everything stays writable, but a process the worker left behind cannot rename, swap, remove or replace the TMPDIR
+ * folder itself, or plant a symlink at its path, while worker-run moves it away and removes it.
  */
 export function sandboxExecProfile(plan) {
 	const allow = plan.writable.map((e) => (e.kind === 'dir' ? `(subpath ${sbString(e.path)})` : `(literal ${sbString(e.path)})`));
@@ -255,7 +259,7 @@ export function sandboxExecProfile(plan) {
 		'(allow default)',
 		'(deny file-write*)',
 		`(allow file-write* (literal "/dev/null") (literal "/dev/zero") (subpath "/dev/fd") ${allow.join(' ')})`,
-		`(deny file-write* ${plan.root ? `(literal ${sbString(plan.root)}) ` : ''}${plan.readOnly.map((p) => `(subpath ${sbString(p)})`).join(' ')})`,
+		`(deny file-write* ${[plan.root, plan.tmpRoot].filter(Boolean).map((p) => `(literal ${sbString(p)}) `).join('')}${plan.readOnly.map((p) => `(subpath ${sbString(p)})`).join(' ')})`,
 		// The operator's keychain files, read or written directly rather than through securityd.
 		...(plan.keychains ? [`(deny file-read* file-write* (subpath ${sbString(plan.keychains)}))`] : []),
 		'(deny network-outbound (remote unix-socket))',

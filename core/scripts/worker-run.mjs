@@ -1090,8 +1090,9 @@ function removePrivateTmp() {
 	};
 	let away = moveAway();
 	if (!away && darwin) {
-		// A flag or ACL the worker put on the TMPDIR folder itself stops the rename. That folder is the one worker-run made:
-		// the stray cannot have swapped it, which would need a write to its parent.
+		// The profile denies writes to the TMPDIR folder's own path (sandboxExecProfile), so no worker process can have put
+		// a flag or ACL on it, renamed or swapped it, or planted a symlink there; this is a second line only. Even so, both
+		// calls take -h, so they never act through a symlink.
 		spawnSync('/usr/bin/chflags', ['-h', 'nouchg,nouappnd', live], { stdio: 'ignore' });
 		spawnSync('/bin/chmod', ['-h', '-N', live], { stdio: 'ignore' });
 		away = moveAway();
