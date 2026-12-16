@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-15T06:20:55.402Z",
+  "generatedAt": "2026-12-16T06:16:10.344Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-15",
+    "to": "2026-12-16",
     "bucket": "week"
   },
   "repoCount": 55,
   "totals": {
-    "issuesOpened": 5051,
-    "issuesClosed": 4536,
-    "commits": 8746,
-    "prsMerged": 2860,
-    "locAdded": 5727521,
-    "locRemoved": 880160
+    "issuesOpened": 5057,
+    "issuesClosed": 4542,
+    "commits": 8769,
+    "prsMerged": 2866,
+    "locAdded": 5732227,
+    "locRemoved": 880428
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1168,13 +1168,13 @@
     },
     {
       "weekStart": "2026-12-14",
-      "issuesOpened": 27,
-      "issuesClosed": 30,
-      "commits": 50,
-      "prsMerged": 13,
-      "locAdded": 20240,
-      "locRemoved": 1003,
-      "locAddedViaPR": 16330,
+      "issuesOpened": 33,
+      "issuesClosed": 36,
+      "commits": 73,
+      "prsMerged": 19,
+      "locAdded": 24946,
+      "locRemoved": 1271,
+      "locAddedViaPR": 21036,
       "locAddedDirect": 3910,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
@@ -1543,7 +1543,8 @@
     "2026-12-11": 185,
     "2026-12-12": 628,
     "2026-12-13": 40,
-    "2026-12-14": 50
+    "2026-12-14": 57,
+    "2026-12-15": 16
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -1587,13 +1588,13 @@
   "languages": {
     "TypeScript": 46688788,
     "Python": 37223045,
-    "JavaScript": 17036502,
+    "JavaScript": 17182652,
     "HTML": 8707012,
-    "Shell": 6192310,
+    "Shell": 6198851,
     "Kotlin": 5354722,
     "Java": 4319841,
     "PLpgSQL": 4006644,
-    "Rust": 2145449,
+    "Rust": 2166645,
     "Bicep": 1132589,
     "Svelte": 1017111,
     "Swift": 911634,
@@ -1622,12 +1623,12 @@
       "_id": "591ceaac",
       "alias": "Cozy Cheetah",
       "totals": {
-        "issuesOpened": 96,
-        "issuesClosed": 214,
-        "commits": 366,
-        "prsMerged": 82,
-        "locAdded": 167651,
-        "locRemoved": 15853
+        "issuesOpened": 101,
+        "issuesClosed": 219,
+        "commits": 385,
+        "prsMerged": 86,
+        "locAdded": 171784,
+        "locRemoved": 16075
       },
       "series": [
         {
@@ -2734,13 +2735,13 @@
         },
         {
           "weekStart": "2026-12-14",
-          "issuesOpened": 0,
-          "issuesClosed": 3,
-          "commits": 4,
-          "prsMerged": 0,
-          "locAdded": 3910,
-          "locRemoved": 782,
-          "locAddedViaPR": 0,
+          "issuesOpened": 5,
+          "issuesClosed": 8,
+          "commits": 23,
+          "prsMerged": 4,
+          "locAdded": 8043,
+          "locRemoved": 1004,
+          "locAddedViaPR": 4133,
           "locAddedDirect": 3910,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -2786,7 +2787,8 @@
         "2026-12-11": 32,
         "2026-12-10": 45,
         "2026-12-09": 20,
-        "2026-12-14": 4
+        "2026-12-15": 12,
+        "2026-12-14": 11
       },
       "agentDaily": {
         "2026-10-18": 5,
@@ -2809,8 +2811,8 @@
         "2026-10-26": 2
       },
       "languages": {
-        "JavaScript": 4909311,
-        "Shell": 2091037,
+        "JavaScript": 5055461,
+        "Shell": 2097578,
         "HTML": 135151,
         "Go Template": 44465,
         "TypeScript": 16720
@@ -50289,12 +50291,12 @@
       "_id": "45b5a317",
       "alias": "Lanky Raccoon",
       "totals": {
-        "issuesOpened": 94,
-        "issuesClosed": 94,
-        "commits": 262,
-        "prsMerged": 28,
-        "locAdded": 60822,
-        "locRemoved": 3624
+        "issuesOpened": 95,
+        "issuesClosed": 95,
+        "commits": 266,
+        "prsMerged": 30,
+        "locAdded": 61395,
+        "locRemoved": 3670
       },
       "series": [
         {
@@ -50356,13 +50358,13 @@
         },
         {
           "weekStart": "2026-12-14",
-          "issuesOpened": 27,
-          "issuesClosed": 27,
-          "commits": 46,
-          "prsMerged": 13,
-          "locAdded": 16330,
-          "locRemoved": 221,
-          "locAddedViaPR": 16330,
+          "issuesOpened": 28,
+          "issuesClosed": 28,
+          "commits": 50,
+          "prsMerged": 15,
+          "locAdded": 16903,
+          "locRemoved": 267,
+          "locAddedViaPR": 16903,
           "locAddedDirect": 0,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -50379,11 +50381,12 @@
         "2026-10-22": 8,
         "2026-10-29": 87,
         "2026-10-28": 99,
+        "2026-12-15": 4,
         "2026-12-14": 46
       },
       "agentDaily": {},
       "languages": {
-        "Rust": 1573927,
+        "Rust": 1595123,
         "Shell": 6682
       }
     },
