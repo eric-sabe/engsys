@@ -202,6 +202,8 @@ describe('isListedWorktree and movedWorktrees (engsys#367)', () => {
     fs.mkdirSync(`${wt}.run-decoy`); // a plain directory
     fs.symlinkSync(moved, `${wt}.run-link`); // a symlink to the real one
     assert.deepEqual(movedWorktrees(wt), [moved]);
+    // The old path spelled in another case finds it too, on a volume that ignores case (review of #433, round 6).
+    if (fs.existsSync(path.join(root, 'WT'))) assert.deepEqual(movedWorktrees(path.join(root, 'WT')), [moved]);
   });
 
   test('a bare-style repository a stray builds at the old path, with no .git, is not listed (shape a)', () => {

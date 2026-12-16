@@ -1108,6 +1108,18 @@ EOF
   set +e; OUT="$(cd "$T" && env WORKER_TEST_MUTATE=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider codex 2>&1)"; got=$?; set -e
   check "  …and worker-run with codex on a package for it refuses (exit 2), naming the moved worktree" \
     bash -c '[ "$1" -eq 2 ] && grep -qF "is an old path: worker-run moved it after a sandboxed run to $2," <<<"$3"' _ "$got" "$OLDPATH_MOVED" "$OUT"
+  # The old path spelled in another case, on a volume that ignores case (review of #433, round 6): isListedWorktree
+  # accepts that spelling, so the moved-sibling check must match it too.
+  if [ -d "$T/WT" ]; then
+    set +e; OUT="$(cd "$T" && node "$T/scripts/worker-package.mjs" --role review --provider codex --worktree "$T/WT" --issues 1 --repo acme/widget --base "$HEAD_SHA" 2>&1)"; got=$?; set -e
+    check "  …spelled WT: worker-package refuses (exit 2), naming the moved worktree" \
+      bash -c '[ "$1" -eq 2 ] && grep -qF "is an old path: worker-run moved it after a sandboxed run to $2," <<<"$3"' _ "$got" "$OLDPATH_MOVED" "$OUT"
+    mkpkg "sb-oldpath-case-$N" implement 0 0 0 "" "" "$T/WT"
+    msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+    set +e; OUT="$(cd "$T" && env WORKER_TEST_MUTATE=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider codex 2>&1)"; got=$?; set -e
+    check "  …spelled WT: worker-run with codex refuses (exit 2), naming the moved worktree" \
+      bash -c '[ "$1" -eq 2 ] && grep -qF "is an old path: worker-run moved it after a sandboxed run to $2," <<<"$3"' _ "$got" "$OLDPATH_MOVED" "$OUT"
+  fi
   clear_env; git -C "$T/repo" worktree remove --force "$T/wt"; MOVED_WT="$OLDPATH_MOVED"; move_back; wt_reset
 
   # I9 (review of #433, round 5): a process run 1 left behind still has run 1's profile, which allows run 1's two

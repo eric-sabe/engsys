@@ -20,7 +20,7 @@
 // is why it needs a test that exports one on purpose (see git-env.test.mjs).
 
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 /** The env vars git uses to locate the repository (and index, objects) it operates on. */
@@ -176,12 +176,35 @@ export function isListedWorktree(p, opts = {}) {
   }
 }
 
-/** The `<p>.run-*` siblings of `p` that are listed worktrees: where worker-run moved `p` after a sandboxed run. */
+/**
+ * Whether `dir`'s volume ignores case: the same directory answers to its own name with the case of its letters flipped.
+ * False when that cannot be told (a name with no letters).
+ */
+function caseInsensitiveAt(dir) {
+  try {
+    const name = basename(dir);
+    const flipped = name.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+    if (flipped === name) return false;
+    const a = statSync(dir);
+    const b = statSync(join(dirname(dir), flipped));
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The `<p>.run-*` siblings of `p` that are listed worktrees: where worker-run moved `p` after a sandboxed run. On a
+ * volume that ignores case, the name is matched ignoring case, so `<WT>` finds `<wt>.run-*` (review of #433, round 6):
+ * isListedWorktree accepts such a spelling, so this must too.
+ */
 export function movedWorktrees(p, opts = {}) {
   const abs = resolve(p);
+  const prefix = `${basename(abs)}.run-`;
+  const fold = caseInsensitiveAt(dirname(abs));
   try {
     return readdirSync(dirname(abs))
-      .filter((n) => n.startsWith(`${basename(abs)}.run-`))
+      .filter((n) => (fold ? n.toLowerCase().startsWith(prefix.toLowerCase()) : n.startsWith(prefix)))
       .map((n) => join(dirname(abs), n))
       .filter((q) => isListedWorktree(q, opts));
   } catch {
