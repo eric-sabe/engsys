@@ -226,8 +226,9 @@ escapes the group:
   `<package>/run-<random>/`. The sandbox allows neither new path. Any file a
   process still holds open under the new paths is replaced with a fresh copy, so
   a descriptor opened before the move writes to a file no path names. worker-run
-  prints the new paths, records them in the package's `worktree.json` (a later
-  run of the same package follows it), and every later check uses them. The
+  prints the new paths (its `Next:` line names the worktree), records them in
+  the package's `worktree.json` (a later run of the same package follows it),
+  and every later check uses them; `git worktree list` shows the new path. The
   process can still read, and use the network, until it exits. It can no longer
   change anything worker-run or the conductor reads or commits. Writes it makes
   to the old paths land where nothing reads them. A wrapped run therefore needs
@@ -247,11 +248,12 @@ escapes the group:
    personas (Isabelle) for `needs_judgment` issues. Escalate tier (Sol / Pro)
    via `--model` when the default failed once or the issue spans many modules.
 4. After exit 0: **run `verify.md` yourself from scratch** — the worker's
-   numbers are claims. After a wrapped run, work in the worktree path worker-run
-   printed on its "moved out of the sandbox's reach: worktree" line, and read the
-   transcript and final message there too; build the review package with that
-   path as `--worktree`. The old path is gone, or holds only what a stray
-   process wrote after the move. Then commit per issue from the worker's per-issue file
+   numbers are claims. After a wrapped run, verify and commit in the worktree
+   path on worker-run's `Next:` line, read the transcript and final message at
+   the paths it printed, and build the review package with that path as
+   `--worktree` (worker-package refuses the old path and names the new one). The
+   old path is gone, or holds only an empty tree a stray process recreated,
+   which nothing reads. Then commit per issue from the worker's per-issue file
    map, one commit per issue, each ending with the trailer:
 
    ```text

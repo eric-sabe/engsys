@@ -25,7 +25,7 @@
 // package that cannot be built honestly must not be built at all.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -68,6 +68,23 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 }
 const provider = arg('provider') ?? fatal('--provider is required.', 'codex | deepseek | grok | anthropic');
 const worktree = resolve(arg('worktree', process.cwd()));
+// After a run in its sandbox, worker-run moves the worktree to <worktree>.run-<random> (engsys#367) and prints the new
+// path. A package built for the old path would be built for nothing: name where it went instead of guessing.
+if (!existsSync(worktree)) {
+	let moved = [];
+	try {
+		moved = readdirSync(dirname(worktree))
+			.filter((n) => n.startsWith(`${basename(worktree)}.run-`))
+			.map((n) => join(dirname(worktree), n))
+			.filter((p) => existsSync(join(p, '.git')));
+	} catch {
+		/* no parent: nothing to name */
+	}
+	fatal(
+		`--worktree ${worktree} does not exist.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}`,
+		moved.length ? 'Pass the path worker-run printed on its "Next:" line as --worktree.' : 'Check --worktree.',
+	);
+}
 let base = arg('base');
 const issues = (arg('issues', '') || '').split(',').map((s) => s.trim()).filter(Boolean);
 if (!issues.length) fatal('--issues is required.', 'Pass the issue numbers: --issues 244,250');

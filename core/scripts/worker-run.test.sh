@@ -881,19 +881,22 @@ EOF
   # moves the worktree, the transcript and the final message out of the sandbox's reach before any check reads them.
   # The stray holds README.md open for writing from before the move, then writes by relative path, by the old absolute
   # path, and through that descriptor. None of it reaches the moved worktree or transcript.
-  rm -f "$T/wt/tmp/late.pid"; OLD_TR="$T/repo/tmp/worker-package/sb-$N/transcript.txt"   # run_wt's next package
+  rm -f "$T/wt/tmp/late.pid"; OLD_TR="$T/repo/tmp/worker-package/sb-$N/transcript.txt"; OLD_LM="$T/repo/tmp/worker-package/sb-$N/last-message.txt"   # run_wt's next package
   KEEP_RELOCATED=1 run_wt 0 "a worker's double-forked, setsid process that writes later: the run passes, and the stray is left running" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
-    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; open(HELD, \">>README.md\"); select(HELD); \$|=1; select(STDOUT); close STDOUT; close STDERR; sleep 4; print HELD \"through a held descriptor\\n\"; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"by relative path\\n\"; close G; system(\"mkdir\", \"-p\", \"$T/wt\"); open(O, \">>$T/wt/README.md\"); print O \"by the old path\\n\"; close O; open(H, \">>$OLD_TR\"); print H \"late\\n\"; close H; sleep 1;'; sleep 0.5; echo spawned"
+    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; open(HELD, \">>README.md\"); select(HELD); \$|=1; select(STDOUT); close STDOUT; close STDERR; sleep 4; print HELD \"through a held descriptor\\n\"; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"by relative path\\n\"; close G; system(\"mkdir\", \"-p\", \"$T/wt\"); open(O, \">>$T/wt/README.md\"); print O \"by the old path\\n\"; close O; open(H, \">>$OLD_TR\"); print H \"late\\n\"; close H; open(L, \">>$OLD_LM\"); print L \"STATUS: late\\n\"; close L; sleep 1;'; sleep 0.5; echo spawned"
   check "  …the worktree, transcript and final message moved to fresh paths" bash -c '[ -n "$1" ] && [ -d "$1" ] && [[ "$1" == "$2".run-* ]] && [[ "$3" == */run-*/transcript.txt ]]' _ "$MOVED_WT" "$T/wt" "$TR"
   check "  …a file the stray held open was replaced with a fresh copy" has_out "file(s) a process still held open were replaced with fresh copies"
   check "  …the package records the move" grep -q "\"to\": \"$MOVED_WT\"" "$PKG/worktree.json"
+  check "  …the Next: line names the new path" has_out "Next: work in $MOVED_WT "
+  check "  …git worktree list shows the new path, not the old one" bash -c 'l="$(git -C "$1" worktree list --porcelain)"; { grep -qxF "worktree $2" <<<"$l" || grep -qxF "worktree $(cd "$2" && pwd -P)" <<<"$l"; } && ! grep -qE "^worktree .*/wt$" <<<"$l"' _ "$T/repo" "$MOVED_WT"
   LATE_PID="$(cat "$MOVED_WT/tmp/late.pid" 2>/dev/null || echo none)"
-  MOVED_TR_SUM="$(shasum < "$TR")"
+  MOVED_TR_SUM="$(shasum < "$TR")"; MOVED_LM="$(dirname "$TR")/last-message.txt"; MOVED_LM_SUM="$(shasum < "$MOVED_LM")"
   for _ in $(seq 1 80); do kill -0 "$LATE_PID" 2>/dev/null || break; sleep 0.1; done   # the stray ends on its own (about 5 s)
   check "  …the stray ran to its end" bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null' _ "$LATE_PID"
   check "  …and nothing it wrote later is in the moved worktree: git status clean, no settings.local.json, README.md as it was" \
     bash -c '[ -z "$(git -C "$1" status --porcelain --ignored -- . ":!tmp" ":!worker-out.txt")" ] && [ ! -e "$1/.claude" ] && git -C "$1" diff --quiet -- README.md' _ "$MOVED_WT"
-  check "  …nor in the moved transcript, though it wrote the old paths" bash -c '[ "$(shasum < "$1")" = "$2" ] && grep -q "by the old path" "$3/README.md" && grep -q late "$4"' _ "$TR" "$MOVED_TR_SUM" "$T/wt" "$OLD_TR"
+  check "  …nor in the moved transcript or final message, though it wrote the old paths" \
+    bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && grep -q "by the old path" "$5/README.md" && grep -q late "$6" && grep -q "STATUS: late" "$7"' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$OLD_TR" "$OLD_LM"
   rm -rf "$T/wt"; move_back; rm -f "$T/wt/tmp/late.pid"; wt_reset
 
   # A wrapped run needs a linked worktree: a main checkout cannot be moved without breaking the worktrees linked to it.
@@ -906,6 +909,11 @@ EOF
   FIRST_MOVE="$MOVED_WT"
   set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" STUB_ACTION=edit node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic 2>&1)"; got=$?; set -e
   check "  …a second run of that package follows worktree.json to it" bash -c '[ "$1" -eq 0 ] && grep -qF "was moved by an earlier run; using $2" <<<"$3"' _ "$got" "$FIRST_MOVE" "$OUT"
+  SECOND_OUT="$OUT"
+  set +e; OUT="$(cd "$T" && node "$T/scripts/worker-package.mjs" --role review --provider codex --worktree "$T/wt" --issues 1 --repo o/r 2>&1)"; set -e
+  NOW_AT="$(sed -n "s/^worker-run: moved out of the sandbox's reach: worktree → //p" <<<"$SECOND_OUT" | tail -1)"
+  check "  …and worker-package given the old path refuses, naming where the worktree went" bash -c 'grep -qF "worker-run moved it after a sandboxed run: " <<<"$1" && grep -qF "$2" <<<"$1"' _ "$OUT" "$NOW_AT"
+  OUT="$SECOND_OUT"
   relocated; move_back; wt_reset
 
   # The private TMPDIR is removed in a `finally` right after the run, not only by the exit handler (the reviewer's

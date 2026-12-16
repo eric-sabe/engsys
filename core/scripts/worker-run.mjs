@@ -967,6 +967,7 @@ const gitDirsBefore = gitDirsLine();
 const sessionConfigBefore = sessionConfigHashes();
 const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())).filter(Boolean);
 let privateTmp = null;
+let relocated = null; // where relocate() moved the worktree and the outputs
 const seeded = [];
 // Remove the private TMPDIR, the copied credentials first. A worker can `chflags uchg` a file, `chmod` a directory or
 // add a deny ACL so that a plain rm fails and the credentials stay on disk; those are undone first (it owns nothing
@@ -1048,6 +1049,7 @@ function logRun(exit, extra = {}) {
 // unavailable() that also records the attempt, for everything after spawn.
 function unavailableLogged(what, remedy) {
 	logRun(2, { reason: what.slice(0, 160) });
+	if (relocated) console.error(`\nNext: the worktree is now ${relocated.to} (moved out of the sandbox's reach); reset or remove it there. ${relocated.from} is not read again.`);
 	unavailable(what, remedy);
 }
 
@@ -1062,7 +1064,6 @@ function unavailableLogged(what, remedy) {
 // writes to a file no path names. No process is signalled. The process can still read, and use the network, until it
 // exits.
 // ---------------------------------------------------------------------------
-let relocated = null;
 function relocate() {
 	const rand = randomBytes(8).toString('hex');
 	const oldWt = worktree;
@@ -1469,5 +1470,10 @@ console.log(`worker-run: transcript → ${transcriptPath}`);
 if (role === 'implement' && exit === 0) {
 	console.log('\nworker-run: NOT verified. Run verify.md yourself, commit per issue with a');
 	console.log(`worker-run: \`Worker: ${provider}/${model}\` trailer, then review on ANOTHER family.`);
+}
+if (relocated) {
+	console.log(
+		`\nNext: work in ${relocated.to} (the worktree moved out of the sandbox's reach; ${relocated.from} is not read again): verify and commit there, and build the next package with --worktree ${relocated.to}.`,
+	);
 }
 process.exit(exit);
