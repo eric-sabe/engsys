@@ -218,22 +218,24 @@ worker-run is hung up, interrupted, terminated or killed. A process that leaves
 the group on purpose (`setsid`, `setpgid`, a detached spawn, a double fork)
 escapes the group:
 
-- Under worker-run's sandbox (`anthropic`, `deepseek`, `copilot`, `agy`),
-  worker-run ends it too. After the grace period, and before any check reads
-  the worktree, the transcript or the final message, it kills every process
-  tied to this run and refuses the run (exit 2), naming each process it
-  killed. A process is tied to the run when it runs as this user, started at or
-  after the run started, is sandboxed, and carries this run's profile
-  signature: it may write the worktree, but not `<worktree>/.git`, and it may
-  not look up the pasteboard. Writing the worktree alone is not enough: a
-  sandboxed system process such as `mdworker_shared` may write the temp
-  directory a worktree can live in. No other process is signalled: a stray is
-  stopped, checked again, and killed only if it is still tied to the run.
-- `codex` and `grok` run in their own sandbox, and ending such a process there
-  is that sandbox's job.
-- A run with `--allow-unsandboxed` has no sandbox to tie a process to, and
-  nothing ends one that left the group. A worker-run that is itself killed with
-  SIGKILL ends the group through its watchdog, but runs no sweep.
+- Under worker-run's sandbox (`anthropic`, `deepseek`, `copilot`, `agy`), the
+  process is still in the sandbox, which lets it write by path only. worker-run
+  signals no process it cannot tie to itself for certain. Instead, after the
+  run, before any check reads them, it moves the worktree (`git worktree move`)
+  to `<worktree>.run-<random>`, and the transcript and final message to
+  `<package>/run-<random>/`. The sandbox allows neither new path. Any file a
+  process still holds open under the new paths is replaced with a fresh copy, so
+  a descriptor opened before the move writes to a file no path names. worker-run
+  prints the new paths, records them in the package's `worktree.json` (a later
+  run of the same package follows it), and every later check uses them. The
+  process can still read, and use the network, until it exits. It can no longer
+  change anything worker-run or the conductor reads or commits. Writes it makes
+  to the old paths land where nothing reads them. A wrapped run therefore needs
+  a linked worktree; worker-run refuses a main checkout up front.
+- `codex` and `grok` run in their own sandbox, and such a process there is that
+  sandbox's to end.
+- A run with `--allow-unsandboxed` has no sandbox, and nothing stops such a
+  process.
 
 1. **Fresh base first.** `git fetch` and branch from the updated tip before
    building the package — a stale base produces a competent implementation of
@@ -245,7 +247,11 @@ escapes the group:
    personas (Isabelle) for `needs_judgment` issues. Escalate tier (Sol / Pro)
    via `--model` when the default failed once or the issue spans many modules.
 4. After exit 0: **run `verify.md` yourself from scratch** — the worker's
-   numbers are claims. Then commit per issue from the worker's per-issue file
+   numbers are claims. After a wrapped run, work in the worktree path worker-run
+   printed on its "moved out of the sandbox's reach: worktree" line, and read the
+   transcript and final message there too; build the review package with that
+   path as `--worktree`. The old path is gone, or holds only what a stray
+   process wrote after the move. Then commit per issue from the worker's per-issue file
    map, one commit per issue, each ending with the trailer:
 
    ```text

@@ -22,7 +22,6 @@
 // the CLI brings its own sandbox (codex's workspace-write, grok's read-only route) and worker-run does not wrap it;
 // `none` means worker-run must.
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -268,76 +267,3 @@ export function wrapCommand(wrapper, plan, cmd) {
 	throw new Error(`unknown sandbox wrapper ${wrapper.kind}`);
 }
 
-// ---------------------------------------------------------------------------
-// Stray processes (review of #433, round 3, I6). A process that leaves the worker's process group (a double fork and
-// setsid) outlives the run, still inside the sandbox, and could write the worktree, the transcript or the final message
-// after worker-run has checked them. After the run, worker-run finds every such process and kills it. A process is
-// tied to this run only when all of these hold, and no other process is ever signalled:
-//   - it runs as this user and started at or after the run started (`ps` elapsed time);
-//   - it is sandboxed (`sandbox_check(pid, NULL, 0)` is 1);
-//   - its sandbox carries this run's profile signature, which a process cannot change: it may write this run's
-//     worktree directory, may not write `<worktree>/.git`, and may not look up the pasteboard. A worker cannot remove
-//     either path (the directory never empties, because `.git` is denied). "Writes the worktree" alone is not enough:
-//     a sandboxed system process (mdworker_shared, the Spotlight importer) can write the user's temp directory, where
-//     a worktree may live, and an app given folder access writes all of it; neither is denied `.git` inside an
-//     allowed worktree.
-// sandbox_check is reached through JXA (osascript, on every Mac, no UI): no compiler, and not /usr/bin/python3, whose
-// shim can put an install dialog on the screen. arm64 passes variadic arguments on the stack, so five padding
-// arguments fill the registers after the three fixed ones and the path lands where sandbox_check reads it.
-// ---------------------------------------------------------------------------
-const SANDBOX_CHECK_JXA = `
-function run(argv) {
-  const [wt, git] = argv;
-  const pids = argv.slice(2).map(Number);
-  ObjC.bindFunction('sandbox_check', ['int', ['int', 'void *', 'int']]);
-  const sandboxed = pids.map((pid) => $.sandbox_check(pid, $(), 0));
-  ObjC.bindFunction('sandbox_check', ['int', ['int', 'char *', 'int', 'long long', 'long long', 'long long', 'long long', 'long long', 'char *']]);
-  const q = (pid, op, type, arg) => $.sandbox_check(pid, op, type | 0x40000000, 0, 0, 0, 0, 0, arg);
-  return pids.map((pid, i) => {
-    if (sandboxed[i] !== 1) return pid + ' ' + sandboxed[i] + ' -1 -1 -1';
-    return [pid, 1, q(pid, 'file-write-data', 1, wt), q(pid, 'file-write-data', 1, git), q(pid, 'mach-lookup', 2, 'com.apple.pasteboard.1')].join(' ');
-  }).join('\\n');
-}`;
-
-/** "[[dd-]hh:]mm:ss" (ps etime) in seconds. */
-export function etimeSeconds(t) {
-	const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(t).trim());
-	if (!m) return Infinity;
-	return (Number(m[1] || 0) * 24 + Number(m[2] || 0)) * 3600 + Number(m[3]) * 60 + Number(m[4]);
-}
-
-/**
- * The pids of processes tied to this run's sandbox (see above): `uid`, started within the last `ageSec` seconds,
- * sandboxed, and carrying the run's profile signature for `worktree` (a real path). [] when none, or on any platform
- * but macOS.
- * `ps` and `check` are injectable for tests.
- */
-export function sandboxStrays({ worktree, ageSec, uid = process.getuid?.(), self = process.pid, ps = psList, check = sandboxCheck }) {
-	if (process.platform !== 'darwin') return [];
-	const young = ps().filter((p) => p.uid === uid && p.pid !== self && p.age <= ageSec).map((p) => p.pid);
-	if (!young.length) return [];
-	return check(worktree, young).filter(tiedToRun).map((r) => r.pid);
-}
-
-/** The run's profile signature (see above): 0 is allowed, 1 is denied. */
-export function tiedToRun(r) {
-	return r.sandboxed === 1 && r.worktree === 0 && r.git === 1 && r.pasteboard === 1;
-}
-
-function psList() {
-	const r = spawnSync('/bin/ps', ['-axo', 'pid=,uid=,etime='], { encoding: 'utf8' });
-	return String(r.stdout || '')
-		.split('\n')
-		.map((l) => l.trim().split(/\s+/))
-		.filter((f) => f.length === 3)
-		.map(([pid, u, et]) => ({ pid: Number(pid), uid: Number(u), age: etimeSeconds(et) }));
-}
-
-function sandboxCheck(worktree, pids) {
-	const r = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', SANDBOX_CHECK_JXA, worktree, join(worktree, '.git'), ...pids.map(String)], { encoding: 'utf8' });
-	return String(r.stdout || '')
-		.split('\n')
-		.map((l) => l.trim().split(' ').map(Number))
-		.filter((f) => f.length === 5)
-		.map(([pid, sandboxed, worktree, git, pasteboard]) => ({ pid, sandboxed, worktree, git, pasteboard }));
-}

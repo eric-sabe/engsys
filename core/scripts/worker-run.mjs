@@ -27,11 +27,11 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
-	closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
+	chmodSync, closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
 	readlinkSync, renameSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -160,7 +160,7 @@ if (flag('check')) {
 // nothing downstream means anything.
 // ---------------------------------------------------------------------------
 
-const packageDir = resolve(arg('package') ?? unavailable('--package is required.', 'Build one with worker-package.mjs first.'));
+let packageDir = resolve(arg('package') ?? unavailable('--package is required.', 'Build one with worker-package.mjs first.'));
 const manifestPath = join(packageDir, 'manifest.json');
 if (!existsSync(manifestPath)) {
 	unavailable(`no manifest.json in ${packageDir}.`, 'Build the package with worker-package.mjs.');
@@ -177,7 +177,20 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 	unavailable(`manifest role "${role}" is not a known role.`, 'Rebuild the package with a valid --role.');
 }
 const provider = arg('provider', manifest.provider);
-const worktree = resolve(manifest.worktree);
+let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocate())
+// A wrapped run moves the worktree and records where in the package's worktree.json (relocate()). A later run of the
+// same package follows it when the manifest's path is gone.
+if (!existsSync(worktree)) {
+	try {
+		const moved = JSON.parse(readFileSync(join(packageDir, 'worktree.json'), 'utf8'));
+		if (typeof moved?.to === 'string' && existsSync(moved.to)) {
+			console.error(`worker-run: the package's worktree ${worktree} was moved by an earlier run; using ${moved.to} (from ${join(packageDir, 'worktree.json')}).`);
+			worktree = resolve(moved.to);
+		}
+	} catch {
+		/* no record: the missing worktree is reported below */
+	}
+}
 const readOnly = role !== 'implement';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -486,7 +499,7 @@ function issueJsonHashes() {
 	}
 	return out;
 }
-const issueJsonBefore = issueJsonHashes();
+let issueJsonBefore = issueJsonHashes();
 
 const contractCheckPath = join(SCRIPT_DIR, '..', 'lib', 'contract-check.mjs');
 let checker = null;
@@ -560,7 +573,7 @@ if (checker) {
 // #433, I2). So tmp/ must be a real directory, and the log is opened with O_NOFOLLOW (and O_NONBLOCK, so a FIFO
 // there cannot hang worker-run) and used only when it is a regular file with one link. Anything else: the row is not
 // written and the log is not read.
-const logPath = join(worktree, 'tmp', 'worker-dispatch.log.jsonl');
+let logPath = join(worktree, 'tmp', 'worker-dispatch.log.jsonl');
 /** An fd for the dispatch log, or null when it is not safe to use. */
 function openLog(flags) {
 	try {
@@ -610,8 +623,8 @@ if (!flag('force-provider')) {
 // whoever posts "the transcript" posts a verdict about a run that did not happen.
 // ---------------------------------------------------------------------------
 
-const transcriptPath = resolve(arg('out', join(packageDir, 'transcript.txt')));
-const lastMessagePath = join(packageDir, 'last-message.txt');
+let transcriptPath = resolve(arg('out', join(packageDir, 'transcript.txt')));
+let lastMessagePath = join(packageDir, 'last-message.txt');
 for (const p of [transcriptPath, lastMessagePath]) rmSync(p, { force: true });
 
 const adapter = await loadAdapter(provider);
@@ -702,7 +715,7 @@ if (runSandbox === 'unsandboxed') {
  * Every file under this package and the worktree's other packages → Map(abs path → sha256), minus this run's own
  * outputs. A worker that rewrites a package (its own, for a retry, or another one) is tampering (review round 2, N2).
  */
-const packageAreaRoots = [...new Set([packageDir, join(worktree, 'tmp', 'worker-package')])];
+let packageAreaRoots = [...new Set([packageDir, join(worktree, 'tmp', 'worker-package')])];
 const runOutputs = new Set([transcriptPath, lastMessagePath, join(packageDir, 'frame.txt')]);
 function packageAreaHashes() {
 	const out = new Map();
@@ -728,7 +741,7 @@ function packageAreaHashes() {
 	for (const r of packageAreaRoots) walk(r);
 	return out;
 }
-const packageAreaBefore = packageAreaHashes();
+let packageAreaBefore = packageAreaHashes();
 
 // ---------------------------------------------------------------------------
 // Run the adapter.
@@ -737,13 +750,15 @@ const packageAreaBefore = packageAreaHashes();
 // Best-effort containment of the worker's processes (review round 3 N5 (c), round 4 F1, F2, N13). The adapter runs
 // in a child process that leads its own process group; what is contained is that group: the adapter, its CLI and
 // every process they start that stays in it. A process that leaves the group on purpose (setsid, setpgid, a
-// `detached` spawn, a double fork into a new session) is not in the group:
-//   - Under worker-run's own sandbox (the anthropic, deepseek, copilot and agy adapters), worker-run is the sandbox,
-//     so it ends those too: after the grace period, and before any check reads the worktree, the transcript or the
-//     final message, it kills every process tied to this run's sandbox (sandboxStrays() in workers/_sandbox.mjs says
-//     how a process is tied) and refuses the run (review of #433, round 3, I6).
-//   - codex and grok run in their own sandbox; ending such a process there is that sandbox's job.
-//   - A run with --allow-unsandboxed has no sandbox to tie a process to, and nothing ends one that left the group.
+// `detached` spawn, a double fork into a new session) is not in the group, and worker-run never signals a process it
+// cannot tie to itself for certain:
+//   - Under worker-run's own sandbox (the anthropic, deepseek, copilot and agy adapters), such a process stays in the
+//     sandbox, which lets it write only by path. After the run, before any check reads them, worker-run moves the
+//     worktree, the transcript and the final message to fresh paths the sandbox does not allow, and every later check
+//     and step uses the new paths (relocate(); review of #433, round 3, I6). It can still read, and use the network,
+//     until it exits.
+//   - codex and grok run in their own sandbox; such a process there is that sandbox's to end.
+//   - A run with --allow-unsandboxed has no sandbox, and nothing stops such a process.
 // (worker-dispatch.md says so.)
 //   - When the adapter host exits, the group gets a grace period (ENGSYS_WORKER_GRACE_SEC, default 5 s) to empty on
 //     its own, as an honest CLI's children do when it shuts them down. Only a process still alive after the grace
@@ -833,7 +848,6 @@ async function runContained(args) {
 		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);
 		env = { ...process.env, TMPDIR: privateTmp, ...homes.env };
 	}
-	const runStartMs = Date.now();
 	const child = spawn(cmd[0], cmd.slice(1), {
 		detached: true, // its own process group
 		env,
@@ -881,37 +895,6 @@ async function runContained(args) {
 		if (groupAlive(child.pid)) killGroup('SIGKILL');
 		for (let i = 0; i < 40 && groupAlive(child.pid); i++) await sleepMs(50);
 	}
-	// Processes that left the group but not the sandbox (review of #433, round 3, I6): stop each one tied to this run,
-	// check it again (a pid can be reused between the check and the signal), kill those still tied, let any other go.
-	const strays = [];
-	let straysLeft = [];
-	if (wrapper?.kind === 'sandbox-exec') {
-		const wt = sandboxLib.realish(worktree);
-		const ageSec = () => Math.ceil((Date.now() - runStartMs) / 1000) + 1;
-		const signal = (pid, sig) => {
-			try {
-				process.kill(pid, sig);
-			} catch {
-				/* gone */
-			}
-		};
-		for (let round = 0; round < 10; round++) {
-			const found = sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() });
-			if (!found.length) break;
-			for (const pid of found) signal(pid, 'SIGSTOP');
-			const tied = new Set(sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() }));
-			for (const pid of found) {
-				if (tied.has(pid)) {
-					// Named in the refusal: what it was, captured while it is stopped.
-					const ps = spawnSync('/bin/ps', ['-o', 'etime=,command=', '-p', String(pid)], { encoding: 'utf8' });
-					strays.push(`${pid} (${String(ps.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 160) || 'gone'})`);
-					signal(pid, 'SIGKILL');
-				} else signal(pid, 'SIGCONT');
-			}
-			await sleepMs(50);
-		}
-		straysLeft = sandboxLib.sandboxStrays({ worktree: wt, ageSec: ageSec() });
-	}
 	process.removeListener('SIGHUP', onSignal);
 	process.removeListener('SIGINT', onSignal);
 	process.removeListener('SIGTERM', onSignal);
@@ -926,13 +909,13 @@ async function runContained(args) {
 	} catch {
 		result = { ok: false, detail: timedOut ? `the worker did not finish within ${timeoutSec + 60}s and was killed` : `the adapter host gave no result (exit ${code ?? signal})` };
 	}
-	return { result, leftover, stuck: groupAlive(child.pid), strays, straysLeft };
+	return { result, leftover, stuck: groupAlive(child.pid) };
 }
 
 // The git layout before the run (engsys#367): `<worktree>/.git` (its type, inode, mode and content) and where git
 // says the gitdir and the common dir are. A worker that rewrites the `.git` file to point at a gitdir of its own (the
 // redirect probe) changes one of them, and the run is refused before worker-run runs any git again.
-const dotGit = join(worktree, '.git');
+let dotGit = join(worktree, '.git');
 function dotGitState() {
 	let st;
 	try {
@@ -972,6 +955,14 @@ function sessionConfigHashes() {
 	return out;
 }
 const dotGitBefore = dotGitState();
+// A wrapped run's worktree is moved after the run (relocate()), which `git worktree move` does for a linked worktree.
+// A main checkout cannot be moved without breaking every worktree linked to it.
+if (wrapper && JSON.parse(dotGitBefore === 'missing' ? '{}' : dotGitBefore).kind !== 'file') {
+	unavailable(
+		`provider "${provider}" runs in worker-run's sandbox, which moves the worktree after the run, and ${worktree} is not a linked worktree (its .git is not a file).`,
+		'Give the package a linked worktree (git worktree add), or route the work to codex or grok.',
+	);
+}
 const gitDirsBefore = gitDirsLine();
 const sessionConfigBefore = sessionConfigHashes();
 const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())).filter(Boolean);
@@ -1060,6 +1051,106 @@ function unavailableLogged(what, remedy) {
 	unavailable(what, remedy);
 }
 
+// ---------------------------------------------------------------------------
+// After a wrapped run: move what worker-run reads out of the sandbox's reach (review of #433, round 3, I6).
+// A process the worker left behind outside its process group is still in the sandbox, which allows writes by path
+// only. Moving the worktree (`git worktree move`, run against the common dir the worker cannot write, hardened) and
+// the transcript and final message to fresh paths with a random suffix, which the profile does not name, leaves it
+// nothing it can write that worker-run or the conductor reads: a write by path to the new place is denied, and one to
+// the old place lands in a path nothing reads. A file it opened for writing before the move keeps that descriptor,
+// so every file any process holds open under the new paths (lsof) is replaced with a fresh copy: the descriptor then
+// writes to a file no path names. No process is signalled. The process can still read, and use the network, until it
+// exits.
+// ---------------------------------------------------------------------------
+let relocated = null;
+function relocate() {
+	const rand = randomBytes(8).toString('hex');
+	const oldWt = worktree;
+	const newWt = `${oldWt}.run-${rand}`;
+	const common = gitDirs[1] || gitDirs[0];
+	try {
+		execFileSync('git', [...GIT_HARDEN, '--git-dir', common, 'worktree', 'move', oldWt, newWt], { env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+	} catch (e) {
+		unavailableLogged(
+			`the worktree could not be moved out of the sandbox's reach after the run: ${String(e?.stderr || e?.message || e).trim().slice(0, 300)}`,
+			'A process the worker left behind could still write it. Remove the worktree (git worktree remove --force), recreate it, and re-run.',
+		);
+	}
+	const rebase = (p) => (p === oldWt || p.startsWith(oldWt + '/') ? newWt + p.slice(oldWt.length) : p);
+	const rebaseKeys = (m) => new Map([...m].map(([k, v]) => [rebase(k), v]));
+	worktree = newWt;
+	dotGit = rebase(dotGit);
+	logPath = rebase(logPath);
+	packageDir = rebase(packageDir);
+	packageAreaRoots = packageAreaRoots.map(rebase);
+	packageAreaBefore = rebaseKeys(packageAreaBefore);
+	issueJsonBefore = rebaseKeys(issueJsonBefore);
+	const movedOutputs = [];
+	const outDirs = new Map();
+	const moveOut = (p) => {
+		const r = rebase(p);
+		if (r !== p) return r; // it moved with the worktree
+		const dir = outDirs.get(dirname(p)) ?? join(dirname(p), `run-${rand}`);
+		if (!outDirs.has(dirname(p))) {
+			mkdirSync(dir, { mode: 0o700 });
+			outDirs.set(dirname(p), dir);
+		}
+		const to = join(dir, basename(p));
+		if (existsSync(p)) renameSync(p, to);
+		movedOutputs.push(to);
+		return to;
+	};
+	transcriptPath = moveOut(transcriptPath);
+	lastMessagePath = moveOut(lastMessagePath);
+	for (const p of movedOutputs) runOutputs.add(p);
+	for (const p of [transcriptPath, lastMessagePath]) runOutputs.add(p);
+	runOutputs.add(join(packageDir, 'frame.txt'));
+	const held = heldFiles([newWt, ...outDirs.values(), transcriptPath, lastMessagePath].map((p) => sandboxLib.realish(p)));
+	if (held === null) {
+		unavailableLogged(
+			'lsof could not list the files processes hold open, so a process the worker left behind could still write the moved worktree through a descriptor it opened before the move.',
+			'Remove the worktree, recreate it, and re-run.',
+		);
+	}
+	for (const f of held) {
+		try {
+			const st = lstatSync(f);
+			if (!st.isFile()) continue;
+			const fresh = join(dirname(f), `.${basename(f)}.fresh-${rand}`);
+			copyFileSync(f, fresh, fsc.COPYFILE_EXCL);
+			chmodSync(fresh, st.mode & 0o7777);
+			renameSync(fresh, f);
+		} catch (e) {
+			unavailableLogged(`${f} is held open by a process and could not be replaced with a fresh copy: ${e?.message || e}`, 'Remove the worktree, recreate it, and re-run.');
+		}
+	}
+	relocated = { from: oldWt, to: newWt, transcript: transcriptPath, last_message: lastMessagePath, replaced: held.length };
+	console.log(`worker-run: moved out of the sandbox's reach: worktree → ${newWt}`);
+	console.log(`worker-run: moved out of the sandbox's reach: transcript → ${transcriptPath}`);
+	console.log(`worker-run: moved out of the sandbox's reach: final msg → ${lastMessagePath}`);
+	if (held.length) console.log(`worker-run: ${held.length} file(s) a process still held open were replaced with fresh copies.`);
+	// The package points at the new place too: a later run of this package, and the conductor, read it.
+	writeFileSync(join(packageDir, 'worktree.json'), JSON.stringify(relocated, null, 2) + '\n');
+	runOutputs.add(join(packageDir, 'worktree.json'));
+	packageAreaBefore.delete(join(packageDir, 'worktree.json')); // an earlier run's record, now rewritten by this one
+}
+
+/** The files under `roots` (real paths) that any other process of this user holds open, per lsof; null if lsof fails. */
+function heldFiles(roots) {
+	const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-u', String(process.getuid()), '-F', 'pn'], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 120000 });
+	if (r.error || r.signal || !r.stdout) return null;
+	const out = new Set();
+	let pid = 0;
+	for (const line of r.stdout.split('\n')) {
+		if (line[0] === 'p') pid = Number(line.slice(1));
+		else if (line[0] === 'n' && pid !== process.pid) {
+			const name = line.slice(1);
+			if (roots.some((root) => name === root || name.startsWith(root + '/'))) out.add(name);
+		}
+	}
+	return [...out];
+}
+
 // First, before any other check runs git: is the git layout the one the run started with?
 {
 	const dotGitAfter = dotGitState();
@@ -1076,6 +1167,7 @@ function unavailableLogged(what, remedy) {
 			'Remove the worktree, recreate it from the package head, and route the work elsewhere.',
 		);
 	}
+	if (wrapper) relocate();
 	const sessionConfigAfter = sessionConfigHashes();
 	const touched = [...new Set([...sessionConfigBefore.keys(), ...sessionConfigAfter.keys()])]
 		.filter((r) => sessionConfigBefore.get(r) !== sessionConfigAfter.get(r))
@@ -1088,12 +1180,6 @@ function unavailableLogged(what, remedy) {
 	}
 }
 
-if (contained.strays?.length || contained.straysLeft?.length) {
-	unavailableLogged(
-		`the ${role} worker left process(es) running outside its process group, still in the sandbox${contained.straysLeft.length ? `; ${contained.straysLeft.length} could not be killed (pids ${contained.straysLeft.join(', ')})` : `; ${contained.strays.length} were killed`}: ${contained.strays.join('; ')}.`,
-		'A worker must end every process it starts: one that outlives the run can rewrite files after every check. Reset the worktree, rebuild the package, and re-run (or route to another provider).',
-	);
-}
 if (contained.leftover || contained.stuck) {
 	unavailableLogged(
 		`the ${role} worker left process(es) running after it finished${contained.stuck ? ', and they could not be killed' : '; they were killed'}.`,

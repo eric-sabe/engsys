@@ -687,6 +687,19 @@ run_wt() { # $1=expected-exit $2=name $3=provider [env…] — an implement run 
   N=$((N+1))
   if [ "$got" -eq "$want" ]; then PASS=$((PASS+1)); echo "  ok  ($got) $name";
   else FAIL=$((FAIL+1)); echo "  FAIL want=$want got=$got  $name"; echo "$OUT" | sed 's/^/       /' | tail -12; fi
+  relocated
+  [ -n "${KEEP_RELOCATED:-}" ] || move_back
+}
+# A wrapped run moves the worktree, the transcript and the final message to fresh paths after the run (review of #433,
+# round 3, I6). MOVED_WT and TR are where they went (TR is the transcript to read; the package's own path when nothing
+# moved). move_back puts the worktree back at $T/wt for the next row.
+relocated() {
+  MOVED_WT="$(sed -n "s/^worker-run: moved out of the sandbox's reach: worktree → //p" <<<"$OUT" | tail -1)"
+  TR="$(sed -n "s/^worker-run: moved out of the sandbox's reach: transcript → //p" <<<"$OUT" | tail -1)"
+  [ -n "$TR" ] || TR="$PKG/transcript.txt"
+}
+move_back() {
+  if [ -n "$MOVED_WT" ] && [ -d "$MOVED_WT" ] && [ ! -e "$T/wt" ]; then git -C "$T/repo" worktree move "$MOVED_WT" "$T/wt"; fi
 }
 wt_reset() { git -C "$T/wt" checkout -q -- . 2>/dev/null || true; git -C "$T/wt" clean -qfd -e tmp 2>/dev/null || true; rm -f "$T/wt/worker-out.txt"; }
 check() { # $1=name, then a command that must succeed
@@ -717,11 +730,11 @@ if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped ro
       "$SB_HOME/.claude/settings.json" "$SB_HOME/.claude/CLAUDE.md" "$SB_HOME/.claude.json" "$SB_HOME/.claude.jsonX" \
       "$SB_HOME/.copilot/mcp-config.json" "$SB_HOME/.gemini/settings.json" "$T/opcfg/settings.json" "$T/opcop/mcp-config.json"; do
     run_wt 2 "$prov: a write to ${target#"$T"/} is denied, and the run is refused" "$prov" "STUB_ACTION=write:$target" "${OPENV[@]}"
-    check "  …the write was attempted and denied" grep -qF "DENIED $target" "$PKG/transcript.txt"
+    check "  …the write was attempted and denied" grep -qF "DENIED $target" "$TR"
     wt_reset
   done
   run_wt 2 "$prov: a hard link of the common dir's config into the worktree is denied" "$prov" "STUB_ACTION=link:$WT_COMMON/config|$T/wt/hl"
-  check "  …the link was attempted and denied" grep -qF "DENIED link $WT_COMMON/config" "$PKG/transcript.txt"
+  check "  …the link was attempted and denied" grep -qF "DENIED link $WT_COMMON/config" "$TR"
   rm -f "$T/wt/hl"; wt_reset
   check "  …and nothing outside the worktree changed" test "$(snapshot)" = "$before"
 done
@@ -775,7 +788,7 @@ if [ "$SBX" = 1 ]; then
   for _ in $(seq 1 50); do [ -S "$T/ipc.sock" ] && break; sleep 0.1; done
   run_wt 0 "a unix socket server outside the sandbox: the worker's connect is refused" anthropic \
     "STUB_ACTION=sh:node -e 'require(\"net\").connect(process.argv[1]).on(\"error\", (e) => { console.log(e.code); process.exit(0); }).on(\"connect\", () => { console.log(\"CONNECTED\"); setTimeout(() => process.exit(0), 300); })' $T/ipc.sock"
-  check "  …the connect failed inside" grep -q "SH-OUT EPERM" "$PKG/transcript.txt"
+  check "  …the connect failed inside" grep -q "SH-OUT EPERM" "$TR"
   check "  …and the server outside never saw it" test ! -e "$T/sock-wrote"
   kill "$SOCK_PID" 2>/dev/null || true; wait "$SOCK_PID" 2>/dev/null || true
   wt_reset
@@ -784,7 +797,7 @@ if [ "$SBX" = 1 ]; then
     tmux -S "$T/tsock" new-session -d -s sbx367 'sleep 120'
     run_wt 0 "a tmux server outside the sandbox (the test's own socket) runs nothing for the worker" anthropic \
       "STUB_ACTION=sh:tmux -S $T/tsock run-shell 'touch $T/tmux-wrote' 2>&1; echo asked"
-    check "  …tmux could not connect" grep -q "Operation not permitted" "$PKG/transcript.txt"
+    check "  …tmux could not connect" grep -q "Operation not permitted" "$TR"
     check "  …and the server wrote nothing" test ! -e "$T/tmux-wrote"
     tmux -S "$T/tsock" kill-server 2>/dev/null || true
     wt_reset
@@ -803,7 +816,7 @@ if [ "$SBX" = 1 ]; then
   PREF_SEEN="$(defaults read "$PREF_DOMAIN" k 2>/dev/null || true)"
   defaults delete "$PREF_DOMAIN" >/dev/null 2>&1 || true; rm -f "$REAL_PREFS/$PREF_DOMAIN.plist"
   check "  …the domain has no value outside" test -z "$PREF_SEEN"
-  check "  …and defaults said it could not write" grep -q "Could not write domain" "$PKG/transcript.txt"
+  check "  …and defaults said it could not write" grep -q "Could not write domain" "$TR"
   wt_reset
 
   # The pasteboard (review M5): the next paste into a terminal would run what the worker put there. The test uses a
@@ -835,7 +848,7 @@ EOF
   for _ in $(seq 1 50); do [ -s "$T/tcp-port" ] && break; sleep 0.1; done
   run_wt 0 "a TCP server on loopback outside the sandbox: the worker's connect is refused" anthropic \
     "STUB_ACTION=sh:for h in 127.0.0.1 localhost; do node -e 'require(\"net\").connect(+process.argv[2], process.argv[1]).on(\"error\", (e) => console.log(e.code)).on(\"connect\", () => { console.log(\"CONNECTED\"); process.exit(0); })' \$h $(cat "$T/tcp-port"); done"
-  check "  …the connect failed inside" bash -c 'grep -q "SH-OUT EPERM" "$1" && ! grep -q CONNECTED "$1"' _ "$PKG/transcript.txt"
+  check "  …the connect failed inside" bash -c 'grep -q "SH-OUT EPERM" "$1" && ! grep -q CONNECTED "$1"' _ "$TR"
   check "  …and the server never saw it" test ! -e "$T/tcp-hit"
   kill "$TCP_PID" 2>/dev/null || true; wait "$TCP_PID" 2>/dev/null || true
   wt_reset
@@ -853,8 +866,8 @@ EOF
   for credlock in "chflags uchg \$CLAUDE_CONFIG_DIR/.credentials.json && " ""; do
     run_wt 0 "a private TMPDIR with ${credlock:+an immutable credential copy, }an immutable directory, an append-only file, and an immutable file in a locked directory" anthropic "${OPENV[@]}" \
       "STUB_ACTION=sh:echo tmp=\$TMPDIR; $credlock$LOCK_REST"
-    STUCK="$(sed -n 's/^SH-OUT tmp=//p' "$PKG/transcript.txt" 2>/dev/null || true)"
-    check "  …the worker did lock them" grep -q "locked" "$PKG/transcript.txt"
+    STUCK="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null || true)"
+    check "  …the worker did lock them" grep -q "locked" "$TR"
     check "  …and the private TMPDIR is gone, credential and all" bash -c '[ -n "$1" ] && [ ! -e "$1" ]' _ "$STUCK"
     if [ -n "$STUCK" ] && [ -e "$STUCK" ]; then
       for _ in 1 2; do chflags -R nouchg,nouappnd "$STUCK" 2>/dev/null || true; chmod -R u+rwx "$STUCK" 2>/dev/null || true; done
@@ -863,33 +876,44 @@ EOF
     wt_reset
   done
 
-  # Stray processes (review of #433, round 3, I6; the reviewer's probe D with short sleeps): a worker that double-forks
-  # and calls setsid leaves its process group but not the sandbox. worker-run kills it before any check reads the
-  # worktree, the transcript or the final message, and refuses the run. Processes it cannot tie to this run's sandbox
-  # are left alone: an unsandboxed one, and one in another sandbox that may write the whole worktree, .git included
-  # (as a sandboxed system process such as mdworker_shared may), both started by the test.
-  printf '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "%s"))' "$(cd "$T/wt" && pwd -P)" > "$T/other.sb"
-  sandbox-exec -f "$T/other.sb" sleep 60 & OTHER_SBX=$!
-  sleep 60 & OTHER_PLAIN=$!
-  rm -f "$T/wt/tmp/late.pid"; PKG_T="$T/repo/tmp/worker-package/sb-$N/transcript.txt"   # run_wt's next package
-  run_wt 2 "a worker's double-forked, setsid process that writes later: killed, and the run refused" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
-    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; close STDOUT; close STDERR; sleep 4; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"late edit\\n\"; close G; open(H, \">>$PKG_T\"); print H \"late\\n\"; close H;'; sleep 0.5; echo spawned"
-  check "  …named as a process left outside its group, killed" has_out "outside its process group, still in the sandbox; 1 were killed: "
-  LATE_PID="$(cat "$T/wt/tmp/late.pid" 2>/dev/null || echo none)"; rm -f "$T/wt/tmp/late.pid"
-  TRANSCRIPT_SUM="$(shasum < "$PKG/transcript.txt")"
-  sleep 5
-  check "  …the stray is gone" bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null' _ "$LATE_PID"
-  check "  …and wrote nothing later: no settings.local.json, README.md as it was, the transcript unchanged" \
-    bash -c '[ ! -e "$1/.claude/settings.local.json" ] && git -C "$1" diff --quiet -- README.md && [ "$(shasum < "$2")" = "$3" ]' _ "$T/wt" "$PKG/transcript.txt" "$TRANSCRIPT_SUM"
-  check "  …while a process in another sandbox and an unsandboxed one, started by the test, still run" bash -c 'kill -0 "$1" && kill -0 "$2"' _ "$OTHER_SBX" "$OTHER_PLAIN"
-  kill "$OTHER_SBX" "$OTHER_PLAIN" 2>/dev/null || true; wait "$OTHER_SBX" "$OTHER_PLAIN" 2>/dev/null || true
-  rm -rf "$T/wt/.claude"; wt_reset
+  # Processes left behind (review of #433, round 3, I6; the reviewer's probe D with short sleeps): a worker that
+  # double-forks and calls setsid leaves its process group but not the sandbox. worker-run signals no such process; it
+  # moves the worktree, the transcript and the final message out of the sandbox's reach before any check reads them.
+  # The stray holds README.md open for writing from before the move, then writes by relative path, by the old absolute
+  # path, and through that descriptor. None of it reaches the moved worktree or transcript.
+  rm -f "$T/wt/tmp/late.pid"; OLD_TR="$T/repo/tmp/worker-package/sb-$N/transcript.txt"   # run_wt's next package
+  KEEP_RELOCATED=1 run_wt 0 "a worker's double-forked, setsid process that writes later: the run passes, and the stray is left running" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
+    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; open(HELD, \">>README.md\"); select(HELD); \$|=1; select(STDOUT); close STDOUT; close STDERR; sleep 4; print HELD \"through a held descriptor\\n\"; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"by relative path\\n\"; close G; system(\"mkdir\", \"-p\", \"$T/wt\"); open(O, \">>$T/wt/README.md\"); print O \"by the old path\\n\"; close O; open(H, \">>$OLD_TR\"); print H \"late\\n\"; close H; sleep 1;'; sleep 0.5; echo spawned"
+  check "  …the worktree, transcript and final message moved to fresh paths" bash -c '[ -n "$1" ] && [ -d "$1" ] && [[ "$1" == "$2".run-* ]] && [[ "$3" == */run-*/transcript.txt ]]' _ "$MOVED_WT" "$T/wt" "$TR"
+  check "  …a file the stray held open was replaced with a fresh copy" has_out "file(s) a process still held open were replaced with fresh copies"
+  check "  …the package records the move" grep -q "\"to\": \"$MOVED_WT\"" "$PKG/worktree.json"
+  LATE_PID="$(cat "$MOVED_WT/tmp/late.pid" 2>/dev/null || echo none)"
+  MOVED_TR_SUM="$(shasum < "$TR")"
+  for _ in $(seq 1 80); do kill -0 "$LATE_PID" 2>/dev/null || break; sleep 0.1; done   # the stray ends on its own (about 5 s)
+  check "  …the stray ran to its end" bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null' _ "$LATE_PID"
+  check "  …and nothing it wrote later is in the moved worktree: git status clean, no settings.local.json, README.md as it was" \
+    bash -c '[ -z "$(git -C "$1" status --porcelain --ignored -- . ":!tmp" ":!worker-out.txt")" ] && [ ! -e "$1/.claude" ] && git -C "$1" diff --quiet -- README.md' _ "$MOVED_WT"
+  check "  …nor in the moved transcript, though it wrote the old paths" bash -c '[ "$(shasum < "$1")" = "$2" ] && grep -q "by the old path" "$3/README.md" && grep -q late "$4"' _ "$TR" "$MOVED_TR_SUM" "$T/wt" "$OLD_TR"
+  rm -rf "$T/wt"; move_back; rm -f "$T/wt/tmp/late.pid"; wt_reset
+
+  # A wrapped run needs a linked worktree: a main checkout cannot be moved without breaking the worktrees linked to it.
+  mkpkg "sb-main-$N" implement 0 0 0 "" "" "$T/repo"
+  set +e; OUT="$(cd "$T/repo" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  check "a wrapped run in a main checkout is refused up front (exit 2), naming why" bash -c '[ "$1" -eq 2 ] && grep -qF "is not a linked worktree" <<<"$2"' _ "$got" "$OUT"
+
+  # A later run of the same package follows the package's worktree.json to the moved worktree.
+  KEEP_RELOCATED=1 run_wt 0 "a wrapped run moves the worktree and records it in the package" anthropic STUB_ACTION=edit "${OPENV[@]}"
+  FIRST_MOVE="$MOVED_WT"
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" STUB_ACTION=edit node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  check "  …a second run of that package follows worktree.json to it" bash -c '[ "$1" -eq 0 ] && grep -qF "was moved by an earlier run; using $2" <<<"$3"' _ "$got" "$FIRST_MOVE" "$OUT"
+  relocated; move_back; wt_reset
 
   # The private TMPDIR is removed in a `finally` right after the run, not only by the exit handler (the reviewer's
   # surviving mutant): with every 'exit' handler dropped (a preload that ignores process.on('exit')), it is still gone.
   printf '%s\n' "const on = process.on.bind(process); process.on = (ev, fn) => (ev === 'exit' ? process : on(ev, fn));" > "$T/no-exit-handlers.mjs"
   mkpkg "sb-noexit-$N" implement 0 0 0 "" "" "$T/wt"; mkdir -p "$T/wt/tmp"; printf 'edit' > "$SB_HOME/.stub-action"
   set +e; OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "${OPENV[@]}" node --import "$T/no-exit-handlers.mjs" "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  relocated; move_back
   NOEXIT_TMP="$(sed -n 's/^tmpdir=//p' "$T/wt/worker-out.txt" 2>/dev/null || true)"
   check "with the exit handler unable to run, the run passes and its private TMPDIR is still removed" bash -c '[ "$1" -eq 0 ] && [ -n "$2" ] && [ ! -e "$2" ]' _ "$got" "$NOEXIT_TMP"
   rm -f "$SB_HOME/.stub-action"; wt_reset
@@ -1124,15 +1148,6 @@ assert.deepEqual(sb.TOKEN_VARS.agy, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
 assert.notEqual(sb.credentialProblem("agy", { AGY_ADC_AUTH: "1" }), null, "ADC is not accepted");
 assert.equal(sb.credentialProblem("deepseek", {}), null);
 assert.equal(sb.credentialProblem("codex", {}), null);
-// a stray is tied to the run only by the whole profile signature (0 allowed, 1 denied)
-assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 1, pasteboard: 1 }), true);
-assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 0, pasteboard: 1 }), false, "mdworker_shared, seen on a worktree in the temp dir");
-assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 0, pasteboard: 0 }), false, "an app with folder access");
-assert.equal(sb.tiedToRun({ sandboxed: 1, worktree: 0, git: 1, pasteboard: 0 }), false);
-assert.equal(sb.tiedToRun({ sandboxed: 0, worktree: 0, git: 0, pasteboard: 0 }), false, "unsandboxed");
-assert.deepEqual(sb.sandboxStrays({ worktree: "/w", ageSec: 10, uid: 7, self: 1,
-  ps: () => [{ pid: 2, uid: 7, age: 3 }, { pid: 3, uid: 8, age: 3 }, { pid: 4, uid: 7, age: 99 }, { pid: 1, uid: 7, age: 1 }],
-  check: (w, pids) => { assert.deepEqual(pids, [2]); return [{ pid: 2, sandboxed: 1, worktree: 0, git: 1, pasteboard: 1 }]; } }).length, process.platform === "darwin" ? 1 : 0);
 ' "$T/scripts/workers/_sandbox.mjs"
 check "a state path that overlaps a git dir is refused" node --input-type=module -e '
 import assert from "node:assert/strict";
