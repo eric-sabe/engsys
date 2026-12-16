@@ -727,7 +727,8 @@ test("CLI: acquire → fence → renew → release with documented exit codes an
   assert.equal(await main(["fence", ...common, "--role", "merge", "--token", token, "--min-remaining", "11m"], { api, out: c.out, err: c.err }), EXIT.REFUSED);
 
   c = capture();
-  assert.equal(await main(["renew", ...common, "--role", "merge", "--token", token, "--ttl", "5m"], { api, out: c.out, err: c.err }), EXIT.OK);
+  // engsys#441: a frozen clock, so the exact number does not depend on how many real milliseconds the PATCH took
+  assert.equal(await main(["renew", ...common, "--role", "merge", "--token", token, "--ttl", "5m"], { api, out: c.out, err: c.err, now: () => 1_700_000_000_000 }), EXIT.OK);
   assert.equal(JSON.parse(c.buf.out).expiresInMs, 5 * MIN - 1_000);
 
   c = capture();
@@ -743,6 +744,35 @@ test("CLI: acquire → fence → renew → release with documented exit codes an
   c = capture();
   assert.equal(await main(["list", ...common], { api, out: c.out, err: c.err }), EXIT.OK);
   assert.equal(JSON.parse(c.buf.out).batons.length, 1);
+});
+
+// engsys#441: the CLI's numbers come from the lease's injected clock. With a frozen `now` the renew result is
+// exact however long the PATCH takes; with the real clock a slow PATCH costs milliseconds (rounded down, which
+// is the conservative direction), so an exact assertion on it would be a timing flake.
+test("CLI: renew reports its exact remaining time under a frozen clock, even when the PATCH takes 2 ms", async () => {
+  const fake = fakeGitApi();
+  const slowPatch = {
+    ...fake,
+    async request(method, path, body) {
+      if (method === "PATCH") { const until = Date.now() + 2; while (Date.now() < until) { /* busy-wait: the real clock moves */ } }
+      return fake.request(method, path, body);
+    },
+  };
+  const common = ["--repo", REPO, "--role", "merge"];
+  const renew = async (now) => {
+    let c = capture();
+    assert.equal(await main(["acquire", ...common, "--holder", "alice:mm", "--ttl", "10m"], { api: slowPatch, out: c.out, err: c.err, ...(now ? { now } : {}) }), EXIT.OK);
+    const token = JSON.parse(c.buf.out).record.token;
+    c = capture();
+    assert.equal(await main(["renew", ...common, "--token", token, "--ttl", "5m"], { api: slowPatch, out: c.out, err: c.err, ...(now ? { now } : {}) }), EXIT.OK);
+    const ms = JSON.parse(c.buf.out).expiresInMs;
+    c = capture();
+    assert.equal(await main(["release", ...common, "--token", token], { api: slowPatch, out: c.out, err: c.err }), EXIT.OK);
+    return ms;
+  };
+  assert.equal(await renew(() => 1_700_000_000_000), 5 * MIN - 1_000, "a frozen clock: exact, the 2 ms PATCH does not count");
+  const real = await renew(null);
+  assert.ok(real < 5 * MIN - 1_000 && real >= 5 * MIN - 1_000 - 1_000, `control, the real clock: the slow PATCH is subtracted (${real})`);
 });
 
 test("CLI: usage errors exit 2 with usage on stderr; protocol refusal exits 4; errors exit 3", async () => {
