@@ -56,7 +56,7 @@ export const MAX_FILES = 3000;
 /**
  * The most spec reads through the contents API one run makes (review-436 M1). A fork PR can change thousands of spec
  * files, and each would cost one or two reads per push against the repository's hourly API budget, which other
- * workflows share. Past it, both checks conclude failure with TOO_MANY_SPECS.
+ * workflows share. Past it, the checks that still need reads conclude failure with TOO_MANY_SPECS.
  */
 export const MAX_BLOB_READS = 100;
 export const TOO_MANY_SPECS = `too many spec files to validate: this PR needs more than ${MAX_BLOB_READS} spec reads through the contents API`;

@@ -117,11 +117,11 @@ Editing a closing issue, or linking one from the pull request's sidebar, does no
 edit the body to refresh the checks. Because `pull_request_target` always runs the default branch's copy of
 the workflow and the script, a pull request that changes either is judged by the copies already merged. A
 newer run for the same pull request cancels an older one, and a run whose head moved before it posted posts
-nothing. One run reads at most 100 spec files through the contents API; past that, both checks fail with
-"too many spec files to validate". A closing issue with no trusted engsys meta is named in the "issue
-contract" summary and leaves it neutral, since only the merge gate can refuse it. A pull request that
-closes more than 20 issues of this repository fails "issue contract" with "Too many closing issues to
-check", and no issue is fetched.
+nothing. One run reads at most 100 spec files through the contents API; past that, the checks that still
+need reads fail with "too many spec files to validate". A closing issue with no trusted engsys meta is
+named in the "issue contract" summary and leaves it neutral, since only the merge gate can refuse it. A
+pull request that closes more than 20 issues of this repository fails "issue contract" with "Too many
+closing issues to check", and no issue is fetched.
 
 ## The precheck skeleton
 
