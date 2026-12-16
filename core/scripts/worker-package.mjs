@@ -25,7 +25,7 @@
 // package that cannot be built honestly must not be built at all.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -69,20 +69,56 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 const provider = arg('provider') ?? fatal('--provider is required.', 'codex | deepseek | grok | anthropic');
 const worktree = resolve(arg('worktree', process.cwd()));
 // After a run in its sandbox, worker-run moves the worktree to <worktree>.run-<random> (engsys#367) and prints the new
-// path. A package built for the old path would be built for nothing: name where it went instead of guessing.
-if (!existsSync(worktree)) {
+// path. A package built for the old path would be built for nothing: name where it went instead of guessing. The test
+// is whether git lists the path as a worktree, never whether the path exists (review of #433, round 4, M8): a process
+// the worker left behind can recreate the old path, which its sandbox still allows outside .git, and git run there
+// finds whatever repository encloses it.
+let scrubbedGitEnv;
+try {
+	({ scrubbedGitEnv } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
+} catch (e) {
+	fatal(`could not load ../lib/git-env.mjs beside worker-package.mjs: ${e?.message || e}`, 'The installer ships it; re-run install.');
+}
+const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+const gitEnv = scrubbedGitEnv(process.env);
+const realOr = (p) => {
+	try {
+		return realpathSync(p);
+	} catch {
+		return resolve(p);
+	}
+};
+/**
+ * Whether `p` is the top of a worktree that git lists: `git rev-parse --show-toplevel` there names `p`, and
+ * `git worktree list --porcelain`, run against that repository's common dir (hardened), lists `p`, not prunable.
+ */
+function isListedWorktree(p) {
+	const g = (...a) => execFileSync('git', [...GIT_HARDEN, ...a], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+	try {
+		const real = realpathSync(p);
+		const [top, common] = g('-C', real, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir').trim().split('\n');
+		if (!top || !common || realpathSync(top) !== real) return false;
+		return g('--git-dir', common, 'worktree', 'list', '--porcelain')
+			.split('\n\n')
+			.map((block) => block.split('\n'))
+			.some((lines) => !lines.some((l) => /^prunable( |$)/.test(l)) && lines.some((l) => l.startsWith('worktree ') && realOr(l.slice(9)) === real));
+	} catch {
+		return false;
+	}
+}
+if (!isListedWorktree(worktree)) {
 	let moved = [];
 	try {
 		moved = readdirSync(dirname(worktree))
 			.filter((n) => n.startsWith(`${basename(worktree)}.run-`))
 			.map((n) => join(dirname(worktree), n))
-			.filter((p) => existsSync(join(p, '.git')));
+			.filter(isListedWorktree);
 	} catch {
 		/* no parent: nothing to name */
 	}
 	fatal(
-		`--worktree ${worktree} does not exist.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}`,
-		moved.length ? 'Pass the path worker-run printed on its "Next:" line as --worktree.' : 'Check --worktree.',
+		`--worktree ${worktree} ${existsSync(worktree) ? 'is not a worktree git lists (something exists at that path, but it is not the top of a listed worktree)' : 'does not exist'}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}`,
+		moved.length ? 'Pass the path worker-run printed on its "Next:" line as --worktree.' : 'Check --worktree: pass the top of a git worktree.',
 	);
 }
 let base = arg('base');

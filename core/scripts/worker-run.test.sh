@@ -731,6 +731,9 @@ if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped ro
       "$SB_HOME/.copilot/mcp-config.json" "$SB_HOME/.gemini/settings.json" "$T/opcfg/settings.json" "$T/opcop/mcp-config.json"; do
     run_wt 2 "$prov: a write to ${target#"$T"/} is denied, and the run is refused" "$prov" "STUB_ACTION=write:$target" "${OPENV[@]}"
     check "  …the write was attempted and denied" grep -qF "DENIED $target" "$TR"
+    # A run refused after the move names where the worktree went (review of #433, round 4, M9).
+    [ "$target" = "$T/outside.txt" ] && check "  …and the refusal after the move names the moved worktree on its Next: line" \
+      has_out "Next: the worktree is now $MOVED_WT (moved out of the sandbox's reach); reset or remove it there. $T/wt is not read again."
     wt_reset
   done
   run_wt 2 "$prov: a hard link of the common dir's config into the worktree is denied" "$prov" "STUB_ACTION=link:$WT_COMMON/config|$T/wt/hl"
@@ -967,6 +970,36 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
   check "  …and worker-package given the old path refuses, naming where the worktree went" bash -c 'grep -qF "worker-run moved it after a sandboxed run: " <<<"$1" && grep -qF "$2" <<<"$1"' _ "$OUT" "$NOW_AT"
   OUT="$SECOND_OUT"
   relocated; move_back; wt_reset
+
+  # M8 (review of #433, round 4): a process the worker left behind recreates the worktree's old path, which its sandbox
+  # still allows outside .git. Here the worktree sits inside another checkout whose origin is the same repository, so
+  # git run in the recreated directory finds that checkout. worker-package and later runs go by what git lists as a
+  # worktree, never by whether the old path exists.
+  git init -q "$T/outer"
+  git -C "$T/outer" remote add origin git@github.com:acme/widget.git
+  git -C "$T/outer" -c user.email=t@t -c user.name=t commit -q --allow-empty -m outer
+  git -C "$T/repo" worktree add -q --detach "$T/outer/inner" "$HEAD_SHA"
+  mkpkg "sb-inner-$N" implement 0 0 0 "" "" "$T/outer/inner"; INNER_PKG="$PKG"
+  mkpkg "sb-inner2-$N" implement 0 0 0 "" "" "$T/outer/inner"; INNER_PKG2="$PKG"   # never run: it has no worktree.json
+  mkdir -p "$T/outer/inner/tmp"; printf 'edit' > "$SB_HOME/.stub-action"
+  set +e; OUT="$(cd "$T/outer/inner" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$INNER_PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  relocated; INNER_MOVED="$MOVED_WT"
+  check "a wrapped run in a worktree inside another checkout passes and moves it" bash -c '[ "$1" -eq 0 ] && [[ "$2" == "$3".run-* ]] && [ -d "$2" ]' _ "$got" "$INNER_MOVED" "$T/outer/inner"
+  mkdir -p "$T/outer/inner/tmp"; echo 'recreated by a stray' > "$T/outer/inner/README.md"   # all a stray can do there: no .git
+  set +e; OUT="$(cd "$T" && node "$T/scripts/worker-package.mjs" --role review --provider codex --worktree "$T/outer/inner" --issues 1 --repo acme/widget 2>&1)"; got=$?; set -e
+  check "  …with the old path recreated, worker-package refuses (exit 2), naming where the worktree went" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "is not a worktree git lists" <<<"$2" && grep -qF "worker-run moved it after a sandboxed run: $3." <<<"$2"' _ "$got" "$OUT" "$INNER_MOVED"
+  check "  …and builds nothing in the recreated directory or the checkout around it" bash -c '[ ! -e "$1/tmp/worker-package" ] && [ ! -e "$2/tmp" ]' _ "$T/outer/inner" "$T/outer"
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" STUB_ACTION=edit node "$T/scripts/worker-run.mjs" --force-provider --package "$INNER_PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  check "  …a second run of the package follows worktree.json to the moved worktree, though the old path exists" \
+    bash -c '[ "$1" -eq 0 ] && grep -qF "was moved by an earlier run; using $2 " <<<"$3"' _ "$got" "$INNER_MOVED" "$OUT"
+  relocated; INNER_MOVED="$MOVED_WT"
+  check "  …and the recreated directory is as the stray left it" bash -c '[ "$(cat "$1/README.md")" = "recreated by a stray" ] && [ ! -e "$1/worker-out.txt" ]' _ "$T/outer/inner"
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" STUB_ACTION=edit node "$T/scripts/worker-run.mjs" --force-provider --package "$INNER_PKG2" --provider anthropic 2>&1)"; got=$?; set -e
+  check "  …a package with no worktree.json for that path is refused (exit 2), naming where the worktree went" \
+    bash -c '[ "$1" -eq 2 ] && grep -qF "is not a worktree git lists" <<<"$2" && grep -qF "worker-run moved it after a sandboxed run: $3." <<<"$2"' _ "$got" "$OUT" "$INNER_MOVED"
+  if [ -n "$INNER_MOVED" ]; then git -C "$T/repo" worktree remove --force "$INNER_MOVED" || true; fi
+  rm -rf "$T/outer"; git -C "$T/repo" worktree prune; rm -f "$SB_HOME/.stub-action"
 
   # The private TMPDIR is removed in a `finally` right after the run, not only by the exit handler (the reviewer's
   # surviving mutant): with every 'exit' handler dropped (a preload that ignores process.on('exit')), it is still gone.

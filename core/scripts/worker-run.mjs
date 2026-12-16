@@ -28,7 +28,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	chmodSync, closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
-	readlinkSync, renameSync, rmSync, writeFileSync, writeSync,
+	readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
@@ -95,6 +95,42 @@ try {
 	({ scrubbedGitEnv } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
 } catch (e) {
 	unavailable(`could not load workers/_sandbox.mjs or ../lib/git-env.mjs beside worker-run.mjs: ${e?.message || e}`, 'The installer ships both; re-run install.');
+}
+// Every git call of worker-run's own runs with these (see gitRaw below).
+const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+const gitEnv = scrubbedGitEnv(process.env);
+
+/**
+ * Whether `p` is the top of a worktree that git lists: `git rev-parse --show-toplevel` there names `p` itself, and
+ * `git worktree list --porcelain`, run against that repository's common dir, lists `p` and does not mark it prunable.
+ * Both git calls are hardened. A directory that merely exists is not enough (review of #433, round 4, M8): a process
+ * the worker left behind can recreate the worktree's old path after relocate() moved it, because its sandbox still
+ * allows writes there outside .git, and git run in that directory finds whatever repository encloses it.
+ */
+function isListedWorktree(p) {
+	const g = (...a) => execFileSync('git', [...GIT_HARDEN, ...a], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+	try {
+		const real = realpathSync(p);
+		const [top, common] = g('-C', real, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir').trim().split('\n');
+		if (!top || !common || realpathSync(top) !== real) return false;
+		return g('--git-dir', common, 'worktree', 'list', '--porcelain')
+			.split('\n\n')
+			.map((block) => block.split('\n'))
+			.some((lines) => !lines.some((l) => /^prunable( |$)/.test(l)) && lines.some((l) => l.startsWith('worktree ') && sandboxLib.realish(l.slice(9)) === real));
+	} catch {
+		return false;
+	}
+}
+/** The `<p>.run-*` siblings that are listed worktrees: where relocate() moved `p`. The sandbox cannot create them. */
+function movedSiblings(p) {
+	try {
+		return readdirSync(dirname(p))
+			.filter((n) => n.startsWith(`${basename(p)}.run-`))
+			.map((n) => join(dirname(p), n))
+			.filter(isListedWorktree);
+	} catch {
+		return [];
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -178,17 +214,29 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 }
 const provider = arg('provider', manifest.provider);
 let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocate())
-// A wrapped run moves the worktree and records where in the package's worktree.json (relocate()). A later run of the
-// same package follows it when the manifest's path is gone.
-if (!existsSync(worktree)) {
+// A wrapped run moves the worktree to <worktree>.run-<random> and records where in the package's worktree.json
+// (relocate()). A later run of the same package follows that record whenever git lists its `to` as a worktree, whether
+// or not something exists at the old path: a process the worker left behind can recreate the old path (review of #433,
+// round 4, M8). A `to` that is not a sibling of the old path is not one relocate() wrote. Without such a `to`, the old
+// path is used only if it is itself a worktree git lists (the operator recreated it there); otherwise the run is refused.
+{
+	const recordPath = join(packageDir, 'worktree.json');
+	let record = null;
 	try {
-		const moved = JSON.parse(readFileSync(join(packageDir, 'worktree.json'), 'utf8'));
-		if (typeof moved?.to === 'string' && existsSync(moved.to)) {
-			console.error(`worker-run: the package's worktree ${worktree} was moved by an earlier run; using ${moved.to} (from ${join(packageDir, 'worktree.json')}).`);
-			worktree = resolve(moved.to);
-		}
+		record = JSON.parse(readFileSync(recordPath, 'utf8'));
 	} catch {
-		/* no record: the missing worktree is reported below */
+		/* no record: this package never ran in the sandbox */
+	}
+	const to = typeof record?.to === 'string' ? resolve(record.to) : null;
+	if (to && to.startsWith(`${worktree}.run-`) && isListedWorktree(to)) {
+		console.error(`worker-run: the package's worktree ${worktree} was moved by an earlier run; using ${to} (from ${recordPath}).`);
+		worktree = to;
+	} else if (!isListedWorktree(worktree)) {
+		const moved = movedSiblings(worktree);
+		unavailable(
+			`the package's worktree ${worktree} is not a worktree git lists${existsSync(worktree) ? ' (something exists at that path, but git does not list it)' : ''}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}${record ? ` ${recordPath} names ${to ?? 'no path'}, which is not a worktree git lists beside it.` : ''}`,
+			moved.length ? 'Build a new package with --worktree set to the path on worker-run\'s "Next:" line.' : 'Check the package worktree.',
+		);
 	}
 }
 const readOnly = role !== 'implement';
@@ -373,8 +421,6 @@ const git = (...a) => gitRaw(...a).trim();
 // Every git call of worker-run's own runs with fsmonitor and hooks off and the scrubbed git environment (engsys#367): a
 // worker that sets core.fsmonitor or core.hooksPath in the repo config must get no command run by these calls, which
 // run as the operator, outside the worker's sandbox and its process group.
-const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
-const gitEnv = scrubbedGitEnv(process.env);
 function gitRaw(...a) {
 	try {
 		return execFileSync('git', [...GIT_HARDEN, '-C', worktree, ...a], {

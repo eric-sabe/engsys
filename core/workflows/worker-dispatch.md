@@ -234,7 +234,8 @@ escapes the group:
   process of the operator's that holds a file there open, which is low risk:
   nothing should hold a worker's worktree open. worker-run prints the new paths
   (its `Next:` line names the worktree), records them in the package's
-  `worktree.json` (a later run of the same package follows it), and every later
+  `worktree.json` (a later run of the same package follows it whenever git lists
+  the recorded path as a worktree, whatever is at the old path), and every later
   check uses them; `git worktree list` shows the new path. The process can still
   read, and use the network, until it exits. It can no longer change anything
   worker-run or the conductor reads or commits, and writes it makes to the old
@@ -262,8 +263,10 @@ escapes the group:
    path on worker-run's `Next:` line, read the transcript and final message at
    the paths it printed, and build the review package with that path as
    `--worktree` (worker-package refuses the old path and names the new one). The
-   old path is gone, or holds only an empty tree a stray process recreated,
-   which nothing reads. Then commit per issue from the worker's per-issue file
+   old path is gone, or holds only files a stray process recreated, which
+   nothing reads: worker-run and worker-package accept a path only when git
+   lists it as a worktree, never because it exists, so git never runs there and
+   finds a repository that encloses it. Then commit per issue from the worker's per-issue file
    map, one commit per issue, each ending with the trailer:
 
    ```text
