@@ -5,8 +5,10 @@
 # branch is not contained: a commit with code (src/extra.ts) sits between final_sha and the tip, and the tip removes
 # that code again, so the tip against final_sha changes only the spec. A forged commit-graph, a grafts file or replace
 # refs can make the tip's parent read as final_sha, which would make the branch look contained and get it deleted.
-# Each case first checks that plain git is fooled, then that the script keeps the branch (tip_not_conclusion). A
-# contained branch beside it is the positive control. Runs offline: a bare origin, a gh shim, dry runs only.
+# A forged loose object under the tip's name, or one in an alternates directory, does the same (review I1). Each case
+# first checks that plain git is fooled, then that the script keeps the branch (tip_not_conclusion): it decides in a
+# fresh bare store fetched from origin. A contained branch beside it is the positive control. Runs offline: a bare
+# origin, a gh shim; dry runs, then one --apply that must delete only the contained branch.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -47,6 +49,21 @@ forge_parent() { # <commit> <parent>: the clone's commit-graph says <commit>'s p
   ' -- "$FORGE" "$R" "$@"
 }
 run_prune() { OUT="$(cd "$R" && env "$@" PATH="$T/bin:$PATH" bash "$PRUNE_C" --repo acme/app 2>&1)"; RC=$?; }
+# forge_obj <objects dir>: a loose commit object named for $TIP but holding the tip's tree with parent $F (zlib, as git
+# writes loose objects); its content does not hash to its name, which only a reader that hashes would notice.
+# forge_obj <objects dir> [<name> <parent> <tree>] (defaults: proto/hidden's tip, final_sha and tree)
+forge_obj() {
+  # shellcheck disable=SC2016 # JavaScript: the ${...} are template literals
+  node -e '
+    const [dir, tip, f, tree] = process.argv.slice(1);
+    const fs = require("fs"), zlib = require("zlib"), path = require("path");
+    const body = Buffer.from(`tree ${tree}\nparent ${f}\nauthor T <t@example.com> 1700000000 +0000\ncommitter T <t@example.com> 1700000000 +0000\n\nforged\n`);
+    const out = path.join(dir, tip.slice(0, 2), tip.slice(2));
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    try { fs.chmodSync(out, 0o644); fs.unlinkSync(out); } catch {}
+    fs.writeFileSync(out, zlib.deflateSync(Buffer.concat([Buffer.from(`commit ${body.length}\0`), body])));
+  ' "$1" "${2:-$TIP}" "${3:-$F}" "${4:-$TIP_TREE}"
+}
 
 O="$T/origin.git" R="$T/clone"
 git init -q --bare "$O"
@@ -67,11 +84,22 @@ spec hidden proto/hidden active >"$R/docs/specs/hidden.md"; commit "spec(hidden)
 echo 'export const h = 1;' >"$R/src/hidden.ts"; commit "code hidden"; F="$(git -C "$R" rev-parse HEAD)"
 echo 'export const leak = 1;' >"$R/src/extra.ts"; commit "the code the branch must keep"; MID="$(git -C "$R" rev-parse HEAD)"
 rm "$R/src/extra.ts"; spec hidden proto/hidden concluded "$F" >"$R/docs/specs/hidden.md"; commit "spec(hidden): conclude"
-TIP="$(git -C "$R" rev-parse HEAD)"
+TIP="$(git -C "$R" rev-parse HEAD)" TIP_TREE="$(git -C "$R" rev-parse "HEAD^{tree}")"
 git -C "$R" push -q origin HEAD:refs/heads/proto/hidden
-# Both specs on trunk.
+# proto/codetip: its tip sits on final_sha but changes code as well as the spec (not contained). SPEC_TREE is the tree a
+# spec-only conclusion would have had, which a forged object under the tip's name can claim.
+git -C "$R" checkout -q --detach "$BASE"; mkdir -p "$R/docs/specs" "$R/src"
+spec codetip proto/codetip active >"$R/docs/specs/codetip.md"; commit "spec(codetip): open"
+echo 'export const c = 1;' >"$R/src/codetip.ts"; commit "code codetip"; F2="$(git -C "$R" rev-parse HEAD)"
+spec codetip proto/codetip concluded "$F2" >"$R/docs/specs/codetip.md"; commit "spec only"; SPEC_TREE="$(git -C "$R" rev-parse "HEAD^{tree}")"
+git -C "$R" reset -q --hard "$F2"
+spec codetip proto/codetip concluded "$F2" >"$R/docs/specs/codetip.md"; echo 'export const more = 1;' >>"$R/src/codetip.ts"; commit "spec(codetip): conclude, and code"
+TIP2="$(git -C "$R" rev-parse HEAD)"
+git -C "$R" push -q origin HEAD:refs/heads/proto/codetip
+# The specs on trunk.
 git -C "$R" checkout -q trunk; mkdir -p "$R/docs/specs"
 spec ok proto/ok concluded "$F_OK" >"$R/docs/specs/ok.md"; spec hidden proto/hidden concluded "$F" >"$R/docs/specs/hidden.md"
+spec codetip proto/codetip concluded "$F2" >"$R/docs/specs/codetip.md"
 commit "specs"; git -C "$R" push -q origin trunk
 git -C "$R" fetch -q origin
 
@@ -108,6 +136,43 @@ run_prune
 has "replace refs do not make proto/hidden look contained" "$KEEP" "$OUT"
 git -C "$R" replace -d "$TIP" >/dev/null
 eq "  (the cleanup) the middle commit is the real parent again" "$TIP $MID" "$(git -C "$R" rev-list --parents -n 1 "$TIP")"
+
+# A forged loose object under the tip's name, in the clone's own object store.
+cp -R "$R/.git/objects" "$T/objects.saved"
+forge_obj "$R/.git/objects"
+eq "  (the setup) the forged loose object makes plain git read the tip's parent as final_sha" "$TIP $F" "$(git -C "$R" rev-list --parents -n 1 "$TIP")"
+run_prune
+has "review I1: a forged loose tip object does not make proto/hidden look contained" "$KEEP" "$OUT"
+has "  ...and proto/ok is still contained" "$WOULD_OK" "$OUT"
+rm -rf "$R/.git/objects"; cp -R "$T/objects.saved" "$R/.git/objects"
+
+# A forged loose object under proto/codetip's tip: the real parent (final_sha), but the spec-only tree. rev-list agrees
+# with origin; only a tree read from the clone would see a spec-only tip.
+KEEP2="keep    proto/codetip: tip_not_conclusion (the tip changes more than specs)"
+run_prune
+has "control: proto/codetip is kept, its tip changes code" "$KEEP2" "$OUT"
+o2="$R/.git/objects/${TIP2:0:2}/${TIP2:2}"; chmod 644 "$o2"; rm -f "$o2"
+forge_obj "$R/.git/objects" "$TIP2" "$F2" "$SPEC_TREE"
+eq "  (the setup) the forged object makes plain git see a spec-only tip" "docs/specs/codetip.md" "$(git -C "$R" diff-tree --no-commit-id --name-only -r "$TIP2")"
+run_prune
+has "review I1: a forged tip object with a spec-only tree does not make proto/codetip look contained" "$KEEP2" "$OUT"
+rm -rf "$R/.git/objects"; cp -R "$T/objects.saved" "$R/.git/objects"
+
+# The same forged object, only in an alternates directory (the clone's own copy removed).
+o="$R/.git/objects/${TIP:0:2}/${TIP:2}"; chmod 644 "$o"; rm -f "$o"
+mkdir -p "$T/alt"; forge_obj "$T/alt"; echo "$T/alt" >"$R/.git/objects/info/alternates"
+eq "  (the setup) the alternate makes plain git read the tip's parent as final_sha" "$TIP $F" "$(git -C "$R" rev-list --parents -n 1 "$TIP")"
+run_prune
+has "review I1: a forged tip object in an alternate does not make proto/hidden look contained" "$KEEP" "$OUT"
+
+# --apply with the alternate still in place: only the contained branch goes.
+OUT="$(cd "$R" && PATH="$T/bin:$PATH" bash "$PRUNE_C" --repo acme/app --apply 2>&1)"; RC=$?
+eq "review I1: --apply exits 0" 0 "$RC"
+has "  ...keeps proto/hidden" "$KEEP" "$OUT"
+eq "  ...which origin still holds at its tip" "$TIP" "$(git --git-dir="$O" rev-parse -q --verify refs/heads/proto/hidden)"
+eq "  ...and deletes only proto/ok" "proto/codetip proto/hidden trunk" "$(git --git-dir="$O" for-each-ref --format='%(refname:short)' refs/heads/ | sort | tr '\n' ' ' | sed 's/ $//')"
+rm -f "$R/.git/objects/info/alternates"; rm -rf "$R/.git/objects"; cp -R "$T/objects.saved" "$R/.git/objects"
+eq "  (the cleanup) the clone reads the real parent again" "$TIP $MID" "$(git -C "$R" rev-list --parents -n 1 "$TIP")"
 
 echo "$PASS/$((PASS + FAIL)) passed."
 [ "$FAIL" -eq 0 ]

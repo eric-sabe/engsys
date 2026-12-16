@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GIT_LOCATION_VARS, appendGitConfig, scrubbedGitEnv, hermeticGit, historyLockedEnv, withoutConfigKey } from './git-env.mjs';
+import { GIT_LOCATION_VARS, appendGitConfig, scrubbedGitEnv, hermeticGit, historyLockedEnv } from './git-env.mjs';
 
 const mkTmp = (prefix) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -166,7 +166,7 @@ test('isolateConfig drops environment-scoped git config (e.g. an injected bot id
 test('historyLockedEnv: no replace refs, no grafts, core.commitGraph=false appended after inherited config', () => {
   const env = historyLockedEnv({ PATH: '/usr/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'bot' });
   assert.deepEqual(env, {
-    PATH: '/usr/bin', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_CONFIG_PARAMETERS: "'core.commitgraph'='false'",
+    PATH: '/usr/bin', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_SHALLOW_FILE: '/dev/null/no-shallow', GIT_CONFIG_PARAMETERS: "'core.commitgraph'='false'",
     GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'bot', GIT_CONFIG_KEY_1: 'core.commitGraph', GIT_CONFIG_VALUE_1: 'false',
   });
 });
@@ -188,29 +188,38 @@ test('historyLockedEnv drops GIT_TEST_COMMIT_GRAPH', () => {
   assert.equal(env.GIT_CONFIG_VALUE_0, 'false');
 });
 
-test('historyLockedEnv strips core.commitGraph (any case) from GIT_CONFIG_PARAMETERS and keeps the other -c entries', () => {
-  // The exact text git writes for `git -c user.name=a'b c -c core.commitGraph=true -c alias.pp=!...`.
-  const real = execFileSync('git', ['-c', "user.name=a'b c", '-c', 'core.commitGraph=true', '-c', 'alias.pp=!printf "%s" "$GIT_CONFIG_PARAMETERS"', 'pp'], { encoding: 'utf8', env: scrubbedGitEnv(process.env, { isolateConfig: true }) });
+test('historyLockedEnv keeps every inherited -c entry as it is, and core.commitGraph still reads false (#442 review M4)', () => {
+  // The exact text git writes for `git -c user.name=a'b c -c core.commitGraph=true -c x.y -c alias.pp=!...` (`'x.y'=` for
+  // the bare -c, which a rewriting parser once rejected, dropping every entry).
+  const iso = scrubbedGitEnv(process.env, { isolateConfig: true });
+  const real = execFileSync('git', ['-c', "user.name=a'b c", '-c', 'core.commitGraph=true', '-c', 'x.y', '-c', 'alias.pp=!printf "%s" "$GIT_CONFIG_PARAMETERS"', 'pp'], { encoding: 'utf8', env: iso });
   assert.match(real, /'core\.commitGraph'='true'/, 'control: git puts the entry there');
-  const env = historyLockedEnv({ PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_PARAMETERS: real });
-  assert.ok(env.GIT_CONFIG_PARAMETERS.endsWith(" 'core.commitgraph'='false'"), env.GIT_CONFIG_PARAMETERS);
-  assert.ok(!/commitgraph'='true'/i.test(env.GIT_CONFIG_PARAMETERS), 'the inherited true entry is gone');
+  assert.match(real, /'x\.y'=( |$)/, "control: git writes 'x.y'= for a bare -c");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-params-'));
   try {
-    execFileSync('git', ['init', '-q', dir], { env: scrubbedGitEnv(process.env, { isolateConfig: true }) });
-    const get = (k, e) => execFileSync('git', ['config', '--get', k], { cwd: dir, env: e, encoding: 'utf8' }).trim();
-    assert.equal(get('core.commitGraph', env), 'false');
-    assert.equal(get('user.name', env), "a'b c", 'the other -c entries are kept, quotes and all');
-    assert.equal(get('core.commitGraph', { ...env, GIT_CONFIG_PARAMETERS: real }), 'true', 'control: the inherited entry would win over GIT_CONFIG_COUNT\'s');
+    execFileSync('git', ['init', '-q', path.join(dir, 'r')], { env: iso });
+    const inc = path.join(dir, 'evil.gitconfig');
+    fs.writeFileSync(inc, '[core]\n\tcommitGraph = true\n');
+    const base = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const get = (k, e) => execFileSync('git', ['config', '--get', k], { cwd: path.join(dir, 'r'), env: e, encoding: 'utf8' }).trim();
+    const cases = {
+      'what git writes': real,
+      "a bare -c ('x.y'=) before user.name": "'x.y'= 'user.name'='kept'",
+      'newline-separated entries': "'x.y'='1'\n'user.name'='kept'",
+      'core.commitgraph=true and an include file that sets it': `'core.commitgraph'='true' 'include.path'='${inc}' 'user.name'='kept'`,
+      'includeIf.onbranch and includeIf.hasconfig': `'includeIf.onbranch:**.path'='${inc}' 'includeIf.hasconfig:remote.*.url:**.path'='${inc}' 'user.name'='kept'`,
+    };
+    for (const [what, params] of Object.entries(cases)) {
+      const env = historyLockedEnv({ ...base, GIT_CONFIG_PARAMETERS: params });
+      assert.ok(env.GIT_CONFIG_PARAMETERS.startsWith(params), `${what}: the inherited text is kept as it is`);
+      assert.ok(env.GIT_CONFIG_PARAMETERS.endsWith(" 'core.commitgraph'='false'"), what);
+      assert.equal(get('core.commitGraph', env), 'false', what);
+      assert.equal(get('user.name', env), what === 'what git writes' ? "a'b c" : 'kept', `${what}: user.name is kept`);
+    }
+    assert.equal(get('core.commitGraph', { ...base, GIT_CONFIG_PARAMETERS: real }), 'true', "control: the inherited entry would win over GIT_CONFIG_COUNT's");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  assert.equal(withoutConfigKey("'Core.CommitGraph=true' 'a.b=c'", 'core.commitgraph'), "'a.b=c'", 'the old one-part form, any case');
-  assert.equal(withoutConfigKey("'core.commitgraph'='true'", 'core.commitgraph'), '');
-  assert.equal(withoutConfigKey("'core.commitgraph = true' 'a.b=c'", 'core.commitgraph'), "'a.b=c'", 'the old form with spaces around the = (review-435 round 4)');
-  assert.equal(withoutConfigKey("'oops", 'core.commitgraph'), null);
-  assert.equal(historyLockedEnv({ GIT_CONFIG_PARAMETERS: "'oops" }).GIT_CONFIG_PARAMETERS, "'core.commitgraph'='false'", 'unparsable: dropped whole, only the trailing entry left');
-  assert.equal(historyLockedEnv({ GIT_CONFIG_PARAMETERS: "'core.commitGraph'='true'" }).GIT_CONFIG_PARAMETERS, "'core.commitgraph'='false'", 'nothing else left');
 });
 
 // review-435 round 4: an include.path (or includeIf.*.path) entry in GIT_CONFIG_PARAMETERS is read after GIT_CONFIG_COUNT's
@@ -228,6 +237,25 @@ test('historyLockedEnv: an inherited include.path that sets core.commitGraph=tru
       assert.equal(get(appendGitConfig(inherited, 'core.commitGraph', 'false')), 'true', `control: the GIT_CONFIG_COUNT entry alone loses to ${entry}`);
       assert.equal(get(historyLockedEnv(inherited)), 'false', entry);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #442 review M1: a planted .git/shallow cuts history at a commit of the worker's choosing; historyLockedEnv ignores it.
+test('historyLockedEnv: a planted .git/shallow does not cut history', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-shallow-'));
+  try {
+    const iso = scrubbedGitEnv(process.env, { isolateConfig: true });
+    const g = (args, env = iso) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, env, encoding: 'utf8' }).trim();
+    g(['init', '-q']);
+    g(['commit', '-q', '--allow-empty', '-m', 'one']);
+    const one = g(['rev-parse', 'HEAD']);
+    g(['commit', '-q', '--allow-empty', '-m', 'two']);
+    const two = g(['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, '.git', 'shallow'), `${two}\n`);
+    assert.equal(g(['rev-list', '--count', 'HEAD']), '1', 'control: plain git stops at the planted shallow commit');
+    assert.equal(g(['rev-list', '--parents', '-n', '1', 'HEAD'], historyLockedEnv(iso)), `${two} ${one}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

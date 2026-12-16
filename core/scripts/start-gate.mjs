@@ -44,8 +44,8 @@
 // The gate is advisory (Architecture § 8): it only tells the session what to do next. The merge gate fetches
 // and resolves its own copy of the issue and is the authority.
 //
-// NA-IG-10: every git, gh and node spawn is execFile with an argument array and scrubbedGitEnv() plus
-// GIT_NO_REPLACE_OBJECTS=1 and no grafts file; the issue number, repo, branch and slug are validated before they reach argv, and
+// NA-IG-10: every git, gh and node spawn is execFile with an argument array and scrubbedGitEnv() through
+// historyLockedEnv() (no replace refs, grafts file, shallow file or commit-graph); the issue number, repo, branch and slug are validated before they reach argv, and
 // nothing reaches a shell string.
 
 import { execFile } from 'node:child_process';
@@ -423,20 +423,15 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
     if (sg.error) { err.write(`start-gate: cannot read security_sensitive_globs, so bug escalation cannot be decided: ${sg.error}\n`); return 1; }
     sensitiveGlobs = sg.globs;
   }
-  const saved = process.env.GIT_NO_REPLACE_OBJECTS;
-  const savedGraft = process.env.GIT_GRAFT_FILE;
-  process.env.GIT_NO_REPLACE_OBJECTS = '1'; // verifyContract's diff and test-file scan run git in this process
-  process.env.GIT_GRAFT_FILE = '/dev/null/no-grafts';
+  // verifyContract's diff and test-file scan run git in this process. contract-check builds every one of those git
+  // environments itself, through historyLockedEnv (its NO_REPLACE()), so nothing is set on process.env here (#442).
   let res;
-  try {
+  {
     res = verifyContract({
       repoRoot: root, issueContracts: contracts, baseRef: base, phase: 'pr',
       specSource: { kind: 'git', root, ref: base }, headSource: { kind: 'git', root, ref: 'HEAD' },
       tracker: tr.tracker, sensitiveGlobs, prBody: prBody ?? '', prBodyHtml,
     });
-  } finally {
-    if (saved === undefined) delete process.env.GIT_NO_REPLACE_OBJECTS; else process.env.GIT_NO_REPLACE_OBJECTS = saved;
-    if (savedGraft === undefined) delete process.env.GIT_GRAFT_FILE; else process.env.GIT_GRAFT_FILE = savedGraft;
   }
   out.write(`${JSON.stringify({ ...res, base: { default_branch: def, sha: base } }, null, 2)}\n`);
   for (const w of res.warnings) err.write(`start-gate: warning: ${w}\n`);

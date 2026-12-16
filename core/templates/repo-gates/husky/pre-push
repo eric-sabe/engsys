@@ -29,9 +29,10 @@
 #             secrets, and a resumed worktree would run the branch's own hooks
 #             and read its own agent instructions. A ref deletion pushes no
 #             commits and is not checked. If the merge base cannot be computed,
-#             the push is refused. Grafts and replace refs are off, so neither
-#             can move the merge base past a control path. This hook folds ASCII
-#             case only, and a case-insensitive disk (APFS) also folds Unicode
+#             the push is refused. Grafts, replace refs, a shallow file and the
+#             commit-graph are off, so none can move the merge base past a
+#             control path. This hook folds ASCII case only, and a
+#             case-insensitive disk (APFS) also folds Unicode
 #             (.huſky/ is .husky/ there), so a contained push that changes any
 #             path holding a non-ASCII byte is refused too: contained branches
 #             take ASCII paths only at push.
@@ -57,12 +58,13 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set +o posix
 set -u
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_EXTERNAL_DIFF
-# No grafts file, no replace refs and no commit-graph: each could make a commit the merge base that hides a control
-# path (a forged .git/objects/info/commit-graph lists parents git trusts without reading the commits). The graft
-# path cannot exist, so git reads no grafts and prints no deprecation hint (as explore-start.mjs runGit does).
+# No grafts file, no replace refs, no shallow file and no commit-graph: each could make a commit the merge base that
+# hides a control path (a planted .git/shallow cuts history; a forged .git/objects/info/commit-graph lists parents and
+# root-tree ids git trusts without reading the commits). The graft and shallow paths cannot exist, so git reads
+# neither and prints no deprecation hint (as explore-start.mjs runGit does); a real shallow clone then fails closed.
 # core.commitGraph=false is appended to GIT_CONFIG_PARAMETERS (git's -c list), which git reads last, so it outranks
 # GIT_CONFIG_COUNT entries and any core.commitGraph an outer `git -c` set; the other inherited entries are kept.
-export GIT_GRAFT_FILE=/dev/null/no-grafts GIT_NO_REPLACE_OBJECTS=1
+export GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow GIT_NO_REPLACE_OBJECTS=1
 unset GIT_TEST_COMMIT_GRAPH
 export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.commitgraph=false'"
 

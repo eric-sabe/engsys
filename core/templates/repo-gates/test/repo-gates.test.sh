@@ -1277,12 +1277,42 @@ t_hooks_commit_graph() { # <runner> <tag>
   h_refused "#442 [$tag]: spike/cg adding .github/workflows/evil.yml is refused with a forged commit-graph that moves the merge base" "NA-IG-8: spike/cg changes the control path .github/workflows/evil.yml"
   run_hook "$H" "refs/heads/spike/cg $tip refs/heads/spike/cg $ZERO${NL}" GIT_TEST_COMMIT_GRAPH=1 GIT_CONFIG_PARAMETERS="'core.commitGraph'='true'"
   h_refused "#442 [$tag]: ...also when the environment asks for the graph (GIT_TEST_COMMIT_GRAPH, git -c core.commitGraph=true)" "NA-IG-8: spike/cg changes the control path .github/workflows/evil.yml"
+  # #442 review M3: the hook appends to GIT_CONFIG_PARAMETERS and keeps the user's other -c entries for the precheck.
+  # shellcheck disable=SC2016 # the precheck command is expanded by the hook's shell, not here
+  run_hook "$H" "refs/heads/feat $(sha_of feat) refs/heads/feat $ZERO${NL}" GIT_CONFIG_PARAMETERS="'user.name'='x y'" \
+    PRECHECK_CMD='printf "PRECHECK-RAN name=[%s] cg=[%s]\n" "$(git config --get user.name)" "$(git config --get core.commitgraph)"'
+  h_passed "#442 review M3 [$tag]: a feat push runs the precheck with the user's -c entries"
+  has "  …user.name='x y' is still set, and core.commitgraph is false" "PRECHECK-RAN name=[x y] cg=[false]" "$HOUT"
+}
+# #442 review M1: a planted .git/shallow cuts history at a commit of the pusher's choosing, so the merge base moves to an
+# old trunk commit and a contained branch can revert a hardened workflow unseen. The hook sets GIT_SHALLOW_FILE to a
+# path that cannot exist and refuses.
+t_hooks_shallow() { # <runner> <tag>
+  local H="$1" tag="$2-sh" x m t1 tip tree
+  hook_repo "$tag"
+  git -C "$HR" checkout -q trunk
+  echo 'on: pull_request_target' >"$HR/.github/workflows/ci.yml"; commit "$HR" unsafe; x="$(sha_of HEAD)"
+  echo 'on: pull_request' >"$HR/.github/workflows/ci.yml"; commit "$HR" hardened; m="$(sha_of HEAD)"
+  git -C "$HR" push -q origin trunk; git -C "$HR" fetch -q origin
+  h_branch spike/sh "$m"; echo more >>"$HR/README.md"; commit "$HR" readme; t1="$(sha_of HEAD)"
+  git -C "$HR" show "$x:.github/workflows/ci.yml" >"$HR/.github/workflows/ci.yml"; git -C "$HR" add -A
+  tree="$(git -C "$HR" write-tree)"; tip="$(git -C "$HR" commit-tree "$tree" -p "$t1" -p "$x" -m 'merge the old trunk')"
+  git -C "$HR" reset -q --hard "$tip"
+  run_hook "$H" "refs/heads/spike/sh $tip refs/heads/spike/sh $ZERO${NL}"
+  h_refused "#442 review M1 [$tag] (the control): spike/sh reverting the hardened workflow is refused" "NA-IG-8: spike/sh changes the control path .github/workflows/ci.yml"
+  echo "$t1" >"$HR/.git/shallow"
+  eq "  #442 review M1 [$tag] (the setup): with .git/shallow the merge base becomes the old trunk commit" "$x" "$(git -C "$HR" merge-base "$m" "$tip" 2>/dev/null)"
+  eq "  #442 review M1 [$tag] (the setup): ...so plain git's diff from it hides the workflow" "README.md" "$(git -C "$HR" diff --name-only "$x" "$tip")"
+  run_hook "$H" "refs/heads/spike/sh $tip refs/heads/spike/sh $ZERO${NL}"
+  h_refused "#442 review M1 [$tag]: a planted .git/shallow does not hide the revert" "NA-IG-8: spike/sh changes the control path .github/workflows/ci.yml"
+  rm -f "$HR/.git/shallow"
 }
 for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
   echo "3. husky pre-push [$H]"
   t_hooks "$H" "$HTAG"
   t_hooks_commit_graph "$H" "$HTAG"
+  t_hooks_shallow "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -2019,23 +2049,58 @@ hits="$(grep -rniE "$pat" "${scan_targets[@]}" 2>/dev/null | grep -v '/test/repo
 if [ -z "$hits" ]; then ok "no product-specific names or issue numbers"; else bad "neutrality" "$hits"; fi
 
 echo "7b. every history walk that turns off replace refs also turns off the commit-graph (#442)"
-# A code file that sets GIT_NO_REPLACE_OBJECTS (or --no-replace-objects) must also set core.commitGraph=false, or take
-# its environment from git-env.mjs's historyLockedEnv. Two fleet files are exempt: they read one path at one commit
-# (rev-parse <ref>:<path>, rev-parse HEAD^{commit}) and walk no history. Each documented command line that turns off
-# replace refs carries core.commitGraph=false on the same line.
+# Each site that turns off replace refs (an assignment of GIT_NO_REPLACE_OBJECTS in any language, or --no-replace-objects)
+# must turn off the commit-graph in the same statement: core.commitGraph=false (as -c, a GIT_CONFIG_* pair or a
+# GIT_CONFIG_PARAMETERS entry) or historyLockedEnv( on that line or the next three, comments removed, and no
+# core.commitGraph=true there. Every tracked text file of the repo is scanned, whatever its extension, except tests.
+# Exempt by name: git-env.mjs, which defines historyLockedEnv and whose own tests pin it, and two fleet files that read
+# one path at one commit (rev-parse <ref>:<path>, rev-parse HEAD^{commit}) and walk no history.
+CG_SITE_RE='GIT_NO_REPLACE_OBJECTS[]"'"'"']*[[:space:]]*[=:]|--no-replace-objects'
+CG_OK_RE='core\.commitgraph(["'"'"' =:,]|git_config_value_[0-9]+)*false|historylockedenv\('
+CG_TRUE_RE='core\.commitgraph(["'"'"' =:,]|git_config_value_[0-9]+)*true'
+cg_exempt=" core/lib/git-env.mjs core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
+cg_uncomment() { sed -E 's#(^|[[:space:]])//.*$##; s/(^|[[:space:]])#.*$//'; }
+cg_scan() { # <root>: prints "SITE <rel>" for each file with a site and "BAD <rel>:<line>" for each site without the lock
+  local root="$1" rel n win seen
+  while IFS= read -r rel; do
+    case "$rel" in tests/*|*/test/*|*.test.*|node_modules/*|*/node_modules/*) continue ;; esac
+    grep -IqE "$CG_SITE_RE" "$root/$rel" 2>/dev/null || continue
+    seen=0
+    while IFS=: read -r n _; do
+      # A mention inside a comment is no site; a lock inside a comment is no lock.
+      grep -qE "$CG_SITE_RE" <<<"$(sed -n "${n}p" "$root/$rel" | cg_uncomment)" || continue
+      [ "$seen" = 1 ] || { echo "SITE $rel"; seen=1; }
+      case "$cg_exempt" in *" $rel "*) continue ;; esac
+      win="$(sed -n "${n},$((n + 3))p" "$root/$rel" | cg_uncomment | tr '[:upper:]' '[:lower:]')"
+      if ! grep -qE "$CG_OK_RE" <<<"$win" || grep -qE "$CG_TRUE_RE" <<<"$win"; then echo "BAD $rel:$n"; fi
+    done < <(grep -nE "$CG_SITE_RE" "$root/$rel")
+  done < <(if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -C "$root" ls-files; else (cd "$root" && find . -type f | sed 's#^\./##'); fi)
+}
 ROOT_DIR="$(cd "$CORE/.." && pwd -P)"
-cg_exempt=" core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
-cg_bad=""
-while IFS= read -r f; do
-  rel="${f#"$ROOT_DIR"/}"
-  case "$rel" in *.test.*|*/test/*|tests/*) continue ;; esac
-  case "$cg_exempt" in *" $rel "*) continue ;; esac
-  grep -qiE 'core\.commitGraph|historyLockedEnv' "$f" || cg_bad="$cg_bad $rel"
-done < <(grep -rlE 'GIT_NO_REPLACE_OBJECTS|no-replace-objects' "$ROOT_DIR/core" "$ROOT_DIR/lib" "$ROOT_DIR/scripts" \
-  --include='*.sh' --include='*.mjs' --include='*.js' --include='*.cjs' --include='*.tmpl' --include='*.yml' --include='pre-push' 2>/dev/null)
-eq "#442: no gate, hook or prune script turns off replace refs without the commit-graph" "" "$cg_bad"
-cg_lines="$(grep -rnE 'no-replace-objects' "$ROOT_DIR/core/agents" "$ROOT_DIR/core/workflows" "$ROOT_DIR/core/commands" "$ROOT_DIR/core/skills" "$ROOT_DIR/docs" --include='*.md' 2>/dev/null | grep -v 'core\.commitGraph=false' || true)"
-eq "#442: every documented command that turns off replace refs also passes -c core.commitGraph=false" "" "$cg_lines"
+cg_out="$(cg_scan "$ROOT_DIR")"
+eq "#442: no site in the repo turns off replace refs without the commit-graph" "" "$(grep '^BAD ' <<<"$cg_out" || true)"
+for want in core/templates/repo-gates/husky/pre-push core/scripts/git-prune-contained-branches.sh core/skills/merge-monster/scripts/mm-preflight.sh core/agents/nyx.md core/workflows/explore-workflow.md; do
+  has "#442 (the positive control): the scan sees $want" "SITE $want" "$cg_out"
+done
+# The scan against evaders (review M2): any extension, a comment-only lock, a lock set to true, a removed append.
+CGE="$T/cg-evaders"; mkdir -p "$CGE/bin"
+printf '#!/bin/sh\nGIT_NO_REPLACE_OBJECTS=1 git merge-base a b\n' >"$CGE/bin/install"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git merge-base a b\n' >"$CGE/x.bash"
+printf 'env["GIT_NO_REPLACE_OBJECTS"] = "1"\nsubprocess.run(["git", "merge-base", a, b], env=env)\n' >"$CGE/y.py"
+printf 'env:\n  GIT_NO_REPLACE_OBJECTS: "1"\nrun: git merge-base a b\n' >"$CGE/z.yaml"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git merge-base a b  # core.commitGraph=false\n' >"$CGE/comment.sh"
+printf 'const env = { GIT_NO_REPLACE_OBJECTS: "1" }; // historyLockedEnv( is not called\n' >"$CGE/comment.mjs"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=true merge-base a b\n' >"$CGE/true.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=true merge-base a b\n' >"$CGE/both.sh"
+grep -v '^export GIT_CONFIG_PARAMETERS=' "$GATES_DIR/husky/pre-push" >"$CGE/pp-no-append-with-comment"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false merge-base a b\n' >"$CGE/ok.sh"
+printf '# GIT_NO_REPLACE_OBJECTS=1 is mentioned here only\n' >"$CGE/mention.sh"
+cge_out="$(cg_scan "$CGE")"
+for f in bin/install x.bash y.py z.yaml comment.sh comment.mjs true.sh both.sh pp-no-append-with-comment; do
+  has "#442 review M2: the scan flags the evader $f" "BAD $f:" "$cge_out"
+done
+lacks "#442 review M2 (the control): a site with the lock passes" "BAD ok.sh" "$cge_out"
+lacks "#442 review M2 (the control): a mention inside a comment is no site" "mention.sh" "$cge_out"
 for f in "$GATES_DIR/husky/pre-push" "$PRUNE_C" "$CORE/agents/nyx.md" "$CORE/workflows/explore-workflow.md"; do
   check "#442: $(basename "$f") turns off the commit-graph" grep -qi 'core.commitGraph=false' "$f"
 done
