@@ -112,6 +112,7 @@ export const SUITES = [
   ["bash core/skills/agent-sessions/scripts/fleet-supervisor.test.sh", { slow: true }],
   ["bash core/scripts/worker-run.test.sh"],
   ["bash core/scripts/worker-package.test.sh"],
+  ["bash core/scripts/git-prune-contained-branches.test.sh"],
   ["bash core/skills/maintenance-monster/scripts/mnt-fp.test.sh"],
   ["node --test core/skills/maintenance-monster/scripts/mnt-security-review.test.mjs"],
   ["node --test core/skills/maintenance-monster/scripts/mnt-harvest.test.mjs"],

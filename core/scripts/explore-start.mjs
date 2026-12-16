@@ -46,7 +46,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { ghApiClient, nextLink } from '../lib/gate-check.mjs';
-import { scrubbedGitEnv } from '../lib/git-env.mjs';
+import { historyLockedEnv, scrubbedGitEnv } from '../lib/git-env.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 import { REPO_RE, ghRunner, resolveGh } from '../lib/issue-contract.mjs';
 import { matchRules, reviewerRules } from '../lib/ruleset-gates.mjs';
@@ -274,7 +274,7 @@ export function runGit(args, { cwd, env, index, input, timeout = 120000, buffer 
   return new Promise((resolve) => {
     const child = execFile('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env: { ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+      env: { ...historyLockedEnv(scrubbedGitEnv(env)), GIT_NAMESPACE: undefined, ...(literal ? { GIT_LITERAL_PATHSPECS: '1' } : {}), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
       encoding: buffer ? 'buffer' : 'utf8',
       timeout,
       maxBuffer: MAX_BUFFER,
@@ -294,7 +294,7 @@ async function gitOk(ctx, args, what, opts = {}) {
 }
 
 /** The environment of gh: repo-location variables scrubbed too. */
-const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1' });
+const toolEnv = (env) => ({ ...historyLockedEnv(scrubbedGitEnv(env)), GIT_NAMESPACE: undefined }); // any git that gh starts reads history as the gates do (#442)
 
 // ---------------------------------------------------------------------------------------------
 // Git reads (shared with explore-checkpoint.mjs and proto-ledger.mjs)

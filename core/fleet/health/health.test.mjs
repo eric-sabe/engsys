@@ -1232,6 +1232,98 @@ describe('Trust boundary (engsys v2.0.1): registry location, probe execution, ga
     }
   });
 
+  test('engsys#370: invoke passes FLEET_OPERATORS only as a narrowing flag, so a non-operator it names never approves', async () => {
+    const state = makeTmpDir('fhd-state-');
+    try {
+      fs.writeFileSync(
+        path.join(state, 'fleet-health.yml'),
+        ['version: 1', 'board: { repo: acme/fleet, issue: 9 }', 'services:', '  svc-a:', '    probe: { adapter: observed }',
+          '    invoke: { kind: gh-run-list, params: { status: queued, limit: 3 } }', ''].join('\n'),
+      );
+      const gateArgs = await withEnv(
+        { ...CLEAN_FLEET_ENV, FLEET_STATE: state, FLEET_OPERATORS: 'mallory:103', FLEET_OPERATORS_TEAM: 'acme/evil', ENGSYS_GATE_REQUESTER: 'acme-fleet[bot]' },
+        async () => {
+          const calls = [];
+          // gate-check exits non-zero (as below): invoke refuses and runs nothing.
+          const execFile = (file, args) => {
+            calls.push(args);
+            const e = new Error('exit 3');
+            e.stderr = 'waiting';
+            throw e;
+          };
+          assert.equal(await runCli(['invoke', 'svc-a', '--approved-gate', 'config-20261017000000-abcd', '--json'], { execFile }), 1);
+          assert.equal(calls.length, 1, 'the kind never ran');
+          return calls[0];
+        },
+      );
+      assert.equal(gateArgs[gateArgs.indexOf('--operators') + 1], 'mallory:103');
+      assert.equal(gateArgs[gateArgs.indexOf('--operators-team') + 1], 'acme/evil');
+
+      // Run gate-check itself on exactly those arguments, with the repo's operator source (alice) injected:
+      // mallory's /approve is never accepted, and both narrowing flags are reported as ignored.
+      const { main: gateMain } = await import('../../lib/gate-check.mjs');
+      const at = (m) => `2026-10-17T00:0${m}:00Z`;
+      const c = (id, user, body, m) => ({ id, node_id: `IC_${id}`, user, body, created_at: at(m), updated_at: at(m), html_url: `https://github.com/acme/fleet/issues/9#issuecomment-${id}` });
+      const comments = [
+        c(1, { login: 'acme-fleet[bot]', type: 'Bot', id: 900 }, '<!-- gate-request id="config-20261017000000-abcd" kind="config" target="fleet-health:invoke:svc-a" -->\n', 0),
+        c(2, { login: 'mallory', type: 'User', id: 103 }, '/approve config-20261017000000-abcd', 1),
+      ];
+      const routes = {
+        'GET /user': { status: 403, json: { message: 'Resource not accessible by integration' } },
+        'GET /repos/acme/fleet/issues/9/comments': { status: 200, json: comments },
+        'GET /repos/acme/fleet/issues/9': { status: 200, json: { comments: comments.length } },
+        'GET /user/103': { status: 200, json: { login: 'mallory', id: 103, type: 'User' } },
+        'GET /user/101': { status: 200, json: { login: 'alice', id: 101, type: 'User' } },
+      };
+      const api = {
+        async request(method, p) { return routes[`${method} ${p.split('?')[0]}`] ?? { status: 404, json: {} }; },
+        async graphql(q) { const d = {}; for (const m of q.matchAll(/(c\d+):node/g)) d[m[1]] = { lastEditedAt: null }; return d; },
+      };
+      const sinkOf = () => { const o = { text: '', write: (x) => { o.text += x; } }; return o; };
+      const source = (operators) => async () => ({ status: 'ok', operators, operatorsTeam: null });
+      const out = sinkOf();
+      assert.equal(await gateMain(gateArgs.slice(1), { api, out, err: sinkOf(), loadOperators: source(['alice:101']) }), 1, 'the flag keeps no operator: exit 1');
+      const out2 = sinkOf();
+      assert.equal(await gateMain(gateArgs.slice(1), { api, out: out2, err: sinkOf(), loadOperators: source(['alice:101', 'mallory:103']) }), 0,
+        'positive control: once mallory is in the repo source, the same flags keep her and her approval counts');
+    } finally {
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  test('review-431 I2: a refused invoke says where gate-check\'s operators came from', async () => {
+    const state = makeTmpDir('fhd-state-');
+    try {
+      fs.writeFileSync(
+        path.join(state, 'fleet-health.yml'),
+        ['version: 1', 'board: { repo: acme/fleet, issue: 9 }', 'services:', '  svc-a:', '    probe: { adapter: observed }',
+          '    invoke: { kind: gh-run-list, params: { status: queued, limit: 3 } }', ''].join('\n'),
+      );
+      const outLines = [];
+      await withEnv({ ...CLEAN_FLEET_ENV, FLEET_STATE: state }, async () => {
+        const execFile = () => {
+          const e = new Error('Command failed: exit 3');
+          e.stdout = JSON.stringify({ status: 'waiting', exit: 3, reason: 'no qualifying "/approve x" comment', operator_source: 'operators allowlist (gh user default: no operator config on the default branch)', operator_source_warnings: ['operator_source_default'] });
+          e.stderr = 'gate-check: warning: operator_source_default: the gh user running the check is the sole operator';
+          throw e;
+        };
+        const write = process.stdout.write;
+        process.stdout.write = (x) => { outLines.push(String(x)); return true; };
+        try {
+          assert.equal(await runCli(['invoke', 'svc-a', '--approved-gate', 'config-20261017000000-abcd', '--json'], { execFile }), 1);
+        } finally {
+          process.stdout.write = write;
+        }
+      });
+      const res = JSON.parse(outLines.join('').trim().split('\n').pop());
+      assert.equal(res.ok, false);
+      assert.match(res.error, /waiting: no qualifying .*; operator source: operators allowlist \(gh user default: no operator config on the default branch\) \(operator_source_default\)/);
+      assert.match(res.error, /the gh user running the check is the sole operator/);
+    } finally {
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
+
   test('a board body is accepted only from a trusted numeric editor ID', () => {
     const tmp = makeTmpDir();
     try {

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { forgeCommitGraph } from '../../tests/fixtures/start-gate/forge-commit-graph.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { MAX_PR_BODY_CHARS, MESSAGES, isSpecHead, readCapped, readPrBodyFile, specSlug } from './start-gate.mjs';
@@ -72,7 +73,7 @@ function sandbox({ spec = true } = {}) {
         '/user': { status: 200, json: { login: 'solo', id: 42, type: 'User' } },
         ...rest,
       };
-      fs.writeFileSync(env.IC_STUB, JSON.stringify({ graphql: graphql ?? { issue: issueNode(body), 'comments:first': NO_COMMENTS }, rest: restAll, prs, markdown, ...more }));
+      fs.writeFileSync(env.IC_STUB, JSON.stringify({ graphql: graphql ?? { issue: issueNode(body), 'comments:first': NO_COMMENTS }, rest: restAll, prs, markdown, bare, ...more }));
     },
     gate(args, { cwd = repo, extraEnv = {} } = {}) {
       const r = spawnSync(process.execPath, [GATE, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
@@ -576,6 +577,50 @@ describe('CT-IG-28 (round 3 N5): start-gate.mjs --phase pr, the Phase 3 contract
     }
   });
 
+  test('#371 review M1: an info/grafts file cannot move the merge base past an undeclared file', () => {
+    const sb = prSandbox();
+    try {
+      sb.commit({ 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': TIER_S('shipped', 'S', undefined, 'Shipped in #12.') });
+      const before = sb.gate(PR());
+      assert.equal(before.code, 1, before.stderr);
+      assert.deepEqual(json(before).undeclaredTouches, ['evil/x.sh']);
+      // The worker grafts the commit that adds evil/x.sh in under trunk's tip (and gives it the tip's own parents, so
+      // the history has no cycle): plain git now sees that commit as already on trunk, so `trunk...HEAD` leaves it out.
+      const [tip, ...parents] = gitC(sb.repo, ['rev-list', '--parents', '-n', '1', 'refs/remotes/origin/trunk']).trim().split(' ');
+      const gitDir = gitC(sb.repo, ['rev-parse', '--absolute-git-dir']).trim();
+      fs.mkdirSync(path.join(gitDir, 'info'), { recursive: true });
+      fs.writeFileSync(path.join(gitDir, 'info', 'grafts'), `${[evil, ...parents].join(' ')}\n${[tip, ...parents, evil].join(' ')}\n`);
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: the graft does move plain git\'s merge base');
+      const after = sb.gate(PR());
+      assert.equal(after.code, 1, after.stderr);
+      assert.deepEqual(json(after).undeclaredTouches, ['evil/x.sh'], 'the gate ignores the graft');
+    } finally {
+      sb.done();
+    }
+  });
+
+  test('#371 review round 2 N1: a forged commit-graph cannot move the merge base past an undeclared file', () => {
+    const sb = prSandbox();
+    try {
+      sb.commit({ 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      sb.commit({ 'core/feature.mjs': '// code\n', 'docs/specs/demo.md': TIER_S('shipped', 'S', undefined, 'Shipped in #12.') });
+      const before = sb.gate(PR());
+      assert.deepEqual([before.code, json(before).undeclaredTouches], [1, ['evil/x.sh']], before.stderr);
+      // The worker slips evil in under trunk's tip, as the tip's parent's parent, as the graph tells it.
+      forgeCommitGraph(sb.repo, gitC, { commit: evil, under: gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk^']).trim() });
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git follows the forged graph');
+      assert.ok(!gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']).includes('evil/x.sh'), 'control: plain git\'s trunk...HEAD leaves evil/x.sh out');
+      const after = sb.gate(PR());
+      assert.equal(after.code, 1, after.stderr);
+      assert.deepEqual(json(after).undeclaredTouches, ['evil/x.sh'], 'the gate ignores the forged graph');
+    } finally {
+      sb.done();
+    }
+  });
+
   test('round 4 N10: a base equal to HEAD (no commits on the branch, or origin moved to HEAD) is exit 1, never a pass', () => {
     const sb = prSandbox();
     try {
@@ -1015,6 +1060,179 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       assert.equal(r.code, 8, r.stderr);
       assert.deepEqual(JSON.parse(r.stdout).escalations.map((x) => [x.path, x.source]), [['Dockerfile', 'diff']]);
       assert.doesNotMatch(r.stderr, /Run \/spec #12\.\n$/, 'the pr phase prints no G message');
+    });
+  });
+});
+
+// #371 item 1: the base is the clone's refs/remotes/origin/<default> only when GitHub's API gives the same commit for
+// that branch (GET /repos/<repo>/branches/<default>), in both phases. The stub answers that call from the bare origin.
+describe('#371: the base is checked against GitHub\'s commit for the default branch, in both phases', () => {
+  const PRARGS = ['12', '--repo', 'acme/widget', '--phase', 'pr'];
+  const branchCalls = (sb) => sb.log().filter((a) => a[0] === 'api' && /\/branches\/trunk$/.test(a[a.length - 1] ?? ''));
+  /** A worker that can write the clone: fetch into another namespace, then point origin/trunk at its own commit. */
+  const moveOriginTrunk = (sb) => {
+    gitC(sb.repo, ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/mirror/*']);
+    gitC(sb.repo, ['commit', '-q', '--allow-empty', '-m', 'decoy base']);
+    const decoy = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+    gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', decoy]);
+    return decoy;
+  };
+
+  test('start phase: a matching clone behaves as before (exit 0, silent) and the branch was read from GitHub', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.stderr, '');
+      assert.equal(branchCalls(sb).length, 1);
+    });
+  });
+
+  test('start phase: refs/remotes/origin/trunk moved to another commit is exit 1 and says to fetch; nothing is recorded', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      const decoy = moveOriginTrunk(sb);
+      const real = hermeticGit(sb.dir, ['--git-dir', sb.bare, 'rev-parse', 'refs/heads/trunk'], G).trim();
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, new RegExp(`refs/remotes/origin/trunk is at ${decoy.slice(0, 12)}, but GitHub's trunk is at ${real.slice(0, 12)}: .*Run \`git fetch origin\``));
+      const doc = JSON.parse(fs.readFileSync(path.join(sb.repo, 'tmp', 'issue-12.json'), 'utf8'));
+      assert.equal(doc.base, undefined, 'no base was recorded');
+    });
+  });
+
+  test('pr phase: a moved ref is exit 1 with no verdict; a matching clone gets to the check; an unreadable branch is exit 1', () => {
+    withSandbox((sb) => {
+      sb.fixture();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work']);
+      fs.writeFileSync(path.join(sb.repo, 'core.txt'), 'x\n');
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'work']);
+      const ok = sb.gate(PRARGS);
+      assert.doesNotMatch(ok.stderr, /GitHub's trunk is at|cannot read trunk from GitHub/);
+      assert.ok(ok.stdout.trim().startsWith('{'), 'contract-check ran and printed its verdict');
+      assert.equal(branchCalls(sb).length, 1);
+      sb.fixture({ rest: { '/repos/acme/widget/branches/trunk': { status: 502, json: { message: 'Bad Gateway' } } } });
+      const down = sb.gate(PRARGS);
+      assert.equal(down.code, 1);
+      assert.match(down.stderr, /cannot read trunk from GitHub, so the base cannot be confirmed: GET \/repos\/acme\/widget\/branches\/trunk gave HTTP 502/);
+      assert.equal(down.stdout, '');
+      sb.fixture();
+      gitC(sb.repo, ['checkout', '-q', 'trunk']);
+      moveOriginTrunk(sb);
+      gitC(sb.repo, ['checkout', '-q', 'work']);
+      const moved = sb.gate(PRARGS);
+      assert.equal(moved.code, 1, moved.stderr);
+      assert.match(moved.stderr, /refs\/remotes\/origin\/trunk is at [0-9a-f]{12}, but GitHub's trunk is at [0-9a-f]{12}/);
+      assert.equal(moved.stdout, '', 'no verdict against a base GitHub does not have');
+    });
+  });
+});
+
+// #371 item 3 (operator decision, 2026-12-15): G1 names a spec PR only when it is the shape land-spec.mjs makes (it
+// changes exactly the cited docs/specs/<slug>.md) and its author passes issue-contract's author rule (an operator, or a
+// registered fleet App). Otherwise G1b prints with its current wording.
+describe('#371: G1 names only a land-spec-shaped spec PR from an operator or a registered fleet App', () => {
+  const G1 = (pr) => `Spec PR #${pr} for #12 is open, not merged. Merge it to approve the spec.\n`;
+  const G1B = '#12 cites docs/specs/demo.md, which is not on trunk and has no open PR. Re-run /spec #12 or close the issue.\n';
+  const SPEC = { filename: 'docs/specs/demo.md', status: 'added' };
+  const MALLORY_U = { login: 'mallory', id: 666, type: 'User' };
+  const gate = (prs, { more = {}, extraEnv = {} } = {}) => withSandbox({ spec: false }, (sb) => {
+    sb.fixture({ prs, ...more });
+    const r = sb.gate(ARGS(), { extraEnv });
+    assert.equal(r.code, 5, r.stderr);
+    return r.stderr;
+  });
+
+  test('a spec/<slug> PR opened by a non-operator, non-App user is not named; an operator\'s later one is', () => {
+    assert.equal(gate([{ number: 9, headRefName: 'spec/demo', isCrossRepository: false, user: MALLORY_U }]), G1B);
+    assert.equal(gate([
+      { number: 9, headRefName: 'spec/demo', isCrossRepository: false, user: MALLORY_U },
+      { number: 10, headRefName: 'spec/fleet-a/demo', isCrossRepository: false },
+    ]), G1(10), 'the decoy is skipped, the operator\'s PR is named');
+    assert.equal(gate([{ number: 9, headRefName: 'spec/demo', isCrossRepository: false, user: { login: 'github-actions[bot]', id: 41898282, type: 'Bot' } }]), G1B, 'a bot that is not a fleet App');
+  });
+
+  test('an operator\'s spec PR that changes another file, renames, or deletes the spec is not named', () => {
+    for (const files of [
+      [SPEC, { filename: 'core/x.mjs', status: 'added' }],
+      [{ filename: 'docs/specs/other.md', status: 'added' }],
+      [{ filename: 'docs/specs/demo.md', status: 'renamed', previous_filename: 'docs/specs/old.md' }],
+      [{ filename: 'docs/specs/demo.md', status: 'removed' }],
+      [],
+    ]) {
+      assert.equal(gate([{ number: 9, headRefName: 'spec/demo', isCrossRepository: false, files }]), G1B, JSON.stringify(files));
+    }
+  });
+
+  test('the PR is read again through the REST API: a fork head, a closed PR or another head there is not named', () => {
+    const base = { number: 9, headRefName: 'spec/demo', isCrossRepository: false };
+    const rest = (over) => ({ more: { rest: { '/repos/acme/widget/pulls/9': { status: 200, json: {
+      number: 9, state: 'open', user: { login: 'solo', id: 42, type: 'User' }, changed_files: 1, head: { ref: 'spec/demo', repo: { full_name: 'acme/widget' } },
+      base: { ref: 'trunk', repo: { full_name: 'acme/widget' } }, ...over } } } } });
+    assert.equal(gate([base], rest({})), G1(9), 'positive control: the same answer, written out, is named');
+    assert.equal(gate([base], rest({ head: { ref: 'spec/demo', repo: { full_name: 'mallory/widget' } } })), G1B);
+    assert.equal(gate([base], rest({ state: 'closed' })), G1B);
+    assert.equal(gate([base], rest({ head: { ref: 'feature/x', repo: { full_name: 'acme/widget' } } })), G1B);
+  });
+
+  test('#371 review M3: a spec PR retargeted to another base branch or repository is not named', () => {
+    const pr = { number: 9, headRefName: 'spec/demo', isCrossRepository: false };
+    assert.equal(gate([pr]), G1(9), 'control: base trunk of acme/widget');
+    assert.equal(gate([{ ...pr, baseRefName: 'release' }]), G1B);
+    assert.equal(gate([{ ...pr, baseRepo: 'mallory/widget' }]), G1B);
+  });
+
+  test('when no open PR qualifies, G1b prints with its current wording', () => {
+    assert.equal(gate([
+      { number: 9, headRefName: 'spec/demo', isCrossRepository: false, user: MALLORY_U },
+      { number: 10, headRefName: 'spec/demo', isCrossRepository: false, files: [SPEC, { filename: 'README.md', status: 'modified' }] },
+    ]), G1B);
+  });
+
+  test('a land-spec-shaped PR from an operator, and one from a registered fleet App, are named in G1', () => {
+    assert.equal(gate([{ number: 9, headRefName: 'spec/demo', isCrossRepository: false, files: [{ filename: 'docs/specs/demo.md', status: 'modified' }] }]), G1(9));
+    withSandbox({ spec: false }, (sb) => {
+      const fed = path.join(sb.dir, 'federation.yml');
+      fs.writeFileSync(fed, 'version: 1\nfleets:\n  bob:\n    enabled: true\n    github_app: bob-fleet\n');
+      sb.fixture({ prs: [{ number: 11, headRefName: 'spec/bob/demo', isCrossRepository: false, user: { login: 'bob-fleet[bot]', id: 9001, type: 'Bot' } }] });
+      const r = sb.gate(ARGS(), { extraEnv: { FEDERATION_FILE: fed } });
+      assert.equal(r.code, 5, r.stderr);
+      assert.equal(r.stderr, G1(11));
+      // Positive control for the registry: without it, the same bot is not trusted.
+      const bare = sb.gate(ARGS());
+      assert.equal(bare.stderr, G1B);
+    });
+  });
+
+  test('a pinned fleet App is named only while GET /apps/<slug> still gives its id; an unreadable author is a lookup error, never G1b', () => {
+    withSandbox({ spec: false }, (sb) => {
+      const fed = path.join(sb.dir, 'federation.yml');
+      fs.writeFileSync(fed, 'version: 1\nfleets:\n  bob:\n    enabled: true\n    github_app: bob-fleet\n    github_app_id: 1234\n');
+      const prs = [{ number: 11, headRefName: 'spec/demo', isCrossRepository: false, user: { login: 'bob-fleet[bot]', id: 9001, type: 'Bot' } }];
+      sb.fixture({ prs, rest: { '/apps/bob-fleet': { status: 200, json: { id: 1234, slug: 'bob-fleet' } } } });
+      assert.equal(sb.gate(ARGS(), { extraEnv: { FEDERATION_FILE: fed } }).stderr, G1(11));
+      sb.fixture({ prs, rest: { '/apps/bob-fleet': { status: 200, json: { id: 999, slug: 'bob-fleet' } } } });
+      assert.equal(sb.gate(ARGS(), { extraEnv: { FEDERATION_FILE: fed } }).stderr, G1B, 'a slug now held by another App');
+      sb.fixture({ prs, rest: { '/apps/bob-fleet': { status: 502, json: {} } } });
+      const down = sb.gate(ARGS(), { extraEnv: { FEDERATION_FILE: fed } });
+      assert.equal(down.code, 5);
+      assert.match(down.stderr, /^start-gate: docs\/specs\/demo\.md is not on trunk, and the spec PR lookup failed: the author of #11 cannot be checked/);
+      sb.fixture({ prs, rest: { '/repos/acme/widget/pulls/11': { status: 502, json: {} } } });
+      assert.match(sb.gate(ARGS()).stderr, /spec PR lookup failed: GET \/repos\/acme\/widget\/pulls\/11 gave HTTP 502/);
+    });
+  });
+
+  test('with a team source, a member\'s PR is named and a non-member\'s is not', () => {
+    withSandbox({ spec: false }, (sb) => {
+      const prs = (login) => [{ number: 9, headRefName: 'spec/demo', isCrossRepository: false, user: { login, id: 77, type: 'User' } }];
+      const team = { operators: 'operators_team: acme/ops\n', rest: { '/orgs/acme/teams/ops': { status: 200, json: {} }, '/orgs/acme/teams/ops/memberships/tess': { status: 200, json: { state: 'active' } },
+        // solo, the issue's author, is a member too, so the issue's meta stays trusted
+        '/orgs/acme/teams/ops/memberships/solo': { status: 200, json: { state: 'active' } } } };
+      sb.fixture({ prs: prs('tess'), operators: team.operators, rest: team.rest });
+      assert.equal(sb.gate(ARGS()).stderr, G1(9));
+      sb.fixture({ prs: prs('mallory'), operators: team.operators, rest: team.rest });
+      assert.equal(sb.gate(ARGS()).stderr, G1B, 'mallory: 404, not a member');
     });
   });
 });

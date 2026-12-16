@@ -64,6 +64,39 @@ export function scrubbedGitEnv(base = process.env, opts = {}) {
 }
 
 /**
+ * `env` with one more environment-scoped git config entry (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`),
+ * appended after any entries `env` already carries, so a fleet session's own entries (its bot identity, its credential
+ * helper) are kept. Environment-scoped config outranks every config file, the repository's `.git/config` included.
+ */
+export function appendGitConfig(env, key, value) {
+  const raw = String(env?.GIT_CONFIG_COUNT ?? '');
+  const n = /^\d{1,4}$/.test(raw) ? Number(raw) : 0;
+  return { ...env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: key, [`GIT_CONFIG_VALUE_${n}`]: value };
+}
+
+/**
+ * The environment additions that keep a gate's view of history its own (engsys#371 review, #442): no `refs/replace/*`,
+ * no `info/grafts` file, no `shallow` file, and no commit-graph, whose parent lists and root-tree ids git trusts without
+ * checking them against the commits (a forged `.git/objects/info/commit-graph` moves a merge base, or swaps a tree, just
+ * as a graft does). `env` is the environment the
+ * child will otherwise get; its own `GIT_CONFIG_*` entries are kept.
+ */
+export function historyLockedEnv(env) {
+  // No shallow file either (#442 review M1): a planted .git/shallow cuts history at a commit of the worker's choosing,
+  // which moves a merge base as a graft does. A real shallow clone then fails closed.
+  const out = { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_SHALLOW_FILE: '/dev/null/no-shallow' };
+  // GIT_TEST_COMMIT_GRAPH turns the commit-graph on whatever the config says (review-435 round 3).
+  delete out.GIT_TEST_COMMIT_GRAPH;
+  // GIT_CONFIG_PARAMETERS (`git -c`) is read after GIT_CONFIG_COUNT's entries, so an inherited core.commitGraph=true,
+  // or an include.path / includeIf.*.path entry whose file sets it, would win over the COUNT entry (review-435 rounds 3
+  // and 4). A trailing core.commitgraph=false entry, the last config git reads, beats them all. Every inherited entry is
+  // kept as it is (#442 review M4): git's own format has forms (`'x.y'=` for a bare -c, newline separators) that a
+  // rewrite could get wrong, and the trailing entry makes rewriting unnecessary.
+  out.GIT_CONFIG_PARAMETERS = `${out.GIT_CONFIG_PARAMETERS ? `${out.GIT_CONFIG_PARAMETERS} ` : ''}'core.commitgraph'='false'`;
+  return appendGitConfig(out, 'core.commitGraph', 'false');
+}
+
+/**
  * Run `git <args>` in `cwd` hermetically and return stdout as a string (throws on a non-zero exit,
  * like `execFileSync`). Repo-location variables are scrubbed, so it acts on `cwd`, never on an
  * inherited `GIT_DIR`.
@@ -108,8 +141,8 @@ const nativeReal = (p) => {
  *   - `git rev-parse --show-toplevel` in `p` names `p`;
  *   - `git worktree list --porcelain`, run against that repository's common dir, lists `p` and does not mark it
  *     prunable.
- * Both git calls run with fsmonitor and hooks off and the scrubbed environment. `opts.run(args)` replaces git, for
- * tests.
+ * Both git calls run with fsmonitor and hooks off, the scrubbed environment and the history lock (historyLockedEnv).
+ * `opts.run(args)` replaces git, for tests.
  */
 export function isListedWorktree(p, opts = {}) {
   const run =
@@ -117,7 +150,7 @@ export function isListedWorktree(p, opts = {}) {
     ((args) =>
       execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], {
         encoding: 'utf8',
-        env: scrubbedGitEnv(process.env),
+        env: historyLockedEnv(scrubbedGitEnv(process.env)),
         stdio: ['ignore', 'pipe', 'pipe'],
       }));
   try {

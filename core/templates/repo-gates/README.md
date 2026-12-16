@@ -79,6 +79,13 @@ After adopting:
    whose required jobs are skipped by `if:`, needs nothing.
 6. **Worktrees.** Run `bash scripts/worktree-bootstrap.sh` in each new worktree (or wire it into your
    worktree-creation command), so pushes from a worktree still hit the gate.
+7. **CI pushes from a shallow checkout.** `actions/checkout` clones with `fetch-depth: 1` by default.
+   The pre-push hook ignores the clone's shallow file, since a planted one could hide history from the
+   containment rules, so in a shallow clone it cannot walk past the cut. It refuses every tag push, every
+   push whose source is not a `refs/heads/*` branch, and every `spike/` or `proto/` push, and says the
+   clone is shallow. A CI job that pushes a tag or a commit should check out with `fetch-depth: 0`, or
+   push with `HUSKY=0` set, which skips the hooks for that job; the contained-branch guard and the
+   secret scan still run on the pushed commits.
 
 ## The precheck skeleton
 

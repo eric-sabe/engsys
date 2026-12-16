@@ -100,6 +100,25 @@ function sandbox() {
   return sb;
 }
 
+// #442 review round 2 (E-a, L-a): the environment every gh call gets, read from the calls themselves. A gh wrapper
+// records `git config --get core.commitgraph` and its whole environment per call, then runs the stub.
+const LOCK_INHERITED = { GIT_TEST_COMMIT_GRAPH: '1', GIT_CONFIG_PARAMETERS: "'core.commitgraph'='true'", GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.commitGraph', GIT_CONFIG_VALUE_0: 'true', GIT_GRAFT_FILE: '/tmp/planted-grafts', GIT_SHALLOW_FILE: '/tmp/planted-shallow' };
+function recordGhEnv(sb) {
+  const dumps = path.join(sb.dir, 'gh-env');
+  fs.mkdirSync(dumps);
+  fs.writeFileSync(path.join(sb.bin, 'gh'), `#!/bin/sh\nf="${dumps}/$$"\nprintf 'CG=%s\\n' "$(git config --get core.commitgraph)" >"$f"\nenv >>"$f"\nexec "${process.execPath}" "${STUB}" "$@"\n`, { mode: 0o755 });
+  return () => fs.readdirSync(dumps).map((n) => fs.readFileSync(path.join(dumps, n), 'utf8').split('\n'));
+}
+function assertLockedGhEnv(calls) {
+  assert.ok(calls.length > 0, 'gh was called');
+  for (const lines of calls) {
+    assert.ok(lines.includes('CG=false'), `git under gh reads core.commitgraph as false: ${lines[0]}`);
+    for (const want of ['GIT_NO_REPLACE_OBJECTS=1', 'GIT_GRAFT_FILE=/dev/null/no-grafts', 'GIT_SHALLOW_FILE=/dev/null/no-shallow']) assert.ok(lines.includes(want), `gh gets ${want}`);
+    assert.equal(lines.filter((l) => l.startsWith('GIT_TEST_COMMIT_GRAPH=')).length, 0, 'an inherited GIT_TEST_COMMIT_GRAPH is dropped');
+    assert.ok(lines.some((l) => l.startsWith('GIT_CONFIG_PARAMETERS=') && l.endsWith("'core.commitgraph'='false'")), 'the trailing -c entry turns the graph off');
+  }
+}
+
 function withSandbox(fn) {
   const sb = sandbox();
   try { return fn(sb); } finally { sb.done(); }
@@ -1777,5 +1796,17 @@ describe('CT-IG-66 (#357): land-spec --from --discard-uncommitted concludes a di
     assert.match(many, /^- and 5 more$/m);
     assert.equal(discardItem('x'.repeat(400)).length <= 302, true);
     assert.throws(() => withDiscardList('no outcome here\n', ['a']), /outcome_empty/);
+  });
+});
+
+describe('#442: gh runs with the history-locked git environment (review round 2, L-a)', () => {
+  test('#442: every gh call land-spec makes gets no replace refs, grafts, shallow file or commit-graph, whatever the caller inherited', () => {
+    withSandbox((sb) => {
+      const calls = recordGhEnv(sb);
+      sb.draft(spec());
+      const r = sb.run('docs/specs/demo.md', { extraEnv: LOCK_INHERITED });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assertLockedGhEnv(calls());
+    });
   });
 });

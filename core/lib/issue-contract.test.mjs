@@ -1788,3 +1788,17 @@ describe('CT-IG-39: bug-spec block parsing (#337)', () => {
     });
   }
 });
+
+// engsys#370: issue-contract and gate-check share one membership reader, gate-check's readTeamMembership (it lives
+// there because issue-contract imports gate-check). The behaviour on a 404 and on a failed read is pinned above
+// (CT-IG-17: 'none' and 'unreadable'); this pins that no second reader comes back.
+describe('engsys#370: one membership reader', () => {
+  test('issue-contract reads membership only through gate-check\'s readTeamMembership', () => {
+    const src = fs.readFileSync(path.join(HERE, 'issue-contract.mjs'), 'utf8');
+    assert.match(src, /import \{[^}]*\breadTeamMembership\b[^}]*\} from '\.\/gate-check\.mjs'/);
+    assert.ok(!src.includes('/memberships/'), 'no membership request of its own');
+    assert.equal((src.match(/readTeamMembership\(/g) ?? []).length, 1, 'one call site');
+    const gc = fs.readFileSync(path.join(HERE, 'gate-check.mjs'), 'utf8');
+    assert.equal((gc.match(/\/memberships\//g) ?? []).length, 1, 'gate-check holds the one membership request');
+  });
+});
