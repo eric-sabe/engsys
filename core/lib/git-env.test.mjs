@@ -206,6 +206,32 @@ describe('isListedWorktree and movedWorktrees (engsys#367)', () => {
     if (fs.existsSync(path.join(root, 'WT'))) assert.deepEqual(movedWorktrees(path.join(root, 'WT')), [moved]);
   });
 
+  test('the old path in another case finds the moved worktree under a parent with no ASCII letters', (t) => {
+    if (!fs.existsSync(path.join(root, 'WT'))) return t.skip('case-sensitive volume');
+    for (const parent of ['42', '名前', 'ÄÖÜ']) {
+      const dir = path.join(root, parent);
+      fs.mkdirSync(dir);
+      const moved = path.join(dir, 'wt.run-0123456789abcdef');
+      g(repo, 'worktree', 'add', '-q', '--detach', moved);
+      assert.deepEqual(movedWorktrees(path.join(dir, 'WT')), [moved], parent);
+      assert.deepEqual(movedWorktrees(path.join(dir, 'wt')), [moved], parent);
+    }
+  });
+
+  test('an entry spelled in another case counts only when it is the same entry (lstat device and inode)', () => {
+    const moved = `${wt}.run-0123456789abcdef`;
+    g(repo, 'worktree', 'move', wt, moved);
+    const upper = path.join(root, 'WT.run-0123456789abcdef');
+    // As on a volume that keeps case apart: the name spelled as asked is another entry (or a symlink, seen by lstat).
+    const apart = (q) => (q === upper ? { dev: 1, ino: 1 } : fs.lstatSync(q));
+    assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: apart }), []);
+    // As on a volume that folds case: the same entry.
+    const folded = (q) => fs.lstatSync(q === upper ? moved : q);
+    assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: folded }), [moved]);
+    // The name spelled exactly needs no lookup.
+    assert.deepEqual(movedWorktrees(wt, { lstat: apart }), [moved]);
+  });
+
   test('a bare-style repository a stray builds at the old path, with no .git, is not listed (shape a)', () => {
     const moved = `${wt}.run-0123456789abcdef`;
     g(repo, 'worktree', 'move', wt, moved);
