@@ -1310,17 +1310,23 @@ EOF
   # the outside folder keeps its uchg flag and its deny ACL through the cleanup.
   M14_VICTIM="$T/m14victim"; M14_STASH="$T/m14stash"; rm -f "$T/m14-planted" "$T/wt/tmp/m14.tmp"
   mkdir -p "$M14_VICTIM"; chmod +a "everyone deny delete" "$M14_VICTIM"; chflags uchg "$M14_VICTIM"
-  ( for _ in $(seq 1 200); do [ -s "$T/wt/tmp/m14.tmp" ] && break; sleep 0.05; done
+  # Generous waits on both sides: the stub must not exit before the plant is complete, or the cleanup would run in the
+  # middle of it (under a loaded host that left the planted link behind once).
+  ( for _ in $(seq 1 600); do [ -s "$T/wt/tmp/m14.tmp" ] && break; sleep 0.05; done
     P="$(cat "$T/wt/tmp/m14.tmp" 2>/dev/null)"
     case "$P" in */engsys-worker-*) mv "$P" "$M14_STASH" && ln -s "$M14_VICTIM" "$P" && chflags -h uchg "$P" ;; esac
     touch "$T/m14-planted" ) &
   M14_BG=$!
   KEEP_RELOCATED=1 run_wt 0 "M14: a worker that moves its TMPDIR away to plant a symlink at its path" anthropic \
-    "STUB_ACTION=sh:perl -e 'if (rename(\$ENV{TMPDIR}, \"tmp/stash\")) { rename(\"tmp/stash\", \$ENV{TMPDIR}); print qq(TMPDIR-MOVED\n) } else { print qq(TMPDIR-MOVE-DENIED \$!\n) }'; echo \$TMPDIR > tmp/m14.tmp; i=0; while [ ! -e $T/m14-planted ] && [ \$i -lt 200 ]; do sleep 0.05; i=\$((i+1)); done; echo planted-seen"
+    "STUB_ACTION=sh:perl -e 'if (rename(\$ENV{TMPDIR}, \"tmp/stash\")) { rename(\"tmp/stash\", \$ENV{TMPDIR}); print qq(TMPDIR-MOVED\n) } else { print qq(TMPDIR-MOVE-DENIED \$!\n) }'; echo \$TMPDIR > tmp/m14.tmp; i=0; while [ ! -e $T/m14-planted ] && [ \$i -lt 600 ]; do sleep 0.05; i=\$((i+1)); done; [ -e $T/m14-planted ] && echo planted-seen"
   wait "$M14_BG" || true
+  M14_TMP="$(cat "$MOVED_WT/tmp/m14.tmp" 2>/dev/null)"
   check "  …inside the sandbox, moving the TMPDIR away is denied" bash -c 'grep -qF "TMPDIR-MOVE-DENIED Operation not permitted" "$1" && ! grep -q TMPDIR-MOVED "$1" && grep -qx planted-seen "$1"' _ "$TR"
   check "  …and with a uchg symlink planted at its path from outside, the folder it points to keeps its uchg flag and deny ACL" \
     bash -c '[ -d "$2" ] && ls -lOd "$1" | grep -q uchg && ls -led "$1" | grep -q "deny delete"' _ "$M14_VICTIM" "$M14_STASH"
+  check "  …and worker-run removed the planted link, with no warning" \
+    bash -c '[ -n "$1" ] && [ ! -e "$1" ] && [ ! -L "$1" ] && ! grep -q "WARNING: could not" <<<"$2"' _ "$M14_TMP" "$OUT"
+  case "$M14_TMP" in */engsys-worker-*) if [ -L "$M14_TMP" ]; then chflags -h nouchg "$M14_TMP"; rm -f "$M14_TMP"; fi ;; esac
   chflags nouchg "$M14_VICTIM"; chmod -N "$M14_VICTIM"; rm -rf "$M14_VICTIM"
   [ -d "$M14_STASH" ] && { chflags -R nouchg "$M14_STASH"; rm -rf "$M14_STASH"; }
   rm -f "$T/m14-planted" "$MOVED_WT/tmp/m14.tmp"; move_back; wt_reset
