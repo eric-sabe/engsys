@@ -1063,50 +1063,77 @@ const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())
 let privateTmp = null;
 let relocated = null; // where relocate() moved the worktree and the outputs
 const seeded = [];
-// Remove the private TMPDIR, the copied credentials first. A worker can `chflags uchg` a file, `chmod` a directory or
-// add a deny ACL so that a plain rm fails and the credentials stay on disk; those are undone first (it owns nothing
-// else there, and none of these follow a symlink). Any path left is named on stderr.
+// Remove the private TMPDIR, copied credentials and all (review of #433, round 6, I10). A process the worker left behind
+// may still be running in the sandbox, which lets it rename anything inside the TMPDIR, so it can keep swapping a folder
+// there with a symlink to a folder outside (renamex_np RENAME_SWAP). Any cleanup by path inside the live TMPDIR, an rm
+// or a chmod, can then land on that outside folder: a stray that swapped its private config home with a symlink to
+// another home made worker-run delete that home's .credentials.json. So the TMPDIR is first renamed to a fresh name in
+// its parent, the system TMPDIR, which no profile allows. After that no path the stray can name reaches it, and an *at()
+// call on a descriptor it holds is checked against the new path and denied, so the tree is frozen. Only then is it
+// removed, whole, never a path inside it by name (a symlink frozen in place would still redirect such a path).
+// A worker can `chflags uchg` a file, `chmod` a directory or add a deny ACL so that a plain rm fails; those are undone
+// inside the renamed tree first, with nothing that follows a symlink. Anything left is named on stderr.
 function removePrivateTmp() {
 	if (!privateTmp) return;
-	const dir = privateTmp;
+	const live = privateTmp;
 	privateTmp = null;
-	// Directories, and regular files with one link only. A file the worker hard-linked in from the worktree shares its
-	// inode with the worktree's file, and a change of flags, ACL or mode here would carry over to it (and so into the
-	// moved worktree's clone). A linked file needs none of this to be unlinked, unless it is immutable itself. Symlinks
-	// are skipped: chmod and chflags would follow them. Directories are fixed as find reaches them, before it reads them.
-	const fix = (p, cmd) => {
-		spawnSync('/usr/bin/find', [p, '-type', 'd', '-exec', ...cmd, '{}', ';'], { stdio: 'ignore' });
-		spawnSync('/usr/bin/find', [p, '-type', 'f', '-links', '1', '-exec', ...cmd, '{}', '+'], { stdio: 'ignore' });
-	};
-	const unlock = (p) => {
-		// Twice: a flag inside a directory the worker made unreadable is reached only once its mode is back.
-		for (let i = 0; i < 2; i++) {
-			if (process.platform === 'darwin') {
-				fix(p, ['/usr/bin/chflags', 'nouchg,nouappnd']);
-				fix(p, ['/bin/chmod', '-N']);
-			}
-			fix(p, ['/bin/chmod', 'u+rwx']);
+	seeded.length = 0; // never removed by path: they go with the whole renamed tree
+	const darwin = process.platform === 'darwin';
+	const gone = join(dirname(live), `.${basename(live)}.gone-${randomBytes(6).toString('hex')}`);
+	const moveAway = () => {
+		try {
+			renameSync(live, gone);
+			return true;
+		} catch {
+			return false;
 		}
 	};
-	const rm = (p) => {
+	let away = moveAway();
+	if (!away && darwin) {
+		// A flag or ACL the worker put on the TMPDIR folder itself stops the rename. That folder is the one worker-run made:
+		// the stray cannot have swapped it, which would need a write to its parent.
+		spawnSync('/usr/bin/chflags', ['-h', 'nouchg,nouappnd', live], { stdio: 'ignore' });
+		spawnSync('/bin/chmod', ['-h', '-N', live], { stdio: 'ignore' });
+		away = moveAway();
+	}
+	if (!away) {
+		console.error(`worker-run: WARNING: could not move the private TMPDIR ${live} out of the sandbox's reach, so it was not removed (a copied credential may still be there). Remove it by hand once no process of the run is left.`);
+		return;
+	}
+	// Inside the renamed tree: flags and ACLs off every directory and regular file, whatever its link count (a hard-linked
+	// immutable credential copy must go too). Mode u+rwx only on directories and single-link files: a file the worker
+	// hard-linked in from the worktree shares its inode, and a mode change would carry over to the worktree's file.
+	// find never follows a symlink, -execdir runs each command beside its file, and chmod and chflags take -h, so nothing
+	// here follows one either. Directories are fixed as find reaches them, before it reads them.
+	const run = (sel, cmd, end) => spawnSync('/usr/bin/find', [gone, ...sel, '-execdir', ...cmd, '{}', end], { stdio: 'ignore' });
+	const h = darwin ? ['-h'] : [];
+	const unlock = () => {
+		// Twice: a flag inside a directory the worker made unreadable is reached only once its mode is back.
+		for (let i = 0; i < 2; i++) {
+			if (darwin) {
+				run(['-type', 'd'], ['/usr/bin/chflags', '-h', 'nouchg,nouappnd'], ';');
+				run(['-type', 'd'], ['/bin/chmod', '-h', '-N'], ';');
+				run(['-type', 'f'], ['/usr/bin/chflags', '-h', 'nouchg,nouappnd'], '+');
+				run(['-type', 'f'], ['/bin/chmod', '-h', '-N'], '+');
+			}
+			run(['-type', 'd'], ['/bin/chmod', ...h, 'u+rwx'], ';');
+			run(['-type', 'f', '-links', '1'], ['/bin/chmod', ...h, 'u+rwx'], '+');
+		}
+	};
+	const rm = () => {
 		try {
-			rmSync(p, { recursive: true, force: true });
+			rmSync(gone, { recursive: true, force: true });
 		} catch {
 			/* checked below */
 		}
-		return !existsSync(p);
+		return !existsSync(gone);
 	};
-	if (!seeded.every(rm)) {
-		unlock(dir);
-		seeded.forEach(rm);
+	if (!rm()) {
+		unlock();
+		rm();
 	}
-	if (!rm(dir)) {
-		unlock(dir);
-		rm(dir);
-	}
-	const left = [dir, ...seeded].filter((p) => existsSync(p));
-	if (left.length) {
-		console.error(`worker-run: WARNING: could not remove ${left.join(', ')}${seeded.some((p) => left.includes(p)) ? ' (a copied credential is still there)' : ''}. Remove it by hand.`);
+	if (existsSync(gone)) {
+		console.error(`worker-run: WARNING: could not remove ${gone} (the private TMPDIR, moved out of the sandbox's reach; a copied credential may still be there). Remove it by hand.`);
 	}
 }
 process.on('exit', removePrivateTmp);

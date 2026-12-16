@@ -212,9 +212,12 @@ only when `tmp/` is a real directory and the log, opened without following a
 symlink or blocking on a FIFO, is a regular file with one link; otherwise that
 run's row is not written. It writes `frame.txt` to a new file and renames it
 into place, so a symlink or hard link left there is replaced, never written
-through. It removes the private TMPDIR after every run, the copied credentials
-first, undoing any immutable flag, mode or ACL the worker set there; a path it
-cannot remove is named on stderr.
+through. It removes the private TMPDIR after every run, copied credentials and
+all. It first renames the TMPDIR to a fresh name in its parent, which no sandbox
+allows, so a process the worker left behind can no longer swap a folder there
+for a symlink to one outside; then it undoes any immutable flag, mode or ACL the
+worker set, following no symlink, and removes the whole renamed tree. A path it
+cannot move or remove is named on stderr.
 
 **A worker's worktree is never opened as a session.** Ignored files do not show
 in the diff, yet a session or direnv opened there, or in a directory under it,

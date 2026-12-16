@@ -1260,6 +1260,52 @@ EOF
     bash -c 'grep -qx set "$3" && [ -n "$2" ] && [ ! -e "$2" ] && [ "$(stat -f %Lp "$1/README.md")" = 644 ] && git -C "$1" diff --quiet -- README.md' _ "$MOVED_WT" "$LINK_TMP" "$TR"
   move_back; wt_reset
 
+  # I10 (review of #433, round 6): a stray keeps swapping its private config home with a symlink to a folder outside the
+  # sandbox (renamex_np RENAME_SWAP, allowed inside the TMPDIR) while worker-run removes the TMPDIR as the operator.
+  # Cleanup by path inside the live TMPDIR deleted the outside folder's .credentials.json. worker-run now renames the
+  # TMPDIR out of reach first and removes only that whole tree. The victim is a folder under $T, never a real home.
+  cat > "$T/stray-swap.py" <<'EOF'
+import ctypes, os, sys, time
+home, victim, pidf = os.environ['CLAUDE_CONFIG_DIR'], sys.argv[1], sys.argv[2]
+if os.fork(): os._exit(0)
+os.setsid()
+if os.fork(): os._exit(0)
+null = os.open('/dev/null', os.O_RDWR)
+for f in (0, 1, 2): os.dup2(null, f)
+open(pidf, 'w').write(str(os.getpid()))
+libc = ctypes.CDLL(None, use_errno=True)
+link = home + '.l'
+os.symlink(victim, link)
+end = time.time() + 10
+while time.time() < end and (os.path.lexists(home) or os.path.lexists(link)):
+    libc.renamex_np(home.encode(), link.encode(), 2)  # RENAME_SWAP
+EOF
+  if command -v python3 >/dev/null 2>&1; then
+    for try in 1 2 3; do
+      rm -rf "$T/victimhome"; mkdir -p "$T/victimhome"
+      printf 'VICTIM CREDENTIAL\n' > "$T/victimhome/.credentials.json"; printf 'victim settings\n' > "$T/victimhome/settings.json"
+      KEEP_RELOCATED=1 run_wt 0 "I10 try $try: a stray swaps its private config home with a symlink while worker-run cleans up" anthropic ENGSYS_WORKER_GRACE_SEC=1 "${OPENV[@]}" \
+        "STUB_ACTION=sh:python3 -I $T/stray-swap.py $T/victimhome $T/wt/tmp/swap.pid; sleep 0.3; echo spawned"
+      SWAP_PID="$(cat "$MOVED_WT/tmp/swap.pid" 2>/dev/null || echo none)"
+      for _ in $(seq 1 120); do kill -0 "$SWAP_PID" 2>/dev/null || break; sleep 0.1; done
+      check "  …the stray ran to its end, and the folder outside keeps its credential and settings" \
+        bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null && [ "$(cat "$2/.credentials.json" 2>/dev/null)" = "VICTIM CREDENTIAL" ] && [ -f "$2/settings.json" ]' _ "$SWAP_PID" "$T/victimhome"
+      rm -f "$MOVED_WT/tmp/swap.pid"; move_back; wt_reset
+    done
+    rm -rf "$T/victimhome"
+  else
+    echo "  skip: the I10 swap rows need python3 (ctypes, for renamex_np)"
+  fi
+
+  # M12 (review of #433, round 6): a hard-linked, immutable copy of the seeded credential still goes. Inside the renamed
+  # TMPDIR, flags and ACLs come off files of any link count.
+  KEEP_RELOCATED=1 run_wt 0 "a worker that hard-links the seeded credential in its TMPDIR and makes the link immutable" anthropic "${OPENV[@]}" \
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; ln \$CLAUDE_CONFIG_DIR/.credentials.json \$TMPDIR/cred-link && chflags uchg \$TMPDIR/cred-link && echo linked"
+  MLINK_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
+  check "  …the TMPDIR is gone, credential, link and all, with no warning" \
+    bash -c 'grep -qx linked "$4" && [ -n "$1" ] && [ ! -e "$1" ] && [ -z "$(ls -d "$(dirname "$1")/.$(basename "$1").gone-"* 2>/dev/null)" ] && ! grep -q "WARNING: could not" <<<"$2"' _ "$MLINK_TMP" "$OUT" "" "$TR"
+  move_back; wt_reset
+
   # M11 (review of #433, round 5): the clone pass's edges.
   # User flags: a uchg and a uappnd file and a uchg directory the worker leaves do not survive onto the clones.
   KEEP_RELOCATED=1 run_wt 0 "uchg and uappnd files and a uchg directory the worker leaves" anthropic \
