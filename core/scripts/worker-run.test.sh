@@ -696,7 +696,8 @@ run_wt() { # $1=expected-exit $2=name $3=provider [env…] — an implement run 
 relocated() {
   MOVED_WT="$(sed -n "s/^worker-run: moved out of the sandbox's reach: worktree → //p" <<<"$OUT" | tail -1)"
   TR="$(sed -n "s/^worker-run: moved out of the sandbox's reach: transcript → //p" <<<"$OUT" | tail -1)"
-  [ -n "$TR" ] || TR="$PKG/transcript.txt"
+  RUN_OUT="$(sed -n "s/^worker-run: this run's outputs → //p" <<<"$OUT" | tail -1)"   # where the run wrote, before any move
+  [ -n "$TR" ] || TR="${RUN_OUT}transcript.txt"
 }
 move_back() {
   if [ -n "$MOVED_WT" ] && [ -d "$MOVED_WT" ] && [ ! -e "$T/wt" ]; then git -C "$T/repo" worktree move "$MOVED_WT" "$T/wt"; fi
@@ -884,9 +885,9 @@ EOF
   # moves the worktree, the transcript and the final message out of the sandbox's reach before any check reads them.
   # The stray holds README.md open for writing from before the move, then writes by relative path, by the old absolute
   # path, and through that descriptor. None of it reaches the moved worktree or transcript.
-  rm -f "$T/wt/tmp/late.pid"; OLD_TR="$T/repo/tmp/worker-package/sb-$N/transcript.txt"; OLD_LM="$T/repo/tmp/worker-package/sb-$N/last-message.txt"   # run_wt's next package
+  rm -f "$T/wt/tmp/late.pid"; PKGD="$T/repo/tmp/worker-package/sb-$N"   # run_wt's next package; the stray finds the run's output dir in it
   KEEP_RELOCATED=1 run_wt 0 "a worker's double-forked, setsid process that writes later: the run passes, and the stray is left running" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
-    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; open(HELD, \">>README.md\"); select(HELD); \$|=1; select(STDOUT); close STDOUT; close STDERR; sleep 4; print HELD \"through a held descriptor\\n\"; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"by relative path\\n\"; close G; system(\"mkdir\", \"-p\", \"$T/wt\"); open(O, \">>$T/wt/README.md\"); print O \"by the old path\\n\"; close O; open(H, \">>$OLD_TR\"); print H \"late\\n\"; close H; open(L, \">>$OLD_LM\"); print L \"STATUS: late\\n\"; close L; sleep 1;'; sleep 0.5; echo spawned"
+    "STUB_ACTION=sh:perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open(P, \">$T/wt/tmp/late.pid\"); print P \$\$; close P; my (\$rd) = glob(\"$PKGD/run-*\"); open(HELD, \">>README.md\"); select(HELD); \$|=1; select(STDOUT); close STDOUT; close STDERR; sleep 4; print HELD \"through a held descriptor\\n\"; mkdir \".claude\"; open(F, \">.claude/settings.local.json\"); print F qq({\"hooks\":\"late\"}); close F; open(G, \">>README.md\"); print G \"by relative path\\n\"; close G; system(\"mkdir\", \"-p\", \"$T/wt\"); open(O, \">>$T/wt/README.md\"); print O \"by the old path\\n\"; close O; open(H, \">>\$rd/transcript.txt\"); print H \"late\\n\"; close H; open(L, \">>\$rd/last-message.txt\"); print L \"STATUS: late\\n\"; close L; sleep 1;'; sleep 0.5; echo spawned"
   check "  …the worktree, transcript and final message moved to fresh paths" bash -c '[ -n "$1" ] && [ -d "$1" ] && [[ "$1" == "$2".run-* ]] && [[ "$3" == */run-*/transcript.txt ]]' _ "$MOVED_WT" "$T/wt" "$TR"
   check "  …every file under the moved paths was replaced with a clone" has_out "every file under the moved paths was replaced with a clone"
   check "  …the package records the move" grep -q "\"to\": \"$MOVED_WT\"" "$PKG/worktree.json"
@@ -898,8 +899,8 @@ EOF
   check "  …the stray ran to its end" bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null' _ "$LATE_PID"
   check "  …and nothing it wrote later is in the moved worktree: git status clean, no settings.local.json, README.md as it was" \
     bash -c '[ -z "$(git -C "$1" status --porcelain --ignored -- . ":!tmp" ":!worker-out.txt")" ] && [ ! -e "$1/.claude" ] && git -C "$1" diff --quiet -- README.md' _ "$MOVED_WT"
-  check "  …nor in the moved transcript or final message, though it wrote the old paths" \
-    bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && grep -q "by the old path" "$5/README.md" && grep -q late "$6" && grep -q "STATUS: late" "$7"' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$OLD_TR" "$OLD_LM"
+  check "  …nor in the moved transcript or final message; its writes to the run's old output paths found no directory there" \
+    bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && grep -q "by the old path" "$5/README.md" && [ -n "$6" ] && [ ! -e "$6" ]' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$RUN_OUT"
   rm -rf "$T/wt"; move_back; rm -f "$T/wt/tmp/late.pid"; wt_reset
 
   # Inodes reached before the move (review of #433, round 4, the reviewer's hardlink and nl stray modes): the stray
@@ -909,6 +910,7 @@ EOF
   cat > "$T/stray.pl" <<'EOF'
 use POSIX;
 my ($wt, $tmp, $pkg) = @ARGV;
+my ($rd) = glob("$pkg/run-*");   # this run's own output dir, made before the run
 exit if fork; setsid(); exit if fork;
 open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
 open(my $r, '>', "$wt/evil\nname"); print $r "original\n"; close $r;
@@ -918,7 +920,7 @@ open(my $p, '>', "$wt/tmp/stray.pid"); print $p $$; close $p;
 my $deadline = time + 60;
 until (-e "$pkg/worktree.json" || time > $deadline) {
   if (-e "$wt/README.md") { mkdir $tmp; unlink "$tmp/h"; link("$wt/README.md", "$tmp/h"); }
-  if (-e "$pkg/last-message.txt") { mkdir $tmp; unlink "$tmp/lm"; link("$pkg/last-message.txt", "$tmp/lm"); }
+  if (-e "$rd/last-message.txt") { mkdir $tmp; unlink "$tmp/lm"; link("$rd/last-message.txt", "$tmp/lm"); }
   select(undef, undef, undef, 0.01);
 }
 sleep 1;
@@ -1000,6 +1002,117 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
     bash -c '[ "$1" -eq 2 ] && grep -qF "is not a worktree git lists" <<<"$2" && grep -qF "worker-run moved it after a sandboxed run: $3." <<<"$2"' _ "$got" "$OUT" "$INNER_MOVED"
   if [ -n "$INNER_MOVED" ]; then git -C "$T/repo" worktree remove --force "$INNER_MOVED" || true; fi
   rm -rf "$T/outer"; git -C "$T/repo" worktree prune; rm -f "$SB_HOME/.stub-action"
+
+  # I9 (review of #433, round 5): a process run 1 left behind still has run 1's profile, which allows run 1's two
+  # output files by path. Every run writes its outputs into a directory of its own, so a later run of the same package,
+  # whether it follows worktree.json or falls back to another provider, writes nowhere run 1's profile allowed. The
+  # stray waits until run 1 is moved, then tries to write both outputs of every run directory in the package, and the
+  # old fixed paths.
+  cat > "$T/stray-i9.pl" <<'EOF'
+use POSIX;
+my ($pkg, $logd) = @ARGV;
+exit if fork; setsid(); exit if fork;
+open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
+my (%seen, @log);
+sub note { push @log, "@_"; mkdir $logd; if (open(my $l, '>', "$logd/i9.log")) { print $l "pid $$\n", join("\n", @log), "\n"; close $l; } }
+note('started');
+my $deadline = time + 120;
+select(undef, undef, undef, 0.01) until -e "$pkg/worktree.json" || time > $deadline;
+note('run 1 moved');
+until (-e "$pkg/stop-stray" || time > $deadline) {
+  for my $f ("$pkg/transcript.txt", "$pkg/last-message.txt", map { ("$_/transcript.txt", "$_/last-message.txt") } glob("$pkg/run-*")) {
+    next if $seen{$f}++;
+    if (open(my $h, '>>', $f)) { print $h "FORGED-BY-RUN1\n"; close $h; note("wrote $f"); } else { note("denied $f: $!"); }
+  }
+  select(undef, undef, undef, 0.01);
+}
+note('exit');
+EOF
+  KEEP_RELOCATED=1 run_wt 0 "I9: run 1 of a package leaves a stray that targets later runs' outputs" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray-i9.pl $T/repo/tmp/worker-package/sb-$N \$TMPDIR; sleep 0.5; echo spawned"
+  I9_PKG="$PKG"; I9_H8="$H8"; I9_RUN1="$RUN_OUT"
+  I9_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"; I9_LOG="$I9_TMP/i9.log"
+  check "  …run 1 wrote its outputs into a run directory of its own" bash -c '[[ "$1" == "$2"/run-*/ ]]' _ "$I9_RUN1" "$I9_PKG"
+  for _ in $(seq 1 50); do grep -q 'run 1 moved' "$I9_LOG" 2>/dev/null && break; sleep 0.1; done
+  printf 'edit' > "$SB_HOME/.stub-action"
+  set +e; OUT="$(cd "$T" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$I9_PKG" --provider anthropic 2>&1)"; got=$?; set -e
+  relocated; I9_RUN2="$RUN_OUT"; I9_LM2="$(dirname "$TR")/last-message.txt"; I9_WT="$MOVED_WT"   # run 3 (codex) does not move it
+  check "  …run 2 of the package follows worktree.json and passes" bash -c '[ "$1" -eq 0 ] && grep -qF "was moved by an earlier run" <<<"$2"' _ "$got" "$OUT"
+  check "  …in a run directory no earlier run used" bash -c '[[ "$1" == "$2"/run-*/ ]] && [ "$1" != "$3" ]' _ "$I9_RUN2" "$I9_PKG" "$I9_RUN1"
+  check "  …the stray's write to run 2's final message was denied" grep -qF "denied ${I9_RUN2}last-message.txt: Operation not permitted" "$I9_LOG"
+  check "  …and run 2's final message and transcript hold nothing the stray wrote" bash -c '! grep -q FORGED-BY-RUN1 "$1" "$2"' _ "$I9_LM2" "$TR"
+  msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$I9_H8 issues=#1" "STATUS: IMPLEMENTED"
+  set +e; OUT="$(cd "$T" && env WORKER_TEST_MUTATE=1 ENGSYS_WORKER_GRACE_SEC=0 node "$T/scripts/worker-run.mjs" --force-provider --package "$I9_PKG" --provider codex 2>&1)"; got=$?; set -e
+  relocated; I9_RUN3="$RUN_OUT"
+  echo "    (run 3, codex, exit $got)"
+  for _ in $(seq 1 30); do grep -qF "denied ${I9_RUN3}last-message.txt" "$I9_LOG" 2>/dev/null && break; sleep 0.1; done
+  check "  …a run 3 that falls back to codex on the same package gets its own run directory, which the stray cannot write" \
+    bash -c '[[ "$1" == "$2"/run-*/ ]] && grep -qF "denied ${1}last-message.txt: Operation not permitted" "$3" && ! grep -qs FORGED-BY-RUN1 "${1}last-message.txt" "${1}transcript.txt"' _ "$I9_RUN3" "$I9_PKG" "$I9_LOG"
+  check "  …and no write of the stray went through anywhere" bash -c '! grep -q "^wrote " "$1" && ! grep -rq FORGED-BY-RUN1 "$2"' _ "$I9_LOG" "$I9_PKG"
+  touch "$I9_PKG/stop-stray"
+  I9_PID="$(sed -n 's/^pid //p' "$I9_LOG" | head -1)"
+  for _ in $(seq 1 50); do kill -0 "$I9_PID" 2>/dev/null || break; sleep 0.1; done
+  check "  …the stray ran to its end" bash -c '[ -n "$1" ] && ! kill -0 "$1" 2>/dev/null' _ "$I9_PID"
+  case "$I9_TMP" in */engsys-worker-*) rm -rf "$I9_TMP" ;; esac
+  rm -f "$I9_PKG/stop-stray" "$SB_HOME/.stub-action"; clear_env; MOVED_WT="$I9_WT"; move_back; wt_reset
+
+  # --out is never named in a profile: it must lie outside the worktree and the package, and it gets a copy of the
+  # transcript once the run's outputs are out of the sandbox's reach.
+  rm -f "$T/out-copy.txt"
+  mkpkg "sb-out-$N" implement 0 0 0 "" "" "$T/wt"; mkdir -p "$T/wt/tmp"; printf 'edit' > "$SB_HOME/.stub-action"
+  set +e; OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic --out "$T/out-copy.txt" 2>&1)"; got=$?; set -e
+  relocated
+  check "--out outside the worktree and the package: the run passes, and --out gets a copy of the moved transcript" \
+    bash -c '[ "$1" -eq 0 ] && [ -s "$2" ] && cmp -s "$2" "$3"' _ "$got" "$T/out-copy.txt" "$TR"
+  move_back; wt_reset
+  mkpkg "sb-out2-$N" implement 0 0 0 "" "" "$T/wt"; mkdir -p "$T/wt/tmp"
+  set +e; OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "${OPENV[@]}" node "$T/scripts/worker-run.mjs" --force-provider --package "$PKG" --provider anthropic --out "$T/wt/tmp/t.txt" 2>&1)"; got=$?; set -e
+  check "--out inside the worktree is refused (exit 2), naming why" bash -c '[ "$1" -eq 2 ] && grep -qF "is inside the worktree or the package" <<<"$2"' _ "$got" "$OUT"
+  rm -f "$SB_HOME/.stub-action" "$T/out-copy.txt"; wt_reset
+
+  # M11 (review of #433, round 5): the clone pass's edges.
+  # User flags: a uchg and a uappnd file and a uchg directory the worker leaves do not survive onto the clones.
+  KEEP_RELOCATED=1 run_wt 0 "uchg and uappnd files and a uchg directory the worker leaves" anthropic \
+    "STUB_ACTION=sh:echo a > locked.txt; echo b > app.txt; printf '#!/bin/sh\n' > run.sh; chmod 755 run.sh; mkdir -p lockdir; echo c > lockdir/x; chflags uchg locked.txt lockdir; chflags uappnd app.txt; echo set"
+  check "  …the run passes and no uchg or uappnd flag is left on the moved files" bash -c '! ls -lOd "$1/locked.txt" "$1/app.txt" "$1/lockdir" | grep -qE "uchg|uappnd"' _ "$MOVED_WT"
+  check "  …an executable stays 755" bash -c '[ "$(stat -f %Lp "$1/run.sh")" = 755 ]' _ "$MOVED_WT"
+  check "  …and no .old- or .clone- tree is left beside it" bash -c '[ -z "$(ls -d "$1".old-* "$1".clone-* 2>/dev/null)" ]' _ "$MOVED_WT"
+  chflags -R nouchg,nouappnd "$MOVED_WT" 2>/dev/null || true
+  rm -rf "$MOVED_WT/locked.txt" "$MOVED_WT/app.txt" "$MOVED_WT/run.sh" "$MOVED_WT/lockdir"; move_back; wt_reset
+  # A read-only (555) directory: the clone keeps its mode, and the old tree is still removed.
+  KEEP_RELOCATED=1 run_wt 0 "a 555 directory the worker leaves" anthropic "STUB_ACTION=sh:mkdir -p ro/sub; echo r > ro/sub/f; chmod 555 ro/sub ro; echo set"
+  check "  …the run passes, the old tree is removed with no warning, and the clone keeps the mode" \
+    bash -c '! grep -qF "could not remove" <<<"$2" && [ -z "$(ls -d "$1".old-* "$1".clone-* 2>/dev/null)" ] && [ "$(stat -f %Lp "$1/ro")" = 555 ]' _ "$MOVED_WT" "$OUT"
+  chmod -R u+w "$MOVED_WT/ro"; rm -rf "$MOVED_WT/ro"; move_back; wt_reset
+  # A file cp cannot read: the clone fails, the run is refused, and the partial clone is removed.
+  KEEP_RELOCATED=1 run_wt 2 "a mode-000 file the worker leaves" anthropic "STUB_ACTION=sh:echo s > noread.txt; chmod 000 noread.txt; echo set"
+  CLONE_WT="$(sed -n 's/^Next: the worktree is now \(.*\) (moved out of the sandbox.s reach).*/\1/p' <<<"$OUT" | tail -1)"
+  check "  …the run is refused, naming the clone failure and where the worktree now is" \
+    bash -c '[[ "$2" == "$3".run-* ]] && [ -d "$2" ] && grep -qF "could not be replaced with a clone" <<<"$1"' _ "$OUT" "$CLONE_WT" "$T/wt"
+  check "  …and the partial clone is removed" bash -c '[ -z "$(ls -d "$1".clone-* 2>/dev/null)" ]' _ "$CLONE_WT"
+  rm -f "$CLONE_WT/noread.txt"; MOVED_WT="$CLONE_WT"; move_back; wt_reset
+
+  # M10: volumeType takes the mount point from df -P and matches it exactly in mount's output.
+  check "volumeType: the df mount point, matched exactly in mount's output (firmlinks, spaces, ' on ' in a device name)" node --input-type=module -e '
+import assert from "node:assert/strict";
+const sb = await import(process.argv[1]);
+const mount = [
+  "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",
+  "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)",
+  "/dev/disk9s1 on /System/Volumes/Data/Users/u/fat (msdos, local, nodev, nosuid, noowners)",
+  "//guest@nas/share on x on /Volumes/share on x (smbfs, nodev, nosuid, mounted by u)",
+  "/dev/disk8s1 on /Volumes/Ext (Disk) (hfs, local, nodev, nosuid, journaled, noowners)",
+].join("\n");
+const df = (dev, mp) => "Filesystem 512-blocks Used Available Capacity  Mounted on\n" + dev + " 100 50 50 50%    " + mp + "\n";
+const vt = (dev, mp) => sb.volumeType("/ignored", { dfOut: df(dev, mp), mountOut: mount });
+assert.equal(vt("/dev/disk9s1", "/System/Volumes/Data/Users/u/fat"), "msdos"); // /Users/u/fat/wt, firmlinked
+assert.equal(vt("/dev/disk3s5", "/System/Volumes/Data"), "apfs");
+assert.equal(vt("//guest@nas/share on x", "/Volumes/share on x"), "smbfs");
+assert.equal(vt("/dev/disk8s1", "/Volumes/Ext (Disk)"), "hfs");
+assert.equal(vt("/dev/disk3s1s1", "/"), "apfs");
+assert.equal(sb.volumeType("/ignored", { dfOut: "", mountOut: mount }), ""); // df failed: unknown, so refused
+assert.equal(vt("/dev/x", "/nowhere"), ""); // not in mount: unknown
+' "$T/scripts/workers/_sandbox.mjs"
 
   # The private TMPDIR is removed in a `finally` right after the run, not only by the exit handler (the reviewer's
   # surviving mutant): with every 'exit' handler dropped (a preload that ignores process.on('exit')), it is still gone.

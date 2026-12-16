@@ -22,6 +22,7 @@
 // the CLI brings its own sandbox (codex's workspace-write, grok's read-only route) and worker-run does not wrap it;
 // `none` means worker-run must.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -147,6 +148,29 @@ export function realish(p) {
 			cur = parent;
 		}
 	}
+}
+
+/**
+ * The file system type of the volume holding `p` ('apfs', 'msdos', …), or '' when it cannot be told (review of #433,
+ * round 5, M10). The mount point comes from `df -P <p>`: the text after the capacity column, which keeps a mount point
+ * with spaces whole and resolves a firmlinked path such as /Users/… to /System/Volumes/Data. That mount point is then
+ * matched exactly in `mount`'s output (`<device> on <mount point> (<type>, …)`), so neither a device name containing
+ * " on " nor a mount point containing " (" can confuse the parse. `df` and `mount` output can be injected for tests.
+ */
+export function volumeType(p, { dfOut, mountOut } = {}) {
+	const df = dfOut ?? String(spawnSync('/bin/df', ['-P', realish(p)], { encoding: 'utf8' }).stdout || '');
+	const line = df.split('\n').slice(1).find((l) => l.trim());
+	const mp = line && /\s\d+%\s+(\/.*)$/.exec(line)?.[1];
+	if (!mp) return '';
+	const mount = mountOut ?? String(spawnSync('/sbin/mount', [], { encoding: 'utf8' }).stdout || '');
+	const needle = ` on ${mp} (`;
+	for (const l of mount.split('\n')) {
+		const i = l.lastIndexOf(needle);
+		if (i < 0) continue;
+		const type = /^([^,)]+)/.exec(l.slice(i + needle.length))?.[1];
+		if (type) return type.trim();
+	}
+	return '';
 }
 
 const within = (p, root) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);

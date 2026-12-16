@@ -102,7 +102,8 @@ it from a built-in table that no config can change):
 The OS wrapper is `sandbox-exec` with a generated profile on macOS. It runs the
 whole adapter process, so the CLI and everything it starts are inside it. Writes
 are allowed only to the worktree, a private per-run TMPDIR, the run's transcript
-and final-message files, and `/dev/null`, `/dev/zero` and `/dev/fd`; never to a
+and final-message files (in `<package>/run-<random>/`, a directory of the run's
+own, so no later run writes a path an earlier run's sandbox allowed), and `/dev/null`, `/dev/zero` and `/dev/fd`; never to a
 path under the git dirs. The network stays open (the model APIs need it), but
 not to loopback TCP or to a local unix socket other than mDNSResponder's (DNS): a
 same-user server outside (tmux, an IDE bridge, a debugger port) would otherwise
@@ -222,15 +223,20 @@ escapes the group:
   process is still in the sandbox, which lets it write by path only. worker-run
   signals no process it cannot tie to itself for certain. Instead, after the
   run, before any check reads them, it moves the worktree (`git worktree move`)
-  to `<worktree>.run-<random>`, and the transcript and final message to
-  `<package>/run-<random>/`. The sandbox allows neither new path. A file the
+  to `<worktree>.run-<random>`, and the run's output directory (transcript and
+  final message) to a fresh `<package>/run-<random>/`. The sandbox allows neither
+  new path. `--out` gets a copy of the transcript after the move and must be
+  outside the worktree and the package. A file the
   process reached before the move (a descriptor or mapping it holds, or a hard
   link it made elsewhere) still names the same inode, so every regular file under
   the new paths is then replaced with an APFS clone (`cp -c`, the tree cloned
   whole and swapped in). Each old inode is left reachable only through what the
   stray holds, which nothing reads, and every file must end with one link.
   Clones share blocks, so this is cheap and sparse files stay sparse. Off APFS,
-  worker-run refuses the run. The replacement also gives a new file to any
+  worker-run refuses the run. On APFS, `cp -c` copies a file it cannot clone in
+  full without a word: still a fresh inode, so the swap holds, but a sparse file
+  then costs its full size. `cp` does not copy sockets, so a socket the worker
+  left in the worktree is gone afterwards. The replacement also gives a new file to any
   process of the operator's that holds a file there open, which is low risk:
   nothing should hold a worker's worktree open. worker-run prints the new paths
   (its `Next:` line names the worktree), records them in the package's

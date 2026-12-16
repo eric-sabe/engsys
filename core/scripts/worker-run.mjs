@@ -663,15 +663,34 @@ if (!flag('force-provider')) {
 }
 
 // ---------------------------------------------------------------------------
-// Invalidate output artifacts BEFORE anything else can fail. These paths are
-// deterministic per package, so a re-run that dies early (bad auth, no quota)
-// otherwise leaves the previous run's artifacts byte-for-byte intact — and
-// whoever posts "the transcript" posts a verdict about a run that did not happen.
+// Every run writes its transcript and final message into a directory of its own, <package>/run-<random>/, created
+// here with a name no earlier run used (review of #433, round 5, I9). A wrapped run's sandbox allows writes to its
+// two output files by path, so a process an earlier run left behind can still write the paths that run's profile
+// named. With fixed paths per package, a later run of the same package wrote its outputs to those same paths, and
+// such a process rewrote them before the later run read them. No run writes to a path an earlier run's profile named.
+// `--out <path>` gets a copy of the transcript once the run's outputs are out of the sandbox's reach (copyOut()); it
+// is never named in a profile. It is invalidated here, BEFORE anything else can fail: a re-run that dies early (bad
+// auth, no quota) must not leave an earlier run's transcript there, or whoever posts "the transcript" posts a verdict
+// about a run that did not happen.
 // ---------------------------------------------------------------------------
 
-let transcriptPath = resolve(arg('out', join(packageDir, 'transcript.txt')));
-let lastMessagePath = join(packageDir, 'last-message.txt');
-for (const p of [transcriptPath, lastMessagePath]) rmSync(p, { force: true });
+const outCopy = arg('out') === null ? null : resolve(arg('out'));
+if (outCopy) {
+	const real = sandboxLib.realish(outCopy);
+	const inside = (dir) => real === sandboxLib.realish(dir) || real.startsWith(sandboxLib.realish(dir) + '/');
+	if (inside(worktree) || inside(packageDir)) {
+		unavailable(
+			`--out ${outCopy} is inside the worktree or the package, which the worker (or a process an earlier run left behind) can write.`,
+			'Pass an --out path outside both, or leave --out off and read the transcript at the path worker-run prints.',
+		);
+	}
+	rmSync(outCopy, { force: true });
+}
+let runDir = join(packageDir, `run-${randomBytes(8).toString('hex')}`);
+mkdirSync(runDir, { mode: 0o700 }); // fails if it exists: never an earlier run's directory
+let transcriptPath = join(runDir, 'transcript.txt');
+let lastMessagePath = join(runDir, 'last-message.txt');
+console.log(`worker-run: this run's outputs → ${runDir}/`);
 
 const adapter = await loadAdapter(provider);
 const probe = await adapter.check(pconf);
@@ -1126,6 +1145,7 @@ function relocate() {
 			'A process the worker left behind could still write it. Remove the worktree (git worktree remove --force), recreate it, and re-run.',
 		);
 	}
+	relocated = { from: oldWt, to: newWt }; // so that a refusal from here on names where the worktree is now
 	const rebase = (p) => (p === oldWt || p.startsWith(oldWt + '/') ? newWt + p.slice(oldWt.length) : p);
 	const rebaseKeys = (m) => new Map([...m].map(([k, v]) => [rebase(k), v]));
 	worktree = newWt;
@@ -1135,31 +1155,28 @@ function relocate() {
 	packageAreaRoots = packageAreaRoots.map(rebase);
 	packageAreaBefore = rebaseKeys(packageAreaBefore);
 	issueJsonBefore = rebaseKeys(issueJsonBefore);
-	const movedOutputs = [];
-	const outDirs = new Map();
-	const moveOut = (p) => {
-		const r = rebase(p);
-		if (r !== p) return r; // it moved with the worktree
-		const dir = outDirs.get(dirname(p)) ?? join(dirname(p), `run-${rand}`);
-		if (!outDirs.has(dirname(p))) {
-			mkdirSync(dir, { mode: 0o700 });
-			outDirs.set(dirname(p), dir);
-		}
-		const to = join(dir, basename(p));
-		if (existsSync(p)) renameSync(p, to);
-		movedOutputs.push(to);
-		return to;
-	};
-	transcriptPath = moveOut(transcriptPath);
-	lastMessagePath = moveOut(lastMessagePath);
-	for (const p of movedOutputs) runOutputs.add(p);
+	// The run's own output directory moves with the worktree when the package is inside it, else to a fresh name
+	// beside itself.
+	const outRoots = [];
+	if (rebase(runDir) !== runDir) runDir = rebase(runDir);
+	else {
+		const to = join(dirname(runDir), `run-${rand}`);
+		renameSync(runDir, to);
+		runDir = to;
+		outRoots.push(to);
+	}
+	transcriptPath = join(runDir, basename(transcriptPath));
+	lastMessagePath = join(runDir, basename(lastMessagePath));
 	for (const p of [transcriptPath, lastMessagePath]) runOutputs.add(p);
 	runOutputs.add(join(packageDir, 'frame.txt'));
 	// Each root is cloned whole beside itself with `cp -c -R -p` (clonefile per file; symlinks copied as symlinks, not
-	// followed; hard links inside the tree become separate files), then swapped in by two renames. `cp -c` falls back to
-	// a full copy off APFS, so the volume is checked first. Node's own clone flag does not clone on macOS.
-	const roots = [newWt, ...outDirs.values()];
-	const notApfs = roots.filter((r) => volumeType(r) !== 'apfs');
+	// followed; hard links inside the tree become separate files; sockets are not copied), then swapped in by two
+	// renames. `cp -c` falls back to a full copy, without a word, off APFS and for any file it cannot clone on APFS.
+	// A copy is a fresh inode too, so the swap holds either way; only the cost changes (a sparse file is copied in full).
+	// The volume is checked first, so a whole tree off APFS is refused rather than copied. Node's own clone flag does
+	// not clone on macOS.
+	const roots = [newWt, ...outRoots];
+	const notApfs = roots.filter((r) => sandboxLib.volumeType(r) !== 'apfs');
 	if (notApfs.length) {
 		unavailableLogged(
 			`the moved worktree is not on APFS (${notApfs.join(', ')}), so its files cannot be replaced with clones, and a process the worker left behind could still write one through an inode it reached before the move.`,
@@ -1173,8 +1190,15 @@ function relocate() {
 		spawnSync('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', r], { stdio: 'ignore' });
 		const cp = spawnSync('/bin/cp', ['-c', '-R', '-p', r, clone], { encoding: 'utf8' });
 		if (cp.status !== 0) {
+			// The partial clone is worker-run's own; remove it, or name it.
+			spawnSync('/bin/chmod', ['-R', 'u+rwx', clone], { stdio: 'ignore' });
+			try {
+				rmSync(clone, { recursive: true, force: true });
+			} catch {
+				/* named below */
+			}
 			unavailableLogged(
-				`${r} could not be replaced with a clone (cp -c: ${String(cp.stderr || cp.error?.message || cp.status).trim().slice(0, 300)}); a process the worker left behind could still write a file there through an inode it reached before the move.`,
+				`${r} could not be replaced with a clone (cp -c: ${String(cp.stderr || cp.error?.message || cp.status).trim().slice(0, 300)}); a process the worker left behind could still write a file there through an inode it reached before the move.${existsSync(clone) ? ` The partial clone ${clone} could not be removed; remove it by hand.` : ''}`,
 				'Remove the worktree, recreate it, and re-run.',
 			);
 		}
@@ -1220,18 +1244,21 @@ function relocate() {
 	packageAreaBefore.delete(join(packageDir, 'worktree.json')); // an earlier run's record, now rewritten by this one
 }
 
-/** The file system type of the volume holding `p` (`mount` output, longest mount point that contains it), or ''. */
-function volumeType(p) {
-	const real = sandboxLib.realish(p);
-	const r = spawnSync('/sbin/mount', [], { encoding: 'utf8' });
-	let best = { len: -1, type: '' };
-	for (const line of String(r.stdout || '').split('\n')) {
-		const m = /^.+? on (.+) \(([^,)]+)/.exec(line);
-		if (!m) continue;
-		const mp = m[1];
-		if ((real === mp || real.startsWith(mp.endsWith('/') ? mp : mp + '/')) && mp.length > best.len) best = { len: mp.length, type: m[2] };
+/**
+ * `--out`: a copy of the transcript, made once the run's outputs are out of the sandbox's reach (after relocate() for
+ * a wrapped run). Written to a fresh file and renamed into place, so a link or symlink left at the path is replaced,
+ * never written through.
+ */
+function copyOut() {
+	if (!outCopy) return;
+	try {
+		const fresh = `${outCopy}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+		writeFileSync(fresh, existsSync(transcriptPath) ? readFileSync(transcriptPath) : '', { flag: 'wx' });
+		renameSync(fresh, outCopy);
+		console.log(`worker-run: transcript copied to --out ${outCopy}`);
+	} catch (e) {
+		console.error(`worker-run: WARNING: could not copy the transcript to --out ${outCopy}: ${e?.message || e}. It is at ${transcriptPath}.`);
 	}
-	return best.type;
 }
 
 // First, before any other check runs git: is the git layout the one the run started with?
@@ -1251,6 +1278,7 @@ function volumeType(p) {
 		);
 	}
 	if (wrapper) relocate();
+	copyOut();
 	const sessionConfigAfter = sessionConfigHashes();
 	const touched = [...new Set([...sessionConfigBefore.keys(), ...sessionConfigAfter.keys()])]
 		.filter((r) => sessionConfigBefore.get(r) !== sessionConfigAfter.get(r))

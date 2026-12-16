@@ -163,7 +163,7 @@ worker-run
   --base      <ref>                           # review/critique only
   --model     <id>        # defaults from providers: config, per role
   --effort    <level>
-  --out       <transcript path>
+  --out       <path>      # a copy of the transcript; outside the worktree and the package
   --check                 # readiness probe only: binary, auth, model reachability
 ```
 
