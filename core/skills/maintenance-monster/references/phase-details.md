@@ -27,7 +27,8 @@ how confident a disposition looks.
 - The config exists — see **Config location** below (start from `config.example.yml`
   next to this file). **Read it first** — it defines the repo, ledger issue,
   watch-surface poll intervals, the `phase` gate, disposition class lists,
-  routing, the escalation channel, and `operators_team` or `operators` (§ Operator gates).
+  routing, and the escalation channel. It does not name the operators: gate-check reads them from the repo's
+  operator source (§ Operator gates); this file's `operators_team` and `operators` can only narrow it.
 - **Config location**: `.claude/maintenance-monster.yml` in this repo if it exists;
   otherwise `maintenance-monster.yml` in the **fleet config dir** named in your session
   context — a line like `fleet config dir: /abs/path`, usually passed as this
@@ -671,8 +672,14 @@ with a tier alias.
 Same mechanism as **§ Operator gates in
 [<engsys-root>/skills/merge-monster/SKILL.md](../../merge-monster/SKILL.md)**
 (scripts `<engsys-root>/skills/merge-monster/scripts/gate-request.sh` and
-`gate-check.sh`, rules in `docs/gate-check.md`), with your config's
-`operators_team` (or `operators` list). Gated here:
+`gate-check.sh`, rules in `docs/gate-check.md`). The operators come from the
+repo's one operator source, the one merge preflight uses: `operators` or
+`operators_team` in `.claude/merge-monster.yml` or `.claude/engsys-operators.yml`
+on the default branch, or the host Merge Monster config. `maintenance-monster.yml`
+is not an operator source; its `operators_team` and `operators` only narrow it,
+as `--operators-team` / `--operators`. With no source on the default branch the
+verdict's `operator_source` says `gh user default` and every gate stays shut:
+commit the operator file. Gated here:
 
 | Act | `--kind` | Thread | Human does |
 |---|---|---|---|
@@ -683,9 +690,15 @@ Same mechanism as **§ Operator gates in
 Request once per act, nudge once with the link ("approve on GitHub"), and
 verify on each wake and tick, as its own Bash call, with every pin:
 `<engsys-root>/skills/merge-monster/scripts/gate-check.sh --repo <repo>
-(--issue N | --pr N) --gate <id> <operator flag> --requester <author printed
-by gate-request.sh> --target <the exact target> --kind <kind>` (operator flag:
-`--operators-team <operators_team>`, else `--operators <login:id,...>`). Act
+(--issue N | --pr N) --gate <id> --requester <author printed
+by gate-request.sh> --target <the exact target> --kind <kind>
+[--operators-team <operators_team>] [--operators <operators, comma-joined>]`.
+gate-check reads the operators from the repo's operator config (the default
+branch's committed file through the API, plus the host Merge Monster config), as
+merge preflight does. When the config sets `operators_team` or `operators`, pass
+each one that is set, on the request and the check alike, so both name the same
+approvers; when both are unset, pass no operator flag. The flags only narrow who
+may approve, never widen the source (engsys#370). Act
 only on exit 0. **You never approve:** never post `/approve`, `/deny`, or an approving PR review yourself, on any thread, under any identity (your own `gh` login included); approvals come only from a human acting on GitHub; gate-check rejects the
 identity running it and the request's author. Record the
 verified approval (journal `gate_approved` with actor, time, link, plus a

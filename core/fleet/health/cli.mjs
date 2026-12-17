@@ -700,6 +700,9 @@ function cmdInvoke(positionals, flags, { execFile = execFileSync } = {}) {
     // The approval must be for exactly this invoke: the target and kind are fixed, not caller flags.
     const target = `fleet-health:invoke:${serviceId}`;
     const kind = 'config';
+    // gate-check reads who counts as an operator from the repo's operator config, the source merge preflight uses
+    // (engsys#370). These flags and FLEET_OPERATORS_TEAM / FLEET_OPERATORS are passed on only as narrowing flags:
+    // gate-check ignores and reports any entry that is not in that source, so they can never add an operator.
     const opTeam = (typeof flags['operators-team'] === 'string' && flags['operators-team']) || process.env.FLEET_OPERATORS_TEAM || '';
     const ops = (typeof flags.operators === 'string' && flags.operators) || process.env.FLEET_OPERATORS || '';
     const checkArgs = [
@@ -719,14 +722,26 @@ function cmdInvoke(positionals, flags, { execFile = execFileSync } = {}) {
       String(kind),
     ];
     if (opTeam) checkArgs.push('--operators-team', String(opTeam));
-    else if (ops) checkArgs.push('--operators', String(ops));
+    if (ops) checkArgs.push('--operators', String(ops));
     try {
       execFile(process.execPath, checkArgs, {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
-      const errMsg = `gate check failed for '${approvedGate}': ${err.stderr ? String(err.stderr).trim() : err.message}`;
+      // gate-check's verdict says why, and where its operators came from (review-431 I2): on an instance repo with no
+      // committed operator config the source is the gh user default, which can never approve its own gate.
+      let verdict = '';
+      try {
+        const v = JSON.parse(String(err.stdout ?? ''));
+        if (v && typeof v === 'object') {
+          verdict = `${v.status ?? 'error'}${v.reason || v.message ? `: ${String(v.reason ?? v.message).slice(0, 300)}` : ''}` +
+            `${v.operator_source ? `; operator source: ${String(v.operator_source).slice(0, 200)}` : ''}` +
+            `${Array.isArray(v.operator_source_warnings) && v.operator_source_warnings.length ? ` (${v.operator_source_warnings.join(', ')})` : ''}`;
+        }
+      } catch { verdict = ''; }
+      const stderr = err.stderr ? String(err.stderr).trim() : '';
+      const errMsg = `gate check failed for '${approvedGate}': ${[verdict, stderr].filter(Boolean).join('; ') || err.message}`;
       if (flags.json) process.stdout.write(`${JSON.stringify({ ok: false, service: serviceId, error: errMsg })}\n`);
       else process.stderr.write(`fleet health invoke: ${errMsg}\n`);
       return 1;

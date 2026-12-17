@@ -67,7 +67,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseIssueMeta } from './contract-check.mjs';
-import { ghApiClient, operatorSource, LOGIN_RE } from './gate-check.mjs';
+import { ghApiClient, operatorSource, readTeamMembership, LOGIN_RE } from './gate-check.mjs';
 import { scrubbedGitEnv } from './git-env.mjs';
 import { isMainEntry } from './is-main.mjs';
 import { defang, wrapUntrusted } from './untrusted.mjs';
@@ -961,19 +961,6 @@ async function readComments(api, { owner, name, number }) {
   return { nodes, error: `more than ${MAX_COMMENT_PAGES} pages of comments; refusing to decide on a partial read` };
 }
 
-/** Live team membership: 'active' | 'pending' | 'none' | 'unreadable' (gate-check's membership semantics). */
-async function readMembership(api, team, login) {
-  const [org, slug] = team.split('/');
-  try {
-    const { status, json } = await api.request('GET', `/orgs/${org}/teams/${slug}/memberships/${encodeURIComponent(login)}`);
-    if (status === 404) return 'none';
-    if (status !== 200) return 'unreadable';
-    return json?.state === 'active' ? 'active' : json?.state === 'pending' ? 'pending' : 'none';
-  } catch {
-    return 'unreadable';
-  }
-}
-
 /**
  * Read everything the trust decision needs. Never throws on a GitHub read: failures land in the document as
  * `unreadable` (per text, or for the whole comment list), so the decision fails closed. → { doc, config }: `doc`
@@ -1068,7 +1055,8 @@ export async function fetchIssue({ number, repo, cwd = process.cwd(), env = proc
         if (a?.type === 'User' && typeof a.login === 'string' && LOGIN_RE.test(a.login)) logins.add(a.login.toLowerCase());
       }
       for (const login of logins) {
-        const state = await readMembership(api, team, login);
+        // gate-check's reader, shared since engsys#370: 'unreadable' on any failure, which fails this text closed.
+        const state = await readTeamMembership(api, team, login);
         config.membership[login] = state;
         doc.membership[login] = state;
         if (state === 'unreadable') doc.unreadable.push({ where: `membership:${login}`, detail: `could not read ${login}'s membership of ${team}` });
