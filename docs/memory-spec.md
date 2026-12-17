@@ -24,7 +24,7 @@ reviewed PR.
 
 | Class | What | How it reaches an agent |
 |---|---|---|
-| **A: instructions** | Files on an allowlist of repo paths: `docs/agent-lessons/**`, the project brief overlay `.claude/workflows/briefs/project-brief-overlay.md`, `docs/architecture/adr/**`, and the bundled `lessons-library/**`. | Pushed through the SubagentStart hook. The instance **should** require human review on these paths; engsys `/naturalize` recommends it. |
+| **A: instructions** | Files on an allowlist of repo paths: `docs/agent-lessons/**`, the project brief overlay `.claude/workflows/briefs/project-brief-overlay.md` or, when no `.claude/` overlay is present on the reviewed default branch, `.agents/workflows/briefs/project-brief-overlay.md` (the path an Antigravity install seeds; only one is loaded), `docs/architecture/adr/**`, and the bundled `lessons-library/**`. | Pushed through the SubagentStart hook. The instance **should** require human review on these paths; engsys `/naturalize` recommends it. |
 | **B: evidence** | Everything ingested from GitHub or from monster journals, **whoever wrote it, bots included**. | Only as **pointers** in the pushed brief: structured fields, no free text. Free text comes on demand through a tool call (`memory-brief --evidence <key>`) and is wrapped by `core/lib/untrusted.mjs`. |
 
 Rules:
@@ -138,6 +138,21 @@ directory is shared by every worktree, is never committed, and survives `git wor
 - `index.sqlite`: the FTS5 index (§4)
 - `delta.jsonl`: events fetched since the last ref write (§7)
 - `cursors.json`, `quarantine.jsonl`, `injections.jsonl`
+
+`cursors.json` keeps one entry per repository, because `memory-sync --cache-dir` can point several
+repositories at one directory (engsys#282):
+
+- A run with a valid `--repo owner/name` is keyed by that slug, lowercased, so `Owner/Repo` and
+  `owner/repo` share one entry. An entry an earlier engsys wrote under the slug as typed is still read
+  while the lowercased key is absent.
+- A run without one is keyed `_local:` plus the realpath of the repo's git common dir, so every worktree
+  of a repository shares a cursor and two repositories never do. Outside a git repo the realpath of the
+  repo root stands in for the common dir.
+- An entry keyed plain `_local`, from before this rule, is never read, not even in the repo's own default
+  cache dir: siblings synced there without `--repo` wrote it too, so it may hold another repo's cursor. The
+  first run after the upgrade has no commit cursor and ingests the newest 500 commits, as `--init` does;
+  events already in the delta are merged by key, so the rescan only repeats them.
+- Keys are read with own-property checks into a null-prototype object, so no key reaches `Object.prototype`.
 
 ## 4. Index: `core/lib/memory/index-db.mjs`
 
@@ -372,9 +387,12 @@ Four sources, merged by `loadConfig()` (memory-brief.mjs) and, for `repos`, `res
       cwd). A path inside the current repo checkout or any of its git worktrees (realpath, symlinks
       followed; the repo holding the brief's repo root and the one holding the cwd) is repo-controlled:
       it is refused, logged and never read, and the resolver falls through to the next source
-      (engsys#268). The fleet launcher exports `<fleet config dir>/memory.yml` here for a session on its own
-      per-session login dir (`<fleet dir>.sessions/<name>`, engsys#205), which has no `memory.yml`
-      of its own by design;
+      (engsys#268). The session launcher sets it from launcher state only, never from an env file. Given
+      `--memory-config <absolute path>` (engsys#280), it exports that path on every line of a harness with a
+      Claude config dir; a non-fleet launch names its memory config this way. Without the flag it exports
+      `<fleet config dir>/memory.yml` for a session on its own per-session login dir
+      (`<fleet dir>.sessions/<name>`, engsys#205), which has no `memory.yml` of its own by design. The
+      flag wins over that per-session default. The fleet kit does not pass the flag;
    2. `$CLAUDE_CONFIG_DIR/memory.yml`, the session's Claude Code config dir;
    3. `~/.claude/memory.yml`, Claude Code's default config dir, when `CLAUDE_CONFIG_DIR` is unset
       (an interactive session).

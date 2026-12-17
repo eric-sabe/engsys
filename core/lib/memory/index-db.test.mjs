@@ -245,6 +245,111 @@ describe('loadClassADocs({ repoRoot }) reads project Class A from origin/<defaul
 	});
 });
 
+// engsys#281: an Antigravity-only install seeds the overlay under .agents/, not .claude/. Both paths are
+// candidates, .claude/ first; the first one present on the reviewed default branch is loaded, never both,
+// under the same rules as before (reviewed SHA only, a symlink entry never read).
+describe('the brief overlay under .agents/ (engsys#281)', () => {
+	const CLAUDE_OVERLAY = ['.claude', 'workflows', 'briefs', 'project-brief-overlay.md'];
+	const AGENTS_OVERLAY = ['.agents', 'workflows', 'briefs', 'project-brief-overlay.md'];
+	const putOverlay = (dir, parts, text) => {
+		mkdirSync(join(dir, ...parts.slice(0, -1)), { recursive: true });
+		writeFileSync(join(dir, ...parts), text);
+	};
+	const overlays = (dir) => loadClassADocs(resolveClassARoots(dir), {}, { repoRoot: dir }).docs.filter((d) => d.kind === 'overlay');
+
+	test('resolveClassARoots lists both candidates, .claude/ first', () => {
+		const roots = resolveClassARoots('/r');
+		assert.deepEqual(roots.overlayFiles, [join('/r', ...CLAUDE_OVERLAY), join('/r', ...AGENTS_OVERLAY)]);
+	});
+
+	test('an overlay only under .agents/, committed on the default branch, is loaded', () => {
+		const dir = makeRepo();
+		try {
+			putOverlay(dir, AGENTS_OVERLAY, '# Antigravity overlay\n\nagy overlay text\n');
+			commitAndPush(dir, 'add the .agents overlay');
+			const found = overlays(dir);
+			assert.equal(found.length, 1);
+			assert.match(found[0].body, /agy overlay text/);
+			assert.equal(found[0].path, join(dir, ...AGENTS_OVERLAY));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('with both committed, only the .claude/ copy is loaded', () => {
+		const dir = makeRepo();
+		try {
+			putOverlay(dir, CLAUDE_OVERLAY, 'claude overlay text\n');
+			putOverlay(dir, AGENTS_OVERLAY, 'agy overlay text\n');
+			commitAndPush(dir, 'add both overlays');
+			const found = overlays(dir);
+			assert.equal(found.length, 1, 'never both');
+			assert.match(found[0].body, /claude overlay text/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('an .agents/ overlay only in the working tree, or only on an unmerged branch, is not loaded', () => {
+		const dir = makeRepo();
+		try {
+			putOverlay(dir, AGENTS_OVERLAY, 'uncommitted agy overlay\n');
+			assert.deepEqual(overlays(dir), [], 'working tree only');
+			hermeticGit(dir, [...GIT_OPTS, 'switch', '-q', '-c', 'feature'], { isolateConfig: true });
+			hermeticGit(dir, [...GIT_OPTS, 'add', '-A'], { isolateConfig: true });
+			hermeticGit(dir, [...GIT_OPTS, 'commit', '-q', '-m', 'overlay on a branch'], { isolateConfig: true });
+			assert.deepEqual(overlays(dir), [], 'committed on an unmerged branch only');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('an .agents/ overlay committed as a symlink is not followed', () => {
+		const dir = makeRepo();
+		try {
+			writeFileSync(join(dir, 'fake-secret.md'), 'TOP SECRET\n');
+			mkdirSync(join(dir, ...AGENTS_OVERLAY.slice(0, -1)), { recursive: true });
+			symlinkSync(join(dir, 'fake-secret.md'), join(dir, ...AGENTS_OVERLAY));
+			commitAndPush(dir, 'add a symlinked .agents overlay');
+			const lsTree = hermeticGit(dir, [...GIT_OPTS, 'ls-tree', 'origin/main', '--', AGENTS_OVERLAY.join('/')], { isolateConfig: true, encoding: 'utf8' });
+			assert.match(lsTree, /^120000/, 'sanity: git recorded a symlink entry');
+			assert.deepEqual(overlays(dir), []);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a .claude/ overlay committed as a symlink is dropped and does not fall through to the .agents/ copy', () => {
+		const dir = makeRepo();
+		try {
+			writeFileSync(join(dir, 'fake-secret.md'), 'TOP SECRET\n');
+			mkdirSync(join(dir, ...CLAUDE_OVERLAY.slice(0, -1)), { recursive: true });
+			symlinkSync(join(dir, 'fake-secret.md'), join(dir, ...CLAUDE_OVERLAY));
+			putOverlay(dir, AGENTS_OVERLAY, 'agy overlay text\n');
+			commitAndPush(dir, 'a symlinked .claude overlay beside a real .agents one');
+			assert.deepEqual(overlays(dir), [], 'the first candidate present wins, and a symlink is never read');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('with no repo root (a direct call), the first candidate in the working tree is loaded', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'memory-idx-agy-wt-'));
+		try {
+			putOverlay(dir, AGENTS_OVERLAY, 'agy overlay text\n');
+			let found = loadClassADocs(resolveClassARoots(dir)).docs.filter((d) => d.kind === 'overlay');
+			assert.equal(found.length, 1);
+			assert.match(found[0].body, /agy overlay text/);
+			putOverlay(dir, CLAUDE_OVERLAY, 'claude overlay text\n');
+			found = loadClassADocs(resolveClassARoots(dir)).docs.filter((d) => d.kind === 'overlay');
+			assert.equal(found.length, 1);
+			assert.match(found[0].body, /claude overlay text/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe('scope project Class A to an allowlisted repo (#145)', () => {
 	test('normalizeRepoUrl parses HTTPS, SSH, SCP-style, and bare owner/repo, and rejects local filesystem paths', () => {
 		assert.equal(normalizeRepoUrl('https://github.com/Acme/App.git'), 'acme/app');

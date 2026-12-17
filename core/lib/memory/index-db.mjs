@@ -9,7 +9,7 @@
 // Public API:
 //   resolveCacheDir(cwd?)                     -> `$(git rev-parse --git-common-dir)/engsys-memory`,
 //                                                or null outside a git repo (fails open, never throws)
-//   resolveClassARoots(repoRoot, opts?)        -> concrete { lessonsDir, overlayFile, agentLessonsDir,
+//   resolveClassARoots(repoRoot, opts?)        -> concrete { lessonsDir, overlayFiles, agentLessonsDir,
 //                                                adrDir } paths to scan (opts.pluginRoot overrides the
 //                                                bundled-lessons lookup; see `core/.claude-plugin/`)
 //   loadClassADocs(roots)                      -> Doc[] parsed from those roots (never throws; a
@@ -178,7 +178,9 @@ function resolveCacheDirUncached(cwd) {
  * (the project being worked on — NOT necessarily this engsys checkout).
  *
  *   - `docs/agent-lessons/**`                         project-local lessons (always; may not exist)
- *   - `.claude/workflows/briefs/project-brief-overlay.md`   the project's brief overlay (copy mode)
+ *   - `.claude/workflows/briefs/project-brief-overlay.md`   the project's brief overlay (copy mode), or
+ *     `.agents/workflows/briefs/project-brief-overlay.md` where only Antigravity is installed (engsys#281):
+ *     `overlayFiles` lists both, `.claude/` first, and only the first one present is loaded
  *   - `docs/architecture/adr/**`                      ADRs (always; may not exist)
  *   - the bundled `lessons-library`: `opts.pluginRoot` (normally `process.env.CLAUDE_PLUGIN_ROOT`,
  *     set by Claude Code in plugin mode) if given and it has a `lessons-library/` child; otherwise
@@ -213,7 +215,10 @@ export function resolveClassARoots(repoRoot, opts = {}) {
 		// The bundled library is read from disk (it's the plugin's OWN trusted content, never a
 		// project's working tree) — but NEVER if the resolved root itself is a symlink.
 		lessonsDir: lessonsDir && fs.existsSync(lessonsDir) && !isSymlink(lessonsDir) ? lessonsDir : null,
-		overlayFile: path.join(repoRoot, '.claude', 'workflows', 'briefs', 'project-brief-overlay.md'),
+		overlayFiles: [
+			path.join(repoRoot, '.claude', 'workflows', 'briefs', 'project-brief-overlay.md'),
+			path.join(repoRoot, '.agents', 'workflows', 'briefs', 'project-brief-overlay.md'),
+		],
 		agentLessonsDir: path.join(repoRoot, 'docs', 'agent-lessons'),
 		adrDir: path.join(repoRoot, 'docs', 'architecture', 'adr'),
 	};
@@ -377,13 +382,16 @@ function readBlobsBatch(repoRoot, blobShas) {
  * Load every project Class A doc (lessons, ADRs, the overlay) as of `sha` in ONE `ls-tree` call
  * (engsys#140 P3) plus ONE `cat-file --batch` read of every surviving blob — never a per-file
  * `git show`. `dirSpecs` is `[{relDir, kind, provenanceFor}]` for recursively-scanned directories;
- * `fileSpecs` is `[{relPath, kind}]` for single files (the overlay). A mode-120000 (symlink) tree
- * entry is dropped before its blob is ever read (engsys#140 H3) — the content it WOULD return is
- * the symlink's target string, not real content, and is never worth reading at all. Never throws.
+ * `fileSpecs` is `[{relPaths, kind}]` for single files (the overlay): `relPaths` are candidates in
+ * order of precedence, and only the first one present in the tree is taken (engsys#281). A
+ * mode-120000 (symlink) tree entry is dropped before its blob is ever read (engsys#140 H3) — the
+ * content it WOULD return is the symlink's target string, not real content, and is never worth
+ * reading at all. A symlink that is the first candidate present is dropped too, and the later
+ * candidates are not consulted in its place. Never throws.
  */
 function loadProjectClassADocs(repoRoot, sha, dirSpecs, fileSpecs, docs, manifest) {
 	if (!sha) return;
-	const allPaths = [...dirSpecs.map((d) => d.relDir), ...fileSpecs.map((f) => f.relPath)];
+	const allPaths = [...dirSpecs.map((d) => d.relDir), ...fileSpecs.flatMap((f) => f.relPaths)];
 	const entries = listGitTree(repoRoot, sha, allPaths);
 	const wanted = [];
 	for (const e of entries) {
@@ -392,10 +400,12 @@ function loadProjectClassADocs(repoRoot, sha, dirSpecs, fileSpecs, docs, manifes
 		if (dirSpec) {
 			if (!e.relPath.endsWith('.md') || path.basename(e.relPath) === 'README.md') continue;
 			wanted.push({ ...e, kind: dirSpec.kind, provenanceFor: dirSpec.provenanceFor, isSingle: false });
-			continue;
 		}
-		const fileSpec = fileSpecs.find((f) => e.relPath === f.relPath);
-		if (fileSpec) wanted.push({ ...e, kind: fileSpec.kind, provenanceFor: () => 'project-local', isSingle: true });
+	}
+	for (const f of fileSpecs) {
+		// the first candidate with any tree entry decides; a symlink there loads nothing (engsys#281)
+		const e = f.relPaths.map((rel) => entries.find((x) => x.relPath === rel)).find(Boolean);
+		if (e && e.mode !== '120000') wanted.push({ ...e, kind: f.kind, provenanceFor: () => 'project-local', isSingle: true });
 	}
 	const blobs = readBlobsBatch(repoRoot, [...new Set(wanted.map((w) => w.blobSha))]);
 	for (const w of wanted) {
@@ -838,6 +848,12 @@ export function isRepoAllowlisted(repoRoot, opts = {}) {
 	return originRepo !== null && allowed.has(originRepo);
 }
 
+/** The overlay candidates in `roots`, in order of precedence: `overlayFiles`, or a caller's single `overlayFile`. */
+function overlayCandidates(roots) {
+	if (Array.isArray(roots.overlayFiles)) return roots.overlayFiles;
+	return roots.overlayFile ? [roots.overlayFile] : [];
+}
+
 /** Load every Class A doc from `roots` (as returned by resolveClassARoots). Also fills `manifest`
  * (path -> sha1) in place for the watermark. Never throws. */
 export function loadClassADocs(roots, manifest = {}, opts = {}) {
@@ -861,7 +877,8 @@ export function loadClassADocs(roots, manifest = {}, opts = {}) {
 			provenanceFor: (file) => (path.relative(roots.agentLessonsDir, file).startsWith(`${seedSubdir}${path.sep}`) ? 'seeded' : 'project-local'),
 		});
 		loadMdDir(roots.adrDir, SOURCE_KIND.ADR, raw, manifest, { provenanceFor: () => 'adr' });
-		loadSingle(roots.overlayFile, SOURCE_KIND.OVERLAY, raw, manifest);
+		const overlay = overlayCandidates(roots).find((f) => fs.existsSync(f));
+		if (overlay) loadSingle(overlay, SOURCE_KIND.OVERLAY, raw, manifest);
 	} else if (opts.allowlisted ?? isRepoAllowlisted(repoRoot, { pluginRoot: opts.pluginRoot, allowedRepos: opts.allowedRepos })) {
 		// engsys#140 N1: resolve the reviewed commit ONCE, as a SHA — never a short ref name —
 		// and reuse it for every subsequent git call this function makes.
@@ -869,7 +886,7 @@ export function loadClassADocs(roots, manifest = {}, opts = {}) {
 		if (sha) {
 			const relAgentLessons = path.relative(repoRoot, roots.agentLessonsDir).split(path.sep).join('/');
 			const relAdr = path.relative(repoRoot, roots.adrDir).split(path.sep).join('/');
-			const relOverlay = path.relative(repoRoot, roots.overlayFile).split(path.sep).join('/');
+			const relOverlays = overlayCandidates(roots).map((f) => path.relative(repoRoot, f).split(path.sep).join('/'));
 			loadProjectClassADocs(
 				repoRoot,
 				sha,
@@ -877,7 +894,7 @@ export function loadClassADocs(roots, manifest = {}, opts = {}) {
 					{ relDir: relAgentLessons, kind: SOURCE_KIND.LESSON, provenanceFor: (relPath) => (relPath.startsWith(`${relAgentLessons}/${seededPrefix}`) ? 'seeded' : 'project-local') },
 					{ relDir: relAdr, kind: SOURCE_KIND.ADR, provenanceFor: () => 'adr' },
 				],
-				[{ relPath: relOverlay, kind: SOURCE_KIND.OVERLAY }],
+				[{ relPaths: relOverlays, kind: SOURCE_KIND.OVERLAY }],
 				raw,
 				manifest,
 			);

@@ -13,8 +13,9 @@
 // Suites run concurrently on ENGSYS_TEST_JOBS workers (default: min(cores - 1, 6)). Each suite's output
 // is buffered and printed whole when it finishes. ENGSYS_TEST_JOBS=1 runs everything one after another
 // with output streamed live, as before. A suite marked `serial` runs alone, after the parallel ones,
-// with nothing else running beside it; the mark says why. A suite marked `slow` (one of the few that take
-// a minute or more alone) starts first, so the long ones are not left running by themselves at the end.
+// with nothing else running beside it; the mark says why. A suite marked `slow` (one that takes a minute or
+// more alone) starts first, the longest first, so the long ones are not left running by themselves at the end.
+// Its mark is its seconds alone in CI (macOS, run 49645082927, engsys#437): mark a suite that grows past 60 s.
 //
 // Add a suite: one line in SUITES. Keep it one suite per line so concurrent edits merge cleanly.
 // Every tracked *.test.mjs / *.test.sh must appear in a SUITES command; run-tests.test.mjs fails on any
@@ -64,11 +65,11 @@ export const SUITES = [
   ["node --test core/lib/contract-check.test.mjs"],
   ["node --test core/lib/issue-contract.test.mjs"],
   ["node --test core/lib/tripwire-paths.test.mjs"],
-  ["node --test core/scripts/start-gate.test.mjs"],
+  ["node --test core/scripts/start-gate.test.mjs", { slow: 95 }],
   ["node --test core/scripts/spec-gate-report.test.mjs"],
-  ["node --test core/scripts/land-spec.test.mjs"],
-  ["node --test core/scripts/explore-start.test.mjs"],
-  ["node --test core/scripts/explore-checkpoint.test.mjs"],
+  ["node --test core/scripts/land-spec.test.mjs", { slow: 122 }],
+  ["node --test core/scripts/explore-start.test.mjs", { slow: 86 }],
+  ["node --test core/scripts/explore-checkpoint.test.mjs", { slow: 90 }],
   ["node --test core/scripts/proto-ledger.test.mjs"],
   ["node --test core/lib/harness-io.test.mjs"],
   ["node --test core/lib/mm-config.test.mjs"],
@@ -93,24 +94,24 @@ export const SUITES = [
   ["NODE_NO_WARNINGS=1 node --test core/scripts/memory-brief.test.mjs"],
   ["NODE_NO_WARNINGS=1 node --test core/scripts/memory-sync.test.mjs"],
   ["NODE_NO_WARNINGS=1 node --test core/.claude-plugin/subagent-memory-inject.test.mjs"],
-  ["node --test lib/commands.test.mjs"],
+  ["node --test lib/commands.test.mjs", { slow: 192 }],
   ["bash core/fleet/identity/git-env.test.sh"],
   ["bash core/fleet/identity/gh-shim.test.sh"],
-  ["bash core/fleet/test/fleet.test.sh", { slow: true }],
+  ["bash core/fleet/test/fleet.test.sh", { slow: 457 }],
   ["bash core/fleet/test/notify.test.sh"],
   ["bash core/fleet/test/heartbeat.test.sh"],
   ["bash core/fleet/test/federation.test.sh"],
   ["bash core/fleet/test/federation-status.test.sh"],
   ["bash core/fleet/test/relay.test.sh"],
-  ["bash core/fleet/test/host-roles.test.sh", { slow: true }],
+  ["bash core/fleet/test/host-roles.test.sh", { slow: 153 }],
   ["bash core/fleet/test/pin.test.sh"],
-  ["bash core/fleet/test/verify.test.sh", { slow: true }],
+  ["bash core/fleet/test/verify.test.sh", { slow: 115 }],
   ["bash core/fleet/test/init.test.sh"],
-  ["bash core/templates/repo-gates/test/repo-gates.test.sh"],
+  ["bash core/templates/repo-gates/test/repo-gates.test.sh", { slow: 108 }],
   ["bash core/templates/review/test/review.test.sh"],
   ["bash core/skills/durable-lease/scripts/pool-run.test.sh"],
   ["bash core/skills/resource-broker/scripts/broker.test.sh"],
-  ["bash core/skills/agent-sessions/scripts/fleet-supervisor.test.sh", { slow: true }],
+  ["bash core/skills/agent-sessions/scripts/fleet-supervisor.test.sh", { slow: 124 }],
   ["bash core/scripts/worker-run.test.sh"],
   ["bash core/scripts/worker-package.test.sh"],
   ["bash core/skills/maintenance-monster/scripts/mnt-fp.test.sh"],
@@ -118,9 +119,9 @@ export const SUITES = [
   ["node --test core/skills/maintenance-monster/scripts/mnt-harvest.test.mjs"],
   ["bash core/skills/merge-monster/scripts/mm-baton.test.sh"],
   ["bash core/skills/merge-monster/scripts/mm-act.test.sh"],
-  ["bash core/skills/merge-monster/scripts/mm-preflight.test.sh"],
+  ["bash core/skills/merge-monster/scripts/mm-preflight.test.sh", { slow: 351 }],
   ["node --test core/skills/merge-monster/scripts/mm-security-stale.test.mjs"],
-  ["bash core/skills/merge-monster/scripts/monster-bus.test.sh", { slow: true }],
+  ["bash core/skills/merge-monster/scripts/monster-bus.test.sh", { slow: 199 }],
   ["node --test core/fleet/health/health.test.mjs"],
   ["node --test core/.claude-plugin/weather-check.test.mjs"],
   ["node --test core/fleet/lib/xray.test.mjs"],
@@ -132,7 +133,7 @@ export const SUITES = [
   ["node --test tests/shell-sc2337.test.mjs"],
   ["bash tests/pre-push-hooks.test.sh"],
   ["bash core/skills/agent-sessions/scripts/launch-agent-sessions.test.sh"],
-  ["bash core/skills/agent-sessions/scripts/launch-golden.test.sh", { slow: true }],
+  ["bash core/skills/agent-sessions/scripts/launch-golden.test.sh", { slow: 62 }],
 ];
 
 // Variables the kit reads from a fleet session's environment.
@@ -188,8 +189,24 @@ async function pool(suites, jobs, opts, results) {
   await Promise.all(Array.from({ length: Math.min(jobs, suites.length) }, worker));
 }
 
+// SUITES as the runner's suite records ({ cmd, serial, slow }), filtered by substring. `slow` is the mark's
+// seconds as a number (0 when unmarked), which is what the scheduler sorts on (engsys#437).
+export function suiteList(filters = [], list = SUITES) {
+  return list
+    .map(([cmd, opts = {}]) => ({ cmd, serial: opts.serial, slow: Number(opts.slow) || 0 }))
+    .filter(({ cmd }) => !filters.length || filters.some((f) => cmd.includes(f)));
+}
+
+// The order the parallel workers take the non-serial suites in: slow ones first, the highest `slow` seconds
+// first (a stable sort, so ties keep their order), then the rest in list order.
+export function parallelOrder(suites) {
+  const parallel = suites.filter((s) => !s.serial);
+  const slow = parallel.filter((s) => s.slow).sort((a, b) => Number(b.slow) - Number(a.slow));
+  return [...slow, ...parallel.filter((s) => !s.slow)];
+}
+
 // Run `suites` ({ cmd, serial?, slow? }) and return their results in the order given. jobs === 1: one at a
-// time, in order, output live. Otherwise: the non-serial suites on `jobs` workers (slow ones first), then
+// time, in order, output live. Otherwise: the non-serial suites on `jobs` workers, in parallelOrder, then
 // the serial ones alone, one at a time.
 export async function runSuites(suites, { jobs, env = cleanEnv(), base = tmpdir(), cwd = ROOT, write = (s) => process.stdout.write(s) }) {
   const results = new Map();
@@ -197,8 +214,7 @@ export async function runSuites(suites, { jobs, env = cleanEnv(), base = tmpdir(
     await pool(suites, 1, { env, base, cwd, live: true, write }, results);
   } else {
     const opts = { env, base, cwd, live: false, write };
-    const parallel = suites.filter((s) => !s.serial);
-    await pool([...parallel.filter((s) => s.slow), ...parallel.filter((s) => !s.slow)], jobs, opts, results);
+    await pool(parallelOrder(suites), jobs, opts, results);
     await pool(suites.filter((s) => s.serial), 1, opts, results);
   }
   return suites.map((s) => results.get(s));
@@ -207,7 +223,7 @@ export async function runSuites(suites, { jobs, env = cleanEnv(), base = tmpdir(
 async function main(argv) {
   const list = argv.includes("--list");
   const filters = argv.filter((a) => !a.startsWith("--"));
-  const suites = SUITES.map(([cmd, opts = {}]) => ({ cmd, serial: opts.serial, slow: !!opts.slow })).filter(({ cmd }) => !filters.length || filters.some((f) => cmd.includes(f)));
+  const suites = suiteList(filters);
   if (list) { console.log(suites.map((s) => s.cmd).join("\n")); return 0; }
   if (!suites.length) { console.error(`run-tests: no suite matches ${filters.join(", ")}`); return 2; }
 

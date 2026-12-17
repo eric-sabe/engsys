@@ -33,7 +33,8 @@ jobs:
   test:
     name: npm test (macOS)
     runs-on: macos-latest
-    timeout-minutes: 30
+    # engsys#437: a passing run takes about 25 minutes on a loaded runner, and 30 cancelled passing runs
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repo
@@ -81,4 +82,9 @@ jobs:
           git config --global init.defaultBranch main
 
       - name: Run tests
+        # engsys#441: 3 workers on the 3-core runner. Two runs each, after the lease test's clock fix: 3 workers
+        # took 1381 s and 1023 s, the default 2 took 1625 s and 1597 s, all passing. Many suites wait on git and
+        # shell rather than CPU. Drop back to the default if a suite turns out to be timing-sensitive under load.
+        env:
+          ENGSYS_TEST_JOBS: '3'
         run: npm test

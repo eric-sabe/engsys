@@ -1128,8 +1128,10 @@ function exitFor(result) {
   return EXIT.REFUSED;
 }
 
-/** The CLI. Prints exactly one JSON object to stdout; sets the exit code; never prompts. */
-export async function main(argv, { api, env = process.env, out = process.stdout, err = process.stderr } = {}) {
+/** The CLI. Prints exactly one JSON object to stdout; sets the exit code; never prompts. `now` is the local
+ * clock handed to the lease (tests inject a frozen one so a reported number does not depend on real elapsed
+ * time, engsys#441); the command line itself never sets it. */
+export async function main(argv, { api, env = process.env, out = process.stdout, err = process.stderr, now } = {}) {
   let parsed;
   try {
     parsed = parseArgs(argv);
@@ -1150,6 +1152,7 @@ export async function main(argv, { api, env = process.env, out = process.stdout,
       ...(api ? { api } : {}),
       ...(flags["ref-prefix"] ? { refPrefix: flags["ref-prefix"] } : {}),
       ...(flags.fleet ? { fleet: flags.fleet } : {}),
+      ...(now ? { now } : {}),
       env,
     });
     const ttl = () => parseTtl(flags.ttl ?? "10m");

@@ -7,7 +7,7 @@
 # (lib/harness/<harness>.sh, has_capability); it never compares harness names.
 #
 # Globals it reads (set by the launcher): HARNESS (for messages only), HARNESS_CAPS, VERDICT_KEY_FILE,
-# MEMORY_KEY_FILE, LAUNCHER_FLEET_CFG, LAUNCHER_CFG_SESSIONS, CLAUDE_CONFIG_DIR, ENGSYS_CONFIG_DIR_SESSIONS,
+# MEMORY_KEY_FILE, MEMORY_CONFIG_FILE, LAUNCHER_FLEET_CFG, LAUNCHER_CFG_SESSIONS, CLAUDE_CONFIG_DIR, ENGSYS_CONFIG_DIR_SESSIONS,
 # FLEET_CLAUDE_CONFIG_DIR_INTERACTIVE, ENGSYS_SUPERVISED_SESSIONS.
 #
 # TRUST CORE RULES (each is pinned by the golden launch lines, launch-golden.test.sh):
@@ -29,7 +29,9 @@
 #        ENGSYS_MEMORY_SIGNING_KEY_FILE     memory_signing; merge and maintain lines only
 #        ENGSYS_MM_CONFIG                   mm_config; merge lines only
 #        CLAUDE_CONFIG_DIR, ENGSYS_MEMORY_CONFIG   claude_config_dir
-#      and only when the launcher was given the key / config at all.
+#      and only when the launcher was given the key / config at all. ENGSYS_MEMORY_CONFIG has two sources, both
+#      launcher state: --memory-config (engsys#280), on every such line, and otherwise the fleet dir's memory.yml on a
+#      line with a per-session login dir (engsys#262).
 #   5. Monster (merge, maintain), resource-broker, host-supervised and security-tier lines are refused unless the
 #      adapter declares monster_roles (and security_lane for a security-tier line): check_line_policy.
 #   6. No trust value is typed into the tmux window: the line goes into the launch file only (engsys#236), and
@@ -291,6 +293,9 @@ assemble_trust_env() {
   else
     cmd+="unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE && "
   fi
+  # engsys#280: --memory-config, the launcher's own flag, names the operator's memory.yml for every line on a
+  # claude_config_dir harness, and beats the per-session line's fleet-dir copy.
+  if [ -n "$MEMORY_CONFIG_FILE" ] && has_capability claude_config_dir; then memory_cfg="$MEMORY_CONFIG_FILE"; fi
   # engsys#262: decided after the env file, like the config dir itself, so an env file can neither move it nor set
   # one on a line that gets none (it would outrank the reviewed memory.yml).
   if [ -n "$memory_cfg" ]; then cmd+="export ENGSYS_MEMORY_CONFIG=$(printf %q "$memory_cfg") && "; else cmd+="unset ENGSYS_MEMORY_CONFIG && "; fi

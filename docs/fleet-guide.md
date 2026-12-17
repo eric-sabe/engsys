@@ -1720,6 +1720,13 @@ reviewed one. The sessions load the fleet dir's `memory.yml` (`ENGSYS_MEMORY_CON
 every `fleet verify --session <name>` also checks `<FLEET_CLAUDE_CONFIG_DIR>/memory.yml`, with the same rules: a
 drifted copy holds every session.
 
+Outside the fleet kit, `launch-agent-sessions.sh --memory-config <absolute path>` names the operator's `memory.yml`
+for every session it starts (engsys#280). It is the only way besides the config dir: an `ENGSYS_MEMORY_CONFIG` in an
+env file, or in the launcher's own shell, never reaches a session. Given the flag, a per-session line gets its path,
+not the fleet dir's `memory.yml`. The fleet kit does not pass it, so `fleet verify` keeps checking the fleet dir's copy.
+`fleet verify` never checks a `memory.yml` named with `--memory-config`, and the launcher does not check its
+permissions: keep it outside every repo checkout (the brief refuses one inside, engsys#268) and writable only by you.
+
 An `ENGSYS_MEMORY_CONFIG` that resolves inside a repo checkout (the session's repo, any of its git worktrees, or its
 git dir; symlinks followed) is repo-controlled, so the memory brief refuses it and falls back to
 `$CLAUDE_CONFIG_DIR/memory.yml`, then `~/.claude/memory.yml` (engsys#268). That fallback is silent apart from one
