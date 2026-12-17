@@ -25,9 +25,9 @@
 // package that cannot be built honestly must not be built at all.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -147,11 +147,66 @@ const { parseIssueMeta } = contractCheck;
 
 // The base: --base, else the default branch the start gate recorded for these issues (base.default_branch in the
 // main checkout's tmp/issue-<n>.json), as refs/remotes/origin/<default>. Never an assumed `main`: the default branch
-// is not always main, and a collaborator can push a branch named main (review round 3 N9).
+// is not always main, and a collaborator can push a branch named main (review round 3 N9). The record is read only
+// from the main checkout, never from the current directory or the worktree (#371): a worker can write those, and a
+// record there could name any fetched branch as the base.
 if (base !== null && (base.startsWith('-') || /[\s\u0000-\u001f]/.test(base))) fatal(`--base ${JSON.stringify(base.slice(0, 120))} is not a ref.`, 'Pass a commit SHA or refs/remotes/origin/<default>.');
 if (base === null) {
-	const common = resolve(worktree, git('rev-parse', '--git-common-dir'));
-	const roots = [...new Set([basename(common) === '.git' ? dirname(common) : null, process.cwd()].filter(Boolean))];
+	// The main checkout is worker-package's own working directory, where the conductor runs it (worker-dispatch.md),
+	// never what the worktree's `.git` file names: a worker can rewrite that file and point it at another repository
+	// whose tmp/ holds a record of its choosing (review-435 M2). The cwd must be a main checkout (its git dir is the
+	// common one), and the worktree must be that checkout itself or one of its registered worktrees.
+	const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+	// Round 2 N2: the cwd must also lie outside --worktree. Inside it, a worker that swaps its `.git` file for a standalone
+	// `.git` directory passes the main-checkout test below with a tmp/ of its own. The conductor names --worktree, so
+	// the worker cannot move it; with no --worktree the worktree is the cwd itself, which is refused too.
+	const cwdReal = real(process.cwd());
+	const wtReal = real(worktree);
+	if (cwdReal === wtReal || cwdReal.startsWith(wtReal.endsWith(sep) ? wtReal : wtReal + sep)) {
+		fatal(
+			`no --base, and worker-package is running from inside the worktree it packages (${wtReal}), where a worker can write, so the start-gate record cannot be read.`,
+			'Run worker-package from the main checkout with --worktree <path> (worker-dispatch.md), or pass --base refs/remotes/origin/<default>.',
+		);
+	}
+	const gitEnv = { ...process.env };
+	for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']) delete gitEnv[k];
+	const here = (...a) => {
+		try {
+			return execFileSync('git', ['-C', process.cwd(), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv }).trim();
+		} catch {
+			return null;
+		}
+	};
+	const dirs = here('rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir');
+	const top = here('rev-parse', '--show-toplevel');
+	const [gitDir, commonDir] = (dirs ?? '').split('\n');
+	if (!dirs || !top || !gitDir || !commonDir || real(gitDir) !== real(commonDir)) {
+		fatal(
+			'no --base, and worker-package is not running from a main checkout, so the start-gate record cannot be read (it is read only from the main checkout, never from a worktree).',
+			'Run worker-package from the main checkout (the conductor\'s own, as worker-dispatch.md shows) with --worktree <path>, or pass --base refs/remotes/origin/<default>.',
+		);
+	}
+	const common = real(commonDir);
+	if (real(worktree) !== real(top)) {
+		const want = real(join(worktree, '.git'));
+		let registered = false;
+		try {
+			for (const name of readdirSync(join(common, 'worktrees'))) {
+				let named = '';
+				try { named = readFileSync(join(common, 'worktrees', name, 'gitdir'), 'utf8').trim(); } catch { continue; }
+				if (named && real(named) === want) { registered = true; break; }
+			}
+		} catch {
+			registered = false;
+		}
+		if (!registered) {
+			fatal(
+				`--worktree ${worktree} is not a worktree of the main checkout ${top}, so its start-gate record does not apply.`,
+				'Create the worktree from this checkout (git worktree add), or pass --base refs/remotes/origin/<default>.',
+			);
+		}
+	}
+	const roots = [real(top)];
 	const named = new Set();
 	for (const n of issues) {
 		for (const r of roots) {
@@ -165,7 +220,7 @@ if (base === null) {
 	}
 	if (named.size !== 1) {
 		fatal(
-			named.size ? `the start-gate records name ${named.size} different default branches (${[...named].join(', ')}).` : 'no --base, and no start-gate record (tmp/issue-<n>.json with base.default_branch) for these issues.',
+			named.size ? `the start-gate records name ${named.size} different default branches (${[...named].join(', ')}).` : 'no --base, and no start-gate record (tmp/issue-<n>.json with base.default_branch, in the main checkout) for these issues.',
 			'Run `node <engsys-root>/scripts/start-gate.mjs <n> --repo <owner/name>` for each issue from the main checkout, or pass --base refs/remotes/origin/<default>.',
 		);
 	}
@@ -549,4 +604,8 @@ console.log(`worker-package: role=${role} provider=${provider}${model ? ` model=
 console.log(`worker-package: PACKAGE_HASH=${packageHash.slice(0, 8)} (${Object.keys(fileHashes).length} files)`);
 // The full hash, for the conductor to keep and pass back to worker-run: the package itself is worker-writable.
 console.log(`worker-package: EXPECT_PACKAGE_HASH=${packageHash}`);
-console.log(`\nNext: node .claude/scripts/worker-run.mjs --package ${join('tmp', 'worker-package', runId)} --expect-package-hash ${packageHash}`);
+// Run from the main checkout (round 2 N2): the package by absolute path, so the hint never sends the conductor into the
+// worktree, and worker-run by the path relative to the main checkout, which the shipped allowlist
+// (`Bash(node .claude/scripts/worker-run.mjs:*)`) matches. Run from elsewhere, the script path is absolute.
+const runner = relative(process.cwd(), join(SCRIPT_DIR, 'worker-run.mjs'));
+console.log(`\nNext: node ${runner && !runner.startsWith('..') && !isAbsolute(runner) ? runner : join(SCRIPT_DIR, 'worker-run.mjs')} --package ${resolve(pkgDir)} --expect-package-hash ${packageHash}`);

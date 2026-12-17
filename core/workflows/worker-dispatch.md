@@ -31,13 +31,17 @@ or a refusal with premise evidence worth more than compliant wrong work.
 ## Dispatching an implement run
 
 ```bash
+# from the main checkout (never from inside the worktree):
 node .claude/scripts/worker-package.mjs --role implement --provider codex \
      --repo <owner/name> --worktree <path> --issues 244,250 \
      --hypothesis "the cause is X (unverified)" \
      --spec "docs/specs/foo.md#Section"
-node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
+node .claude/scripts/worker-run.mjs --package <path>/tmp/worker-package/<run-id> \
      --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```
+
+The package lives in the worktree; worker-package prints both paths absolute in
+its `Next:` line, so run that line as printed, from the main checkout.
 
 `--repo` is required. Pass the repository you were started for, from your own
 task context or the fleet config. Never read it from the worktree at call
@@ -65,7 +69,16 @@ package and build a new one; never re-run it.
 **The base is the recorded default branch.** worker-package's `--base` defaults
 to `refs/remotes/origin/<default>`, `<default>` being the `base.default_branch`
 the start gate recorded for the package's issues; with no `--base` and no record
-it refuses to build rather than assume `main`.
+it refuses to build rather than assume `main`. The record is read only from the
+main checkout's `tmp/`, never from the worktree, which a worker can write (#371).
+The main checkout is worker-package's own working directory: run it from the
+main checkout with `--worktree <path>`, as above. It refuses when that directory
+is, or lies inside, `--worktree` (with no `--worktree` the worktree is that
+directory, so that is refused too), when it is not a main checkout, and when
+`--worktree` is not one of its registered worktrees. This holds against a worker
+that rewrites its worktree's `.git` file to name another repository, or swaps it
+for a standalone `.git` directory, so that a `tmp/` of its own holds the record.
+It does not hold against a worker that can write the main checkout.
 
 **Only this package is watched.** worker-run watches this package's files and
 the files of the packages already under `tmp/worker-package/`; a new file a
@@ -120,9 +133,10 @@ the group on purpose (`setsid`, `setpgid`, a detached spawn) escapes all of it.
 ## Dispatching the objective review (the merge gate)
 
 ```bash
+# from the main checkout (never from inside the worktree):
 node .claude/scripts/worker-package.mjs --role review --provider <reviewer> \
      --repo <owner/name> --worktree <path> --issues 244,250
-node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
+node .claude/scripts/worker-run.mjs --package <path>/tmp/worker-package/<run-id> \
      --expect-package-hash <EXPECT_PACKAGE_HASH>
 ```
 

@@ -37,12 +37,12 @@ Before creating the worktree. The start gate is the first step; nothing else run
 
   `<owner/name>` comes from the task context (the project board or the dispatch), never from `origin`. The script fetches `origin`, writes `tmp/issue-<number>.json` and runs `contract-check.mjs --phase start` on it. **Stop on any non-zero exit**: relay its stderr (the `G` message) to the operator, and create no worktree. Exit 0 means go; relay any warning it prints. Each exit, its message (Product § 9 of the intent-gradient spec) and the next step that message names:
 
-  - `5`: a cited spec is not on the default branch (`G1`, naming the open spec PR, or `G1b`). Next: merge the spec PR to approve the spec, or re-run `/spec #<n>` (or close the issue).
+  - `5`: a cited spec is not on the default branch (`G1`, naming the open spec PR, or `G1b`). `G1` names a PR only when it changes exactly the cited `docs/specs/<slug>.md`, as `land-spec.mjs` makes it, and was opened by an operator or a registered fleet App (#371); any other `spec/<slug>` PR is not named. Next: merge the spec PR to approve the spec, or re-run `/spec #<n>` (or close the issue).
   - `6`: a bug with no trusted bug spec (`G3` for each bug-spec block that was ignored, then `G2`). Next: run `/file-issue #<n>` to analyse it, then re-run `/implement-issue <n>`.
   - `7`: no spec (`G4`). Next: run `/spec #<n>`.
   - `8`: a bug whose `touches` (or, at the pr phase, whose diff) reach a tripwire path or a `security_sensitive_globs` entry, which a bug spec cannot cover (`G5`, naming the path). Next: run `/spec #<n>`.
   - `9`: no trusted engsys meta (`G6`). Next: run `/spec #<n>`; if it is a bug, run `/file-issue #<n>`.
-  - `1`: any other failure, a failed fetch included; `2`: bad arguments.
+  - `1`: any other failure, a failed fetch included, and a `refs/remotes/origin/<default>` that is not the commit GitHub's API gives for the default branch (#371; both phases say to run `git fetch origin`); `2`: bad arguments.
 
   The script also records the default branch it read from the GitHub API in that file as `base.default_branch`: below, `<default>` is that name, and `refs/remotes/origin/<default>` is what the worktree starts from and the reviewers compare against (never a typed `origin/main`; the default branch is not always `main`). Phase 3 runs the start gate again inside the worktree with `--phase pr`, which decides trust again and checks the diff in one process, so no file is carried over. (`worker-run` reads the contract frozen into its package.)
 - Review `docs/agent-lessons/` so recent mistakes and tool lessons are fresh in context.

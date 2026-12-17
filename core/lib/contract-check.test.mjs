@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { hermeticGit } from './git-env.mjs';
+import { execFileSync } from 'node:child_process';
+import { appendGitConfig, hermeticGit, historyLockedEnv, scrubbedGitEnv } from './git-env.mjs';
+import { forgeCommitGraph } from '../../tests/fixtures/start-gate/forge-commit-graph.mjs';
 import { addedLinesOf, baseRefProblem, bidiControls, braceBound, coCommitNamedPaths, coCommitSectionsFromHtml, globBudget, globsOverlap, main, matchCostEstimate, matchesTouchesGlobs, hasCoCommitJustification, justifyUndeclaredTouches, parseIssueMeta, pathEscalations, requiredSpec, sensitiveGlobMatcher, sensitiveGlobRegExp, touchesEscalations, touchesGlobProblem, touchesGlobsMatch, verifyContract } from './contract-check.mjs';
 import { contractRecord } from './issue-contract.mjs';
 import { matchTripwires } from './tripwire-paths.mjs';
@@ -2279,6 +2281,73 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
       const named = verifyContract({ repoRoot: sb.repo, issueBodies: [issue], baseRef: 'refs/remotes/origin/trunk', prBody: body, prBodyHtml: renderOf(body), checkTestIds: false });
       assert.deepEqual([named.ok, named.unjustifiedTouches], [true, []], 'naming the old path clears it');
     } finally {
+      sb.done();
+    }
+  });
+
+  it('#371 review M1: an info/grafts file cannot move the merge base of base...HEAD past an undeclared file', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBranch(sb.repo, { 'core/lib/a.mjs': 'export const a = 1;\n' });
+      // evil takes trunk tip's own parents and becomes one of the tip's parents: no cycle, and plain git's merge base
+      // of trunk and HEAD moves up to evil.
+      const [tip, ...parents] = gitC(sb.repo, ['rev-list', '--parents', '-n', '1', 'refs/remotes/origin/trunk']).trim().split(' ');
+      fs.mkdirSync(path.join(sb.repo, '.git', 'info'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, '.git', 'info', 'grafts'), `${[evil, ...parents].join(' ')}\n${[tip, ...parents, evil].join(' ')}\n`);
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git follows the graft');
+      assert.equal(process.env.GIT_GRAFT_FILE, undefined, 'the caller set nothing: contract-check turns grafts off itself');
+      const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(r.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(r.undeclaredTouches));
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#371 review round 2 N1: a forged commit-graph cannot move the merge base of base...HEAD past an undeclared file', () => {
+    const sb = sandbox();
+    try {
+      const root = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBase(sb.repo, { 'core/lib/b.mjs': 'export const b = 1;\n' });
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBranch(sb.repo, { 'core/lib/a.mjs': 'export const a = 1;\n' });
+      // The worker slips evil in under trunk's tip (as its parent's parent), as the graph tells it.
+      forgeCommitGraph(sb.repo, gitC, { commit: evil, under: root });
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git follows the forged graph');
+      assert.ok(!gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']).includes('evil/x.sh'), 'control: plain git\'s base...HEAD leaves evil/x.sh out');
+      const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(r.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(r.undeclaredTouches));
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#371 review round 2 N1: the gate\'s git keeps an inherited GIT_CONFIG_* entry and appends core.commitGraph=false', () => {
+    assert.deepEqual(appendGitConfig({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'bot', GIT_CONFIG_KEY_1: 'credential.helper', GIT_CONFIG_VALUE_1: 'x' }, 'core.commitGraph', 'false'),
+      { GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'bot', GIT_CONFIG_KEY_1: 'credential.helper', GIT_CONFIG_VALUE_1: 'x', GIT_CONFIG_KEY_2: 'core.commitGraph', GIT_CONFIG_VALUE_2: 'false' });
+    assert.deepEqual(appendGitConfig({}, 'core.commitGraph', 'false'), { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.commitGraph', GIT_CONFIG_VALUE_0: 'false' });
+    const sb = sandbox();
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Fleet Bot' });
+      // The gate's identity is untouched, and the forged graph is still ignored.
+      const root = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBase(sb.repo, { 'core/lib/b.mjs': 'export const b = 1;\n' });
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBranch(sb.repo, { 'core/lib/a.mjs': 'export const a = 1;\n' });
+      forgeCommitGraph(sb.repo, gitC, { commit: evil, under: root });
+      assert.ok(!gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']).includes('evil/x.sh'), 'control: the forged graph hides evil/x.sh from plain git');
+      const r = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(r.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(r.undeclaredTouches));
+      const env = historyLockedEnv(scrubbedGitEnv(process.env));
+      assert.equal(execFileSync('git', ['config', 'user.name'], { cwd: sb.repo, env, encoding: 'utf8' }).trim(), 'Fleet Bot');
+      assert.equal(execFileSync('git', ['config', 'core.commitGraph'], { cwd: sb.repo, env, encoding: 'utf8' }).trim(), 'false');
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
       sb.done();
     }
   });

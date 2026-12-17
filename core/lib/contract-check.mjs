@@ -5,7 +5,7 @@
 // and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
-import { hermeticGit } from './git-env.mjs';
+import { hermeticGit, historyLockedEnv } from './git-env.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -1066,7 +1066,7 @@ const MAX_UNTRACKED_BYTES = 4 * 1024 * 1024;
  *   - otherwise there is no diff to read.
  */
 function readAddedLines(repoRoot, { baseRef, source, head, changedFiles }) {
-  const opts = { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE, maxBuffer: MAX_DIFF_BUFFER };
+  const opts = { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER };
   try {
     if (source.kind === 'git' && head?.kind === 'fs' && Array.isArray(changedFiles)) {
       if (baseRefProblem(source.ref) && source.ref !== 'HEAD') return { error: `unusable base ${JSON.stringify(String(source.ref).slice(0, 80))}` };
@@ -1132,7 +1132,7 @@ export function recordedBaseProblem(root, { default_branch: branch, sha }, { pha
   if (!DEFAULT_BRANCH_RE.test(String(branch ?? ''))) return `its default_branch ${JSON.stringify(String(branch ?? '').slice(0, 80))} is not a usable branch name`;
   const ref = `refs/remotes/origin/${branch}`;
   try {
-    hermeticGit(root, ['symbolic-ref', '-q', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
+    hermeticGit(root, ['symbolic-ref', '-q', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() });
     return `${ref} is a symbolic ref`;
   } catch {
     // not symbolic: as it must be
@@ -1140,8 +1140,8 @@ export function recordedBaseProblem(root, { default_branch: branch, sha }, { pha
   let tip;
   let head;
   try {
-    tip = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
-    head = hermeticGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
+    tip = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
+    head = hermeticGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
   } catch {
     return `${ref} or HEAD cannot be read in ${root}`;
   }
@@ -1154,7 +1154,13 @@ export function recordedBaseProblem(root, { default_branch: branch, sha }, { pha
 /** A full commit SHA (SHA-1 or SHA-256). */
 const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** git reads that must never follow `refs/replace/*` (a replace ref would swap the object a SHA names). */
-const NO_REPLACE = Object.freeze({ GIT_NO_REPLACE_OBJECTS: '1' });
+// No replace refs, no grafts file and no commit-graph (review-435 M1 and round 2 N1): each can move the merge base of
+// `<base>...HEAD` past a commit. Built per call over this process's environment, so hermeticGit keeps any GIT_CONFIG_*
+// entries it inherits and these are appended after them.
+const NO_REPLACE = () => {
+  const own = historyLockedEnv(process.env);
+  return Object.fromEntries(Object.entries(own).filter(([k]) => /^GIT_(NO_REPLACE_OBJECTS|GRAFT_FILE|CONFIG_(COUNT|KEY_\d+|VALUE_\d+))$/.test(k)));
+};
 
 /**
  * Why `ref` is not acceptable as a base, or null when it is. A base is a full commit SHA or a fully qualified
@@ -1179,8 +1185,8 @@ function resolveTree(root, ref) {
   try {
     let commitish = ref;
     // A full ref name is looked up exactly (show-ref --verify does no DWIM), never through rev-parse's search order.
-    if (ref.startsWith('refs/')) commitish = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
-    const tree = hermeticGit(root, ['rev-parse', '--verify', '--quiet', `${commitish}^{tree}`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE }).trim();
+    if (ref.startsWith('refs/')) commitish = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
+    const tree = hermeticGit(root, ['rev-parse', '--verify', '--quiet', `${commitish}^{tree}`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
     if (!FULL_SHA_RE.test(tree)) throw new Error(`no tree for ${ref}`);
     return tree;
   } catch (e) {
@@ -1208,7 +1214,7 @@ export function readSpec(source, specPath) {
     const tree = resolveTree(root, ref);
     let entry;
     try {
-      entry = hermeticGit(root, ['ls-tree', '-z', tree, '--', p], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
+      entry = hermeticGit(root, ['ls-tree', '-z', tree, '--', p], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() });
     } catch (e) {
       throw coded('spec_source_error', `cannot read ${ref} in ${root}: ${String(e?.stderr || e?.message || e).trim().split('\n')[0]}`);
     }
@@ -1217,7 +1223,7 @@ export function readSpec(source, specPath) {
     const [mode, type, blob] = rec.slice(0, rec.indexOf('\t')).split(' ');
     if (mode !== '100644' || type !== 'blob') throw coded('invalid_spec_path', `${p} at ${ref} has mode ${mode}, not a regular file (100644)`);
     try {
-      const text = hermeticGit(root, ['cat-file', 'blob', blob], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_SPEC_BYTES * 2, env: NO_REPLACE });
+      const text = hermeticGit(root, ['cat-file', 'blob', blob], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_SPEC_BYTES * 2, env: NO_REPLACE() });
       if (Buffer.byteLength(text) > MAX_SPEC_BYTES) throw coded('spec_source_error', `${p} at ${ref} is larger than ${MAX_SPEC_BYTES} bytes`);
       return text;
     } catch (e) {
@@ -1489,7 +1495,7 @@ export function verifyContract({
     } else if (!Array.isArray(files)) {
       try {
         // --no-renames: both paths of a rename, as preflight lists them (previous_filename), so the gates agree (#407 M1).
-        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE });
+        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() });
         files = raw
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -1521,7 +1527,7 @@ export function verifyContract({
       let paths = files;
       if (!Array.isArray(changedFiles) && baseRef && !baseRefProblem(baseRef)) {
         try {
-          paths = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE, maxBuffer: MAX_DIFF_BUFFER }).split('\0').filter(Boolean);
+          paths = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER }).split('\0').filter(Boolean);
         } catch (e) {
           errors.push(`could not list ${baseRef}...HEAD without rename detection in ${repoRoot}: ${e?.message || e}`);
         }
