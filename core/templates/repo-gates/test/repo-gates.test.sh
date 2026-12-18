@@ -1452,6 +1452,55 @@ t_hooks_forged() { # <runner> <tag>
   run_hook "$H" "refs/heads/spike/pp $tip refs/heads/spike/pp $ZERO${NL}"
   h_refused "#447 review [$tag]: the push is refused when the forged object is in a planted pack" "NA-IG-8: cannot trust the objects the control-path check of spike/pp reads: the object $root does not hash to its id"
 }
+# #502: every answer is read from the re-hashed objects alone, so an object the clone's store changes after the helper
+# listed it is not read. git_shim stands in for a process that swaps a loose object between two reads: the first git
+# call that has <argument> among its arguments runs <shell command> first.
+git_shim() { # <dir> <argument> <shell command>: writes <dir>/git and prints <dir>, to put first on PATH
+  local real
+  hash -r   # the git on PATH now, not the one bash remembered
+  real="$(command -v git)"
+  mkdir -p "$1"
+  {
+    printf '#!/bin/bash\n'
+    printf 'case " $* " in *%q*) [ -f %q ] || { : >%q; %s; } ;; esac\n' " $2 " "$1/done" "$1/done" "$3"
+    printf 'exec %q "$@"\n' "$real"
+  } >"$1/git"
+  chmod +x "$1/git"
+  printf '%s\n' "$1"
+}
+loose_path() { printf '%s/%s/%s' "$1/$(git -C "$1" rev-parse --git-path objects)" "${2:0:2}" "${2:2}"; } # <repo> <id>
+t_hooks_window() { # <runner> <tag>
+  local H="$1" tag="$2-sw" tip root spike shim shim2 evil b1 b2 fake
+  # A root tree swapped in after the re-hash (at the helper's show-index call): the diff still reads the real one.
+  hook_repo "$tag"
+  h_branch spike/sw; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  tip="$(sha_of HEAD)"; root="$(git -C "$HR" rev-parse "origin/trunk^{tree}")"; spike="$(git -C "$HR" rev-parse "$tip^{tree}")"
+  shim="$(git_shim "$T/shim-$tag" show-index "rm -f '$(loose_path "$HR" "$root")'; cp '$(loose_path "$HR" "$spike")' '$(loose_path "$HR" "$root")'")"
+  run_hook "$H" "refs/heads/spike/sw $tip refs/heads/spike/sw $ZERO${NL}" PATH="$shim:$PATH"
+  check "  #502 [$tag] (the setup): the swap ran during the push" test -f "$shim/done"
+  eq "  #502 [$tag] (the setup): after the swap, plain git's diff from the merge base lists nothing" "" "$(git -C "$HR" diff --name-only origin/trunk "$tip" 2>/dev/null)"
+  h_refused "#502 [$tag]: a root tree swapped in after the re-hash does not hide .github/workflows/evil.yml" "NA-IG-8: spike/sw changes the control path .github/workflows/evil.yml"
+
+  # A forged trunk commit (it names the evil commit as a parent) read while the objects are listed, swapped back for
+  # the re-hash (at pack-objects) and forged again after it (at show-index): the walk read from the re-hashed objects
+  # does not reach the evil commit. Two shims: the outer one runs the inner one as its git.
+  tag="$2-sb"; hook_repo "$tag"
+  h_branch spike/sb; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  evil="$(sha_of HEAD)"
+  git -C "$HR" checkout -q trunk
+  echo 1 >>"$HR/README.md"; commit "$HR" b1; b1="$(sha_of HEAD)"; echo 2 >>"$HR/README.md"; commit "$HR" b2; b2="$(sha_of HEAD)"
+  git -C "$HR" push -q origin trunk; git -C "$HR" fetch -q origin; git -C "$HR" checkout -q feat
+  cp "$(loose_path "$HR" "$b1")" "$T/b1-$tag"
+  fake="$(git -C "$HR" cat-file commit "$b1" | awk -v e="$evil" '{ print } /^parent / && !d { print "parent " e; d = 1 }' | git -C "$HR" hash-object -w -t commit --stdin)"
+  forge_loose "$HR" "$b1" "$fake"
+  cp "$(loose_path "$HR" "$b1")" "$T/b1f-$tag"
+  shim="$(git_shim "$T/shim-$tag" pack-objects "rm -f '$(loose_path "$HR" "$b1")'; cp '$T/b1-$tag' '$(loose_path "$HR" "$b1")'")"
+  shim2="$(PATH="$shim:$PATH" git_shim "$T/shim2-$tag" show-index "rm -f '$(loose_path "$HR" "$b1")'; cp '$T/b1f-$tag' '$(loose_path "$HR" "$b1")'")"
+  run_hook "$H" "refs/heads/spike/sb $evil refs/heads/spike/sb $ZERO${NL}" PATH="$shim2:$shim:$PATH"
+  check "  #502 [$tag] (the setup): both swaps ran during the push" test -f "$shim/done" -a -f "$shim2/done"
+  eq "  #502 [$tag] (the setup): after them, plain git's merge base is the evil commit" "$evil" "$(git -C "$HR" merge-base "$b2" "$evil" 2>/dev/null)"
+  h_refused "#502 [$tag]: a forged ancestor commit swapped back for the re-hash is refused" "NA-IG-8: cannot trust the objects the control-path check of spike/sb reads: the history from $b2 does not reach $evil through the commits it lists"
+}
 for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
   echo "3. husky pre-push [$H]"
@@ -1460,6 +1509,7 @@ for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   t_hooks_shallow "$H" "$HTAG"
   t_hooks_depth1 "$H" "$HTAG"
   t_hooks_forged "$H" "$HTAG"
+  t_hooks_window "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -1494,6 +1544,67 @@ t_verify_objects() { # <runner>
   eq "#447 [$SH]: ...diff --blobs exits 1" 1 "$rc"
   has "  …naming the forged blob" "the object $blob does not hash to its id" "$out"
   eq "  …and leaves no temporary directory behind" "" "$(find "$R.tmp" -mindepth 1 | head -n 1)"
+  t_verify_objects_502 "$SH" "$R"
+}
+# #502: diff with `--` prints the diff read from the re-hashed objects; show re-hashes a file's path and prints its
+# ls-tree record and bytes from them; and the answers hold when the clone's store changes between two reads.
+t_verify_objects_502() { # <runner> <scratch prefix>
+  local SH="$1" R="$2-502" base tip blob sub old m shim out rc TAB=$'\t'
+  git init -q "$R"; git -C "$R" checkout -q -b trunk
+  mkdir -p "$R/docs/specs"; printf 'spec one\n' >"$R/docs/specs/a.md"; echo keep >"$R/k"; commit "$R" old; old="$(git -C "$R" rev-parse HEAD)"
+  mkdir -p "$R/.github"; echo 'on: push' >"$R/.github/x.yml"; commit "$R" base; base="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" checkout -q -b side; git -C "$R" rm -q .github/x.yml; printf 'spec one\nspec two\n' >"$R/docs/specs/a.md"; commit "$R" side
+  tip="$(git -C "$R" rev-parse HEAD)"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff "$base" "$tip" -- --name-only 2>&1)"; rc=$?
+  eq "#502 [$SH]: diff <base> <tip> -- --name-only prints the diff" "0:.github/x.yml docs/specs/a.md" "$rc:$(printf '%s' "$out" | tr '\n' ' ')"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff --blobs "$base" "$tip" -- -U0 --no-color 2>&1)"; rc=$?
+  eq "#502 [$SH]: diff --blobs ... -- -U0 prints the added line" "0:+spec two" "$rc:$(printf '%s' "$out" | grep '^+spec')"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff "$base" "$tip" -- --name-only -- --name-status 2>&1)"; rc=$?
+  eq "#502 [$SH]: two groups of options print two diffs, each after its length in bytes" "0:30 .github/x.yml docs/specs/a.md 34 D${TAB}.github/x.yml M${TAB}docs/specs/a.md" "$rc:$(printf '%s' "$out" | tr '\n' ' ')"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff "$base" "$tip" --name-only 2>&1)"; rc=$?
+  eq "#502 [$SH]: diff options without -- are a usage error (exit 2)" 2 "$rc"
+  blob="$(git -C "$R" rev-parse "$tip:docs/specs/a.md")"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" show "$tip" docs/specs/a.md 2>&1 | tr '\0' '|')"; rc=$?
+  eq "#502 [$SH]: show <rev> <path> prints the ls-tree record, a NUL and the bytes" "100644 blob $blob${TAB}docs/specs/a.md|spec one spec two" "$(printf '%s' "$out" | tr '\n' ' ')"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" show "$tip" docs/specs/none.md 2>&1)"; rc=$?
+  eq "#502 [$SH]: show of a path the commit lacks prints nothing and exits 0" "0:" "$rc:$out"
+  # A forged blob, then a forged tree on the path: plain git shows the forged text; show refuses.
+  forge_loose "$R" "$blob" "$(git -C "$R" rev-parse "$base:k")"
+  eq "  #502 [$SH] (the setup): plain git shows the forged blob" keep "$(git -C "$R" show "$tip:docs/specs/a.md")"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" show "$tip" docs/specs/a.md 2>&1)"; rc=$?
+  eq "#502 [$SH]: show of a forged blob exits 1" 1 "$rc"
+  has "  …naming the forged blob, and printing none of it" "git-verify-objects: the object $blob does not hash to its id" "$out"
+  lacks "  …(no forged text)" keep "$out"
+  sub="$(git -C "$R" rev-parse "$old:docs/specs")"
+  forge_loose "$R" "$sub" "$(git -C "$R" rev-parse "$base:.github")"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" show "$old" docs/specs/a.md 2>&1)"; rc=$?
+  eq "#502 [$SH]: show through a forged tree on the path exits 1" 1 "$rc"
+  has "  …naming the forged tree" "the object $sub does not hash to its id" "$out"
+  # A merge whose second parent branches off below the first parent's own parent: the walk from the merge stops at the
+  # branch point, which only the first parent's history marks as an ancestor. Read from the re-hashed objects, that
+  # history below the first parent is not there, so the walk is given the branch point to stop at.
+  R="$2-502m"; git init -q "$R"; git -C "$R" checkout -q -b trunk
+  echo 1 >"$R/f"; commit "$R" c1; echo 2 >"$R/f"; commit "$R" c2; base="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" checkout -q -b s; echo s1 >"$R/s"; commit "$R" s1; echo s2 >"$R/s"; commit "$R" s2
+  git -C "$R" checkout -q trunk; echo 3 >"$R/f"; commit "$R" c3; echo 4 >"$R/f"; commit "$R" c4; old="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" merge -q --no-edit s >/dev/null; tip="$(git -C "$R" rev-parse HEAD)"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" ancestor "$old" "$tip" 2>&1)"; rc=$?
+  eq "#502 [$SH]: ancestor <first parent> <merge> exits 0 when the second parent branches off below it" "0:" "$rc:$out"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff "$old" "$tip" -- --name-only 2>&1)"; rc=$?
+  eq "#502 [$SH]: ...and so does diff <first parent> <merge>" "0:s" "$rc:$out"
+  # The merge base git gives is an older common ancestor (as a store changed mid-read could make it): the two walks
+  # then share the real merge base, and the check refuses. From the old commit, the deleted .github/x.yml drops out.
+  m="$T/gvo-mb-$(printf '%s' "$SH" | tr -c 'A-Za-z0-9' '_')"
+  R="$2-502b"; git init -q "$R"; git -C "$R" checkout -q -b trunk
+  echo r >"$R/README.md"; commit "$R" old; old="$(git -C "$R" rev-parse HEAD)"
+  mkdir -p "$R/.github"; echo 'on: push' >"$R/.github/x.yml"; commit "$R" base; base="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" checkout -q -b side; git -C "$R" rm -q .github/x.yml; commit "$R" side; tip="$(git -C "$R" rev-parse HEAD)"
+  shim="$(git_shim "$m" merge-base "echo $old; exit 0")"
+  eq "  #502 [$SH] (the setup): from the older common ancestor, plain git's diff leaves .github/x.yml out" "" "$(git -C "$R" diff --name-only "$old" "$tip")"
+  out="$(cd "$R" && PATH="$shim:$PATH" "$SH" "$VERIFY_OBJ" diff "$base" "$tip" -- --name-only 2>&1)"; rc=$?
+  check "  #502 [$SH] (the setup): the merge-base shim ran" test -f "$shim/done"
+  eq "#502 [$SH]: a merge base below the newest common ancestor exits 1" 1 "$rc"
+  has "  …and names the commit both walks share" "the commit $base is a common ancestor of $base and $tip below none of the merge bases git gave" "$out"
 }
 for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do t_verify_objects "$SH"; done
 
