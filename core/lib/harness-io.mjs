@@ -19,18 +19,6 @@ const COPILOT_EVENTS = new Set([
 
 const COPILOT_TOOLS = new Set(['bash', 'edit', 'create', 'view', 'glob', 'grep', 'task']);
 
-const AGY_TOOLS = new Set([
-  'run_command',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-  'view_file',
-  'grep_search',
-  'find_by_name',
-  'invoke_subagent',
-  'schedule',
-]);
-
 const EVENT_MAP = {
   preToolUse: 'PreToolUse',
   PreToolUse: 'PreToolUse',
@@ -140,6 +128,9 @@ export function resolvePluginRoot(env = process.env, importMetaUrl = null, harne
 /**
  * Map harness-native tool names to canonical engsys tool names.
  */
+// agy's hooks receive its step names (run_command, read_file, write_file, edit_file, as agy 1.6.0's hook payloads
+// record), and its model tool list names some of them differently (view_file, write_to_file,
+// replace_file_content, multi_replace_file_content). Both map here (engsys#520).
 export function normalizeToolName(rawToolName) {
   const name = String(rawToolName ?? '').trim();
   switch (name) {
@@ -151,10 +142,12 @@ export function normalizeToolName(rawToolName) {
       return 'Monitor';
     case 'create':
     case 'write_to_file':
+    case 'write_file':
     case 'Write':
       return 'Write';
     case 'edit':
     case 'replace_file_content':
+    case 'edit_file':
     case 'Edit':
       return 'Edit';
     case 'multi_replace_file_content':
@@ -164,6 +157,7 @@ export function normalizeToolName(rawToolName) {
       return 'NotebookEdit';
     case 'view':
     case 'view_file':
+    case 'read_file':
     case 'Read':
       return 'Read';
     case 'grep':
@@ -251,6 +245,7 @@ export function parseHookInput(rawStdin, env = process.env) {
     rawToolInput.file_path ??
     rawToolInput.path ??
     rawToolInput.TargetFile ??
+    rawToolInput.Path ??
     rawToolInput.AbsolutePath ??
     rawToolInput.notebook_path ??
     null;
@@ -260,6 +255,9 @@ export function parseHookInput(rawStdin, env = process.env) {
     rawToolInput.CodeContent ??
     rawToolInput.new_str ??
     rawToolInput.ReplacementContent ??
+    rawToolInput.Content ??
+    // agy's edit_file step: { Path, Edits: [{ Target, Replacement }] }
+    (Array.isArray(rawToolInput.Edits) ? rawToolInput.Edits.map((e) => String(e?.Replacement ?? '')).join('\n') : null) ??
     null;
 
   let prompt = rawToolInput.prompt ?? rawToolInput.Prompt ?? obj.prompt ?? null;

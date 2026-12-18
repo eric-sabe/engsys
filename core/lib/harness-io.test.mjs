@@ -89,6 +89,17 @@ describe('core/lib/harness-io.mjs', () => {
       }),
       {},
     );
+    // the step names agy's hooks receive, with their argument names (engsys#520)
+    const agyStep = (name, args) => parseHookInput(JSON.stringify({ conversationId: 'c', toolCall: { name, args } }), {});
+    const wf = agyStep('write_file', { Path: '/repo/a.ts', Content: 'x', Overwrite: true });
+    assert.deepEqual([wf.toolName, wf.filePath, wf.content], ['Write', '/repo/a.ts', 'x']);
+    const ef = agyStep('edit_file', { Path: '/repo/b.ts', Edits: [{ Target: 'a', Replacement: 'b' }, { Target: 'c', Replacement: 'd' }] });
+    assert.deepEqual([ef.toolName, ef.filePath, ef.content], ['Edit', '/repo/b.ts', 'b\nd']);
+    const rf = agyStep('read_file', { Path: '/repo/c.ts', StartLine: 1 });
+    assert.deepEqual([rf.toolName, rf.filePath], ['Read', '/repo/c.ts']);
+    const rc = agyStep('run_command', { CommandLine: 'git status', WaitMsBeforeAsync: 5000 });
+    assert.deepEqual([rc.toolName, rc.command], ['Bash', 'git status']);
+
     assert.equal(agyWrite.harness, 'antigravity');
     assert.equal(agyWrite.toolName, 'Write');
     assert.equal(agyWrite.toolInput.file_path, '/repo/.gemini/settings.json');
