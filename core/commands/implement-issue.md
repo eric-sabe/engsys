@@ -9,7 +9,7 @@ Issue/work-item reads and writes (claim, findings) go through the project's inst
 
 Arguments: `$ARGUMENTS`. The first is the issue number `<n>` (digits only); `--repo <owner/name>` names the repository that holds it.
 
-**The repository** comes from the task context: the `--repo` argument, the project board or the dispatch. When none of them names it, ask the operator once which repository holds #<n>, before the start gate, and offer `origin`'s `owner/name` (from `git remote get-url origin`) as the suggestion to confirm or replace. Use the value the operator confirms or types, and do not ask again in this session.
+**The repository** comes from the task context: the `--repo` argument, the project board or the dispatch. When none of them names it, ask the operator once which repository holds #<n>, before the start gate, and offer `origin`'s `owner/name` (from `git remote get-url origin`) as the suggestion to confirm or replace. Use the value the operator confirms or types, and do not ask again in this session. `<n>` must match `^[1-9][0-9]{0,9}$` and `<owner/name>` must match `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$` (`ISSUE_NUMBER_RE` and `REPO_RE` in `issue-contract.mjs`), with no `.git` suffix and no `/.` or `/..` ending; otherwise stop and ask. Pass each as one single-quoted argument. If `--repo` and the board or dispatch name different repositories, stop and ask.
 
 **Start gate, first: before Isabelle is dispatched and before any claim, worktree or branch.** Run, from the main checkout, the one script that decides whether the issue may start (NA-IG-6; `<owner/name>` is the repository above, never from `origin` unconfirmed):
 

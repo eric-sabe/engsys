@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TIER_L_MODES, parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
-import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, controlPathList } from '../core/lib/tripwire-paths.mjs';
 import * as exploreStart from '../core/scripts/explore-start.mjs';
@@ -577,6 +577,13 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       assert.match(rule, /ask the operator once/, `${file}: with no repository the session asks once`);
       assert.match(rule, /`origin`'s `owner\/name` \(from `git remote get-url origin`\)/, `${file}: and offers origin's value`);
       assert.match(rule, /confirm or replace/, `${file}: which the operator confirms rather than types`);
+      // #507 review: the repository is free text that reaches a shell command, so the rule validates it with the very
+      // patterns issue-contract.mjs enforces (quoted from the code, so the two cannot drift) and single-quotes it.
+      assert.ok(rule.includes(`\`<n>\` must match \`${ISSUE_NUMBER_RE.source}\``), `${file}: <n> is checked against ISSUE_NUMBER_RE`);
+      assert.ok(rule.includes(`\`<owner/name>\` must match \`${REPO_RE.source}\``), `${file}: <owner/name> is checked against REPO_RE`);
+      for (const need of ['no `.git` suffix', 'no `/.` or `/..` ending; otherwise stop and ask.', 'Pass each as one single-quoted argument.', 'name different repositories, stop and ask.']) {
+        assert.ok(rule.includes(need), `${file}: ${need}`);
+      }
     }
     // The body never pastes the raw argument string where only the issue number belongs.
     const impl = read('core/commands/implement-issue.md');
