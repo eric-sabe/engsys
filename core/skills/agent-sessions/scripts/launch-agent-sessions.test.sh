@@ -192,22 +192,59 @@ agy_tr() { # agy_tr <label> <flags> <expected output>
   set +e; got="$(translate_antigravity_flags "$2" 2>/dev/null)"; rc=$?; set -e
   if [ "$rc" -eq 0 ] && [ "$got" = "$3" ]; then ok "agy translate: $1"; else no "agy translate: $1" "rc=$rc out=$got want=$3"; fi
 }
+agy_warn() { # agy_warn <label> <flags> <expected output> <text the stderr warning must hold>
+  local got err rc
+  set +e; got="$(translate_antigravity_flags "$2" 2>"$T/agy-warn.err")"; rc=$?; set -e
+  err="$(cat "$T/agy-warn.err")"
+  if [ "$rc" -eq 0 ] && [ "$got" = "$3" ] && [ "${err#*"$4"}" != "$err" ] && [ "$(printf '%s\n' "$err" | grep -c .)" -eq 1 ]; then
+    ok "agy translate: $1"
+  else no "agy translate: $1" "rc=$rc out=$got want=$3 err=$err"; fi
+}
+agy_tr "pro to the judgement id" "--model pro" "--model gemini-4-neon-high"
 agy_tr "sonnet to the execution id" "--model sonnet" "--model gemini-4-neon-medium"
 agy_tr "fable to the escalation id" "--model fable" "--model gemini-4-neon-xhigh"
 agy_tr "haiku to the fast id" "--model haiku" "--model gemini-helium-low"
+agy_tr "flash to the fast id" "--model flash" "--model gemini-helium-low"
 agy_tr "claude-sonnet-* to the execution id" "--model claude-sonnet-5-5" "--model gemini-4-neon-medium"
+agy_tr "claude-haiku-* to the fast id" "--model claude-haiku-5-5" "--model gemini-helium-low"
+agy_tr "claude-fable-* to the escalation id" "--model claude-fable-5-2" "--model gemini-4-neon-xhigh"
+agy_tr "claude-opus-* to the judgement id" "--model claude-opus-5-5" "--model gemini-4-neon-high"
+agy_tr "an agy Claude id (with a level) passes as written" "--model claude-sonnet-5-5-medium" "--model claude-sonnet-5-5-medium"
+agy_tr "…and takes a level its family lists" "--model claude-sonnet-5-5-medium --effort high" "--model claude-sonnet-5-5-high"
 agy_tr "--effort replaces the id's level and is not passed on" "--model opus --effort medium" "--model gemini-4-neon-medium"
 agy_tr "…also when --effort comes first" "--effort low --model opus" "--model gemini-4-neon-low"
-agy_tr "--effort max becomes xhigh" "--model opus --effort max" "--model gemini-4-neon-xhigh"
-agy_tr "a literal id with a level takes the --effort level" "--model gemini-4-carbon-high --effort low" "--model gemini-4-carbon-low"
-agy_tr "a literal id with no level keeps --effort, after the other flags" "--model gemini-4-neon --effort high --remote-control" "--model gemini-4-neon --remote-control --effort high"
-agy_tr "--effort with no --model is passed on" "--effort medium" "--effort medium"
+agy_tr "--effort max becomes xhigh for a family that has xhigh" "--model opus --effort max" "--model gemini-4-neon-xhigh"
+agy_tr "a listed family's id takes a level it lists" "--model gemini-4-carbon-high --effort low" "--model gemini-4-carbon-low"
+agy_tr "a bare listed family takes the level" "--model gemini-4-neon --effort high --remote-control" "--model gemini-4-neon-high --remote-control"
+agy_warn "a level the family lacks leaves the id as written, with one warning" "--model gemini-4-carbon-high --effort max" "--model gemini-4-carbon-high" "no 'max' effort for gemini-4-carbon"
+agy_warn "…as does max for a family with no xhigh" "--model claude-opus-5-5-high --effort max" "--model claude-opus-5-5-high" "no 'max' effort for claude-opus-5-5"
+agy_warn "an unlisted id with a level keeps it and drops --effort, with one warning" "--model gemini-9-zinc-high --effort low" "--model gemini-9-zinc-high" "--effort low is dropped"
+agy_tr "…with no warning when the levels agree" "--model gemini-9-zinc-high --effort high" "--model gemini-9-zinc-high"
+agy_tr "an unlisted id with no level keeps --effort as given, max included" "--model gemini-9-zinc --effort max --remote-control" "--model gemini-9-zinc --remote-control --effort max"
+agy_tr "--effort with no --model is passed on as given" "--effort max" "--effort max"
 agy_tr "--model inherit names no model" "--model inherit --effort high" "--effort high"
-for t in judgement execution escalation fast; do
-  id="$(awk -v t="$t" '$1 == t { print $2 }' "$HERE/lib/harness/antigravity-models.conf")"
-  rid="$(node -e 'process.stdout.write(require(process.argv[1]).ANTIGRAVITY_MODELS[process.argv[2]] || "")' "$HERE/../../../../lib/render.js" "$t")"
-  if [ -n "$id" ] && [ "$id" = "$rid" ]; then ok "agy models: render.js reads the same $t id as the adapter ($id)"; else no "agy models: $t" "conf=$id render=$rid"; fi
-done
+# The adapter's reader and render.js's parser agree on every tier, through harness_translate_flags.
+agy_alias() { case "$1" in judgement) echo opus ;; execution) echo sonnet ;; escalation) echo fable ;; fast) echo haiku ;; esac; }
+agy_parity() { # agy_parity <label> <dir holding antigravity.sh and antigravity-models.conf>
+  local t got want
+  for t in judgement execution escalation fast; do
+    want="$(node -e 'const r=require(process.argv[1]);const fs=require("fs");process.stdout.write(r.parseAntigravityModels(fs.readFileSync(process.argv[2],"utf8"))[process.argv[3]])' "$HERE/../../../../lib/render.js" "$2/antigravity-models.conf" "$t")"
+    got="$( . "$2/antigravity.sh"; harness_translate_flags "--model $(agy_alias "$t")" 2>&1)" || got="failed: $got"
+    if [ -n "$want" ] && [ "$got" = "--model $want" ]; then ok "agy models ($1): the adapter and render.js agree on $t ($want)"; else no "agy models ($1): $t" "adapter=$got render=$want"; fi
+  done
+}
+agy_parity "shipped map" "$HERE/lib/harness"
+AGY_ODD="$T/agy-odd"; mkdir -p "$AGY_ODD"
+cp "$HERE/lib/harness/antigravity.sh" "$AGY_ODD/antigravity.sh"
+# CRLF line ends, comments after the ids, tabs, and no newline at the end
+printf 'judgement gemini-4-carbon-high # a comment\r\nexecution\tgemini-4-carbon-medium\r\n# only a comment\r\nescalation gemini-4-carbon-low\r\nlevels gemini-4-carbon low medium high\r\nfast gemini-4-hydrogen-low\r\nlevels gemini-4-hydrogen low high' >"$AGY_ODD/antigravity-models.conf"
+agy_parity "CRLF, inline comments, no final newline" "$AGY_ODD"
+printf 'judgement gemini-4-neon-high;rm\nexecution gemini-4-neon-medium\nescalation gemini-4-neon-xhigh\nfast gemini-helium-low\nlevels gemini-4-neon low medium high xhigh\nlevels gemini-helium low\n' >"$AGY_ODD/antigravity-models.conf"
+set +e; out="$( . "$AGY_ODD/antigravity.sh"; harness_translate_flags "--model sonnet" 2>&1)"; trc=$?; set -e
+if [ "$trc" -ne 0 ] && [ "${out#*character outside}" != "$out" ]; then ok "agy translate: a map value with a character outside A-Z a-z 0-9 . _ - fails"; else no "agy translate: bad map value" "rc=$trc out=$out"; fi
+if node -e 'const r=require(process.argv[1]);r.parseAntigravityModels(require("fs").readFileSync(process.argv[2],"utf8"))' "$HERE/../../../../lib/render.js" "$AGY_ODD/antigravity-models.conf" 2>/dev/null; then
+  no "render.js: a map value with a character outside A-Z a-z 0-9 . _ - is refused"
+else ok "render.js: a map value with a character outside A-Z a-z 0-9 . _ - is refused"; fi
 AGY_NOMAP="$T/agy-nomap"; mkdir -p "$AGY_NOMAP"
 cp "$HERE/lib/harness/antigravity.sh" "$AGY_NOMAP/antigravity.sh"
 set +e; out="$( . "$AGY_NOMAP/antigravity.sh"; harness_translate_flags "--model opus" 2>&1)"; trc=$?; set -e
