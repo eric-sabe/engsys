@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,10 @@ import {
   claudeConfigItem,
   inspectSddAndContracts,
   inspectModelsAndSessions,
+  inspectSessionDeepDive,
+  synthesizeDiagnoses,
+  rotateThreshold,
+  MONSTER_ROTATE_DEFAULT,
   DEFAULT_CLAUDE_TIERS,
 } from './xray.mjs';
 import { hookTelemetryPath, recordHookTelemetry } from '../../lib/harness-io.mjs';
@@ -467,4 +472,113 @@ test('#455: the default fable tier is claude-fable-5-2, in xray and in the scaff
   }
   const conf = fs.readFileSync(path.join(ENGSYS_DIR, 'core', 'fleet', 'scaffold', 'fleet', 'fleet.conf'), 'utf8');
   assert.match(conf, /^FABLE_MODEL=claude-fable-5-2$/m, 'the scaffold fleet.conf pins the same fable tier');
+});
+
+/**
+ * #471: a pin with a merge monster (rotate_context_tokens from `yml`, none when null) and one transcript per
+ * session, each `tokens` deep. Returns the context-pressure item, its diagnoses and the formatted deep-dive of
+ * the merge session.
+ */
+function rotationFixture({ yml = null, sessions, window = null }) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-xray-rotate-'));
+  try {
+    const pinDir = path.join(tmpDir, 'pin');
+    const sessDir = path.join(tmpDir, 'sessions');
+    fs.mkdirSync(path.join(pinDir, '.claude'), { recursive: true });
+    fs.mkdirSync(sessDir, { recursive: true });
+    const cfg = ['repo: acme/app', 'state_dir: logs/merge-monster'];
+    if (yml !== null) cfg.push(`rotate_context_tokens: ${yml}`);
+    fs.writeFileSync(path.join(pinDir, '.claude', 'merge-monster.yml'), `${cfg.join('\n')}\n`);
+    for (const { name, tokens } of sessions) {
+      const trx = path.join(tmpDir, `${name}.jsonl`);
+      const usage = { input_tokens: tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10 };
+      fs.writeFileSync(trx, `${JSON.stringify({ type: 'assistant', isSidechain: false, message: { model: 'claude-opus-5-5', usage, content: [] } })}\n`);
+      fs.writeFileSync(path.join(sessDir, `${name}.json`), JSON.stringify({ session: name, transcript_path: trx }));
+    }
+    const extra = { ENGSYS_SESSIONS_DIR: sessDir };
+    if (window !== null) extra.CLAUDE_CODE_AUTO_COMPACT_WINDOW = window;
+    const ctx = resolveContext({ engsysDir: ENGSYS_DIR, fleetInstance: tmpDir, pinDir, session: sessions[0].name, env: hermeticEnv(tmpDir, extra) });
+    const section = inspectModelsAndSessions(ctx);
+    const item = section.items.find((i) => i.name === 'Session transcript pointers & context pressure');
+    const deep = inspectSessionDeepDive(ctx);
+    const diagnoses = synthesizeDiagnoses(ctx, [section], null).filter((d) => /rotation threshold/.test(d.symptom));
+    const formatted = formatXrayReport({ timestamp: 't', engsysDir: ENGSYS_DIR, sections: [], sessionDeepDive: deep, summary: { ok: true, pass: 0, warn: 0, fail: 0 } });
+    return { item, diagnoses, deepLine: formatted.split('\n').find((l) => l.includes('Model/Ctx:')) };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+test('#471: with no rotate_context_tokens, xray flags at the monster default (200k), not at 150k', () => {
+  const { item, diagnoses, deepLine } = rotationFixture({ sessions: [{ name: 'app-merge', tokens: 180_000 }] });
+  assert.equal(item.status, 'pass', item.detail);
+  assert.match(item.detail, /app-merge@claude-opus-5-5\(180k\/200k tok\)/);
+  assert.equal(diagnoses.length, 0);
+  assert.match(deepLine, /180,000 \/ 200,000 tok \(90%\)/);
+
+  const hi = rotationFixture({ sessions: [{ name: 'app-merge', tokens: 210_000 }, { name: 'worker-7', tokens: 210_000 }] });
+  assert.equal(hi.item.status, 'warn');
+  assert.match(hi.item.detail, /app-merge@claude-opus-5-5\(210k\/200k tok\)/);
+  assert.match(hi.item.detail, /worker-7@claude-opus-5-5\(210k\/200k tok\)/, 'a session with no monster role uses the default too');
+  assert.deepEqual(hi.diagnoses.map((d) => d.symptom).sort(), [
+    "Session 'app-merge' context window is at 210k tokens (>= 200k rotation threshold)",
+    "Session 'worker-7' context window is at 210k tokens (>= 200k rotation threshold)",
+  ]);
+});
+
+test('#471: the default follows a compaction window smaller than 200k / 0.7, as monster_rotate_tokens does', () => {
+  const { item, diagnoses } = rotationFixture({ sessions: [{ name: 'app-merge', tokens: 180_000 }], window: '250000' });
+  assert.match(item.detail, /\(180k\/175k tok\)/);
+  assert.match(diagnoses[0].symptom, /180k tokens \(>= 175k rotation threshold\)/);
+});
+
+test('#471: rotate_context_tokens 0 turns rotation off, so no session size raises a rotation warning', () => {
+  for (const tokens of [150_000, 210_000, 900_000]) {
+    const { item, diagnoses, deepLine } = rotationFixture({ yml: '0', sessions: [{ name: 'app-merge', tokens }] });
+    assert.equal(item.status, 'pass', item.detail);
+    assert.match(item.detail, new RegExp(`app-merge@claude-opus-5-5\\(${tokens / 1000}k tok\\)`), 'the label carries no threshold');
+    assert.equal(diagnoses.length, 0);
+    assert.match(deepLine, /tok \(rotation off\)/);
+  }
+});
+
+test('#471: a configured 300000 sets the label, the check and the diagnosis at 300k', () => {
+  const lo = rotationFixture({ yml: '300000', sessions: [{ name: 'app-merge', tokens: 250_000 }] });
+  assert.equal(lo.item.status, 'pass', lo.item.detail);
+  assert.match(lo.item.detail, /\(250k\/300k tok\)/);
+  assert.equal(lo.diagnoses.length, 0);
+  assert.match(lo.deepLine, /250,000 \/ 300,000 tok \(83%\)/);
+
+  const hi = rotationFixture({ yml: '300000', sessions: [{ name: 'app-merge', tokens: 310_000 }] });
+  assert.equal(hi.item.status, 'warn');
+  assert.match(hi.item.detail, /\(310k\/300k tok\)/);
+  assert.equal(hi.diagnoses[0].symptom, "Session 'app-merge' context window is at 310k tokens (>= 300k rotation threshold)");
+});
+
+// Drift guard: xray's threshold must be what the monsters' heartbeat uses. Read the default out of
+// core/lib/monster.sh and run monster_rotate_tokens itself (bash 3.2, as CI) on the same inputs.
+test('#471: rotateThreshold and MONSTER_ROTATE_DEFAULT agree with monster_rotate_tokens in core/lib/monster.sh', () => {
+  const monsterSh = path.join(ENGSYS_DIR, 'core', 'lib', 'monster.sh');
+  const shDefault = /^MONSTER_ROTATE_DEFAULT=([0-9]+)$/m.exec(fs.readFileSync(monsterSh, 'utf8'))?.[1];
+  assert.ok(shDefault, 'monster.sh sets MONSTER_ROTATE_DEFAULT=<digits> on a line of its own');
+  assert.equal(MONSTER_ROTATE_DEFAULT, Number(shDefault), 'xray default vs monster.sh MONSTER_ROTATE_DEFAULT');
+
+  const cases = [
+    ['', ''], ['', '250000'], ['', '1000000'], ['', '20'], ['', '0'], ['', 'abc'], ['', '99999999999999999999'],
+    ['0', ''], ['000', '1000000'], ['007', ''], ['300000', ''], ['450000', '1000000'], ['150000', '250000'],
+    ['1200000', '1000000'], ['300000', '250000'], ['abc', ''], ['-5', ''], ['12.5', '250000'],
+    ['99999999999999999999', '99999999999999999999'], ['999999999999', ''],
+  ];
+  const out = execFileSync(
+    '/bin/bash',
+    ['-c', '. "$1"; shift; while [ $# -ge 2 ]; do monster_rotate_tokens "$1" "$2" | cut -f1; shift 2; done', '_', monsterSh, ...cases.flat()],
+    { encoding: 'utf8', env: { PATH: process.env.PATH } },
+  );
+  const shell = out.trim().split('\n').map(Number);
+  assert.equal(shell.length, cases.length);
+  cases.forEach(([cfg, win], i) => {
+    assert.equal(rotateThreshold(cfg, win), shell[i], `rotate_context_tokens='${cfg}' window='${win}'`);
+  });
+  assert.equal(rotateThreshold(undefined, undefined), MONSTER_ROTATE_DEFAULT, 'an absent key is unset');
+  assert.equal(rotateThreshold({}, undefined), MONSTER_ROTATE_DEFAULT, 'a bare `rotate_context_tokens:` line is unset');
 });

@@ -167,6 +167,51 @@ function formatAge(isoOrEpochMs, nowMs = Date.now()) {
 // Monster YAML Config & Transcript / Subagent Parsers
 // ---------------------------------------------------------------------------
 
+// The monsters' rotation default: MONSTER_ROTATE_DEFAULT in core/lib/monster.sh (engsys#456). xray.test.mjs
+// reads that file and fails when the two disagree.
+export const MONSTER_ROTATE_DEFAULT = 200_000;
+
+// Strip leading zeros from a digit string, as monster.sh's `${v#"${v%%[!0]*}"}` does ("000" becomes "").
+const stripZeros = (s) => s.replace(/^0+/, '');
+
+/**
+ * The rotation threshold a monster's heartbeat uses, as monster_rotate_tokens in core/lib/monster.sh computes it
+ * (engsys#471): a configured non-negative integer (0 = off), else MONSTER_ROTATE_DEFAULT or 70% of the
+ * compaction window when that is smaller. A configured value at or above the window clamps to 70% of the
+ * window. A non-integer value, or one longer than 12 digits, gives the default; a window that is not an
+ * integer, is 0 or is longer than 12 digits is ignored.
+ */
+export function rotateThreshold(configured, compactWindow) {
+  let win = typeof compactWindow === 'number' ? String(compactWindow) : compactWindow;
+  win = typeof win === 'string' && /^[0-9]+$/.test(win) ? stripZeros(win) : '';
+  if (win.length > 12) win = '';
+  const winN = win ? Number(win) : 0;
+  let def = MONSTER_ROTATE_DEFAULT;
+  if (winN && Math.floor((winN * 7) / 10) < def) def = Math.floor((winN * 7) / 10);
+  const cfg = typeof configured === 'number' ? String(configured) : configured;
+  if (typeof cfg !== 'string' || cfg === '' || !/^[0-9]+$/.test(cfg)) return def;
+  const v = stripZeros(cfg);
+  if (v === '') return 0;
+  if (v.length > 12) return def;
+  if (winN && Number(v) >= winN) return Math.floor((winN * 7) / 10);
+  return Number(v);
+}
+
+/** The monster role a session name belongs to (`<repo>-merge`, `merge`, ...), or null. */
+function roleForSession(name) {
+  if (!name) return null;
+  for (const role of ['merge', 'maintain', 'e2e']) {
+    if (name === role || name.endsWith(`-${role}`)) return role;
+  }
+  return null;
+}
+
+/** The rotation threshold for a monster role: its configured value, else the default (also for no role). 0 = off. */
+function roleRotateThreshold(ctx, role) {
+  const m = role ? ctx.monsterConfigs?.[role] : null;
+  return m ? m.rotateContextTokens : rotateThreshold('', ctx.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+}
+
 /** Read simple scalar and one-level nested keys from a monster YAML file. */
 export function parseMonsterYaml(file, home = os.homedir()) {
   const out = {};
@@ -480,7 +525,7 @@ export function resolveContext(options = {}) {
       ledgerIssue: parsed.ledger_issue ? Number(parsed.ledger_issue) : null,
       heartbeatMinutes: parsed.heartbeat_minutes ? Number(parsed.heartbeat_minutes) : 15,
       staleLockMinutes: parsed.stale_lock_minutes ? Number(parsed.stale_lock_minutes) : 45,
-      rotateContextTokens: parsed.rotate_context_tokens ? Number(parsed.rotate_context_tokens) : 150_000,
+      rotateContextTokens: rotateThreshold(parsed.rotate_context_tokens, env.CLAUDE_CODE_AUTO_COMPACT_WINDOW),
     };
   }
 
@@ -1052,15 +1097,18 @@ export function inspectModelsAndSessions(ctx) {
         const ts = parseTranscriptSummary(rec.transcript_path);
         if (ts) {
           if (ts.model) modelDesc = `@${ts.model}`;
+          // 0 = rotation off: the label carries no threshold and the session is never flagged.
+          const threshold = roleRotateThreshold(ctx, roleForSession(rec.session));
+          const of = threshold > 0 ? `/${Math.round(threshold / 1000)}k` : '';
           if (ts.contextTokens !== null) {
             const k = Math.round(ts.contextTokens / 1000);
-            tokDesc = `${k}k/150k tok`;
-            if (ts.contextTokens >= 150_000) {
-              highContextSessions.push({ session: rec.session, tokens: ts.contextTokens });
+            tokDesc = `${k}k${of} tok`;
+            if (threshold > 0 && ts.contextTokens >= threshold) {
+              highContextSessions.push({ session: rec.session, tokens: ts.contextTokens, threshold });
             }
           } else {
             const est = Math.round(ts.fileBytes / 4);
-            tokDesc = `~${Math.round(est / 1000)}k/150k tok`;
+            tokDesc = `~${Math.round(est / 1000)}k${of} tok`;
           }
         }
       }
@@ -1828,15 +1876,12 @@ export function inspectSessionDeepDive(ctx) {
     );
     sessionName = fromRoster ? fromRoster.name : `keystone-${role}`;
   }
-  if (!role && sessionName) {
-    if (sessionName.endsWith('-merge') || sessionName === 'merge') role = 'merge';
-    else if (sessionName.endsWith('-maintain') || sessionName === 'maintain') role = 'maintain';
-    else if (sessionName.endsWith('-e2e') || sessionName === 'e2e') role = 'e2e';
-  }
+  if (!role && sessionName) role = roleForSession(sessionName);
 
   const deep = {
     session: sessionName,
     role: role || 'interactive',
+    rotateThreshold: roleRotateThreshold(ctx, role),
     tmux: null,
     transcriptRecord: null,
     transcriptSummary: null,
@@ -2154,7 +2199,7 @@ export function synthesizeDiagnoses(ctx, sections, sessionDeepDive) {
         for (const hc of item.meta.highContextSessions) {
           diagnoses.push({
             severity: 'warn',
-            symptom: `Session '${hc.session}' context window is at ${Math.round(hc.tokens / 1000)}k tokens (>= 150k rotation threshold)`,
+            symptom: `Session '${hc.session}' context window is at ${Math.round(hc.tokens / 1000)}k tokens (>= ${Math.round(hc.threshold / 1000)}k rotation threshold)`,
             cause: 'Session has exceeded rotate_context_tokens. If it is a monster, rotation waits until no subagent is running in agents.tsv and <state_dir>/active is empty.',
             remediation: `Inspect session details: fleet xray --session ${hc.session}`,
           });
@@ -2340,13 +2385,18 @@ export function formatXrayReport(report, options = {}) {
 
     if (d.transcriptSummary) {
       const ts = d.transcriptSummary;
-      const rotThresh = d.monster?.rotateContextTokens || 150_000;
-      const pct = ts.contextTokens !== null ? `${Math.round((ts.contextTokens / rotThresh) * 100)}%` : '?';
+      const rotThresh = d.rotateThreshold ?? MONSTER_ROTATE_DEFAULT;
+      const ctxDesc =
+        ts.contextTokens === null
+          ? `~${Math.round(ts.fileBytes / 4).toLocaleString()} tok`
+          : rotThresh > 0
+            ? `${ts.contextTokens.toLocaleString()} / ${rotThresh.toLocaleString()} tok (${Math.round((ts.contextTokens / rotThresh) * 100)}%)`
+            : `${ts.contextTokens.toLocaleString()} tok (rotation off)`;
       lines.push(
         `  Transcript:  ${ts.transcriptPath} (last turn ${formatAge(ts.lastTurnAt)}, branch=${ts.gitBranch || '?'})`,
       );
       lines.push(
-        `  Model/Ctx:   model=${ts.model || '?'} (effort=${ts.effort || '?'}), context=${ts.contextTokens !== null ? `${ts.contextTokens.toLocaleString()} / ${rotThresh.toLocaleString()} tok (${pct})` : `~${Math.round(ts.fileBytes / 4).toLocaleString()} tok`}`,
+        `  Model/Ctx:   model=${ts.model || '?'} (effort=${ts.effort || '?'}), context=${ctxDesc}`,
       );
       if (ts.recentTools.length > 0) {
         lines.push(`  Recent Tool Calls (${ts.recentTools.length}):`);
