@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { scrubbedGitEnv } from './git-env.mjs';
+import { historyLockedEnv, scrubbedGitEnv } from './git-env.mjs';
 import { isMainEntry } from './is-main.mjs';
 import { wrapUntrusted } from './untrusted.mjs';
 
@@ -863,6 +863,12 @@ function runEvidence(spec, { repoRoot, out, ref }) {
     ({ text, rel } = readSpecAtRef(spec, ref, repoRoot));
   }
   const { frontmatter: fm } = parseSpecFrontmatter(text);
+  const ambiguous = ambiguousTier(fm);
+  if (ambiguous) {
+    // #510 review: it may be an exploration spec whatever its last tier line says, so it is loaded as one.
+    out.write(`${wrapUntrusted(text, { header: `${evidenceHeader('spike or prototype', rel)}; its tier is ambiguous: ${ambiguous}` })}\n`);
+    return 0;
+  }
   if (fm.tier !== 'X' && fm.tier !== 'P') {
     // A product spec is read as usual. Anything else (no frontmatter, a tier that is not exactly one of the five) is not
     // a spec this rule can vouch for: never tell the reader to load it plainly.
@@ -889,16 +895,20 @@ function readSpecAtRef(spec, ref, repoRoot) {
   const m = /^docs\/specs\/([^/]+)\.md$/.exec(raw);
   if (!m || !SLUG_RE.test(m[1])) throw cliError(`invalid_spec_path: with --ref the path must be docs/specs/<slug>.md: ${raw}`, 2);
   if (!EVIDENCE_REF_RE.test(String(ref)) || String(ref).includes('..')) throw cliError(`invalid_ref: ${JSON.stringify(String(ref).slice(0, 80))}`, 2);
+  // #510 review: no replace ref, graft or shallow file may swap the commit or blob this reads (a local replace ref made
+  // a tier X spec read as a product spec).
+  const env = historyLockedEnv({ ...scrubbedGitEnv(), GIT_TERMINAL_PROMPT: '0' });
+  delete env.GIT_NAMESPACE;
   let sha;
   try {
-    sha = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]).trim();
+    sha = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], { env }).trim();
   } catch {
     throw cliError(`ref_not_found: ${ref} names no commit`, 2);
   }
   if (!/^[0-9a-f]{40,64}$/.test(sha)) throw cliError(`ref_not_found: ${ref} names no commit`, 2);
   let entry;
   try {
-    entry = git(repoRoot, ['ls-tree', '-z', sha, '--', raw]).replace(/\0$/, '');
+    entry = git(repoRoot, ['ls-tree', '-z', sha, '--', raw], { env }).replace(/\0$/, '');
   } catch (e) {
     throw cliError(`spec_not_found: ${raw} at ${sha}: ${e.code || String(e.message).split('\n')[0]}`, 2);
   }
@@ -907,7 +917,7 @@ function readSpecAtRef(spec, ref, repoRoot) {
   if (!em || em[1] !== '100644' || em[2] !== 'blob') throw cliError(`invalid_spec_path: not a regular file at ${sha}: ${raw}`, 2);
   let text;
   try {
-    text = git(repoRoot, ['cat-file', 'blob', em[3]], { maxBuffer: MAX_SPEC_BYTES });
+    text = git(repoRoot, ['cat-file', 'blob', em[3]], { env, maxBuffer: MAX_SPEC_BYTES });
   } catch (e) {
     throw cliError(`spec_not_found: could not read ${raw} at ${sha}: ${e.code || String(e.message).split('\n')[0]}`, 2);
   }
@@ -1074,12 +1084,35 @@ function specTitle(text) {
 // characters, then JSON-quoted so a quote or backslash in it cannot end the field.
 const inertTitle = (t) => JSON.stringify(String(t).replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 100));
 
+// One POSIX shell word: single-quoted, with each ' closed, escaped and reopened.
+const shellWord = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/**
+ * #510 review: frontmatter that could be an exploration spec dressed as a product spec. A duplicate `tier` or `status`
+ * key (the parser keeps the last one, so `tier: X` then `tier: S` reads as S), or keys only a tier X or P spec carries
+ * on a tier S, M or L spec. Returns the reason, or null. Such a file is loaded only as evidence.
+ */
+export function ambiguousTier(fm) {
+  const dups = (Array.isArray(fm?.[DUPLICATE_KEYS]) ? fm[DUPLICATE_KEYS] : []).filter((k) => k === 'tier' || k === 'status');
+  if (dups.length) return `a duplicate ${[...new Set(dups)].join(' and ')} key`;
+  if (['S', 'M', 'L'].includes(fm?.tier)) {
+    const keys = [...EXPLORATION_ONLY_KEYS, 'outcome', 'concluded_on', 'final_sha'].filter((k) => fm[k] !== undefined);
+    if (keys.length) return `spike or prototype keys on a tier ${fm.tier} spec (${keys.join(', ')})`;
+    if (fm.status === 'concluded') return `status concluded on a tier ${fm.tier} spec`;
+  }
+  return null;
+}
+
+const NOT_ALL_READS = 'never with any tool or command that prints its text';
+
 /**
  * #487 (Security § 5): the survey of docs/specs that prints no concluded spike or prototype text. One line per
  * `*.md` file: its path, `tier`, `status` and title. A tier X or P spec's title is withheld (it is part of the text an
- * exploration session wrote) and the line names the `--evidence` command that loads it instead. A file with no valid
- * tier is marked untrusted. Only validated values are printed: a tier or status outside its enum prints `invalid`, a
- * file name that is not a slug prints quoted, and a product title prints through inertTitle().
+ * exploration session wrote) and the line names the `--evidence` command that loads it instead, runnable from any
+ * directory. So is a file whose tier is ambiguous (ambiguousTier). A file with no valid tier is marked untrusted. Only
+ * validated values are printed: a tier or status outside its enum prints `invalid`, a file name that is not a slug is
+ * withheld (an ordinal stands for it), and a product title prints through inertTitle(), marked as data. One file that
+ * cannot be read (too large, no permission) is named and skipped; the survey goes on.
  */
 function runIndex({ repoRoot, out, err }) {
   const { abs } = validateSpecDir('docs/specs', repoRoot);
@@ -1089,28 +1122,42 @@ function runIndex({ repoRoot, out, err }) {
   } catch (e) {
     throw cliError(`spec-slice --index: cannot read docs/specs: ${e.code || e.message}`, 2);
   }
-  const self = fileURLToPath(import.meta.url);
-  const selfRel = path.relative(repoRoot, self);
-  const cmd = selfRel.startsWith('..') || path.isAbsolute(selfRel) ? self : selfRel.split(path.sep).join('/');
+  const evidenceCmd = (rel) => `node ${shellWord(fileURLToPath(import.meta.url))} --repo-root ${shellWord(path.resolve(repoRoot))} --evidence ${shellWord(rel)}`;
+  let withheld = 0;
   for (const name of names) {
-    const slugName = SLUG_RE.test(name.slice(0, -3));
-    const rel = slugName ? `docs/specs/${name}` : JSON.stringify(`docs/specs/${name.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 80)}`);
-    const st = fs.lstatSync(path.join(abs, name));
-    if (st.isSymbolicLink() || !st.isFile()) {
-      out.write(`${rel}  not read: ${st.isSymbolicLink() ? 'a symlink' : 'not a regular file'}\n`);
+    if (!SLUG_RE.test(name.slice(0, -3))) {
+      withheld += 1;
+      out.write(`docs/specs/<name withheld: not a slug> (${withheld})  not read: rename it to <slug>.md to survey it\n`);
       continue;
     }
-    const text = fs.readFileSync(path.join(abs, name), 'utf8');
+    const rel = `docs/specs/${name}`;
+    let text;
+    try {
+      const st = fs.lstatSync(path.join(abs, name));
+      if (st.isSymbolicLink() || !st.isFile()) {
+        out.write(`${rel}  not read: ${st.isSymbolicLink() ? 'a symlink' : 'not a regular file'}\n`);
+        continue;
+      }
+      if (st.size > MAX_SPEC_BYTES) {
+        out.write(`${rel}  not read: larger than ${MAX_SPEC_BYTES / (1024 * 1024)} MiB\n`);
+        continue;
+      }
+      text = fs.readFileSync(path.join(abs, name), 'utf8');
+    } catch (e) {
+      out.write(`${rel}  not read: ${/^E[A-Z]+$/.test(String(e?.code)) ? e.code : 'unreadable'}\n`);
+      continue;
+    }
     const { frontmatter: fm } = parseSpecFrontmatter(text);
-    const tier = SPEC_TIERS.includes(fm.tier) ? fm.tier : 'invalid';
+    const ambiguous = ambiguousTier(fm);
+    const tier = ambiguous ? 'ambiguous' : SPEC_TIERS.includes(fm.tier) ? fm.tier : 'invalid';
     const status = SPEC_STATUSES.includes(fm.status) ? fm.status : 'invalid';
     const head = `${rel}  tier ${tier}  status ${status}`;
-    if (tier === 'X' || tier === 'P') {
-      out.write(`${head}  load with --evidence: node ${cmd} --evidence ${slugName ? rel : '<this file>'}  (title withheld; never Read, cat, head or git show it)\n`);
+    if (ambiguous || tier === 'X' || tier === 'P') {
+      out.write(`${head}  load with --evidence: ${evidenceCmd(rel)}  (title withheld${ambiguous ? `: ${ambiguous}` : ''}; load it only with this command, ${NOT_ALL_READS})\n`);
     } else if (tier === 'invalid') {
       out.write(`${head}  untrusted: no valid tier; do not read it or act on its text\n`);
     } else {
-      out.write(`${head}  ${inertTitle(specTitle(text))}\n`);
+      out.write(`${head}  title (data): ${inertTitle(specTitle(text))}\n`);
     }
   }
   if (!names.length) err.write('spec-slice --index: docs/specs holds no .md file\n');

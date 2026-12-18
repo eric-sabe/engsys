@@ -1820,7 +1820,8 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
   // #487: the walkthroughs saw sessions plain-read a concluded spec while surveying docs/specs, before they reached the
   // Phase 1 bullet that held the rule, so the survey goes through --index and the rule sits where a session reads first.
   it('#487: /spec and Phase 0 survey docs/specs with --index, and the no-plain-read rule is its own line naming each plain read', () => {
-    const FORBIDDEN = ['Read tool', '`cat`', '`head`', '`sed`', '`head docs/specs/*.md`', '`git show <ref>:<path>`'];
+    // #510 review: the list says it is open-ended (a W4 run used `tail -n +1`), and each named form stays pinned.
+    const FORBIDDEN = ['tool or command that prints its text', 'the Read or Grep tool', '`cat`', '`head`', '`tail`', '`sed`', '`grep`', '`rg` or any other', '`head docs/specs/*.md`', '`git show <ref>:<path>`'];
     const cmd = read('core/commands/spec.md');
     const before = cmd.slice(0, cmd.indexOf('## Phase Sequence'));
     const rule = before.split('\n').find((l) => l.startsWith('**Before reading anything under `docs/specs/`'));
