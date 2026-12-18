@@ -39,7 +39,7 @@ describe('M1: models: cannot override the security tier', () => {
     assert.doesNotThrow(() => render.validateModelsConfig({ models: { security: 'claude-opus-4-8', nyx: 'claude-opus-4-8' } }));
   });
 
-  for (const bad of ['gemini-4-argon', 'claude-opus-5-5', 'claude-opus-4.8', 'opus', '']) {
+  for (const bad of ['gemini-4-neon-high', 'claude-opus-5-5', 'claude-opus-4.8', 'opus', '']) {
     test(`rejects models.security = '${bad}'`, () => {
       assert.throws(() => render.validateModelsConfig({ models: { security: bad } }), /models\.security .*claude-opus-4-8/);
       assert.throws(() => render.resolveModelTiers({ models: { security: bad } }, 'claude'), /models\.security/);
@@ -48,13 +48,13 @@ describe('M1: models: cannot override the security tier', () => {
 
   test('rejects a key naming nyx (any case) or a security: true agent', () => {
     assert.throws(() => render.validateModelsConfig({ models: { nyx: 'claude-sonnet-5-5' } }), /models\.nyx/);
-    assert.throws(() => render.validateModelsConfig({ models: { NYX: 'gemini-4-argon' } }), /models\.NYX/);
+    assert.throws(() => render.validateModelsConfig({ models: { NYX: 'gemini-4-neon-high' } }), /models\.NYX/);
     assert.throws(() => render.validateModelsConfig({ models: { warden: 'gpt-6-astra' } }, ['nyx', 'warden']), /models\.warden/);
     assert.doesNotThrow(() => render.validateModelsConfig({ models: { warden: 'gpt-6-astra' } }, ['nyx']), 'positive control: a non-security agent name is not held');
   });
 
   test('render paths reject it too', () => {
-    const cfg = { models: { security: 'gemini-4-argon' } };
+    const cfg = { models: { security: 'gemini-4-neon-high' } };
     assert.throws(() => render.renderAgentForHarness(NYX, 'claude', cfg), /models\.security/);
     assert.throws(() => render.renderAgentForHarness(NYX, 'copilot', cfg), /models\.security/);
     assert.throws(() => render.renderAntigravityAgent(NYX, cfg), /models\.security/);
@@ -71,7 +71,7 @@ describe('M1: models: cannot override the security tier', () => {
 
   test('install rejects models.security other than claude-opus-4-8 and writes nothing', () => {
     for (const harness of ['claude', 'copilot', 'antigravity']) {
-      const dir = installWith('models:\n  security: gemini-4-argon\n', harness);
+      const dir = installWith('models:\n  security: gemini-4-neon-high\n', harness);
       try {
         assert.throws(() => runInstall({ engsysRoot: ROOT, into: dir, mode: 'install' }), /models\.security .*claude-opus-4-8/, harness);
         assert.ok(!fs.existsSync(path.join(dir, '.claude')) && !fs.existsSync(path.join(dir, '.agents')), `${harness}: nothing installed`);
@@ -134,7 +134,7 @@ describe('H6: the security tier never renders to another model', () => {
 
   test('Antigravity: non-security personas still map to Gemini (positive control)', () => {
     const out = render.renderAntigravityAgent(MELVIN, {});
-    assert.equal(modelOf(out), 'gemini-4-argon');
+    assert.equal(modelOf(out), render.ANTIGRAVITY_MODELS.judgement);
     assert.doesNotMatch(out, /unsupported: true/);
   });
 

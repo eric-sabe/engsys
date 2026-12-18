@@ -183,7 +183,35 @@ for m in claude-opus-4-8 claude-opus-4.8 'CLAUDE-OPUS-4-8[1m]' security; do
   if [ "$trc" -ne 0 ] && [ -z "$out" ]; then ok "agy translate: --model $m fails, nothing mapped"; else no "agy translate: --model $m" "rc=$trc out=$out"; fi
 done
 set +e; out="$(translate_antigravity_flags "--model opus" 2>/dev/null)"; trc=$?; set -e
-[ "$trc" -eq 0 ] && [ "$out" = "--model gemini-4-argon" ] && ok "agy translate: opus → gemini-4-argon (positive control)" || no "agy translate opus" "rc=$trc out=$out"
+[ "$trc" -eq 0 ] && [ "$out" = "--model gemini-4-neon-high" ] && ok "agy translate: opus to gemini-4-neon-high (positive control)" || no "agy translate opus" "rc=$trc out=$out"
+
+echo "the Antigravity adapter maps tiers from antigravity-models.conf and writes --effort into the id (engsys#486)"
+# agy ids end in their effort level, and agy refuses an id beside a different --effort (agy 1.6.0).
+agy_tr() { # agy_tr <label> <flags> <expected output>
+  local got rc
+  set +e; got="$(translate_antigravity_flags "$2" 2>/dev/null)"; rc=$?; set -e
+  if [ "$rc" -eq 0 ] && [ "$got" = "$3" ]; then ok "agy translate: $1"; else no "agy translate: $1" "rc=$rc out=$got want=$3"; fi
+}
+agy_tr "sonnet to the execution id" "--model sonnet" "--model gemini-4-neon-medium"
+agy_tr "fable to the escalation id" "--model fable" "--model gemini-4-neon-xhigh"
+agy_tr "haiku to the fast id" "--model haiku" "--model gemini-helium-low"
+agy_tr "claude-sonnet-* to the execution id" "--model claude-sonnet-5-5" "--model gemini-4-neon-medium"
+agy_tr "--effort replaces the id's level and is not passed on" "--model opus --effort medium" "--model gemini-4-neon-medium"
+agy_tr "…also when --effort comes first" "--effort low --model opus" "--model gemini-4-neon-low"
+agy_tr "--effort max becomes xhigh" "--model opus --effort max" "--model gemini-4-neon-xhigh"
+agy_tr "a literal id with a level takes the --effort level" "--model gemini-4-carbon-high --effort low" "--model gemini-4-carbon-low"
+agy_tr "a literal id with no level keeps --effort, after the other flags" "--model gemini-4-neon --effort high --remote-control" "--model gemini-4-neon --remote-control --effort high"
+agy_tr "--effort with no --model is passed on" "--effort medium" "--effort medium"
+agy_tr "--model inherit names no model" "--model inherit --effort high" "--effort high"
+for t in judgement execution escalation fast; do
+  id="$(awk -v t="$t" '$1 == t { print $2 }' "$HERE/lib/harness/antigravity-models.conf")"
+  rid="$(node -e 'process.stdout.write(require(process.argv[1]).ANTIGRAVITY_MODELS[process.argv[2]] || "")' "$HERE/../../../../lib/render.js" "$t")"
+  if [ -n "$id" ] && [ "$id" = "$rid" ]; then ok "agy models: render.js reads the same $t id as the adapter ($id)"; else no "agy models: $t" "conf=$id render=$rid"; fi
+done
+AGY_NOMAP="$T/agy-nomap"; mkdir -p "$AGY_NOMAP"
+cp "$HERE/lib/harness/antigravity.sh" "$AGY_NOMAP/antigravity.sh"
+set +e; out="$( . "$AGY_NOMAP/antigravity.sh"; harness_translate_flags "--model opus" 2>&1)"; trc=$?; set -e
+if [ "$trc" -ne 0 ] && [ "${out#*model map not found}" != "$out" ]; then ok "agy translate: a missing model map fails, naming the file"; else no "agy translate: missing map" "rc=$trc out=$out"; fi
 
 echo "copilot flag translation (interactive line)"
 run copilot "$BUILD"
@@ -253,7 +281,8 @@ echo "antigravity flag translation and the remote-control daemon"
 run antigravity "$BUILD"
 [ "$rc" -eq 0 ] && ok "antigravity: interactive line launches" || no "antigravity: interactive line launches" "$err"
 lacks "antigravity: positional workdir is not passed to agy (#279)" "$acts" "agy $W"
-has "antigravity: --model opus → gemini-4-argon, --effort and --remote-control forwarded" "$acts" "--model gemini-4-argon --effort medium --remote-control"
+has "antigravity: --model opus at --effort medium runs gemini-4-neon-medium, --remote-control forwarded" "$acts" "--model gemini-4-neon-medium --remote-control"
+lacks "antigravity: --effort is not passed beside an id that carries it (#486)" "$acts" "--effort"
 has "antigravity: --remote-control-name sets session display name (#283)" "$acts" "--remote-control-name acme-build"
 lacks "antigravity: daemon is not started by default" "$acts" "agy-rc"
 run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=0
@@ -266,7 +295,7 @@ run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=1 FAKE_AGY_RC_STATUS=runni
 lacks "antigravity: …nor does a running daemon whose status runs on for 20,000 lines (engsys#385)" "$acts" "agy-rc remote-control start"
 run antigravity "acme-build|$W||--model haiku" AGY_REMOTE_CONTROL_AUTOSTART=1
 lacks "antigravity: opt-in alone, with no --remote-control session, starts nothing" "$acts" "agy-rc remote-control start"
-has "antigravity: haiku → gemini-3.8-flash" "$acts" "--model gemini-3.8-flash"
+has "antigravity: haiku to gemini-helium-low" "$acts" "--model gemini-helium-low"
 lacks "antigravity: --remote-control-name is omitted when --remote-control is not active (#283)" "$acts" "--remote-control-name"
 run antigravity "acme-build|$W||--model haiku" AGY_REMOTE_CONTROL=1
 has "antigravity: AGY_REMOTE_CONTROL=1 enables --remote-control and --remote-control-name (#283)" "$acts" "--remote-control --remote-control-name acme-build"

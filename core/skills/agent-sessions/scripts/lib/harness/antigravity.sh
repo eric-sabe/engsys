@@ -12,12 +12,24 @@ harness_capabilities() { printf 'claude_config_dir remote_control inbox_hook'; }
 # Claude-style roster flags → shell-escaped agy flags. When a 2nd argument (<session-name>) is supplied and
 # --remote-control (or AGY_REMOTE_CONTROL=1) is active, appends `--remote-control-name <session-name>` unless
 # `--remote-control-name` was already passed explicitly (#283). Fails on the security model rather than map it.
+# Models (engsys#486): a tier alias (opus, sonnet, fable, haiku, and the claude-* ids) becomes that tier's agy id from
+# antigravity-models.conf, beside this file. agy ids end in their effort (gemini-4-neon-high) and agy refuses one
+# with a different --effort, so a --effort level replaces the id's last part and is not passed on; agy has no `max`
+# level, so max becomes xhigh. A --effort with no such id to go into (no --model, or an id with no level) is passed
+# on after the other flags.
 harness_translate_flags() { # harness_translate_flags <claude-style flags> <session name>
   local raw="$1" session_name="${2:-}" out=() tok q=() has_rc=0 has_rc_name=0
+  local models_file effort="" effort_used=0 prev="" tier id key val
+  models_file="$(dirname "${BASH_SOURCE[0]}")/antigravity-models.conf"
   set -f
   # shellcheck disable=SC2086
   set -- $raw
   set +f
+  for tok in "$@"; do
+    [ "$prev" != --effort ] || effort="$tok"
+    prev="$tok"
+  done
+  [ "$effort" != max ] || effort=xhigh
   while [ $# -gt 0 ]; do
     tok="$1"; shift
     case "$tok" in
@@ -35,19 +47,39 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
         if [ "${1:-}" = "bypassPermissions" ]; then out+=(--dangerously-skip-permissions); fi
         [ $# -eq 0 ] || shift ;;
       --effort)
-        if [ $# -gt 0 ]; then out+=(--effort "$1"); shift; fi ;;
+        [ $# -eq 0 ] || shift ;;
       --model)
         if [ $# -gt 0 ]; then
           if is_security_model "$1"; then
             echo "error: Antigravity cannot run the security model ($1); refusing to map it to another model" >&2
             return 1
           fi
+          tier="" id=""
           case "$1" in
-            opus | sonnet | fable | claude-* | pro) out+=(--model gemini-4-argon) ;;
-            haiku | flash) out+=(--model gemini-3.8-flash) ;;
+            opus | pro) tier=judgement ;;
+            sonnet) tier=execution ;;
+            fable) tier=escalation ;;
+            haiku | flash) tier=fast ;;
+            claude-*sonnet*) tier=execution ;;
+            claude-*fable*) tier=escalation ;;
+            claude-*haiku*) tier=fast ;;
+            claude-*) tier=judgement ;;
             inherit) ;;
-            *) out+=(--model "$1") ;;
+            *) id="$1" ;;
           esac
+          if [ -n "$tier" ]; then
+            [ -f "$models_file" ] || { echo "error: Antigravity model map not found: $models_file" >&2; return 1; }
+            while read -r key val; do
+              if [ "$key" = "$tier" ]; then id="$val"; break; fi
+            done <"$models_file"
+            [ -n "$id" ] || { echo "error: $models_file names no model for the $tier tier" >&2; return 1; }
+          fi
+          if [ -n "$id" ] && [ -n "$effort" ]; then
+            case "$id" in
+              *-low | *-medium | *-high | *-xhigh) id="${id%-*}-$effort"; effort_used=1 ;;
+            esac
+          fi
+          [ -z "$id" ] || out+=(--model "$id")
           shift
         fi ;;
       # ~ is spliced as a literal prefix, never by pattern substitution (an & in HOME, bash 5.2+)
@@ -59,6 +91,9 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
         out+=("$tok") ;;
     esac
   done
+  if [ -n "$effort" ] && [ "$effort_used" = 0 ]; then
+    out+=(--effort "$effort")
+  fi
   if [ "${AGY_REMOTE_CONTROL:-0}" = 1 ] && [ "$has_rc" = 0 ]; then
     out+=(--remote-control); has_rc=1
   fi
