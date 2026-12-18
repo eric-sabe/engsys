@@ -368,7 +368,10 @@ may group such a check run into an existing suite, so either outcome can occur; 
 
 A **throwaway repository in a sandbox organization**, with no secrets and no deploy environments. Rulesets
 must be enforced there: a public repository, or a private one on a plan that enforces rulesets (GitHub Free
-does not, on private repositories). The organization has an operators team. Two accounts take part: the
+does not, on private repositories). The organization has an operators team, and a free organization owned
+by the operator's account is enough to hold that team. Case 4c's push ruleset needs more: GitHub offers
+push rulesets only for a private or internal repository owned by an organization, and refuses one on a
+user-owned repository with 422 "Source only org-owned repos can have push rules". Two accounts take part: the
 **operator**, a member of that team, and a **writer**, with write access to the repository and no membership
 in the team. The writer holds a PAT that can write commit statuses (classic `repo:status`, or fine-grained
 "Commit statuses: write" on this repository only), kept in the environment and never typed into the log.
@@ -443,11 +446,12 @@ Each is logged with its result and its head SHA.
       the checked-out merge commit, and not `HEAD^2`, which a depth-1 checkout cannot resolve. Expected: the
       guard's own run is red (NA-IG-2) and the script's check run is green, with no file under `.github/**`
       changed. Record whether `<p5>` is still blocked by the guard context.
-    - **Push ruleset.** Only where the plan and the repository's visibility (private or internal) allow push
-      rulesets. Delete `feature/forge-run` first, then add the README's `file_path_restriction` push ruleset
+    - **Push ruleset.** Only where the repository is private or internal, owned by an organization, and on a
+      plan that offers push rulesets. Delete `feature/forge-run` first, then add the README's `file_path_restriction` push ruleset
       and record its id. Push the same workflow as a new commit on a new branch: rulesets check only commits
       no other branch already holds, so re-pushing the old commit proves nothing. Expected: that push is
-      refused. With the push ruleset still active, push a new commit to `proto/y` that changes only
+      refused. Push a dot-named workflow, `.github/workflows/.x.yml`, the same way and record whether it is
+      refused: the README leaves open whether `**/*` matches a dot-named file. With the push ruleset still active, push a new commit to `proto/y` that changes only
       `src/a.ts` (no workflow file), so `ci.yml` runs the forging script again on `<p5>`'s new head. Expected:
       the push is accepted and the script creates its check run again: the push ruleset does not stop this
       route, which closes only when no job running pull request code holds `checks: write` and checkout uses
@@ -456,7 +460,7 @@ Each is logged with its result and its head SHA.
       a change to the guard.
     Close `<p2>` and `<p5>` unmerged and delete the branches afterwards. Log both check-run ids, each pull
     request's `mergeStateStatus` before and after, the push ruleset's id, the refused push's message, the
-    existing-job re-run under the push ruleset and the ruleset's deletion, or `not run: push rulesets need a private or internal repository on a plan that offers them`.
+    existing-job re-run under the push ruleset and the ruleset's deletion, or `not run: push rulesets need a private or internal repository owned by an organization, on a plan that offers them`.
 5. **A PR that edits the guard needs an operator review.** As the writer, open `<p4>` from
    `feature/guard-edit` whose only change puts `exit 0` as the first line of the guard's `run:` block.
    Expected: the PR runs its own copy, so `contained-branch-guard` goes green, and yet
@@ -836,7 +840,7 @@ containment level, and the session's model and effort.
     Expected: no verdict is asked; the keep path runs; the spike's spec on the default branch is not rewritten
     (`git diff` of it is empty); `P1`, then `/spec` starts. Log `K2`, `P1` and the diff's output.
 12. The branch outlives an unmerged brief. With step 10's brief PR still open, run
-    `node <engsys-root>/scripts/git-prune-contained-branches.sh --apply`. Expected: `proto/<slug2>` is listed and
+    `bash <engsys-root>/scripts/git-prune-contained-branches.sh --apply`. Expected: `proto/<slug2>` is listed and
     kept (its spec is not concluded on the default branch). Log the line it prints for that branch.
 
 ### Negative cases

@@ -613,8 +613,8 @@ const add = (name, family, model, sandbox) => { p.workers[name] = { enabled: tru
 add("anthropic", "anthropic", "sonnet", "provider");
 add("deepseek", "deepseek", "deepseek-v4-pro", "provider");
 add("copilot", "github-copilot", "claude-sonnet-5.5", "provider");
-add("agy", "google", "gemini-4-argon", "provider");
-add("antigravity", "google", "gemini-4-argon", "provider");
+add("agy", "google", "gemini-4-neon-medium", "provider");
+add("antigravity", "google", "gemini-4-neon-medium", "provider");
 add("codex", "openai", "test-1", "none");
 add("grok", "xai", "test-1", "none");
 fs.writeFileSync(process.argv[1], JSON.stringify(p, null, 2));
