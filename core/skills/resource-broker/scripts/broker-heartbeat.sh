@@ -9,13 +9,14 @@
 #
 # Usage: broker-heartbeat.sh [--repo owner/name] [--issue N] [--status "text"]
 #                            [--config FILE | --config-dir DIR] [--state-dir DIR]
-#                            [--rotate-context-tokens 300000] [--transcript PATH]
+#                            [--rotate-context-tokens N] [--transcript PATH]
 # --state-dir (default: the config's state_dir) is where the heartbeat records its time for broker-tick.sh.
-# --rotate-context-tokens (default: the config's rotate_context_tokens, else 300000; 0 = off): context-aware
-# rotation (engsys#125). When the session's last main-thread usage (from the last 64 KB of the transcript the
-# SessionStart hook recorded for ENGSYS_SESSION; --transcript wins) is over it and nothing is active (no
-# <state-dir>/active, no running subagent), the status becomes `rotation requested — ctx <N>k`, sticky for
-# that transcript, and a ROTATION_REQUESTED line says what to do.
+# --rotate-context-tokens (default: the config's rotate_context_tokens, else 200000 or 70% of
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW when that is smaller, as monster_rotate_tokens in core/lib/monster.sh gives
+# it; 0 = off): context-aware rotation (engsys#125). When the session's last main-thread usage (from the
+# last 64 KB of the transcript the SessionStart hook recorded for ENGSYS_SESSION; --transcript wins) is over
+# it and nothing is active (no <state-dir>/active, no running subagent), the status becomes
+# `rotation requested — ctx <N>k`, sticky for that transcript, and a ROTATION_REQUESTED line says what to do.
 # --repo / --issue default to `repo` / `ledger_issue` of resource-broker.yml, or in multi-fleet mode to
 # the fleet's status issue (broker-config.sh). The status issue also carries other writers' blocks (the
 # supervisor's `<!-- fleet-heartbeat -->`), so this rewrites only its own block, then reads the body back

@@ -490,7 +490,7 @@ run "${HBR[@]}" --status running
 hasnt "a directed action in flight (<state-dir>/active) holds it off" "$OUT" "ROTATION_REQUESTED"
 : >"$STATE/active"
 run "${HBR[@]}" --status running
-has "nothing active, 350k > 300k → the ledger says rotation requested — ctx 350k" "$(cat "$FAKE/gh/issues/101/body")" "status: rotation requested — ctx 350k"
+has "nothing active, 350k > the 200k default → the ledger says rotation requested — ctx 350k" "$(cat "$FAKE/gh/issues/101/body")" "status: rotation requested — ctx 350k"
 has "…and the heartbeat says what to do" "$OUT" "ROTATION_REQUESTED broker (rotation requested — ctx 350k)"
 run "${HBR[@]}" --status running
 has "…sticky: the next heartbeat repeats it" "$(cat "$FAKE/gh/issues/101/body")" "status: rotation requested — ctx 350k"
@@ -499,6 +499,28 @@ has "…but a session end goes through" "$(cat "$FAKE/gh/issues/101/body")" "sta
 rm -f "$STATE/.watch/rotation-requested" "$STATE/active"
 run "${HBR[@]}" --status running --rotate-context-tokens 0
 has "--rotate-context-tokens 0 turns it off" "$(cat "$FAKE/gh/issues/101/body")" "status: running"
+
+echo "== D5. with no rotate_context_tokens configured, the broker rotates past 200000 (engsys#481)"
+hasnt "the sandbox config sets no rotate_context_tokens" "$(cat "$CFG/resource-broker.yml")" "rotate_context_tokens"
+ctx_transcript() { # ctx_transcript <cache-read tokens>: the session's transcript reports 0 + 0 + N tokens
+  printf '{"type":"assistant","message":{"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":%s}}}\n' "$1" >"$TRX"
+  rm -f "$STATE/.watch/rotation-requested"
+}
+HBD=(env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW ENGSYS_SESSION=acme-broker ENGSYS_SESSIONS_DIR="$T/sessions" bash "$S/broker-heartbeat.sh" --config-dir "$CFG" --status running)
+ctx_transcript 200000
+run "${HBD[@]}"
+rc_is "ctx 200000: the heartbeat exits 0" 0
+has "…wrote a heartbeat" "$OUT" "heartbeat: "
+has "…with status running (not over the default)" "$OUT" "(running)"
+has "…and the ledger says status: running" "$(cat "$FAKE/gh/issues/101/body")" "status: running"
+hasnt "…and no ROTATION_REQUESTED" "$OUT" "ROTATION_REQUESTED"
+ctx_transcript 200001
+run "${HBD[@]}"
+rc_is "ctx 200001: the heartbeat exits 0" 0
+has "…wrote a heartbeat" "$OUT" "heartbeat: "
+has "…one token over the default → rotation requested — ctx 200k" "$(cat "$FAKE/gh/issues/101/body")" "status: rotation requested — ctx 200k"
+has "…and the heartbeat says what to do" "$OUT" "ROTATION_REQUESTED broker (rotation requested — ctx 200k)"
+rm -f "$STATE/.watch/rotation-requested"
 
 echo "== E. a grant nudge reaches a waiting session"
 C="$(pc acquire --owner acme-cache --no-wait)"
