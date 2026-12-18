@@ -54,8 +54,9 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
    - `0`: carry on.
    - `3`: the timebox is reached; see "Timebox expiry".
    - `6`: a control path (`.github/`, `.husky/`, `.claude/`, `CLAUDE.md`, ...) or a credential file was committed.
-     Nothing was pushed. Restore or remove the paths it names, then run the checkpoint again: the check compares
+     Nothing was pushed. Restore or remove the paths it names, log that, then run the checkpoint again: the check compares
      trees, so the next commit passes, and the refused commit is folded away before the push. Never work around it.
+   - `7`: `## Log` holds no line the branch's last commit lacks, so nothing was committed. Append the line, run it again.
    - anything else: relay the message and stop.
 4. Conclude: run a last checkpoint: `explore-checkpoint.mjs <slug> -m "spike(<slug>): final state"`. Then, in
    the worktree's spec, fill `## Outcome`: the answer; the evidence, quoted inline (at most 20 lines per item), each
@@ -135,7 +136,7 @@ execution-tier session dispatches Melvin for the tripwire evaluation). Inputs co
 set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and run
 `land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <branch> --discard-uncommitted` (it lists the uncommitted paths in Outcome, then discards them; relay any `warning: not discarded` line beside `P2`). Print `P2` `Killed <slug>. Learned: <one line>. Brief PR #<p>. Next: merge #<p>.`
 
-**Iterate.** One line in `## Decision log`, a checkpoint, no PR; the brief stays `active`. Print `P3` `Logged. Next: /prototype <slug>.`
+**Iterate.** One line in `## Decision log` and one in `## Log`, a checkpoint, no PR; the brief stays `active`. Print `P3` `Logged. Next: /prototype <slug>.`
 
 **Keep.**
 1. A last checkpoint: its tip is the `final_sha` every step below reads.

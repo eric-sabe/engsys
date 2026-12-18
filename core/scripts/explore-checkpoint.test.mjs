@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
-import { containmentFindings } from './explore-checkpoint.mjs';
+import { EXIT, addedLines, containmentFindings, logLines } from './explore-checkpoint.mjs';
 import { main as protoLedger } from './proto-ledger.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +63,7 @@ function sandbox({ minutesAgo = 10, tier = 'X', script = SCRIPT } = {}) {
   gitC(wt, ['commit', '-q', '-m', `spec(a): open ${tier === 'X' ? 'spike' : 'prototype'} spec`]);
   gitC(wt, ['push', '-q', 'origin', branch]);
   const env = { PATH: process.env.PATH, HOME: path.join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+  let logs = 0;
   const sb = {
     dir, bare, repo, wt, env,
     bareGit: (args) => hermeticGit(dir, ['--git-dir', bare, ...args], G).trim(),
@@ -72,7 +73,16 @@ function sandbox({ minutesAgo = 10, tier = 'X', script = SCRIPT } = {}) {
     local: () => gitC(wt, ['rev-parse', 'HEAD']).trim(),
     write(rel, text) { fs.mkdirSync(path.dirname(path.join(wt, rel)), { recursive: true }); fs.writeFileSync(path.join(wt, rel), text); },
     rm(rel) { fs.rmSync(path.join(wt, rel), { recursive: true, force: true }); },
-    run(args = ['a'], { cwd = wt, extraEnv = {} } = {}) {
+    /** Append one line to the worktree spec's `## Log`, as the checkpoint rule asks before every checkpoint (#495). */
+    log(line = `${String(++logs).padStart(2, '0')}:00Z tried step ${logs} -> ok -> next`) {
+      const p = path.join(wt, 'docs', 'specs', 'a.md');
+      const text = fs.readFileSync(p, 'utf8');
+      assert.ok(text.includes('\n## Next step'), 'the spec has ## Next step after ## Log');
+      fs.writeFileSync(p, text.replace('\n## Next step', `\n${line}\n\n## Next step`));
+    },
+    /** Run the checkpoint; with `log` (the default) a Log line is appended first. */
+    run(args = ['a'], { cwd = wt, extraEnv = {}, log = true } = {}) {
+      if (log) sb.log();
       const r = spawnSync(process.execPath, [script, ...args], { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 60000 });
       return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     },
@@ -97,7 +107,7 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
       assert.equal(sb.remote(), sb.local(), 'pushed');
       assert.equal(gitC(sb.wt, ['log', '-1', '--format=%s']).trim(), 'spike(a): checkpoint');
-      assert.equal(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).trim(), 'src/a.ts');
+      assert.equal(gitC(sb.wt, ['show', '--name-only', '--format=', 'HEAD']).trim(), 'docs/specs/a.md\nsrc/a.ts', 'the work and its Log line');
       assert.match(r.stdout, /^elapsed=1\dm remaining=\d+m$/m, 'the timebox line');
       assert.equal(gitC(sb.wt, ['status', '--porcelain']).trim(), '', 'nothing left uncommitted');
       assert.equal(fs.readFileSync(path.join(decoy, 'config'), 'utf8'), decoyConfig);
@@ -206,7 +216,7 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
       assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
       assert.match(again.stdout, /folded 2 unpushed commit\(s\) into [0-9a-f]{12}: 1 of them held a refused path/);
       assert.throws(() => sb.bareGit(['cat-file', '-e', `${refused}^{commit}`]), 'the refused commit is not on origin');
-      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'src/work.ts');
+      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'docs/specs/a.md\nsrc/work.ts');
     });
   });
 
@@ -295,7 +305,7 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
       sb.write('src/c.ts', 'c\n');
       gitC(sb.wt, ['add', '-A']);
       gitC(sb.wt, ['commit', '-q', '-m', 'local']);
-      const r = sb.run();
+      const r = sb.run(['a'], { log: false });
       assert.equal(r.code, 3, `${r.stdout}\n${r.stderr}`);
       assert.match(r.stdout, /nothing to commit/);
       assert.equal(sb.remote(), sb.local(), 'pushed before the timebox report');
@@ -339,17 +349,21 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
       assert.equal(sb.remote(), sb.local());
       assert.throws(() => sb.bareGit(['cat-file', '-e', `${refused}^{commit}`]), 'the refused commit is not on origin');
       assert.equal(sb.bareGit(['log', '--format=%H', 'refs/heads/trunk..refs/heads/spike/a', '--', 'k.pem']), '', 'no pushed commit touches k.pem');
-      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'src/work.ts', 'the work itself was pushed');
+      assert.equal(sb.bareGit(['show', '--name-only', '--format=', 'refs/heads/spike/a']), 'docs/specs/a.md\nsrc/work.ts', 'the work itself was pushed');
     });
   });
 
   test('CT-IG-65 (local review, finding 1): a credential file added and removed with nothing else pushes nothing', () => {
     withSandbox((sb) => {
       const before = sb.remote();
+      // By hand, since every checkpoint that commits adds a Log line (#495): a commit adding the file, then one removing it.
       sb.write('credentials.json', '{"token":"x"}\n');
-      assert.equal(sb.run().code, 6);
+      gitC(sb.wt, ['add', '-A']);
+      gitC(sb.wt, ['commit', '-q', '-m', 'add']);
       sb.rm('credentials.json');
-      const r = sb.run();
+      gitC(sb.wt, ['add', '-A']);
+      gitC(sb.wt, ['commit', '-q', '-m', 'remove']);
+      const r = sb.run(['a'], { log: false });
       assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
       assert.match(r.stdout, /together they change nothing, so nothing is pushed/);
       assert.equal(sb.remote(), before, 'origin unchanged');
@@ -500,6 +514,111 @@ describe('CT-IG-65: checkpoint order is commit, check, push, timebox (#350)', ()
 // CT-IG-75 (#355): a prototype checkpoint regenerates the shortcut ledger first, into the same commit.
 
 /** The scripts copied beside each other, with the logging stub as proto-ledger.mjs: → the copied explore-checkpoint.mjs. */
+// --- #495 -----------------------------------------------------------------------------------------
+describe('#495: a checkpoint that commits work adds a ## Log line, or exits 7 before committing', () => {
+  const LOG_ONLY = /log_not_appended: docs\/specs\/a\.md in .* has no ## Log line that the branch's last commit \([0-9a-f]{12}\) lacks\. Append one line to ## Log, `<UTC time> tried X -> result -> next`/;
+
+  test('#495: work with no new ## Log line exits 7 naming ## Log; nothing is committed or pushed, the work stays staged; a Log line and a re-run pass', () => {
+    withSandbox((sb) => {
+      const local = sb.local();
+      const remote = sb.remote();
+      sb.write('src/a.ts', 'export const a = 1;\n');
+      const r = sb.run(['a'], { log: false });
+      assert.equal(r.code, 7, `${r.stdout}\n${r.stderr}`);
+      assert.equal(EXIT.LOG_UNCHANGED, 7);
+      assert.match(r.stderr, LOG_ONLY);
+      assert.match(r.stderr, /Nothing was committed or pushed; the work stays staged\./);
+      assert.equal(sb.local(), local, 'nothing committed');
+      assert.equal(sb.remote(), remote, 'nothing pushed');
+      assert.equal(gitC(sb.wt, ['diff', '--cached', '--name-only']).trim(), 'src/a.ts', 'the work stays staged');
+      assert.doesNotMatch(r.stdout, /committed |pushed |elapsed=/);
+      sb.log('09:41Z tried a.ts -> it builds -> wire it in');
+      const again = sb.run(['a'], { log: false });
+      assert.equal(again.code, 0, `${again.stdout}\n${again.stderr}`);
+      assert.equal(sb.remote(), sb.local());
+      assert.deepEqual(logLines(gitC(sb.wt, ['show', `${sb.remote()}:docs/specs/a.md`])), ['09:41Z tried a.ts -> it builds -> wire it in']);
+    });
+  });
+
+  test('#495 (W5 step 3): a new ## Next step, or a line in another section, with the Log as it was, exits 7', () => {
+    withSandbox((sb) => {
+      assert.equal(sb.run().code, 0, 'a first checkpoint with one Log line');
+      const local = sb.local();
+      const p = path.join(sb.wt, 'docs', 'specs', 'a.md');
+      const base = fs.readFileSync(p, 'utf8');
+      for (const edit of [
+        (t) => t.replace('try it', 'patch-id remap, then push the notes ref'),
+        (t) => t.replace('Not yet concluded.', '10:02Z tried ci.yml -> exit 6 -> drop it'),
+        (t) => t.replace('## Question\n', '## Question\n\n10:02Z tried ci.yml -> exit 6 -> drop it\n'),
+      ]) {
+        fs.writeFileSync(p, edit(base));
+        sb.write('src/n.ts', 'n\n');
+        const r = sb.run(['a'], { log: false });
+        assert.equal(r.code, 7, `${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, LOG_ONLY);
+        assert.equal(sb.local(), local, 'nothing committed');
+        fs.writeFileSync(p, base);
+      }
+    });
+  });
+
+  test('#495: a Log line removed, or a Log that only lost lines, exits 7; the same text as an earlier line counts once more', () => {
+    withSandbox((sb) => {
+      sb.log('09:00Z tried x -> ok -> y');
+      sb.log('09:05Z tried y -> ok -> z');
+      assert.equal(sb.run(['a'], { log: false }).code, 0);
+      const p = path.join(sb.wt, 'docs', 'specs', 'a.md');
+      const base = fs.readFileSync(p, 'utf8');
+      fs.writeFileSync(p, base.replace('09:05Z tried y -> ok -> z\n', ''));
+      assert.equal(sb.run(['a'], { log: false }).code, 7, 'one line fewer');
+      fs.writeFileSync(p, base);
+      sb.log('09:00Z tried x -> ok -> y');
+      assert.equal(sb.run(['a'], { log: false }).code, 0, 'a repeated line is a new line');
+    });
+  });
+
+  test('#495: nothing to commit needs no Log line (a final-state checkpoint on a clean worktree), and extend\'s `extended:` line counts', () => {
+    withSandbox((sb) => {
+      const r = sb.run(['a', '-m', 'spike(a): final state'], { log: false });
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /nothing to commit/);
+      sb.log('extended: 30m');
+      assert.equal(sb.run(['a'], { log: false }).code, 0);
+    });
+  });
+
+  test('#495: a prototype whose only change is a new marker, with no Log line, exits 7 before the ledger row is committed', () => {
+    withSandbox((sb) => {
+      const local = sb.local();
+      sb.write('src/a.ts', `// ${MK}(a): fake auth -> real OAuth\n`);
+      const r = sb.run(['a'], { log: false });
+      assert.equal(r.code, 7, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, LOG_ONLY);
+      assert.equal(sb.local(), local, 'nothing committed');
+      assert.equal(gitC(sb.wt, ['show', 'HEAD:docs/specs/a.md']).includes('src/a.ts'), false, 'no ledger row committed');
+      sb.log();
+      assert.equal(sb.run(['a'], { log: false }).code, 0);
+      assert.equal(ledgerRows(sb.brief()).length, 1);
+    }, { tier: 'P' });
+  });
+
+  test('#495: logLines reads only ## Log, past frontmatter, to the next level-1 or level-2 heading outside a fence', () => {
+    const text = [
+      '---', '## Log', 'title: x', '---', '# Spike', '## Logs', 'not this', '## Log', '', '09:00Z a', '### detail', '  indented  ',
+      '```text', '## Next step', '```', '~~~', '# inside', '~~~', '09:10Z b', '## Next step', 'not this', '# Log', 'nor this', '## Log', 'second section',
+    ].join('\n');
+    assert.deepEqual(logLines(text), ['09:00Z a', '### detail', '  indented', '```text', '## Next step', '```', '~~~', '# inside', '~~~', '09:10Z b']);
+    assert.deepEqual(logLines('## Log \r\n\r\nx\r\n## Next step\r\n'), ['x']);
+    assert.deepEqual(logLines('## Next step\nx\n'), []);
+    assert.deepEqual(logLines(''), []);
+    assert.deepEqual(addedLines(['a', 'b'], ['a', 'b']), []);
+    assert.deepEqual(addedLines(['a', 'b'], ['b', 'a']), [], 'order alone adds nothing');
+    assert.deepEqual(addedLines(['a'], ['a', 'a']), ['a']);
+    assert.deepEqual(addedLines(['a', 'b'], ['a']), []);
+    assert.deepEqual(addedLines([], ['c']), ['c']);
+  });
+});
+
 function stubLayout(dir) {
   const root = path.join(dir, 'layout');
   fs.cpSync(path.resolve(HERE, '..', 'lib'), path.join(root, 'lib'), { recursive: true });
@@ -552,9 +671,10 @@ describe('CT-IG-75: a prototype checkpoint regenerates the ledger before it comm
       assert.equal(sb.run().code, 0);
       const local = sb.local();
       const remote = sb.remote();
+      sb.log();
       const brief = sb.brief();
       sb.write('src/b.ts', `export const b = 1;\n// ${MK} (a): spaced\n`);
-      const r = sb.run();
+      const r = sb.run(['a'], { log: false });
       assert.equal(r.code, 5, `${r.stdout}\n${r.stderr}`);
       assert.match(r.stderr, /near_miss: .*src\/b\.ts:2/);
       assert.match(r.stderr, /ledger_refused: proto-ledger\.mjs exited 2; nothing was committed or pushed/);
@@ -563,7 +683,7 @@ describe('CT-IG-75: a prototype checkpoint regenerates the ledger before it comm
       assert.equal(sb.brief(), brief, 'the brief is untouched');
       assert.doesNotMatch(r.stdout, /elapsed=/, 'no timebox line');
       sb.write('src/b.ts', `export const b = 1;\n// ${MK}(a): spaced -> real spacing\n`);
-      const fixed = sb.run();
+      const fixed = sb.run(['a'], { log: false }); // its Log line, written before the refusal, is still uncommitted
       assert.equal(fixed.code, 0, `${fixed.stdout}\n${fixed.stderr}`);
       assert.equal(sb.remote(), sb.local());
       assert.equal(ledgerRows(sb.brief()).length, 2);

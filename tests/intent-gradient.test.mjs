@@ -1744,6 +1744,17 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     ]) assert.ok(text.includes(need), `${EXPLORE} covers ${need}`);
   });
 
+  it('CT-IG-71 (#495): § Spike step 3 lists the checkpoint\'s exit 7 for a `## Log` with no new line, and § Promote iterate adds a Log line', async () => {
+    const text = read(EXPLORE);
+    const step3 = text.slice(text.indexOf('\n3. Explore in the worktree'), text.indexOf('\n4. Conclude'));
+    assert.ok(step3.includes("- `7`: `## Log` holds no line the branch's last commit lacks, so nothing was committed. Append the line, run it again."), 'exit 7 is listed');
+    assert.ok(step3.indexOf('- `7`:') < step3.indexOf('- anything else:'), 'before the catch-all');
+    assert.match(step3, /Restore or remove the paths it names, log that, then run the checkpoint again/, 'a re-run after exit 6 logs the removal');
+    assert.ok(text.includes('**Iterate.** One line in `## Decision log` and one in `## Log`, a checkpoint'), 'iterate\'s checkpoint carries a Log line');
+    const { EXIT } = await import('../core/scripts/explore-checkpoint.mjs');
+    assert.equal(EXIT.LOG_UNCHANGED, 7);
+  });
+
   it('CT-IG-71: the re-ground line is in both templates', () => {
     for (const t of ['core/templates/post-compact-reground.sh.tmpl', 'core/templates/post-clear-reground.sh.tmpl']) {
       assert.equal(read(t).split('\n').filter((l) => l.endsWith(REGROUND)).length, 1, t);
