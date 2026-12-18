@@ -200,6 +200,7 @@ const restComment = (body, by = SEC_APP, over = {}) => ({
   body, created_at: '2026-10-19T11:00:00Z',
   user: { login: `${by.slug}[bot]`, type: 'Bot', id: 90000 + by.id },
   performed_via_github_app: { id: by.id, slug: by.slug, name: by.slug },
+  edited: false, // from GraphQL lastEditedAt / includesCreatedEdit (mm-preflight.sh joins it in)
   ...over,
 });
 const evalRest = (comments, over = {}) =>
@@ -247,6 +248,35 @@ describe('verdict author check (engsys#220 option A)', () => {
     assert.equal(authorMismatch(restComment(body, SEC_APP, { performed_via_github_app: { id: 7, slug: 'Acme-Security' } }), securityApp('acme-security')), '');
     assert.equal(authorMismatch(restComment(body), app), '');
   });
+  it('engsys#220 review: an edited security-bot comment fails the gate, whatever its MAC; an unedited one passes', () => {
+    // the attack: the bot's FINDINGS rewritten into a validly signed PASS by a session holding the HMAC key; GitHub keeps
+    // the bot as `user` and the App as `performed_via_github_app` after the edit
+    const edited = evalRest([restComment(sign(), SEC_APP, { edited: true })]);
+    assert.deepEqual({ ok: edited.ok, state: edited.state, reason: edited.reason, exit: edited.exit }, { ok: false, state: 'invalid', reason: 'verdict_comment_edited', exit: 1 });
+    assert.equal(edited.counts.edited, 1);
+    assert.equal(evalRest([restComment(sign(), SEC_APP, { edited: true })], { require: true }).reason, 'verdict_comment_edited');
+    assert.equal(evalRest([restComment(sign())]).state, 'verified'); // positive control: edited: false
+  });
+  it('engsys#220 review: an edit cannot erase a later FINDINGS to revive an earlier PASS', () => {
+    const pass = restComment(sign({ now: () => NOW - 3600e3 }));
+    const findings = restComment(sign({ verdict: 'FINDINGS' }), SEC_APP, { edited: true });
+    const r = evalRest([pass, findings]);
+    assert.equal(r.reason, 'verdict_comment_edited');
+    assert.equal(r.ok, false);
+  });
+  it('engsys#220 review: an unreadable edit state fails closed (missing, null, a string)', () => {
+    for (const over of [{ edited: undefined }, { edited: null }, { edited: 'false' }, { edited: 0 }]) {
+      const r = evalRest([restComment(sign(), SEC_APP, over)]);
+      assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: 'verdict_edit_state_unknown' }, JSON.stringify(over));
+    }
+    const noField = restComment(sign());
+    delete noField.edited;
+    assert.equal(evalRest([noField]).reason, 'verdict_edit_state_unknown');
+    // an edited comment by another author is already not authentic: it is counted as the wrong author, not as an edit
+    const other = evalRest([restComment(sign(), FLEET_APP, { edited: true }), restComment(sign())]);
+    assert.equal(other.state, 'verified');
+    assert.equal(other.counts.edited, 0);
+  });
   it('a malformed App slug or id is refused, never turned into a check', () => {
     for (const bad of ['', 'acme-security[bot]', '-x', 'a b', null]) assert.throws(() => securityApp(bad), /not an App slug/);
     for (const bad of ['0', '-1', 'x', '1.5']) assert.throws(() => securityApp('acme-security', bad), /not a positive integer/);
@@ -255,6 +285,8 @@ describe('verdict author check (engsys#220 option A)', () => {
     const r = evaluateSecurityVerdicts({ key, repo: REPO, pr: PR, headSha: SHA, comments: [restComment(sign(), FLEET_APP)], now });
     assert.equal(r.state, 'verified');
     assert.deepEqual(Object.keys(r.counts), ['claimed', 'valid', 'stale', 'invalid', 'duplicate']);
+    // and without an App the edit state is not read at all
+    assert.equal(evaluateSecurityVerdicts({ key, repo: REPO, pr: PR, headSha: SHA, comments: [{ body: sign(), edited: true }], now }).state, 'verified');
   });
 });
 

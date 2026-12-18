@@ -61,6 +61,9 @@ case "$1 $2" in
     jq -c '.[]' "$FAKE/rules.json" ;;
   "api graphql")
     case "$*" in *"issue(number"*) exec node "$IC_STUB_JS" "$@" ;; esac
+    case "$*" in *lastEditedAt*)   # engsys#220 review: each comment's edit state, as GraphQL reports it
+      [ ! -f "$FAKE/edits-fail" ] || { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; }
+      cat "$FAKE/edits.json"; exit 0 ;; esac
     echo '{"nodes":[]}' ;;
   "api -i") exec node "$IC_STUB_JS" "$@" ;;
   "api repos/acme/app/pulls/7/files"*) [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }; cat "$FAKE/files.json" ;;
@@ -341,14 +344,23 @@ rc_is "  …a key that is set: exit 0" 0
 if [ "$OUT" = "$KEY" ]; then ok "  …printing the path"; else bad "  …printing the path" "$OUT"; fi
 
 echo "engsys#220: ready_requirements.security_verdict_app accepts a verdict only from the security App's bot"
-# rest <app slug> <app id> <body>... writes $T/comments.json: one REST comment per body, posted (as GitHub reports it) by that App's bot
+# rest <app slug> <app id> <body>... writes $T/comments.json: one REST comment per body, posted (as GitHub reports it) by that App's
+# bot, with ids 501, 502, ...; and $T/edits.json, GraphQL's edit state of each: never edited, except the 1-based positions in
+# $REST_EDITED (lastEditedAt set) and $REST_CREATED_EDIT (includesCreatedEdit), and none for the positions in $REST_UNLISTED.
 rest() {
-  local slug="$1" id="$2" arr="[]" b; shift 2
+  local slug="$1" id="$2" arr="[]" nodes="[]" b n=0; shift 2
   for b in "$@"; do
-    arr="$(jq -c --arg b "$b" --arg s "$slug" --argjson i "$id" '. + [{body:$b, created_at:"2026-10-19T10:00:00Z",
-      user:{login:($s + "[bot]"), type:"Bot", id:(90000 + $i)}, performed_via_github_app:{id:$i, slug:$s, name:$s}}]' <<<"$arr")"
+    n=$((n + 1))
+    arr="$(jq -c --arg b "$b" --arg s "$slug" --argjson i "$id" --argjson c "$((500 + n))" '. + [{id:$c, body:$b, created_at:"2026-10-19T10:00:00Z",
+      updated_at:"2026-10-19T10:00:00Z", user:{login:($s + "[bot]"), type:"Bot", id:(90000 + $i)}, performed_via_github_app:{id:$i, slug:$s, name:$s}}]' <<<"$arr")"
+    case " ${REST_UNLISTED:-} " in *" $n "*) continue ;; esac
+    local le=null ce=false
+    case " ${REST_EDITED:-} " in *" $n "*) le='"2026-10-19T11:00:00Z"' ;; esac
+    case " ${REST_CREATED_EDIT:-} " in *" $n "*) ce=true ;; esac
+    nodes="$(jq -c --argjson c "$((500 + n))" --argjson le "$le" --argjson ce "$ce" '. + [{databaseId:$c, lastEditedAt:$le, includesCreatedEdit:$ce}]' <<<"$nodes")"
   done
   printf '%s\n' "$arr" >"$T/comments.json"
+  jq -n -c --argjson n "$nodes" '{data:{repository:{pullRequest:{comments:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:$n}}}}}' >"$T/edits.json"
 }
 ACFG="$T/mm-app.yml"
 printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n  security_verdict_app: acme-security\n  security_verdict_app_id: 3001\n' "$KEY" >"$ACFG"
@@ -408,6 +420,40 @@ rest acme-security 3001 "$GOOD"; view "$GOOD"
 RC=0; OUT="$(cd "$T/acwd" && bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 --config "$KCFG" 2>&1)" || RC=$?
 rc_is "the working directory's config cannot name the security App (it would pick who a verdict is trusted from)" 0
 hasnt "  …so no author check ran" "verdict_not_from_security_app"
+echo "engsys#220 review: a security-bot verdict that was ever edited fails the gate (GitHub keeps the original author on an edit)"
+files README.md; view "$GOOD"
+REST_EDITED=1 rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "the bot's comment, edited into a validly signed PASS, is rejected" 1
+has "  …as verdict_comment_edited" "verdict_comment_edited"
+hasnt "  …never as verified" '"state": "verified"'
+grep -q 'lastEditedAt' "$T/gh.log" && ok "  …the edit state was read over GraphQL" || bad "  …the edit state was read over GraphQL" "$(tail -3 "$T/gh.log")"
+REST_CREATED_EDIT=1 rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "includesCreatedEdit alone also counts as edited" 1
+has "  …verdict_comment_edited" "verdict_comment_edited"
+FIND_SEC="$(sign "$KEY" "$HEAD_SHA" FINDINGS 'Finding: F1.' 5)"
+REST_EDITED=2 rest acme-security 3001 "$(sign "$KEY" "$HEAD_SHA" PASS 'No findings.' 60)" "$FIND_SEC"
+run --config "$ACFG"
+rc_is "an edit to a later FINDINGS cannot revive an earlier PASS" 1
+has "  …verdict_comment_edited" "verdict_comment_edited"
+REST_UNLISTED=1 rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "a comment GraphQL does not list (edit state unknown) fails closed" 1
+has "  …verdict_edit_state_unknown" "verdict_edit_state_unknown"
+rest acme-security 3001 "$GOOD"; touch "$T/edits-fail"
+run --config "$ACFG"
+rc_is "an unreadable edit state fails closed" 1
+has "  …security_verdict_comments_unreadable" "security_verdict_comments_unreadable"
+rm -f "$T/edits-fail"
+echo '{"data":null,"errors":[{"message":"x"}]}' >"$T/edits.json"
+run --config "$ACFG"
+rc_is "a GraphQL error answer fails closed" 1
+has "  …security_verdict_comments_unreadable" "security_verdict_comments_unreadable"
+rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "positive control: the same comment, never edited, passes" 0
+has "  …verified" '"state": "verified"'
 echo "engsys#220: unset everywhere, the verdict check is the one from before"
 rest acme-fleet 2002 "$GOOD"; : >"$T/gh.log"
 run --config "$KCFG"

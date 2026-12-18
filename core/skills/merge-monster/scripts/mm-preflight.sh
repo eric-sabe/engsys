@@ -63,7 +63,9 @@
 # signed_security_verdict does, and the comments are read over REST (issues/N/comments, paginated) instead of the view:
 # a `nyx-review` claim counts only when GitHub reports its author as `<slug>[bot]` (user.type Bot) and
 # performed_via_github_app is that App, on top of the HMAC above. A verdict posted with the shared fleet App token is
-# then rejected (verdictReason verdict_not_from_security_app, or no_valid_verdict when a verdict is required). They are
+# then rejected (verdictReason verdict_not_from_security_app, or no_valid_verdict when a verdict is required). A claim from the
+# security App's bot that was ever edited (GraphQL lastEditedAt), or whose edit state can't be read, fails the gate outright
+# (verdict_comment_edited, verdict_edit_state_unknown): GitHub keeps the original author on an edit. They are
 # read from the sources that may name the key file (the cwd's .claude/merge-monster.yml only when it is --config), and every
 # source that sets them must agree. Unset everywhere = the check above, unchanged. An unreadable comment list fails closed
 # (security_verdict_comments_unreadable).
@@ -533,9 +535,26 @@ if [ "$SEC_VERDICT" -eq 1 ]; then
     SV_ARGS+=(--app-slug "$CFG_APP")
     [ -z "$CFG_APP_ID" ] || SV_ARGS+=(--app-id "$CFG_APP_ID")
     "$FLEET_GH" api "repos/$REPO/issues/$PR/comments?per_page=100" --paginate 2>"$CC_WORK/comments.err" \
-      | jq -s -c 'add // [] | map({body, createdAt: .created_at, user: (.user | if . then {login, type} else null end),
-          performed_via_github_app: (.performed_via_github_app | if . then {id, slug} else null end)})' >"$CC_WORK/comments.json" 2>>"$CC_WORK/comments.err" \
+      | jq -s -c 'add // [] | map({id, body, createdAt: .created_at, user: (.user | if . then {login, type} else null end),
+          performed_via_github_app: (.performed_via_github_app | if . then {id, slug} else null end)})' >"$CC_WORK/rest-comments.json" 2>>"$CC_WORK/comments.err" \
       || sec_fail "security_verdict_comments_unreadable: $(head -n 1 "$CC_WORK/comments.err" | head -c 300)"
+    # engsys#220 review: GitHub keeps the original author and App on an edited comment, and anyone with write access can edit
+    # one, so whether each comment was ever edited comes from GraphQL (lastEditedAt, includesCreatedEdit), read AFTER the REST
+    # list so every comment in it is in this one too. REST updated_at is not used: it may move for other reasons than a body
+    # edit. Joined by id; a comment GraphQL does not list gets edited: null, which verify treats as unknown (fails closed).
+    "$FLEET_GH" api graphql --paginate -f owner="$OWNER" -f name="$NAME" -F number="$PR" -f query='
+      query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+        repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+          comments(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { databaseId lastEditedAt includesCreatedEdit } }
+        } }
+      }' 2>"$CC_WORK/edits.err" \
+      | jq -s -c '[.[] | .data.repository.pullRequest.comments.nodes[]
+          | {key: (.databaseId | tostring), value: ((.lastEditedAt != null) or (.includesCreatedEdit == true))}] | from_entries' \
+        >"$CC_WORK/edits.json" 2>>"$CC_WORK/edits.err" \
+      || sec_fail "security_verdict_comments_unreadable: the comments' edit state: $(head -n 1 "$CC_WORK/edits.err" | head -c 300)"
+    jq -c --slurpfile e "$CC_WORK/edits.json" '$e[0] as $m | map((.id | tostring) as $k | . + {edited: (if ($m | has($k)) then $m[$k] else null end)} | del(.id))' \
+      "$CC_WORK/rest-comments.json" >"$CC_WORK/comments.json" 2>>"$CC_WORK/edits.err" \
+      || sec_fail "security_verdict_comments_unreadable: joining the edit state failed"
     SV_RC=0
     SECURITY_JSON=$(node "$SV_SCRIPT" "${SV_ARGS[@]}" <"$CC_WORK/comments.json") || SV_RC=$?
   else

@@ -23,6 +23,16 @@
 // MAC, so the HMAC above becomes the second layer and the App's private key the boundary. The comments must then be
 // the REST shape (GET /repos/{o}/{r}/issues/{n}/comments); gh's GraphQL `comments` carry no App and all fail it.
 //
+// EDITED COMMENTS (engsys#220 review). GitHub keeps `user` and `performed_via_github_app` as the ORIGINAL poster
+// after an edit, and anyone with write access to the repo (the fleet App included) can edit a comment. So an author
+// check alone would accept the security bot's FINDINGS rewritten into a PASS by a session holding the HMAC key. With
+// an App configured, each comment must also carry `edited`, a boolean the caller reads from GraphQL (`lastEditedAt`
+// set, or `includesCreatedEdit`), and a claim from the security bot that was ever edited, or whose `edited` is
+// anything but `false`, fails the whole gate (verdict_comment_edited, verdict_edit_state_unknown) whatever else is
+// there: dropping only that comment would let an edit erase a later FINDINGS and revive an earlier PASS. An operator
+// clears it by deleting the edited comment; a fresh verdict then decides. Deletion itself is not detected: a deleted
+// FINDINGS no longer blocks (docs/fleet-guide.md § 6.1).
+//
 // Comment layout (the first marker keeps the existing `nyx-review` convention):
 //   <!-- nyx-review -->
 //   NYX-VERDICT: PASS | FINDINGS
@@ -223,19 +233,22 @@ export function authorMismatch(comment, app) {
  *
  * With `app` ({ slug, id? } from securityApp, engsys#220), a claim whose author is not that App's bot
  * (authorMismatch) is never authentic, whatever its MAC: it is counted in counts.wrongAuthor and treated as an
- * invalid claim (reason verdict_not_from_security_app when nothing authentic decides). Without `app` the result is
- * the same as before engsys#220, key for key.
+ * invalid claim (reason verdict_not_from_security_app when nothing authentic decides). A claim from that bot whose
+ * `edited` is not `false` (counts.edited, counts.editUnknown) fails the gate outright: verdict_comment_edited or
+ * verdict_edit_state_unknown, exit 1, whatever else the comments hold. Without `app` the result is the same as before
+ * engsys#220, key for key.
  */
 export function evaluateSecurityVerdicts({ key, repo, pr, headSha, comments, require = false, now = () => Date.now(), maxAgeSec = DEFAULT_MAX_AGE_SEC, app = null }) {
   if (!SHA_RE.test(String(headSha ?? '').toLowerCase())) return { ok: false, state: 'error', reason: 'head_sha_unknown', exit: 1, counts: {} };
   const counts = { claimed: 0, valid: 0, stale: 0, invalid: 0, duplicate: 0 };
-  if (app) counts.wrongAuthor = 0;
+  if (app) Object.assign(counts, { wrongAuthor: 0, edited: 0, editUnknown: 0 });
   const nonces = new Set();
   let latest = null;
   for (const c of Array.isArray(comments) ? comments : []) {
     if (!claimsNyxReview(c?.body)) continue;
     counts.claimed += 1;
     if (app && authorMismatch(c, app)) { counts.wrongAuthor += 1; continue; } // engsys#220: never authentic, MAC or not
+    if (app && c.edited !== false) { counts[c.edited === true ? 'edited' : 'editUnknown'] += 1; continue; } // engsys#220 review
     const r = checkVerdictBody({ key, repo, pr, headSha, body: c.body, now, maxAgeSec });
     if (r.nonce === undefined) { counts.invalid += 1; continue; } // MAC did not verify
     if (nonces.has(r.nonce)) { counts.duplicate += 1; continue; } // a re-post of an authentic body
@@ -243,6 +256,9 @@ export function evaluateSecurityVerdicts({ key, repo, pr, headSha, comments, req
     counts[r.state] += 1;
     if (!latest || r.ts > latest.ts || (r.ts === latest.ts && r.verdict === 'FINDINGS')) latest = r;
   }
+  // engsys#220 review: an edited (or unknown) security-bot claim fails the gate before anything else decides
+  if (app && counts.edited > 0) return { ok: false, state: 'invalid', reason: 'verdict_comment_edited', exit: 1, counts };
+  if (app && counts.editUnknown > 0) return { ok: false, state: 'invalid', reason: 'verdict_edit_state_unknown', exit: 1, counts };
   if (latest?.verdict === 'FINDINGS') {
     return {
       ok: false,
