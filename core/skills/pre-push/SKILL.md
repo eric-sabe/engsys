@@ -138,7 +138,7 @@ Actions to create and approve pull requests" and comments when that setting is m
 
 Workflow:
 
-1. Run a local code review with the built-in `/code-review` skill → fix Critical + Warning → re-run clean
+1. Run a local code review with the built-in `/code-review` skill → fix Critical + Warning → re-run once (two passes at most; list what remains in the PR body)
 2. The pre-push gate runs on your diff → push branch
 3. `gh pr create --draft` → cheap CI (build/lint/test only) → persist the local review findings as a PR comment
 4. Mark **Ready for review** → full matrices fire

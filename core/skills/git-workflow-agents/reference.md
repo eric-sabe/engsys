@@ -218,8 +218,9 @@ git diff --stat main...HEAD      # summary stats
 
 - **Multiple worktrees for one issue?** No — one issue, one worktree. Use commits to checkpoint and
   share progress.
-- **Committed in the main checkout by mistake?** Note the hash, `git reset --hard origin/main` in the
-  main checkout, then `git cherry-pick <hash>` in the worktree.
+- **Committed in the main checkout by mistake?** Note the hash, run `git cherry-pick <hash>` in the
+  worktree, then report the commit on the local `main` to the operator and stop. Never reset the main
+  checkout: what happens to that commit there is the operator's call.
 - **Run the same service in two worktrees at once?** Yes, but assign different ports (e.g. via a
   `PORT` env var) to avoid collisions.
 - **Worktrees for small fixes?** Only when isolation/parallelism justifies the setup overhead;

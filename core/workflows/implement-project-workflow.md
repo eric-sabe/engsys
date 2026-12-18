@@ -154,6 +154,7 @@ Stop and report to the operator if any of these fire mid-loop:
 - The pre-push gate fails and the fix isn't obvious within ~15 min of work.
 - A material review finding requires product/architecture judgment.
 - Any destructive or non-routine action would be needed (force push beyond `--force-with-lease` on the agent branch, `git reset --hard`, removing unrelated files).
+- The local default branch is ahead of `refs/remotes/origin/<default>`: report its extra commits and stop.
 - Three consecutive autonomous phases complete without a manual operator check-in — courtesy pause.
 
 ---
