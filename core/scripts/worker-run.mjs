@@ -1158,9 +1158,28 @@ try {
 }
 const run = contained.result;
 
+// Token usage by billing class (engsys#450), when the adapter reports it. Only the six known fields are kept, so an
+// adapter's result cannot put other keys or large values into the log row: token counts and turns as non-negative
+// integers, cost_usd as a non-negative number, anything else null. cost_usd is the claude CLI's price for the model
+// from Anthropic's API price table: on a subscription (OAuth) login it is the equivalent API price, not a charge, and
+// for a provider that remaps the CLI to another vendor's model (deepseek) it prices the wrong model. So it is kept for
+// the anthropic provider only, and logged as null for every other.
+const USAGE_COUNTS = ['input', 'cache_write', 'cache_read', 'output', 'turns'];
+const PRICES_OWN_MODEL = new Set(['anthropic']);
+const usage =
+	run && typeof run.usage === 'object' && run.usage !== null
+		? {
+				...Object.fromEntries(USAGE_COUNTS.map((k) => [k, Number.isSafeInteger(run.usage[k]) && run.usage[k] >= 0 ? run.usage[k] : null])),
+				cost_usd:
+					PRICES_OWN_MODEL.has(provider) && typeof run.usage.cost_usd === 'number' && Number.isFinite(run.usage.cost_usd) && run.usage.cost_usd >= 0
+						? run.usage.cost_usd
+						: null,
+			}
+		: null;
+
 function logRun(exit, extra = {}) {
 	try {
-		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra };
+		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra, ...(usage ? { usage } : {}) };
 		const fd = openLog(fsc.O_WRONLY | fsc.O_APPEND | fsc.O_CREAT);
 		if (fd === null) {
 			console.error(`worker-run: the dispatch log ${logPath} is not a regular file with one link (or tmp/ is not a directory); this run's row was not written.`);
