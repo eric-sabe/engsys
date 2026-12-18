@@ -1,6 +1,6 @@
 ---
 name: llm-structured-outputs
-description: "Cross-provider reference for LLM structured outputs with Claude 5.5 (Opus 5.5 / Sonnet 5.5 / Haiku 5.5) + Opus 4.8 (security) + Fable 5.1, OpenAI GPT-6 / 6.1 (Astra / 6.1 Sol / Luna), Gemini 4 Argon / 3.8 Flash, DeepSeek V4 Pro / V4.1 Flash, and Grok 4.7. Use when implementing json_schema constrained decoding, writing Zod 4 schemas for LLM APIs, building multi-provider abstractions, or debugging schema compliance failures."
+description: "Cross-provider reference for LLM structured outputs with Claude 5.5 (Opus 5.5 / Sonnet 5.5 / Haiku 5.5) + Opus 4.8 (security) + Fable 5.2, OpenAI GPT-6 / 6.1 (Astra / 6.1 Sol / Luna), Gemini 4 Argon / 3.8 Flash, DeepSeek V4 Pro / V4.1 Flash, and Grok 4.7. Use when implementing json_schema constrained decoding, writing Zod 4 schemas for LLM APIs, building multi-provider abstractions, or debugging schema compliance failures."
 ---
 
 # LLM Structured Outputs
@@ -23,7 +23,7 @@ All five frontier providers support **constrained decoding**: you send a JSON Sc
 
 | Provider                                         | Flagship Models (Oct 2026)                                       | API Field                             | Type Value          |
 | ------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------- | ------------------- |
-| Anthropic Claude 5.5 / 4.8 (security)            | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-4-8`, `claude-fable-5-1` | `output_config.format` | `"json_schema"` |
+| Anthropic Claude 5.5 / 4.8 (security)            | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-4-8`, `claude-fable-5-2` | `output_config.format` | `"json_schema"` |
 | OpenAI GPT-6 / 6.1 (Responses API)               | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna`                       | `text.format`                         | `"json_schema"`     |
 | OpenAI GPT-6 / 6.1 (Chat Completions)            | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna`                       | `response_format`                     | `"json_schema"`     |
 | Google Gemini 4 Argon / 3.8 Flash                | `gemini-4-argon`, `gemini-3.8-flash`                             | `generationConfig.responseJsonSchema` | N/A (schema object) |
@@ -38,7 +38,7 @@ All five frontier providers support **constrained decoding**: you send a JSON Sc
 
 ```typescript
 const response = await anthropic.messages.create({
-  model: "claude-sonnet-5-5", // or "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-8" (security), "claude-fable-5-1"
+  model: "claude-sonnet-5-5", // or "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-8" (security), "claude-fable-5-2"
   max_tokens: 4096,
   messages: [{ role: "user", content: prompt }],
   output_config: {
