@@ -21,7 +21,7 @@ Cross-provider reference for schema-constrained JSON decoding with all major fro
 
 All five frontier providers support **constrained decoding**: you send a JSON Schema and the model is constrained at the token level to produce compliant JSON.
 
-| Provider                                         | Flagship Models (Oct 2026)                                       | API Field                             | Type Value          |
+| Provider                                         | Flagship Models                                                  | API Field                             | Type Value          |
 | ------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------- | ------------------- |
 | Anthropic Claude 5.5 / 4.8 (security)            | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-4-8`, `claude-fable-5-2` | `output_config.format` | `"json_schema"` |
 | OpenAI GPT-6 / 6.1 (Responses API)               | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna`                       | `text.format`                         | `"json_schema"`     |
