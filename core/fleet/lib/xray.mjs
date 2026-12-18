@@ -167,6 +167,87 @@ function formatAge(isoOrEpochMs, nowMs = Date.now()) {
 // Monster YAML Config & Transcript / Subagent Parsers
 // ---------------------------------------------------------------------------
 
+// The monsters' rotation default: MONSTER_ROTATE_DEFAULT in core/lib/monster.sh (engsys#456). xray.test.mjs
+// reads that file and fails when the two disagree.
+export const MONSTER_ROTATE_DEFAULT = 200_000;
+
+// Strip leading zeros from a digit string, as monster.sh's `${v#"${v%%[!0]*}"}` does ("000" becomes "").
+const stripZeros = (s) => s.replace(/^0+/, '');
+
+/**
+ * The rotation threshold a monster's heartbeat uses, as monster_rotate_tokens in core/lib/monster.sh computes it
+ * (engsys#471): a configured non-negative integer (0 = off), else MONSTER_ROTATE_DEFAULT or 70% of the
+ * compaction window when that is smaller. A configured value at or above the window clamps to 70% of the
+ * window. A non-integer value, or one longer than 12 digits, gives the default; a window that is not an
+ * integer, is 0 or is longer than 12 digits is ignored.
+ */
+export function rotateThreshold(configured, compactWindow) {
+  let win = typeof compactWindow === 'number' ? String(compactWindow) : compactWindow;
+  win = typeof win === 'string' && /^[0-9]+$/.test(win) ? stripZeros(win) : '';
+  if (win.length > 12) win = '';
+  const winN = win ? Number(win) : 0;
+  let def = MONSTER_ROTATE_DEFAULT;
+  if (winN && Math.floor((winN * 7) / 10) < def) def = Math.floor((winN * 7) / 10);
+  const cfg = typeof configured === 'number' ? String(configured) : configured;
+  if (typeof cfg !== 'string' || cfg === '' || !/^[0-9]+$/.test(cfg)) return def;
+  const v = stripZeros(cfg);
+  if (v === '') return 0;
+  if (v.length > 12) return def;
+  if (winN && Number(v) >= winN) return Math.floor((winN * 7) / 10);
+  return Number(v);
+}
+
+// Each monster role's skill (named in its roster prompt) and the session-name suffixes it runs under: the
+// scaffold roster (core/fleet/scaffold/fleet/roster.tmpl) names them <ns>-mm, <ns>-maintain and <ns>-broker.
+const MONSTER_ROLES = [
+  { role: 'merge', skill: 'merge-monster', suffixes: ['merge', 'mm'] },
+  { role: 'maintain', skill: 'maintenance-monster', suffixes: ['maintain'] },
+  { role: 'e2e', skill: 'resource-broker', suffixes: ['e2e', 'broker'] },
+];
+
+// True when a roster prompt invokes the skill (`/engsys:merge-monster ...`, or `/merge-monster` with no plugin
+// prefix), not when it only mentions the name.
+const invokesSkill = (prompt, skill) => new RegExp(`^\\s*/(?:[\\w.-]+:)?${skill}(?:\\s|$)`).test(prompt || '');
+
+/**
+ * The monster role a session runs: from its roster line's prompt when the roster lists it, else from its name
+ * (`<ns>-mm`, `<ns>-merge`, `merge`, ...). Null for any other session.
+ */
+function roleForSession(ctx, name) {
+  if (!name) return null;
+  const line = ctx.rosterSessions?.find((r) => r.name === name);
+  if (line) {
+    const byPrompt = MONSTER_ROLES.find((m) => invokesSkill(line.prompt, m.skill));
+    if (byPrompt) return byPrompt.role;
+  }
+  const bySuffix = MONSTER_ROLES.find((m) => m.suffixes.some((x) => name === x || name.endsWith(`-${x}`)));
+  return bySuffix ? bySuffix.role : null;
+}
+
+/**
+ * Whether a session belongs to this fleet, whose pin's monster configs xray read: its roster lists it, or its
+ * name is exactly `<namespace>-<monster suffix>` (`acme-mm`; another fleet's `acme-staging-mm` is not). The
+ * sessions directory is host-wide, so another fleet's sessions are there too. With neither a roster nor a
+ * namespace to go by, every session counts as this fleet's.
+ */
+function sessionInFleet(ctx, name) {
+  const roster = ctx.rosterSessions || [];
+  if (roster.length === 0 && !ctx.namespace) return true;
+  if (roster.some((r) => r.name === name)) return true;
+  return Boolean(ctx.namespace) && MONSTER_ROLES.some((m) => m.suffixes.some((x) => name === `${ctx.namespace}-${x}`));
+}
+
+/** The rotation threshold for a monster role: its configured value, else the default (also for no role). 0 = off. */
+function roleRotateThreshold(ctx, role) {
+  const m = role ? ctx.monsterConfigs?.[role] : null;
+  return m ? m.rotateContextTokens : rotateThreshold('', ctx.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+}
+
+/** The rotation threshold for a session: this fleet's config for its monster role, else the default. */
+function sessionRotateThreshold(ctx, name) {
+  return roleRotateThreshold(ctx, sessionInFleet(ctx, name) ? roleForSession(ctx, name) : null);
+}
+
 /** Read simple scalar and one-level nested keys from a monster YAML file. */
 export function parseMonsterYaml(file, home = os.homedir()) {
   const out = {};
@@ -480,12 +561,14 @@ export function resolveContext(options = {}) {
       ledgerIssue: parsed.ledger_issue ? Number(parsed.ledger_issue) : null,
       heartbeatMinutes: parsed.heartbeat_minutes ? Number(parsed.heartbeat_minutes) : 15,
       staleLockMinutes: parsed.stale_lock_minutes ? Number(parsed.stale_lock_minutes) : 45,
-      rotateContextTokens: parsed.rotate_context_tokens ? Number(parsed.rotate_context_tokens) : 150_000,
+      rotateContextTokens: rotateThreshold(parsed.rotate_context_tokens, env.CLAUDE_CODE_AUTO_COMPACT_WINDOW),
     };
   }
 
   // Parse roster.tmpl & supervisor.conf.tmpl if present
   let tmuxSession = env.TMUX_SESSION || fleetConf.TMUX_SESSION || '';
+  let namespace = fleetConf.NAMESPACE || '';
+  let rosterNamespace = '';
   const rosterSessions = [];
   const rosterPath = fleetRepo ? path.join(fleetRepo, 'fleet', 'roster.tmpl') : null;
   if (rosterPath && fs.existsSync(rosterPath)) {
@@ -494,8 +577,15 @@ export function resolveContext(options = {}) {
       if (!line || line.startsWith('#')) continue;
       if (line.startsWith('TMUX_SESSION=') && !tmuxSession) {
         tmuxSession = line.split('=')[1].replace(/#.*$/, '').trim();
-      } else if (line.startsWith('NAMESPACE=') && !tmuxSession) {
-        tmuxSession = line.split('=')[1].replace(/#.*$/, '').trim();
+      } else if (line.startsWith('NAMESPACE=')) {
+        // The first NAMESPACE= line, as the launcher's fleet_roster_header reads it; an empty one keeps
+        // fleet.conf's NAMESPACE.
+        const ns = line.split('=')[1].replace(/#.*$/, '').trim();
+        if (ns && !rosterNamespace) {
+          rosterNamespace = ns;
+          namespace = ns;
+          if (!tmuxSession) tmuxSession = ns;
+        }
       } else if (/^[a-z0-9-]+\|/.test(line)) {
         const [name, workdir, prompt, flags, envFile] = line.split('|');
         rosterSessions.push({ name, workdir, prompt, flags, envFile: envFile || '' });
@@ -530,6 +620,7 @@ export function resolveContext(options = {}) {
     federationFile,
     logDir,
     tmuxSession,
+    namespace,
     fleetConfFile,
     localConfFile,
     fleetConf,
@@ -1052,15 +1143,19 @@ export function inspectModelsAndSessions(ctx) {
         const ts = parseTranscriptSummary(rec.transcript_path);
         if (ts) {
           if (ts.model) modelDesc = `@${ts.model}`;
+          // 0 = rotation off: the label carries no threshold and the session is never flagged. Flagged only past the
+          // threshold, as monster_rotation_status rotates only past it (-gt).
+          const threshold = sessionRotateThreshold(ctx, rec.session);
+          const of = threshold > 0 ? `/${Math.round(threshold / 1000)}k` : '';
           if (ts.contextTokens !== null) {
             const k = Math.round(ts.contextTokens / 1000);
-            tokDesc = `${k}k/150k tok`;
-            if (ts.contextTokens >= 150_000) {
-              highContextSessions.push({ session: rec.session, tokens: ts.contextTokens });
+            tokDesc = `${k}k${of} tok`;
+            if (threshold > 0 && ts.contextTokens > threshold) {
+              highContextSessions.push({ session: rec.session, tokens: ts.contextTokens, threshold });
             }
           } else {
             const est = Math.round(ts.fileBytes / 4);
-            tokDesc = `~${Math.round(est / 1000)}k/150k tok`;
+            tokDesc = `~${Math.round(est / 1000)}k${of} tok`;
           }
         }
       }
@@ -1828,15 +1923,14 @@ export function inspectSessionDeepDive(ctx) {
     );
     sessionName = fromRoster ? fromRoster.name : `keystone-${role}`;
   }
-  if (!role && sessionName) {
-    if (sessionName.endsWith('-merge') || sessionName === 'merge') role = 'merge';
-    else if (sessionName.endsWith('-maintain') || sessionName === 'maintain') role = 'maintain';
-    else if (sessionName.endsWith('-e2e') || sessionName === 'e2e') role = 'e2e';
-  }
+  // An explicit --role names this fleet's monster; a --session name goes through the roster and namespace.
+  const rotateThresholdFor = role ? roleRotateThreshold(ctx, role) : sessionRotateThreshold(ctx, sessionName);
+  if (!role && sessionName) role = roleForSession(ctx, sessionName);
 
   const deep = {
     session: sessionName,
     role: role || 'interactive',
+    rotateThreshold: rotateThresholdFor,
     tmux: null,
     transcriptRecord: null,
     transcriptSummary: null,
@@ -2154,7 +2248,7 @@ export function synthesizeDiagnoses(ctx, sections, sessionDeepDive) {
         for (const hc of item.meta.highContextSessions) {
           diagnoses.push({
             severity: 'warn',
-            symptom: `Session '${hc.session}' context window is at ${Math.round(hc.tokens / 1000)}k tokens (>= 150k rotation threshold)`,
+            symptom: `Session '${hc.session}' context window is at ${Math.round(hc.tokens / 1000)}k tokens (past the ${Math.round(hc.threshold / 1000)}k rotation threshold)`,
             cause: 'Session has exceeded rotate_context_tokens. If it is a monster, rotation waits until no subagent is running in agents.tsv and <state_dir>/active is empty.',
             remediation: `Inspect session details: fleet xray --session ${hc.session}`,
           });
@@ -2340,13 +2434,18 @@ export function formatXrayReport(report, options = {}) {
 
     if (d.transcriptSummary) {
       const ts = d.transcriptSummary;
-      const rotThresh = d.monster?.rotateContextTokens || 150_000;
-      const pct = ts.contextTokens !== null ? `${Math.round((ts.contextTokens / rotThresh) * 100)}%` : '?';
+      const rotThresh = d.rotateThreshold ?? MONSTER_ROTATE_DEFAULT;
+      const ctxDesc =
+        ts.contextTokens === null
+          ? `~${Math.round(ts.fileBytes / 4).toLocaleString()} tok`
+          : rotThresh > 0
+            ? `${ts.contextTokens.toLocaleString()} / ${rotThresh.toLocaleString()} tok (${Math.round((ts.contextTokens / rotThresh) * 100)}%)`
+            : `${ts.contextTokens.toLocaleString()} tok (rotation off)`;
       lines.push(
         `  Transcript:  ${ts.transcriptPath} (last turn ${formatAge(ts.lastTurnAt)}, branch=${ts.gitBranch || '?'})`,
       );
       lines.push(
-        `  Model/Ctx:   model=${ts.model || '?'} (effort=${ts.effort || '?'}), context=${ts.contextTokens !== null ? `${ts.contextTokens.toLocaleString()} / ${rotThresh.toLocaleString()} tok (${pct})` : `~${Math.round(ts.fileBytes / 4).toLocaleString()} tok`}`,
+        `  Model/Ctx:   model=${ts.model || '?'} (effort=${ts.effort || '?'}), context=${ctxDesc}`,
       );
       if (ts.recentTools.length > 0) {
         lines.push(`  Recent Tool Calls (${ts.recentTools.length}):`);
