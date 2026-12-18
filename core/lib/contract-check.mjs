@@ -5,15 +5,17 @@
 // and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
-import { hermeticGit as hermeticGitRaw, historyLockedEnv } from './git-env.mjs';
+import { hermeticGit as hermeticGitRaw, historyLockedEnv, scrubbedGitEnv } from './git-env.mjs';
 // Every git call here runs with fsmonitor and hooks off (engsys#367): worker-run calls this on a worktree a worker has
 // just written, and a core.fsmonitor or core.hooksPath it set must not run a command as the operator. Each call also
 // gets the history lock (NO_REPLACE below, #442): no replace refs, grafts, shallow file or commit-graph. A call's own
 // env is merged over it.
 const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
 const hermeticGit = (cwd, args, opts = {}) => hermeticGitRaw(cwd, [...GIT_HARDEN, ...args], { ...opts, env: { ...NO_REPLACE(), ...(opts.env ?? {}) } });
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMainEntry } from './is-main.mjs';
 import { exitAfterFlush } from './exit-after-flush.mjs';
@@ -1170,6 +1172,26 @@ const NO_REPLACE = () => {
 };
 
 /**
+ * Why the objects that `git diff --name-only <baseRef>...<head>` reads cannot be trusted, or null when every one of them
+ * re-hashes to its id (#447). git does not re-hash a loose object it reads, so a forged root tree or subtree changes the
+ * file list, and a forged ancestor commit that names an extra parent moves the merge base past an undeclared file. The
+ * shared helper git-verify-objects.sh (the pre-push guard carries a copy of it) re-hashes both commits, each merge base,
+ * every commit on the walk down to the merge bases, and every tree on the diff path, with the history lock on; its git
+ * commands read objects only, so no hook or fsmonitor runs. The name-only diff reads no blob. `baseRef` must already
+ * have passed baseRefProblem.
+ */
+const VERIFY_OBJECTS = fileURLToPath(new URL('./git-verify-objects.sh', import.meta.url));
+export function diffObjectsProblem(repoRoot, baseRef, head = 'HEAD') {
+  try {
+    execFileSync('bash', [VERIFY_OBJECTS, 'diff', baseRef, head], { cwd: repoRoot, env: { ...scrubbedGitEnv(process.env), ...NO_REPLACE() }, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+    return null;
+  } catch (e) {
+    const why = String(e?.stderr ?? '').trim().split('\n')[0].replace(/^git-verify-objects: /, '');
+    return why || `git-verify-objects.sh failed: ${String(e?.message || e).split('\n')[0]}`;
+  }
+}
+
+/**
  * Why `ref` is not acceptable as a base, or null when it is. A base is a full commit SHA or a fully qualified
  * `refs/...` name, never a short name: `origin/main` resolves through git's DWIM order, so a tag, a local branch,
  * a `$GIT_DIR/origin/main` file or `refs/origin/main` named the same would stand in for the remote-tracking ref.
@@ -1493,11 +1515,15 @@ export function verifyContract({
   let undeclaredTouches = [];
   const unboundedTouches = []; // changed files no touches glob covers and at least one could not be checked (#378)
   let unjustifiedTouches = []; // undeclared touches no co-commit justification section names (#387)
+  let objectsProblem = null; // set when the objects of base...HEAD do not re-hash (#447): no diff of it is read
   if (!start) {
     files = changedFiles;
     if (!Array.isArray(files) && baseRefProblem(baseRef)) {
       // Never hand git an option-like or short ref: `--output=<path>` would write a file, a short name can be shadowed.
       errors.push(`invalid base ref ${JSON.stringify(String(baseRef).slice(0, 120))}: ${baseRefProblem(baseRef)}`);
+      files = [];
+    } else if (!Array.isArray(files) && (objectsProblem = diffObjectsProblem(repoRoot, baseRef))) {
+      errors.push(`objects_unverified: ${objectsProblem}. The undeclared-touch check reads ${baseRef}...HEAD from this clone's object store, which does not hold what those ids name, so it is not run; the CI guard, on a fresh checkout, still applies. Check the store with git fsck, or run the check in a fresh clone.`);
       files = [];
     } else if (!Array.isArray(files)) {
       try {
@@ -1532,7 +1558,7 @@ export function verifyContract({
     // that issue's. Both sides of a rename count: a diff git computed here is re-listed without rename detection.
     if (bugIssues.length) {
       let paths = files;
-      if (!Array.isArray(changedFiles) && baseRef && !baseRefProblem(baseRef)) {
+      if (!Array.isArray(changedFiles) && baseRef && !baseRefProblem(baseRef) && !objectsProblem) {
         try {
           paths = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER }).split('\0').filter(Boolean);
         } catch (e) {

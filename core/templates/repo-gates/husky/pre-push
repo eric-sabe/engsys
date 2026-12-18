@@ -31,7 +31,10 @@
 #             commits and is not checked. If the merge base cannot be computed,
 #             the push is refused. Grafts, replace refs, a shallow file and the
 #             commit-graph are off, so none can move the merge base past a
-#             control path. In a real shallow clone (a CI checkout with
+#             control path, and every commit and tree that the merge base and
+#             the diff read is re-hashed first (git trusts a loose object
+#             without checking its id): a forged object refuses the push. In a
+#             real shallow clone (a CI checkout with
 #             fetch-depth 1) the history is cut off, so a tag push, a push whose
 #             source is not refs/heads/*, and a contained push are refused there
 #             (see the README: fetch-depth: 0, or HUSKY=0 for CI pushes). This
@@ -124,6 +127,131 @@ is_control_path() {
   return 1
 }
 ascii_lower() { printf '%s' "$1" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'; }
+
+# git does not re-hash an object it reads from the local store, so a forged loose tree (another tree's content under
+# a commit's root tree id) changes what a diff lists, and a forged ancestor commit that names an extra parent moves a
+# merge base. Before the control-path rule trusts a diff, and before a merge-base --is-ancestor answer drops a
+# branch's names, every object that answer or diff read is re-hashed. The block below is a copy of
+# core/lib/git-verify-objects.sh in the engsys checkout (its header explains the method); keep the two identical.
+# BEGIN git-verify-objects
+gvo_git() {
+  (
+    unset GIT_TEST_COMMIT_GRAPH
+    export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow
+    exec git -c core.commitGraph=false "$@"
+  )
+}
+gvo_is_oid() { case "$1" in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]; }
+# gvo_commit <rev>: the full id of the commit <rev> names, or exit 2 with the reason. rev-parse parses the commit.
+gvo_commit() {
+  local c
+  c="$(gvo_git rev-parse -q --verify --end-of-options "$1^{commit}" 2>/dev/null)"
+  if ! gvo_is_oid "$c"; then
+    printf 'cannot read the commit %q (missing, or its object does not hash to its id)\n' "$1"
+    return 2
+  fi
+  printf '%s\n' "$c"
+}
+# gvo_walk <dir> <from> <to>...: append to <dir>/objects every commit on the walk from <from> down to the commits <to>,
+# and fail (1) unless each <to> other than <from> is a parent of a commit on that walk. When those commits re-hash,
+# each <to> is then a real ancestor of <from>: the walk reaches a commit only through parents that the re-hashed
+# commits name.
+gvo_walk() {
+  local d="$1" from="$2" to
+  shift 2
+  gvo_git rev-list --boundary "$from" --not "$@" >"$d/walk" 2>/dev/null || {
+    printf 'cannot list the commits between %s and %s\n' "$from" "$*"
+    return 2
+  }
+  grep -v '^-' "$d/walk" >>"$d/objects"
+  for to in "$@"; do
+    [ "$to" = "$from" ] && continue
+    grep -qx -- "-$to" "$d/walk" || {
+      printf 'the history from %s does not reach %s through the commits it lists\n' "$from" "$to"
+      return 1
+    }
+  done
+  return 0
+}
+# gvo_rehash <dir>: re-hash every object listed in <dir>/objects (see the header).
+gvo_rehash() {
+  local d="$1" bad
+  LC_ALL=C sort -u "$d/objects" >"$d/want" || { echo 'cannot sort the object list'; return 2; }
+  gvo_git -c pack.compression=0 pack-objects -q --stdout --window=0 <"$d/want" >"$d/check.pack" 2>"$d/err" || {
+    printf 'cannot read the objects to re-hash them: %s\n' "$(head -n 1 "$d/err")"
+    return 2
+  }
+  gvo_git index-pack -o "$d/check.idx" "$d/check.pack" >/dev/null 2>"$d/err" || {
+    printf 'cannot re-hash the objects: %s\n' "$(head -n 1 "$d/err")"
+    return 2
+  }
+  gvo_git show-index <"$d/check.idx" 2>/dev/null | awk '{ print $2 }' | LC_ALL=C sort -u >"$d/got"
+  bad="$(LC_ALL=C comm -23 "$d/want" "$d/got" | head -n 1)"
+  if [ -n "$bad" ]; then
+    printf 'the object %s does not hash to its id (a forged or corrupt object in the local store)\n' "$bad"
+    return 1
+  fi
+  [ -s "$d/got" ] || { echo 'the re-hash listed no objects'; return 2; }
+  return 0
+}
+gvo_diff_in() { # <dir> <blobs 0|1> <base> <tip>
+  local d="$1" blobs="$2" base tip mbs mb root rc
+  base="$(gvo_commit "$3")" || { printf '%s\n' "$base"; return 2; }
+  tip="$(gvo_commit "$4")" || { printf '%s\n' "$tip"; return 2; }
+  mbs="$(gvo_git merge-base --all "$base" "$tip" 2>/dev/null)"
+  [ -n "$mbs" ] || { printf 'cannot compute the merge base of %s and %s\n' "$base" "$tip"; return 2; }
+  for mb in $mbs; do gvo_is_oid "$mb" || { echo 'git merge-base printed something other than a commit id'; return 2; }; done
+  printf '%s\n' "$base" "$tip" $mbs >"$d/objects"
+  # shellcheck disable=SC2086 # one argument per merge base
+  gvo_walk "$d" "$base" $mbs || return $?
+  # shellcheck disable=SC2086
+  gvo_walk "$d" "$tip" $mbs || return $?
+  for mb in $mbs "$tip"; do
+    root="$(gvo_git cat-file commit "$mb" 2>/dev/null | sed -n '1s/^tree //p')"
+    gvo_is_oid "$root" || { printf 'cannot read the root tree of %s\n' "$mb"; return 2; }
+    printf '%s\n' "$root" >>"$d/objects"
+  done
+  for mb in $mbs; do
+    gvo_git diff-tree -r -t --no-renames "$mb" "$tip" >"$d/diff" 2>/dev/null || {
+      printf 'cannot diff %s against %s\n' "$mb" "$tip"
+      return 2
+    }
+    # :<old mode> <new mode> <old id> <new id> <status>TAB<path>; trees, and with --blobs the files' blobs, either side.
+    awk -v blobs="$blobs" -F '\t' '{
+      split($1, f, " "); sub(/^:/, "", f[1])
+      if (f[1] == "040000" || (blobs == 1 && f[1] ~ /^1(00644|00755|20000)$/)) if (f[3] !~ /^0+$/) print f[3]
+      if (f[2] == "040000" || (blobs == 1 && f[2] ~ /^1(00644|00755|20000)$/)) if (f[4] !~ /^0+$/) print f[4]
+    }' "$d/diff" >>"$d/objects" || { echo 'cannot read the diff'; return 2; }
+  done
+  gvo_rehash "$d"; rc=$?
+  return $rc
+}
+gvo_ancestor_in() { # <dir> <ancestor> <descendant>
+  local d="$1" anc desc
+  anc="$(gvo_commit "$2")" || { printf '%s\n' "$anc"; return 2; }
+  desc="$(gvo_commit "$3")" || { printf '%s\n' "$desc"; return 2; }
+  printf '%s\n' "$anc" "$desc" >"$d/objects"
+  gvo_walk "$d" "$desc" "$anc" || return $?
+  gvo_rehash "$d"
+}
+# verify_diff_objects [--blobs] <base> <tip>, verify_ancestor_objects <ancestor> <descendant>: see the header. Exit 0,
+# 1 or 2; on 1 or 2 the reason is printed on stdout (one line), for a caller that captures it.
+verify_diff_objects() {
+  local blobs=0 d rc
+  if [ "${1:-}" = --blobs ]; then blobs=1; shift; fi
+  d="$(mktemp -d "${TMPDIR:-/tmp}/git-verify-objects.XXXXXX")" || { echo 'cannot create a temporary directory'; return 2; }
+  gvo_diff_in "$d" "$blobs" "$1" "$2"; rc=$?
+  rm -rf "$d"
+  return $rc
+}
+verify_ancestor_objects() {
+  local d rc
+  d="$(mktemp -d "${TMPDIR:-/tmp}/git-verify-objects.XXXXXX")" || { echo 'cannot create a temporary directory'; return 2; }
+  gvo_ancestor_in "$d" "$1" "$2"; rc=$?
+  rm -rf "$d"
+  return $rc
+}
+# END git-verify-objects
 
 # This worktree's branch. `symbolic-ref -q` exits 1 on a detached HEAD; anything else is an unreadable repo.
 HEAD_REF="$(git symbolic-ref -q HEAD 2>/dev/null)"; hrc=$?
@@ -248,7 +376,21 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
         elif resolve_default; then
           has_base="$DEFAULT_TIP"
         fi
-        if [ -z "$has_base" ] || ! git merge-base --is-ancestor "$lsha" "$has_base" 2>/dev/null; then
+        # "Already has it" holds only when the walk from has_base down to the pushed commit re-hashes (a forged
+        # ancestor commit could name it as a parent). Otherwise the push is refused.
+        anc=1
+        if [ -n "$has_base" ] && git merge-base --is-ancestor "$lsha" "$has_base" 2>/dev/null; then
+          why="$(verify_ancestor_objects "$lsha" "$has_base")"; vrc=$?
+          if [ "$vrc" = 2 ] && [ -n "$SHALLOW" ]; then
+            refuse "cannot check the history that holds commit $(q "$lsha"): $SHALLOW_HINT"
+            continue
+          elif [ "$vrc" != 0 ]; then
+            refuse "cannot trust the history that holds commit $(q "$lsha"): $why"
+            continue
+          fi
+          anc=0
+        fi
+        if [ "$anc" != 0 ]; then
           # Captured first: a failed listing must refuse, never read as "no branch holds it".
           if tips="$(git for-each-ref --format='%(refname)' --contains "$lsha" refs/heads/ refs/remotes/ 2>/dev/null)"; then
             while IFS= read -r b; do
@@ -302,6 +444,8 @@ while IFS=' ' read -r lref lsha rref rsha extra || [ -n "${lref:-}" ]; do
       refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"): $SHALLOW_HINT"
     elif [ "$crc" != 0 ]; then
       refuse "NA-IG-8: cannot compute the merge base of $(q "$contained") with the default branch $(q "$DEFAULT"); refusing rather than checking an empty diff"
+    elif ! why="$(verify_diff_objects "$DEFAULT_TIP" "$lsha")"; then
+      refuse "NA-IG-8: cannot trust the objects the control-path check of $qc reads: $why"
     elif [ -n "$hits" ]; then
       while IFS= read -r h; do
         case "$h" in
