@@ -913,6 +913,12 @@ if [ "$SBX" = 1 ]; then
   check "  …its log row says outcome timed_out, with the limit" row_ok "$LOG450" 'assert.equal(row.exit, 2); assert.equal(row.outcome, "timed_out"); assert.equal(row.timeout_sec, 2);'
   check "  …and the refusal names the time limit" has_out "the worker ran past its time limit (2s) and was killed"
   wt_reset
+  # The copilot adapter reports its own kill the same way (review of #458): its timedOut, not the clock, decides.
+  export MKPKG_TIMEOUT_SEC=2
+  run_wt 2 "copilot: a stub copilot that sleeps past its 2 s limit is killed, and the run did not count" copilot STUB_ACTION=edit STUB_SLEEP=6
+  unset MKPKG_TIMEOUT_SEC
+  check "  …its log row says outcome timed_out, with the limit" row_ok "$LOG450" 'assert.equal(row.exit, 2); assert.equal(row.provider, "copilot"); assert.equal(row.outcome, "timed_out"); assert.equal(row.timeout_sec, 2);'
+  wt_reset
 
   # The Keychain (operator decision) is closed by the profile: the Keychain and authorization services and the
   # operator's ~/Library/Keychains are pinned in the profile check below. No row runs `security` or any other
