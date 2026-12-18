@@ -47,17 +47,26 @@ exit 0
 
 // The once-per-session marker block of the copy-mode post-edit hook (#454), lifted from the template
 // at build time so plugin mode runs the same lines (#467). A pack plugin is its own root and cannot
-// read core/templates at run time. The block runs from the session-id comment to the first `fi` in
-// column 0; it reads $payload and filters $reminders, and may exit 0 when every line was shown.
-// --check reports the pack hooks stale whenever the template's block changes.
+// read core/templates at run time. The block is every line strictly between the template's
+// `# BEGIN marker block` and `# END marker block` lines; it reads $payload and filters $reminders,
+// and may exit 0 when every line was shown. The installer never renders it here, so a {{ in it is an
+// error. --check reports the pack hooks stale whenever the template's block changes.
 const REMINDER_TEMPLATE = 'core/templates/post-edit-reminders.sh.tmpl';
 function reminderMarkerBlock() {
+  const fail = (why) => { throw new Error(`build-plugins: ${REMINDER_TEMPLATE}: ${why}`); };
   const lines = fs.readFileSync(path.join(REPO, REMINDER_TEMPLATE), 'utf8').split('\n');
-  const start = lines.findIndex((l) => l.startsWith('# The session id becomes a path component'));
-  const end = start < 0 ? -1 : lines.findIndex((l, i) => i > start && l === 'fi');
-  const block = end < 0 ? '' : lines.slice(start, end + 1).join('\n');
+  const at = (sentinel) => {
+    const hits = lines.flatMap((l, i) => (l === sentinel ? [i] : []));
+    if (hits.length !== 1) fail(`expected exactly one "${sentinel}" line, found ${hits.length}`);
+    return hits[0];
+  };
+  const start = at('# BEGIN marker block');
+  const end = at('# END marker block');
+  if (end <= start + 1) fail('the marker block is empty or its END line comes before BEGIN');
+  const block = lines.slice(start + 1, end).join('\n');
+  if (block.includes('{{')) fail('the marker block holds an installer placeholder ({{), which plugin mode would paste unrendered');
   for (const needle of ['"$payload"', 'own_dir() {', 'reminders="$fresh"', '<<EOF\n$reminders\nEOF']) {
-    if (!block.includes(needle)) throw new Error(`build-plugins: the marker block in ${REMINDER_TEMPLATE} no longer contains ${JSON.stringify(needle)}; update reminderMarkerBlock()`);
+    if (!block.includes(needle)) fail(`the marker block no longer contains ${JSON.stringify(needle)}; update reminderMarkerBlock()`);
   }
   return block;
 }
@@ -70,9 +79,10 @@ ${GEN}
 #
 # Each distinct reminder line is returned once per session, as in copy mode: the marker block below
 # is copied from ${REMINDER_TEMPLATE}, so edit it there. Markers live under
-# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. A payload
-# without a usable session_id, or a marker directory that is a symlink, is not a directory, is not
-# owned by this user or cannot be made, returns every reminder every time and writes nothing.
+# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. The id is
+# the payload's session_id, sessionId or conversationId, in that order. A payload without a usable
+# id, or a marker directory that is a symlink, is not a directory, is not owned by this user or
+# cannot be made, returns every reminder every time and writes nothing.
 root="\${CLAUDE_PLUGIN_ROOT:-\${COPILOT_PLUGIN_ROOT:-\${AGY_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
 payload="$(cat || true)"
 file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"

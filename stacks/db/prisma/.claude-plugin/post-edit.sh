@@ -6,9 +6,10 @@
 #
 # Each distinct reminder line is returned once per session, as in copy mode: the marker block below
 # is copied from core/templates/post-edit-reminders.sh.tmpl, so edit it there. Markers live under
-# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. A payload
-# without a usable session_id, or a marker directory that is a symlink, is not a directory, is not
-# owned by this user or cannot be made, returns every reminder every time and writes nothing.
+# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. The id is
+# the payload's session_id, sessionId or conversationId, in that order. A payload without a usable
+# id, or a marker directory that is a symlink, is not a directory, is not owned by this user or
+# cannot be made, returns every reminder every time and writes nothing.
 root="${CLAUDE_PLUGIN_ROOT:-${COPILOT_PLUGIN_ROOT:-${AGY_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
 payload="$(cat || true)"
 file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
@@ -24,7 +25,15 @@ done
 
 # BEGIN marker block from core/templates/post-edit-reminders.sh.tmpl
 # The session id becomes a path component, so anything but a plain id is dropped, never encoded.
-session_id="$(printf '%s' "$payload" | grep -oE '"session_id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true)"
+# Keys are tried in harness-io.mjs's order (Claude Code, Copilot CLI, Antigravity). The first key
+# with a string value is used even when that value is unusable, as `??` would use it.
+session_id=''
+for id_key in session_id sessionId conversationId; do
+  id_pair="$(printf '%s' "$payload" | grep -oE "\"$id_key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 || true)"
+  [ -n "$id_pair" ] || continue
+  session_id="$(printf '%s' "$id_pair" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/')"
+  break
+done
 case "$session_id" in
   ''|*[!A-Za-z0-9_-]*) session_id='' ;;
 esac
