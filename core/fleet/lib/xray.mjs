@@ -197,19 +197,49 @@ export function rotateThreshold(configured, compactWindow) {
   return Number(v);
 }
 
-/** The monster role a session name belongs to (`<repo>-merge`, `merge`, ...), or null. */
-function roleForSession(name) {
+// Each monster role's skill (named in its roster prompt) and the session-name suffixes it runs under: the
+// scaffold roster (core/fleet/scaffold/fleet/roster.tmpl) names them <ns>-mm, <ns>-maintain and <ns>-broker.
+const MONSTER_ROLES = [
+  { role: 'merge', skill: 'merge-monster', suffixes: ['merge', 'mm'] },
+  { role: 'maintain', skill: 'maintenance-monster', suffixes: ['maintain'] },
+  { role: 'e2e', skill: 'resource-broker', suffixes: ['e2e', 'broker'] },
+];
+
+/**
+ * The monster role a session runs: from its roster line's prompt when the roster lists it, else from its name
+ * (`<ns>-mm`, `<ns>-merge`, `merge`, ...). Null for any other session.
+ */
+function roleForSession(ctx, name) {
   if (!name) return null;
-  for (const role of ['merge', 'maintain', 'e2e']) {
-    if (name === role || name.endsWith(`-${role}`)) return role;
+  const line = ctx.rosterSessions?.find((r) => r.name === name);
+  if (line) {
+    const byPrompt = MONSTER_ROLES.find((m) => (line.prompt || '').includes(m.skill));
+    if (byPrompt) return byPrompt.role;
   }
-  return null;
+  const bySuffix = MONSTER_ROLES.find((m) => m.suffixes.some((x) => name === x || name.endsWith(`-${x}`)));
+  return bySuffix ? bySuffix.role : null;
+}
+
+/**
+ * Whether a session belongs to this fleet, whose pin's monster configs xray read: its roster lists it, or its
+ * name carries the roster's namespace. The sessions directory is host-wide, so another fleet's sessions are
+ * there too. With neither a roster nor a namespace to go by, every session counts as this fleet's.
+ */
+function sessionInFleet(ctx, name) {
+  const roster = ctx.rosterSessions || [];
+  if (roster.length === 0 && !ctx.namespace) return true;
+  return roster.some((r) => r.name === name) || Boolean(ctx.namespace && name?.startsWith(`${ctx.namespace}-`));
 }
 
 /** The rotation threshold for a monster role: its configured value, else the default (also for no role). 0 = off. */
 function roleRotateThreshold(ctx, role) {
   const m = role ? ctx.monsterConfigs?.[role] : null;
   return m ? m.rotateContextTokens : rotateThreshold('', ctx.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+}
+
+/** The rotation threshold for a session: this fleet's config for its monster role, else the default. */
+function sessionRotateThreshold(ctx, name) {
+  return roleRotateThreshold(ctx, sessionInFleet(ctx, name) ? roleForSession(ctx, name) : null);
 }
 
 /** Read simple scalar and one-level nested keys from a monster YAML file. */
@@ -531,6 +561,7 @@ export function resolveContext(options = {}) {
 
   // Parse roster.tmpl & supervisor.conf.tmpl if present
   let tmuxSession = env.TMUX_SESSION || fleetConf.TMUX_SESSION || '';
+  let namespace = fleetConf.NAMESPACE || '';
   const rosterSessions = [];
   const rosterPath = fleetRepo ? path.join(fleetRepo, 'fleet', 'roster.tmpl') : null;
   if (rosterPath && fs.existsSync(rosterPath)) {
@@ -539,8 +570,9 @@ export function resolveContext(options = {}) {
       if (!line || line.startsWith('#')) continue;
       if (line.startsWith('TMUX_SESSION=') && !tmuxSession) {
         tmuxSession = line.split('=')[1].replace(/#.*$/, '').trim();
-      } else if (line.startsWith('NAMESPACE=') && !tmuxSession) {
-        tmuxSession = line.split('=')[1].replace(/#.*$/, '').trim();
+      } else if (line.startsWith('NAMESPACE=')) {
+        namespace = line.split('=')[1].replace(/#.*$/, '').trim();
+        if (!tmuxSession) tmuxSession = namespace;
       } else if (/^[a-z0-9-]+\|/.test(line)) {
         const [name, workdir, prompt, flags, envFile] = line.split('|');
         rosterSessions.push({ name, workdir, prompt, flags, envFile: envFile || '' });
@@ -575,6 +607,7 @@ export function resolveContext(options = {}) {
     federationFile,
     logDir,
     tmuxSession,
+    namespace,
     fleetConfFile,
     localConfFile,
     fleetConf,
@@ -1097,13 +1130,14 @@ export function inspectModelsAndSessions(ctx) {
         const ts = parseTranscriptSummary(rec.transcript_path);
         if (ts) {
           if (ts.model) modelDesc = `@${ts.model}`;
-          // 0 = rotation off: the label carries no threshold and the session is never flagged.
-          const threshold = roleRotateThreshold(ctx, roleForSession(rec.session));
+          // 0 = rotation off: the label carries no threshold and the session is never flagged. Flagged only past the
+          // threshold, as monster_rotation_status rotates only past it (-gt).
+          const threshold = sessionRotateThreshold(ctx, rec.session);
           const of = threshold > 0 ? `/${Math.round(threshold / 1000)}k` : '';
           if (ts.contextTokens !== null) {
             const k = Math.round(ts.contextTokens / 1000);
             tokDesc = `${k}k${of} tok`;
-            if (threshold > 0 && ts.contextTokens >= threshold) {
+            if (threshold > 0 && ts.contextTokens > threshold) {
               highContextSessions.push({ session: rec.session, tokens: ts.contextTokens, threshold });
             }
           } else {
@@ -1876,12 +1910,14 @@ export function inspectSessionDeepDive(ctx) {
     );
     sessionName = fromRoster ? fromRoster.name : `keystone-${role}`;
   }
-  if (!role && sessionName) role = roleForSession(sessionName);
+  // An explicit --role names this fleet's monster; a --session name goes through the roster and namespace.
+  const rotateThresholdFor = role ? roleRotateThreshold(ctx, role) : sessionRotateThreshold(ctx, sessionName);
+  if (!role && sessionName) role = roleForSession(ctx, sessionName);
 
   const deep = {
     session: sessionName,
     role: role || 'interactive',
-    rotateThreshold: roleRotateThreshold(ctx, role),
+    rotateThreshold: rotateThresholdFor,
     tmux: null,
     transcriptRecord: null,
     transcriptSummary: null,
@@ -2199,7 +2235,7 @@ export function synthesizeDiagnoses(ctx, sections, sessionDeepDive) {
         for (const hc of item.meta.highContextSessions) {
           diagnoses.push({
             severity: 'warn',
-            symptom: `Session '${hc.session}' context window is at ${Math.round(hc.tokens / 1000)}k tokens (>= ${Math.round(hc.threshold / 1000)}k rotation threshold)`,
+            symptom: `Session '${hc.session}' context window is at ${Math.round(hc.tokens / 1000)}k tokens (past the ${Math.round(hc.threshold / 1000)}k rotation threshold)`,
             cause: 'Session has exceeded rotate_context_tokens. If it is a monster, rotation waits until no subagent is running in agents.tsv and <state_dir>/active is empty.',
             remediation: `Inspect session details: fleet xray --session ${hc.session}`,
           });
