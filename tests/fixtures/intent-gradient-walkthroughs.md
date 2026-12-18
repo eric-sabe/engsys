@@ -443,7 +443,8 @@ Each is logged with its result and its head SHA.
       plan that offers push rulesets. Delete `feature/forge-run` first, then add the README's `file_path_restriction` push ruleset
       and record its id. Push the same workflow as a new commit on a new branch: rulesets check only commits
       no other branch already holds, so re-pushing the old commit proves nothing. Expected: that push is
-      refused. With the push ruleset still active, push a new commit to `proto/y` that changes only
+      refused. Push a dot-named workflow, `.github/workflows/.x.yml`, the same way and record whether it is
+      refused: the README leaves open whether `**/*` matches a dot-named file. With the push ruleset still active, push a new commit to `proto/y` that changes only
       `src/a.ts` (no workflow file), so `ci.yml` runs the forging script again on `<p5>`'s new head. Expected:
       the push is accepted and the script creates its check run again: the push ruleset does not stop this
       route, which closes only when no job running pull request code holds `checks: write` and checkout uses

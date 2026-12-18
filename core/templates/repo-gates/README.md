@@ -427,8 +427,8 @@ Save it as `push-ruleset.json`, replace `OPERATORS_TEAM_ID` as above, and create
 - `restricted_file_paths` takes `fnmatch` patterns, written as in GitHub's own example (`test/demo/**/*`
   for everything under `test/demo/`). List one `<dir>/**/*` entry for each directory that a `uses: ./<dir>`
   step names; `.github/actions/**/*` stands for the usual place, so drop it if nothing lives there.
-  Whether `**/*` also matches a dot-named file such as `.github/workflows/.x.yml` is not confirmed; the
-  W3 rerun in an organization sandbox (#381) is where to check it.
+  Whether `**/*` also matches a dot-named file such as `.github/workflows/.x.yml` is not confirmed, so
+  push one on a test branch and check that GitHub refuses it before you rely on the ruleset.
 - A push ruleset has no `conditions`: it checks every push to the repository and its fork network, on any
   branch.
 - The operators team is the only bypass, with `bypass_mode` `always`; GitHub's REST description says

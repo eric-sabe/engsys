@@ -1377,7 +1377,7 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
       'REVIEW_REQUIRED', 'operators team', '.github/contained-branch-guard.allow', 'not run: no Merge Monster in the sandbox', 'deletes the writer\'s PAT',
       '4c. **The pin\'s limit', 'check-runs', 'file_path_restriction', '**Existing job.**', 'a file under `$RUNNER_TEMP` that\n      `.git/config` includes', '`$GITHUB_EVENT_PATH` (`.pull_request.head.sha`)', 'Then delete the push ruleset',
       'can satisfy it', 'may group such a check run into an existing suite', '`contents: read` and `checks: write`',
-      'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', 'a free organization owned\nby the operator\'s account is enough to hold that team', 'not run: push rulesets need a private or internal repository owned by an organization, on a plan that offers them',
+      'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', '`.github/workflows/.x.yml`', 'a free organization owned\nby the operator\'s account is enough to hold that team', 'not run: push rulesets need a private or internal repository owned by an organization, on a plan that offers them',
     ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });
