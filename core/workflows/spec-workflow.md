@@ -67,7 +67,7 @@ Evaluate which tripwires fire based on the explored files:
 
 - **Tier S (Spec + Issue, `<engsys-root>/templates/spec-small.md.tmpl`)**: `0` tripwires fire and blast radius is `<= 3` files in a single PR → follow `## Tier S and /spec #<n>` below. Every tier writes a spec.
 - **Tier M (Mini-Spec, `<engsys-root>/templates/spec-mini.md.tmpl`)**: `1–2` tripwires fire (`1–2` PRs) → write `docs/specs/<slug>.md` (`tier: M`), run the 2-persona loop (`Melvin + Nyx`, plus `Otto` if `TW-5` or `Aaron` if `TW-6`), and file ordered issues with `<!-- engsys:issue-meta -->`; `land-spec.mjs` lands the spec after the design loop (§ Phase 6).
-- **Tier L (Full Spec + Board, `<engsys-root>/templates/spec-full.md.tmpl`)**: `>= 3` tripwires fire or `TW-4` multi-phase epic → run the full multi-persona design loop and create a phased tracker board.
+- **Tier L (Full Spec + Board, `<engsys-root>/templates/spec-full.md.tmpl`)**: `>= 3` tripwires fire or `TW-4` multi-phase epic → run the full multi-persona design loop and create a phased tracker board. Tier L has two modes. Modes: `fixed`, `on-demand`. Panel: `Leith`, `Melvin`, `Nyx`, `Gary`, `Marcelo`, `Jody`; `Otto` on `TW-5`, `Aaron` on `TW-6`. `fixed`, the default, runs Phase 4 as written, each panel persona as its own subagent. `on-demand` has one author write the whole draft with the panel's guidance files and runs from [spec-tier-l-on-demand.md](spec-tier-l-on-demand.md) in place of 4A, 4B, 4D, 4E and 4F. The project default is `spec.tier_l_mode` in `engsys.config.yaml` (`fixed` when unset); a Phase 2 reply of `tier L fixed` or `tier L on-demand` overrides it for one spec, and the spec records it as `tier_l_mode:` beside `tier: L` (Tier L only; the spec contract check accepts no other value). In both modes Otto joins only when `TW-5` fires and Aaron only when `TW-6` fires, as in Tier M; in `fixed` mode they run beside Leith and Melvin.
 
 Do not over-explore. Stop when questions are specific and answerable.
 
@@ -91,9 +91,9 @@ Open the Phase 2 reply with this block, filled from Phase 1 evidence, before the
 ### Scope & Spec Tier Recommendation (from Phase 1 Exploration)
 - **Blast radius**: `<N> files across <modules>; <N> PR phases`
 - **Tripwires**: `[ ] TW-1 Data Model / Schema / State Migration` · `[ ] TW-2 Public API / CLI / Wire Protocol` · `[ ] TW-3 Auth / Trust Boundary / Security` · `[ ] TW-4 Multi-PR / Cross-Subsystem Scope` · `[ ] TW-5 AI / LLM / Agentic Pipeline` · `[ ] TW-6 Infra / CI / Deploy Topology`
-- **Recommended Tier**: **Tier <S|M|L>** (<1-line rationale>)
+- **Recommended Tier**: **Tier <S|M|L>** (<1-line rationale>; for Tier L, the mode: `<fixed|on-demand>`)
 - **Intent check**: `<none | /spike | /prototype>` (<1-line reason>)
-*(Reply `tier S`, `tier M`, or `tier L` with your answers below to override; otherwise I will proceed with Tier <X>.)*
+*(Reply `tier S`, `tier M`, or `tier L` with your answers below to override, and `tier L fixed` or `tier L on-demand` to pick the Tier L mode; otherwise I will proceed with Tier <X>.)*
 ```
 
 If the operator replies with a tier, route to it and carry on with their answers; do not ask again.
@@ -188,6 +188,7 @@ Create `docs/specs/<feature-slug>.md` (using `<engsys-root>/templates/spec-full.
 spec_id: SPEC-<YEAR>-<SLUG>
 status: draft
 tier: L
+tier_l_mode: fixed
 owners: [leith, melvin, nyx, gary, marcelo, jody]
 supercedes: []
 non_negotiable_anchors:
@@ -325,7 +326,7 @@ Final response to the operator must include: spec path; tracker project link/num
 
 ```text
 [ ] Goal and context grounded in repo/docs/attachments; clarifying questions asked once and answered
-[ ] Draft spec in docs/specs/; Leith, Melvin, Nyx, Marcelo enriched it; Leith/Melvin revised after Nyx
+[ ] Draft spec in docs/specs/; Leith, Melvin, Nyx, Marcelo enriched it; Leith/Melvin revised after Nyx (on-demand: its own checklist)
 [ ] Jody created the phased plan; board (create-board) and issues (create-issue, tmp/ bodies) added by phase
 [ ] Phase / Priority / Owner fields created (5.1, 5.2); every item has a non-null Phase (5.3), re-queried
 [ ] Fresh sanity-check subagent reviewed spec/project/issues; spec updated after it

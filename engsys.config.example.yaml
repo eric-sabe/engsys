@@ -84,6 +84,10 @@ lessons:
   seed: true                      # seed the universal lessons-library into the project
   into: docs/agent-lessons/library  # where seeded lessons land (project-local lessons stay at docs/agent-lessons/)
 
+# /spec (core/workflows/spec-workflow.md, Phase 4).
+spec:
+  tier_l_mode: fixed    # fixed | on-demand: the Tier L design loop's default; a reply such as `tier L on-demand` overrides it per spec
+
 naturalize:
   model_strategy: "Four tiers + security carve-out: Sonnet 5.5 (claude-sonnet-5-5) for execution; Opus 5.5 (claude-opus-5-5) for orchestration and judgement; escalate to Fable 5.2 (claude-fable-5-2) for the hardest architecture/concurrency/migration cases; Haiku 5.5 (claude-haiku-5-5) for fast probes; and Opus 4.8 (claude-opus-4-8) pinned for Nyx and security work."
   hook_patterns:

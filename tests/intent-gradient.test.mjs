@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
+import { TIER_L_MODES, parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
 import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
@@ -2062,5 +2062,128 @@ describe('#372 spec-gate-report.yml: report-only, base-only, least privilege', (
     assert.match(sec, /spec-gate-report\.yml/);
     assert.doesNotMatch(sec, /nothing mechanical holds a spec PR or a spec edit\./);
     assert.match(sec, /`spec-gate-report\.yml` check \(#372\)[^]*?reports them:[^]*?and still holds nothing/);
+  });
+});
+
+describe('#459 Tier L modes and panel (drift test)', () => {
+  // Each file states the Tier L contract once, in one form:
+  //   Modes: `fixed`, `on-demand`. Panel: `Leith`, ...; `Otto` on `TW-5`, `Aaron` on `TW-6`.
+  const FILES = ['core/workflows/spec-workflow.md', 'core/workflows/spec-tier-l-on-demand.md', 'core/templates/CLAUDE.md.tmpl', 'core/commands/spec.md'];
+  const CONTRACT_RE = /Modes: ((?:`[a-z-]+`(?:, )?)+)\. Panel: ((?:`[A-Z][a-z]+`(?:, )?)+); ((?:`[A-Z][a-z]+` on `TW-\d`(?:, )?)+)\./g;
+  const ticked = (list) => [...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  function tierLContract(text) {
+    const found = [...text.matchAll(CONTRACT_RE)];
+    if (found.length !== 1) return { count: found.length };
+    const [, modes, panel, triggered] = found[0];
+    return {
+      count: 1,
+      modes: ticked(modes),
+      panel: ticked(panel).sort(),
+      triggered: Object.fromEntries([...triggered.matchAll(/`([A-Z][a-z]+)` on `(TW-\d)`/g)].map((m) => [m[1], m[2]])),
+    };
+  }
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  // The Tier L row or bullet of each file: the only place it names the Tier L panel.
+  const SCOPE = {
+    'core/workflows/spec-workflow.md': (text) => text.split('\n').filter((l) => l.startsWith('- **Tier L (Full Spec')),
+    'core/workflows/spec-tier-l-on-demand.md': (text) => [text],
+    'core/templates/CLAUDE.md.tmpl': (text) => text.split('\n').filter((l) => l.startsWith('| **Tier L**')),
+    'core/commands/spec.md': (text) => text.split('\n').filter((l) => l.includes('**Tier L (Full Spec')),
+  };
+  // Every backticked persona name in a Tier L scope is in the panel, and the triggered personas appear only as
+  // "`Otto` on `TW-5`": a bare `Otto` or `Aaron` is the old unconditional panel (F4).
+  function scopeProblems(file, text) {
+    const contract = tierLContract(text);
+    if (contract.count !== 1) return [`${file}: states the Tier L contract ${contract.count} times`];
+    const problems = [];
+    const scopes = SCOPE[file](text);
+    if (scopes.length !== 1) problems.push(`${file}: ${scopes.length} Tier L rows`);
+    for (const scope of scopes) {
+      for (const m of scope.matchAll(/`([A-Z][a-z]+)`/g)) {
+        const name = m[1];
+        if (!fs.existsSync(path.join(ROOT, 'core', 'agents', `${name.toLowerCase()}.md`))) continue;
+        if (name in contract.triggered) {
+          if (!scope.startsWith(` on \`${contract.triggered[name]}\``, m.index + m[0].length)) problems.push(`${file}: \`${name}\` outside the "on \`${contract.triggered[name]}\`" form`);
+        } else if (!contract.panel.includes(name)) problems.push(`${file}: \`${name}\` is not in the Tier L panel`);
+      }
+    }
+    return problems;
+  }
+  // Every `tier L <x>` reply token names a mode.
+  const REPLY_FILES = [...FILES, 'engsys.config.example.yaml'];
+  const replyProblems = (file, text) => [...text.matchAll(/`tier L ([^`]+)`/g)].filter((m) => !TIER_L_MODES.includes(m[1])).map((m) => `${file}: \`${m[0].slice(1, -1)}\``);
+  // /spec's fixed order is Phase 4's: Leith and Melvin, Nyx and Gary, reconcile, Marcelo, Jody.
+  const fixedOrder = (text) => ticked((text.match(/`fixed` runs the panel as subagents \(([^)]*)\)/) || ['', ''])[1]);
+  const FIXED_ORDER = ['Leith', 'Melvin', 'Nyx', 'Gary', 'Marcelo', 'Jody'];
+
+  it('CT-459-01: spec-workflow.md, the on-demand workflow, the CLAUDE.md template and /spec name the same modes and the same Tier L panel', () => {
+    const contracts = FILES.map((f) => [f, tierLContract(read(f))]);
+    for (const [f, c] of contracts) assert.equal(c.count, 1, `${f} states the Tier L contract exactly once`);
+    const [first, ...rest] = contracts;
+    for (const [f, c] of rest) assert.deepEqual(c, first[1], `${f} agrees with ${first[0]}`);
+    assert.deepEqual(first[1].modes, [...TIER_L_MODES], 'the mode names are the ones the spec contract check accepts');
+    assert.deepEqual(first[1].triggered, { Otto: 'TW-5', Aaron: 'TW-6' }, 'Otto and Aaron join only on their tripwires, as in Tier M');
+    for (const name of [...first[1].panel, ...Object.keys(first[1].triggered)]) {
+      assert.ok(fs.existsSync(path.join(ROOT, 'core', 'agents', `${name.toLowerCase()}.md`)), `${name} is a persona`);
+    }
+    assert.deepEqual(FILES.flatMap((f) => scopeProblems(f, read(f))), [], 'each Tier L row names only the panel, and Otto and Aaron only on their tripwires');
+    assert.deepEqual(REPLY_FILES.flatMap((f) => replyProblems(f, read(f))), [], 'every `tier L <x>` reply names a mode');
+    for (const f of REPLY_FILES) assert.ok(/`tier L [^`]+`/.test(read(f)), `${f} shows the per-spec reply`);
+    assert.deepEqual(fixedOrder(read('core/commands/spec.md')), FIXED_ORDER, '/spec lists the whole panel in Phase 4 order');
+  });
+
+  it('CT-459-01 control: the old unconditional panel, a renamed reply and a dropped persona are caught', () => {
+    const tmpl = read('core/templates/CLAUDE.md.tmpl');
+    const row = SCOPE['core/templates/CLAUDE.md.tmpl'](tmpl)[0];
+    const oldPanel = row.replace('Modes: `fixed`', 'Full critic panel (`Melvin`, `Nyx`, `Leith`/`Gary`, `Otto`, `Aaron`, `Marcelo`, `Jody`). Modes: `fixed`');
+    assert.ok(scopeProblems('core/templates/CLAUDE.md.tmpl', tmpl.replace(row, oldPanel)).some((p) => p.includes('`Otto` outside')));
+    assert.ok(scopeProblems('core/templates/CLAUDE.md.tmpl', tmpl.replace(row, row.replace('; `tier L on-demand`', '; `Steve` and `tier L on-demand`'))).length === 0, 'a name that is not a persona is ignored');
+    assert.ok(scopeProblems('core/templates/CLAUDE.md.tmpl', tmpl.replace(row, `${row} \`Bert\` too`)).some((p) => p.includes('`Bert` is not in the Tier L panel')));
+    assert.equal(replyProblems('x', tmpl.replace('`tier L on-demand`', '`tier L adaptive`')).length, 1);
+    const wf = read('core/workflows/spec-workflow.md');
+    const bullet = SCOPE['core/workflows/spec-workflow.md'](wf)[0];
+    assert.equal(replyProblems('x', wf.replace(bullet, bullet.replace('`tier L on-demand`', '`tier L adaptive`'))).length, 1);
+    const spec = read('core/commands/spec.md');
+    assert.notDeepEqual(fixedOrder(spec.replace('`Nyx` and `Gary`', '`Nyx`')), FIXED_ORDER);
+  });
+
+  it('CT-459-01: the parser notices a file that drops a persona or renames a mode', () => {
+    const text = read('core/templates/CLAUDE.md.tmpl');
+    const base = tierLContract(text);
+    const sentence = [...text.matchAll(CONTRACT_RE)][0][0];
+    const edit = (from, to) => tierLContract(text.replace(sentence, sentence.replace(from, to)));
+    assert.notDeepEqual(edit('`Gary`, ', ''), base);
+    assert.notDeepEqual(edit('`on-demand`', '`adaptive`'), base);
+    assert.notDeepEqual(edit('`Otto` on `TW-5`', '`Otto` on `TW-4`'), base);
+    assert.equal(tierLContract(text.replace(sentence, '')).count, 0);
+    assert.equal(tierLContract(`${text}\n${sentence}`).count, 2, 'a second statement is refused, not silently picked');
+  });
+
+  it('CT-459-02: the config example defaults spec.tier_l_mode to a mode name, and spec-full.md.tmpl records it', () => {
+    const cfg = parseYaml(read('engsys.config.example.yaml'));
+    assert.ok(TIER_L_MODES.includes(cfg.spec.tier_l_mode), `spec.tier_l_mode is one of ${TIER_L_MODES.join(', ')}`);
+    assert.equal(cfg.spec.tier_l_mode, 'fixed', 'fixed stays the default');
+    const { frontmatter } = parseSpecFrontmatter(read('core/templates/spec-full.md.tmpl'));
+    assert.equal(frontmatter.tier, 'L');
+    assert.ok(TIER_L_MODES.includes(frontmatter.tier_l_mode), 'spec-full.md.tmpl carries tier_l_mode beside tier: L');
+    const wf = read('core/workflows/spec-workflow.md');
+    for (const mode of TIER_L_MODES) assert.ok(wf.includes(`\`tier L ${mode}\``), `the Phase 2 reply names \`tier L ${mode}\``);
+    assert.match(wf, /`spec\.tier_l_mode` in `engsys\.config\.yaml`/);
+    assert.ok(wf.includes('[spec-tier-l-on-demand.md](spec-tier-l-on-demand.md)'), 'spec-workflow.md sends on-demand to its own file');
+    const od = read('core/workflows/spec-tier-l-on-demand.md');
+    assert.match(od, /^\d\. Run 4C: Nyx reviews the full draft as a separate subagent/m, 'the on-demand steps keep 4C');
+    assert.match(od, /^\d\. Run 4G: Jody plans the phases, creates the board and files the issues/m, 'the on-demand steps keep 4G');
+    assert.match(od, /^\d\. .*The Phase 6 sanity check runs with a fresh subagent/m, 'the on-demand steps keep the Phase 6 sanity check');
+    assert.match(wf, /^tier: L\ntier_l_mode: fixed$/m, 'the Phase 3 frontmatter example records the mode beside tier: L');
+  });
+
+  it('CT-459-03: the spec contract check accepts tier_l_mode on Tier L only, and only with a mode name', () => {
+    const base = { spec_id: 'SPEC-2026-FIXTURE-A', status: 'draft', tier: 'L', owners: ['leith'], generated: '2026-12-17', non_negotiable_anchors: ['NA-1: x'] };
+    for (const mode of TIER_L_MODES) assert.deepEqual(validateSpecFrontmatter({ ...base, tier_l_mode: mode }), { ok: true, errors: [], warnings: [] }, mode);
+    assert.deepEqual(validateSpecFrontmatter(base), { ok: true, errors: [], warnings: [] }, 'absent means the project default');
+    assert.deepEqual(validateSpecFrontmatter({ ...base, tier_l_mode: 'adaptive' }).errors, [`tier_l_mode: must be one of ${TIER_L_MODES.join(', ')}`]);
+    assert.deepEqual(validateSpecFrontmatter({ ...base, tier_l_mode: '' }).errors, [`tier_l_mode: must be one of ${TIER_L_MODES.join(', ')}`], 'an empty value is rejected');
+    assert.deepEqual(validateSpecFrontmatter(parseSpecFrontmatter('---\nspec_id: SPEC-2026-FIXTURE-A\nstatus: draft\ntier: L\ntier_l_mode:\nowners: [leith]\ngenerated: 2026-12-17\nnon_negotiable_anchors:\n  - "NA-1: x"\n---\n').frontmatter).errors, [`tier_l_mode: must be one of ${TIER_L_MODES.join(', ')}`], 'a bare tier_l_mode: line is rejected');
+    assert.deepEqual(validateSpecFrontmatter({ ...base, tier: 'M', tier_l_mode: 'fixed' }).errors, ['tier_l_mode: allowed only on Tier L']);
   });
 });
