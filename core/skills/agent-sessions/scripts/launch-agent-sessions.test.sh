@@ -221,8 +221,10 @@ agy_warn "…as does max for a family with no xhigh" "--model claude-opus-5-5-hi
 agy_warn "an unlisted id with a level keeps it and drops --effort, with one warning" "--model gemini-9-zinc-high --effort low" "--model gemini-9-zinc-high" "--effort low is dropped"
 agy_tr "…with no warning when the levels agree" "--model gemini-9-zinc-high --effort high" "--model gemini-9-zinc-high"
 agy_tr "an unlisted id with no level keeps --effort as given, max included" "--model gemini-9-zinc --effort max --remote-control" "--model gemini-9-zinc --remote-control --effort max"
-agy_tr "--effort with no --model is passed on as given" "--effort max" "--effort max"
+agy_tr "--effort with no --model is passed on" "--effort high" "--effort high"
+agy_tr "…max becomes xhigh, for agy's default family (the map's default line)" "--effort max --remote-control" "--remote-control --effort xhigh"
 agy_tr "--model inherit names no model" "--model inherit --effort high" "--effort high"
+agy_tr "…and takes the default family's levels too" "--model inherit --effort max" "--effort xhigh"
 # The adapter's reader and render.js's parser agree on every tier, through harness_translate_flags.
 agy_alias() { case "$1" in judgement) echo opus ;; execution) echo sonnet ;; escalation) echo fable ;; fast) echo haiku ;; esac; }
 agy_parity() { # agy_parity <label> <dir holding antigravity.sh and antigravity-models.conf>
@@ -239,12 +241,14 @@ cp "$HERE/lib/harness/antigravity.sh" "$AGY_ODD/antigravity.sh"
 # CRLF line ends, comments after the ids, tabs, and no newline at the end
 printf 'judgement gemini-4-carbon-high # a comment\r\nexecution\tgemini-4-carbon-medium\r\n# only a comment\r\nescalation gemini-4-carbon-low\r\nlevels gemini-4-carbon low medium high\r\nfast gemini-4-hydrogen-low\r\nlevels gemini-4-hydrogen low high' >"$AGY_ODD/antigravity-models.conf"
 agy_parity "CRLF, inline comments, no final newline" "$AGY_ODD"
+set +e; out="$( . "$AGY_ODD/antigravity.sh"; harness_translate_flags "--model gemini-4-hydrogen --effort high" 2>&1)"; set -e
+if [ "$out" = "--model gemini-4-hydrogen-high" ]; then ok "agy translate: the map's last line, with no newline, is read (its levels apply)"; else no "agy translate: unterminated last line" "out=$out"; fi
 printf 'judgement gemini-4-neon-high;rm\nexecution gemini-4-neon-medium\nescalation gemini-4-neon-xhigh\nfast gemini-helium-low\nlevels gemini-4-neon low medium high xhigh\nlevels gemini-helium low\n' >"$AGY_ODD/antigravity-models.conf"
 set +e; out="$( . "$AGY_ODD/antigravity.sh"; harness_translate_flags "--model sonnet" 2>&1)"; trc=$?; set -e
 if [ "$trc" -ne 0 ] && [ "${out#*character outside}" != "$out" ]; then ok "agy translate: a map value with a character outside A-Z a-z 0-9 . _ - fails"; else no "agy translate: bad map value" "rc=$trc out=$out"; fi
-if node -e 'const r=require(process.argv[1]);r.parseAntigravityModels(require("fs").readFileSync(process.argv[2],"utf8"))' "$HERE/../../../../lib/render.js" "$AGY_ODD/antigravity-models.conf" 2>/dev/null; then
-  no "render.js: a map value with a character outside A-Z a-z 0-9 . _ - is refused"
-else ok "render.js: a map value with a character outside A-Z a-z 0-9 . _ - is refused"; fi
+printf 'judgement x;y\nexecution gemini-4-neon-medium\nescalation gemini-4-neon-xhigh\nfast gemini-helium-low\nlevels gemini-4-neon low medium high xhigh\nlevels gemini-helium low\n' >"$AGY_ODD/antigravity-models.conf"
+set +e; out="$(node -e 'const r=require(process.argv[1]);try{r.parseAntigravityModels(require("fs").readFileSync(process.argv[2],"utf8"))}catch(e){console.log(e.message);process.exit(1)}' "$HERE/../../../../lib/render.js" "$AGY_ODD/antigravity-models.conf")"; trc=$?; set -e
+if [ "$trc" -ne 0 ] && [ "${out#*"'x;y' has a character outside"}" != "$out" ]; then ok "render.js: a map value with a character outside A-Z a-z 0-9 . _ - is refused, by the character check"; else no "render.js: bad map value" "rc=$trc out=$out"; fi
 AGY_NOMAP="$T/agy-nomap"; mkdir -p "$AGY_NOMAP"
 cp "$HERE/lib/harness/antigravity.sh" "$AGY_NOMAP/antigravity.sh"
 set +e; out="$( . "$AGY_NOMAP/antigravity.sh"; harness_translate_flags "--model opus" 2>&1)"; trc=$?; set -e
