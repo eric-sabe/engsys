@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,4 +83,62 @@ test('re-ground hooks: under Claude Code an ENGSYS_PLUGIN_ROOT elsewhere never r
       fs.rmSync(marker);
     }
   } finally { fs.rmSync(evil, { recursive: true, force: true }); }
+});
+
+// #453 (H-2): the clear|resume hook reads `source` from its stdin payload. A resume restores the
+// conversation and its skills, so its opening line says so; a clear, or no payload, keeps the clear text.
+const CLEAR_OPENING = 'Context was just cleared. CLAUDE.md and the memory INDEX reloaded, but your prior conversation, any loaded skill, and the memory-file BODIES did NOT. Re-ground before acting:';
+const RESUME_OPENING = 'This session was resumed: the conversation above is restored, but time has passed and live state may have moved on. Before acting on anything in it, re-check:';
+const CLEAR_HOOK = path.join(ROOT, 'templates', 'post-clear-reground.sh.tmpl');
+const regroundWith = (stdio, input) => execFileSync('bash', [CLEAR_HOOK], { env: { ...base, ...ET }, encoding: 'utf8', input, stdio });
+
+test('#453: the clear|resume hook opens by source and keeps the time line, the JSON shape and the SKILL.md references', () => {
+  for (const [source, opening] of [['clear', CLEAR_OPENING], ['resume', RESUME_OPENING]]) {
+    const obj = JSON.parse(regroundWith('pipe', JSON.stringify({ session_id: 's', hook_event_name: 'SessionStart', source })));
+    assert.equal(obj.additionalContext, obj.hookSpecificOutput.additionalContext, source);
+    assert.equal(obj.hookSpecificOutput.hookEventName, 'SessionStart', source);
+    const c = obj.additionalContext;
+    assert.equal(c.split('\n')[0], opening, `${source}: opening line`);
+    assert.ok(c.startsWith(`${opening}\n\n1. ROLE SKILL`), `${source}: a blank line, then the numbered list`);
+    assert.doesNotMatch(c, /cleared or resumed/, source);
+    assert.match(c, LINE, `${source}: time line`);
+    assert.match(c, /SKILL\.md[^\n]*references\/\*\.md/, `${source}: re-read references alongside SKILL.md`);
+    for (const ref of ['references/runbook-details.md', 'references/phase-details.md']) assert.ok(c.includes(ref), `${source}: names ${ref}`);
+    assert.match(c, /^1\. ROLE SKILL/m, `${source}: the numbered list follows`);
+  }
+});
+
+test('#453: with no stdin, or a payload with another source, the clear|resume hook prints the clear text and exits 0', () => {
+  // stdin from /dev/null: empty, so the hook must not wait for a payload. execFileSync throws on a non-zero exit.
+  const none = JSON.parse(regroundWith(['ignore', 'pipe', 'pipe']));
+  assert.equal(none.additionalContext.split('\n')[0], CLEAR_OPENING);
+  for (const input of ['', 'not json', '{"source":"startup"}', '{"source":"RESUME"}', '{"note":"\\"source\\":\\"resume\\""}']) {
+    assert.equal(JSON.parse(regroundWith('pipe', input)).additionalContext.split('\n')[0], CLEAR_OPENING, JSON.stringify(input));
+  }
+});
+
+// Review of #469, I1: with fd 0 closed, the pipe $( ) makes takes fd 0, and a cat in it would read
+// its own output forever. The hook must skip the read and print the clear text at once.
+// The hook runs in its own process group (detached), so a hang is cleaned up by killing that group
+// only: a plain timeout would kill the outer bash and leave the $( ) subshell and its cat behind.
+test('#453: with stdin closed, the clear|resume hook prints the clear text and exits 0', async () => {
+  const child = spawn('bash', ['-c', 'exec <&-; exec bash "$1"', 'reground', CLEAR_HOOK],
+    { env: { ...base, ...ET }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
+  const result = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is already gone */ }
+      resolve({ timedOut: true });
+    }, 10000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code }); });
+  });
+  assert.ok(!result.timedOut, `the hook returned within 10 s (process group ${child.pid} was killed)`);
+  assert.equal(result.code, 0);
+  assert.ok(JSON.parse(out).additionalContext.startsWith(`${CLEAR_OPENING}\n\n1. ROLE SKILL`));
+});
+
+test('#453: the plugin conventions say a resume restores the conversation', () => {
+  const c = context({});
+  assert.match(c, /after `\/clear`, which drops any loaded skill, or after `--continue` or `--resume`, which restore the conversation/);
 });
