@@ -18,6 +18,16 @@ always start the body with the machine-readable `<!-- engsys:issue-meta -->` blo
 first non-blank content of the body, never a trailer. The templates for Tier S issues and
 contract comments live in `<engsys-root>/workflows/spec-workflow.md`.
 
+**Design commands and the tracker.** engsys has four design commands, `/spec`, `/spike`, `/prototype`
+and `/promote`: three independent entry points, not a ladder. Only `/spec` files issues (one at Tier S,
+ordered issues through Jody at Tier M and L). `/spike` and `/prototype` file no issue and touch no board. They
+work on a `spike/<slug>` or `proto/<slug>` branch, and only their spec reaches the default branch, through
+a docs-only PR that `land-spec.mjs` opens from a `spec/<slug>` head; that PR closes nothing. `/promote`
+on a kept prototype or a `go` spike starts `/spec`, which files the product issues here as usual and
+records the brief as `promoted_from`. `/design-change` and `/generate-project` are deprecated aliases of
+`/spec`, removed in v2.5.0. A repository enforces the docs-only rule with the guard from "Upgrading for
+SPEC-2026-INTENT-GRADIENT" in `<engsys-root>/templates/repo-gates/README.md`.
+
 **Identifiers:** GitHub issues are referenced as `#123`. Boards are GitHub ProjectV2
 ("Projects"). The repo (`<owner>/<repo>`) and the Project number/owner are project facts —
 read them from `CLAUDE.md`.

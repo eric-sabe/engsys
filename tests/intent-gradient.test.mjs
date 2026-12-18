@@ -1840,8 +1840,8 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
 
 // ---------------------------------------------------------------------------------------------
 // CT-IG-76 (#356, #357): /prototype and /promote, explore-workflow.md § Prototype and § Promote, Nyx's promote review, the
-// NA-SDD-3 amendment, promoted_from in spec-workflow.md, and selftest. The release half of CT-IG-76 (version 2.4.0 through
-// build-plugins --check) is #358's; nothing here asserts a version.
+// NA-SDD-3 amendment, promoted_from in spec-workflow.md, and selftest. The release half (version 2.4.0, build-plugins
+// --check, the complete owner map) is #358's, at the end of this block.
 describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () => {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const product = sliceSpecHeading(`${SPEC}#Four commands`, null, { repoRoot: ROOT, includeAnchors: false }).section;
@@ -1999,6 +1999,53 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const st = read('lib/selftest.js');
     assert.match(st, /\['spec', 'design-change', 'generate-project', 'spike', 'prototype', 'promote'\]/);
     assert.match(st, /for \(const cmd of \['spike', 'prototype', 'promote'\]\)/);
+  });
+
+  // The release half of CT-IG-76 (#358): Infrastructure § 7 ships P10 and P11 together as 2.4.0.
+  // The version files are the 24 the 2.3.12 bump changed: package.json, the two core manifests, the
+  // marketplace and one manifest per stack pack.
+  const RELEASE = '2.4.0';
+  const stackManifests = () => {
+    const out = [];
+    const walk = (rel) => {
+      for (const e of fs.readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        const sub = `${rel}/${e.name}`;
+        if (e.name === '.claude-plugin') {
+          if (fs.existsSync(path.join(ROOT, sub, 'plugin.json'))) out.push(`${sub}/plugin.json`);
+        } else if (e.name !== 'node_modules') walk(sub);
+      }
+    };
+    walk('stacks');
+    return out.sort();
+  };
+
+  it('CT-IG-76: version 2.4.0 in package.json, both core manifests, the marketplace and every stack manifest (24 files)', () => {
+    const json = (rel) => JSON.parse(read(rel));
+    const stacks = stackManifests();
+    assert.equal(stacks.length, 20, 'one manifest per stack pack plugin');
+    const versions = {
+      'package.json': json('package.json').version,
+      'core/plugin.json': json('core/plugin.json').version,
+      'core/.claude-plugin/plugin.json': json('core/.claude-plugin/plugin.json').version,
+      '.claude-plugin/marketplace.json': json('.claude-plugin/marketplace.json').metadata.version,
+      ...Object.fromEntries(stacks.map((rel) => [rel, json(rel).version])),
+    };
+    assert.equal(Object.keys(versions).length, 24);
+    for (const [rel, v] of Object.entries(versions)) assert.equal(v, RELEASE, `${rel} is at ${RELEASE}`);
+  });
+
+  it('CT-IG-76: build-plugins --check passes, so the generated plugin files carry 2.4.0', () => {
+    const r = spawnSync(process.execPath, ['scripts/build-plugins.mjs', '--check'], { cwd: ROOT, encoding: 'utf8' });
+    assert.equal(r.status, 0, `build-plugins --check: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`\\bv${RELEASE.replace(/\./g, '\\.')}\\b`));
+  });
+
+  it('CT-IG-76: the catalog owner map (CT-IG-11, #318) names an owner for every catalog ID and only catalog IDs', () => {
+    const ids = [...parseCatalog().keys()].sort();
+    for (const id of ['K4', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8']) assert.ok(ids.includes(id), `the catalog has the P11 row ${id}`);
+    assert.deepEqual(Object.keys(OWNERS).sort(), ids);
+    for (const id of ids) assert.ok([].concat(OWNERS[id]).length > 0, `${id} has an owner file`);
   });
 });
 

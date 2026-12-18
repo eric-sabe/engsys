@@ -91,7 +91,8 @@ engsys/
       melvin.md  aaron.md  isabelle.md  bert.md  jody.md
       leith.md   marcelo.md  patricia.md  nyx.md  otto.md  gary.md
     commands/
-      spec.md              implement-project.md  implement-issue.md
+      spec.md              spike.md              prototype.md          promote.md
+      implement-project.md implement-issue.md
       design-change.md     generate-project.md   (deprecated aliases of spec.md)
       file-issue.md        project-closeout.md   pre-push.md
       design-audit.md      design-audit-local.md design-critique.md
@@ -110,7 +111,9 @@ engsys/
     lib/                  # runtime libraries (harness-io.mjs, spec-slice.mjs, contract-check.mjs, untrusted.mjs, git-env.mjs,
                           #   monster.sh, claim.mjs, lease/baton.mjs, memory/{index-db,ref-store}.mjs)
     scripts/              # memory engine (memory-brief.mjs, memory-sync.mjs, harvest-findings.mjs,
-                          #   validate-lessons.mjs), and multi-provider worker layer (worker-run.mjs, worker-package.mjs)
+                          #   validate-lessons.mjs), multi-provider worker layer (worker-run.mjs, worker-package.mjs),
+                          #   and spec bookkeeping (start-gate.mjs, land-spec.mjs, explore-start.mjs,
+                          #   explore-checkpoint.mjs, proto-ledger.mjs, git-prune-contained-branches.sh)
     workflows/            # long-form prompt docs the commands reference
     templates/            # rendered or copied by the installer (CLAUDE.md, from which AGENTS.md and
                           #   GEMINI.md are rendered; spec templates, settings, hook scripts, repo gates)
@@ -272,6 +275,21 @@ Eleven core specialists: a product/UX designer (`leith`), a planner (`jody`), a 
 the `prep-review*` review-package flow, and `naturalize`; and for an always-on fleet,
 `merge-monster`, `maintenance-monster`, `resource-broker`, `fleet-prime` and `fleet-bootstrap`. Commands invoke agents
 by name and reference long-form procedure in `core/workflows/`.
+
+Four of these are design commands, specified in
+[`SPEC-2026-INTENT-GRADIENT`](specs/intent-gradient-universal-specs.md). They are three independent entry points, not
+a ladder: `spec` is the default for work headed to real users; `spike` (can this work at all?) and `prototype` (is it
+worth building?) are optional, for an unproven idea; `promote` is only the exit from a prototype or a `go` spike. Every
+path writes a spec under `docs/specs/` before any implementation edit. A spike or prototype runs in its own worktree on
+a `spike/<slug>` or `proto/<slug>` branch, and the scripts do its bookkeeping: `explore-start.mjs` makes the spec-first
+commit, `explore-checkpoint.mjs` commits, checks and pushes each checkpoint and reports the timebox, `proto-ledger.mjs`
+regenerates the prototype's shortcut ledger from its `PROTO(<slug>):` markers, and `land-spec.mjs --from` concludes the
+spec and opens a docs-only PR. Only the spec lands from contained work: a pull request from a `spike/`, `proto/` or
+`spec/` head may change only top-level `docs/specs/*.md` files, which the `contained-branch-guard` workflow checks, and
+contained code reaches the default branch only through `promote` followed by `spec`. Repo gates are copied once and do
+not update with the plugin; the "Upgrading for SPEC-2026-INTENT-GRADIENT" block in
+[`core/templates/repo-gates/README.md`](../core/templates/repo-gates/README.md#upgrading-for-spec-2026-intent-gradient)
+adds the guard and its ruleset. The `design-change` and `generate-project` aliases are removed in 2.5.0.
 
 ### Skills
 

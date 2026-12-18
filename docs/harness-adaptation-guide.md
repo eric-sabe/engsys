@@ -14,16 +14,41 @@ A **primary conductor harness** (`harness: <name>` in `engsys.config.yaml` and `
 |---|---|---|---|
 | **1** | **Root Instructions & Context Re-grounding** | Project working notes, `PROJECT-FACTS` preservation, compaction recovery | `core/templates/CLAUDE.md.tmpl`, `lib/render.js`, `lib/commands.js` |
 | **2** | **Specialist Personas & Subagent Dispatch** | 11 core + 4 optional + 3 stack personas, least-privilege tool scoping (`NA-PS-1`), `STATUS: COMPLETE \| INCOMPLETE` handback | `core/agents/*.md`, `lib/render.js` (`renderAgentForHarness`, `renderAntigravityAgent`) |
-| **3** | **Skills & Slash Commands** | 20 core skills, 24 stack packs, 11 slash workflows (`/spec`, `/merge-monster`, etc.), `<= 200`-line progressive disclosure | `core/commands/*.md`, `core/skills/*/SKILL.md`, `stacks/**` |
+| **3** | **Skills & Slash Commands** | 20 core skills, 24 stack packs, 22 slash commands plus 2 deprecated aliases (`/spec`, `/spike`, `/prototype`, `/promote`, `/merge-monster`, etc.), `<= 200`-line progressive disclosure | `core/commands/*.md`, `core/skills/*/SKILL.md`, `stacks/**` |
 | **4** | **Lifecycle Hooks & Security Enforcement** | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `Stop` | `core/lib/harness-io.mjs`, `core/.claude-plugin/*.mjs`, `core/templates/settings.json.tmpl` |
 | **5** | **Permissions, Sandbox & Unattended Mode** | Tool allow/deny globs, worktree directory trust (`--add-dir`), autonomous monster bypass flags | `core/templates/settings.json.tmpl`, `stacks/*/settings.fragment.json`, `launch-agent-sessions.sh` |
 | **6** | **Model Topology & Effort Scaling** | Mapping canonical tiers (`judgement`, `execution`, `security`, `escalation`, `fast`) + reasoning effort | `lib/render.js` (`resolveModelTiers`), `core/fleet/scaffold/fleet/fleet.conf` |
 | **7** | **MCP Server Materialization** | Rendering and preserving project + stack MCP servers across updates and rollbacks | `lib/render.js` (`renderMcpJson`), `lib/commands.js` |
 | **8** | **Agentic Memory Engine** | Class A lesson + Class B (per-fleet `refs/engsys/memory/fleet/<fleet>/…`) SQLite FTS5 `< 2 KB` subagent brief injection & `nyx` Class A isolation | `core/.claude-plugin/subagent-memory-inject.mjs`, `core/scripts/memory-brief.mjs`, `core/scripts/memory-sync.mjs` |
-| **9** | **Adaptive SDD & Multi-Provider Dispatch** | `/spec` (`TW-1..TW-6`), `spec-slice.mjs`, `contract-check.mjs`, cross-family worker routing | `core/lib/spec-slice.mjs`, `core/scripts/worker-run.mjs` |
+| **9** | **Adaptive SDD & Multi-Provider Dispatch** | `/spec` (`TW-1..TW-6`), `/spike`, `/prototype`, `/promote`, `spec-slice.mjs`, `contract-check.mjs`, cross-family worker routing | `core/lib/spec-slice.mjs`, `core/scripts/explore-start.mjs`, `core/scripts/land-spec.mjs`, `core/scripts/worker-run.mjs` |
 | **10** | **Autonomous Fleet & Deterministic Supervisor** | `tmux` session launching, `pane_busy` detection, expired-auth hold & `auth_probe`, context-pressure rotation, CAS batons | `core/skills/agent-sessions/scripts/launch-agent-sessions.sh`, `fleet-supervisor.sh`, `core/lib/monster.sh` |
 | **11** | **Remote Control & Desktop / Web Visibility** | Per-session `--remote-control` / `--remote` / `--remote-control-name <name>` vs. standalone host daemon (`remote-control start`) | `launch-agent-sessions.sh` |
 | **12** | **Messaging & Closed-Loop Installer Rollback** | Same-host peer nudges vs. GitHub App-signed `fleet msg` / `fleet relay` / `fleet-inbox.mjs`; lockfile & byte-for-byte uninstall (`CT-10`/`CT-11`) | `core/fleet/lib/route.mjs`, `core/.claude-plugin/fleet-inbox.mjs`, `lib/commands.js`, `lib/selftest.js` |
+
+### The design commands on a new harness
+
+engsys has four design commands, specified in
+[`SPEC-2026-INTENT-GRADIENT`](specs/intent-gradient-universal-specs.md): `/spec`, `/spike`, `/prototype` and
+`/promote`. They are three independent entry points, not a ladder: `/spec` is the default, `/spike` and `/prototype`
+are optional for an unproven idea, and `/promote` is only the exit from a prototype or a `go` spike. A harness port
+must keep four properties:
+
+- The `description:` line routes the model. On Antigravity and in plugin mode the model picks a command by its
+  description alone, so each command's `description:` is copied verbatim from Product § 1 of the spec and stays narrow.
+  A harness that indexes commands as skills (Surface 3) must keep that line unchanged.
+- Only the spec lands from contained work. A spike or prototype runs in its own worktree on a `spike/<slug>` or
+  `proto/<slug>` branch, and the bookkeeping is Node scripts with exit codes (`explore-start.mjs`,
+  `explore-checkpoint.mjs`, `proto-ledger.mjs`, `land-spec.mjs`), so it needs no harness primitive. What a harness
+  must supply is the compaction re-ground hook (Surface 1), whose template carries one line telling a session on a
+  `spike/` or `proto/` branch to re-read its spec and `explore-workflow.md`.
+- `/promote` runs at the judgement tier (Surface 6). On an execution-tier session it dispatches Melvin for the
+  tripwire evaluation, and Nyx reviews when `TW-3` fires, so the harness needs subagent dispatch for both.
+- The deprecated aliases `/design-change` and `/generate-project` route to `/spec` until they are removed in
+  2.5.0. A port written now should materialize them, and selftest expects them.
+
+Repo gates are copied into a project once and are not part of any harness rendering; a project enforces containment by
+following "Upgrading for SPEC-2026-INTENT-GRADIENT" in
+[`core/templates/repo-gates/README.md`](../core/templates/repo-gates/README.md#upgrading-for-spec-2026-intent-gradient).
 
 ---
 

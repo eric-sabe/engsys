@@ -1338,7 +1338,63 @@ set on every item. One phase is one PR; each issue is one commit, in issue order
 
 ## Outcome
 
-Not yet shipped.
+Draft (#358). The status stays `active` until the walkthrough summary below holds every W1 to W6 result; #358
+then sets `status: shipped`.
+
+### What shipped
+
+engsys 2.4.0 ships the four design commands and the gates that keep their promises: every path writes a spec
+before any implementation edit, and contained code reaches the default branch only through `/promote` and
+`/spec`. Phases P0 to P11 merged as thirteen PRs between 2026-12-04 and 2026-12-11; #358 bumps the 24 version
+files to 2.4.0, and nothing was released between P10 and P11 (Infrastructure § 7).
+
+| Phase | PR | What it delivered |
+| :--- | :--- | :--- |
+| P0 | #360 | One frontmatter contract in `spec-slice.mjs`, the lifecycle inspector, and the spike, prototype and small templates |
+| P1 | #361 | `/spec`, with `/design-change` and `/generate-project` as aliases that print `A1` until 2.5.0 |
+| P2 | #364 | `issue-contract.mjs`: issue text sets meta only when an operator or a fleet App wrote it (NA-IG-7) |
+| P3 | #366 | `start-gate.mjs` before any `/implement-issue` worktree, with exit codes 5, 7 and 9 |
+| P4 | #368 | Merge Monster's preflight fetches its own issue contract and holds spec-only PRs for an operator approval |
+| P5 | #374 | Tier S writes a one-screen spec and lands it with `land-spec.mjs` before its one issue is implemented |
+| P6 | #375 | Bugs carry a trusted bug spec; `/file-issue` is bugs only; `tripwire-paths.mjs` |
+| P7 | #383 | The `contained-branch-guard` required check, engsys's own copy, and the repo-gates upgrade block |
+| P8 | #386 | The secret scan on every contained push, the precheck profile, the pre-push rules and no real env in contained worktrees |
+| P9a | #391 | The preflight docs-only rule and ancestry check, and compare-and-swap retention of contained branches |
+| P9b | #388 | Gate follow-ups: bounded globs (#378), the PR body at the pre-push check (#377), exits 6 and 8 in the docs (#380) |
+| P10 | #392 | `/spike`: `explore-start.mjs`, `explore-checkpoint.mjs`, `land-spec.mjs --from`, the stale list and evidence loading |
+| P11 | #397 | `/prototype` and `/promote`: the ledger at each checkpoint, Nyx's promote review, harden-in-place and the `NA-SDD-3` amendment |
+
+The test table has 78 cases: 72 automated, and six manual walkthroughs (W1 to W6) summarized below.
+
+### Deviations from the plan
+
+- P9 took two PRs. P9a is the phase as planned; P9b carried three gate follow-ups that the P6 to P8 reviews found,
+  so the twelve phases merged as thirteen PRs.
+- The W2 to W5 walkthroughs did not run in their phase PRs. The operator deferred each so its phase could merge
+  (#379, #381, #393, #394), and they ran at the end of the project with W6.
+- Reviews after P11 widened the containment rules: more control paths and credential files, refusal of outward
+  symlinks, and a human-only condition (d) (#395, PR #398); near-delimiter defanging in `untrusted.mjs` (#396,
+  PR #399); and the commit-graph turned off wherever grafts are (#442, PR #445). The operator decisions of
+  2026-12-10 and 2026-12-11 below record the spec text these changed.
+- The co-commit justification rule changed three times after P3 (#377, #387, #422). The decisions below record
+  each change and the reasons.
+- One addition beyond the plan: the report-only spec gate report for repositories without Merge Monster (#372,
+  PR #436), recorded among the accepted risks in Security § 7.
+- [TODO at status flip: the issues still open at release, such as #447 (local checks trust loose git objects; CI on
+  a fresh checkout stays the authority) and #463 (spellings the repo-gates § 7b scan misses).]
+
+### Walkthroughs W1 to W6
+
+<!-- #358 placeholder: the W2 to W6 rows are filled from the walkthrough logs before the status flips. -->
+
+| Walkthrough | Case | Date | Sandbox | Result | Findings |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| W1: Tier S end to end | `CT-IG-38` | 2026-12-06 | `eric-sabe/engsys-w1-sandbox` | Pass: steps 0 to 9 (step 7 simulated the outsider with a stand-in operator file); Merge Monster steps 10 to 15 not run, since the sandbox had none. Log in PR #374 | #373 (CommonJS helpers in an ESM project) |
+| W2: Bug end to end | `CT-IG-46` | [pending: #379] | [pending] | [pending] | [pending] |
+| W3: Enforced containment on real GitHub | `CT-IG-52` | [pending: #381] | [pending] | [pending] | [pending] |
+| W4: Intent check and evidence handling | `CT-IG-73` | [pending: #393] | [pending] | [pending] | [pending] |
+| W5: Spike end to end | `CT-IG-74` | [pending: #394] | [pending] | [pending] | [pending] |
+| W6: Prototype, promote and spike `go` | `CT-IG-78` | [pending: #358] | [pending] | [pending] | [pending] |
 
 Decisions recorded before closeout:
 

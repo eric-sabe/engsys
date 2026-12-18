@@ -112,9 +112,13 @@ Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.0.0
    - **Core (`agents.core: all`):** **Leith** (Product/UX Specs), **Melvin** (Cloud & Scale Architect), **Aaron** (IaC & Deploys), **Jody** (Planner), **Isabelle** (Implementer), **Bert** (Bug Hunter), **Marcelo** (Testing Strategist), **Patricia** (Librarian / ADRs), **Nyx** (Offensive Security — pinned to `claude-opus-4-8`), **Otto** (LLM/Token Optimization), and **Gary** (Design Critic).
    - **Opt-In (`agents.extra`):** **Sandy** (Marketing/SEO), **Jos** (Monetization/ASO), **DeAndre** (Tutor & Plain-Language Session Explainer), and **Steve** (Morale Scapegoat).
    - Every persona carries least-privilege `tools:` allowlists, explicit `skills:` bindings, and a machine-checked `## Handback Protocol` (`HANDBACK: COMPLETE` / `HANDBACK: INCOMPLETE`).
-3. **Adaptive Spec-Driven Development (`/spec`)**: `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
-   - Right-sized by 6 Escalation Tripwires (`TW-1` Data Model/Schema, `TW-2` Public API/CLI, `TW-3` Auth/Security, `TW-4` Multi-PR Scope, `TW-5` AI/LLM Pipeline, `TW-6` Infra/CI/Deploy), evaluated after exploring the repo:
-     - **Tier S (0 tripwires):** One self-contained issue carrying an `<!-- engsys:issue-meta -->` contract block (`touches`, `spec_refs`, `verify`).
+3. **Four design commands: `/spec`, `/spike`, `/prototype` and `/promote`**. They are three independent entry points, not a ladder. Most work starts at `/spec`; `/spike` and `/prototype` are optional, for an idea that is not yet proven; `/promote` is only the exit from a prototype or a `go` spike. Every path writes a spec under `docs/specs/` before any implementation edit. To choose: if real users or real data will touch it, use `/spec`; if anyone besides you will see a demo, `/prototype`; if the question is "can this work at all?", `/spike`. If unsure, use `/spec`, whose intent check suggests the other two.
+   - `/spike <question>` and `/prototype <idea>` work in their own worktree on a `spike/<slug>` or `proto/<slug>` branch, inside a wall-clock timebox (default `90m` and `1d`), and never switch your main checkout. Only the spec reaches the default branch, through a docs-only PR; the code stays on the contained branch. A spike has no issue, tests or review. A prototype must build, run and pass one smoke test of its demo path, and marks each deliberate shortcut with a `PROTO(<slug>):` comment that the brief's generated shortcut ledger lists.
+   - `/promote <slug> [keep|kill|iterate]` decides from the branch's refs, never from chat. Kill concludes the brief after one question, even with a dirty worktree. Iterate records a decision and keeps the prototype open. Keep evaluates the tripwires against the real diff, has Nyx review the code when `TW-3` fires, and starts `/spec` with the brief as evidence (`promoted_from`). Code from a spike or prototype reaches the default branch only through `/promote` followed by `/spec`; no commit from the contained branch is ever merged.
+   - `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
+   - Repo gates you copied before 2.4.0 do not update with the plugin. To enforce containment on GitHub, follow [Upgrading for SPEC-2026-INTENT-GRADIENT](core/templates/repo-gates/README.md#upgrading-for-spec-2026-intent-gradient): copy `contained-branch-guard.yml`, re-diff the changed templates, let the guard report on open PRs, then add the ruleset. A repo whose required checks are path-filtered also adds the skip companion for spec PRs.
+   - `/spec` is right-sized by 6 Escalation Tripwires (`TW-1` Data Model/Schema, `TW-2` Public API/CLI, `TW-3` Auth/Security, `TW-4` Multi-PR Scope, `TW-5` AI/LLM Pipeline, `TW-6` Infra/CI/Deploy), evaluated after exploring the repo:
+     - **Tier S (0 tripwires):** A one-screen spec ([`core/templates/spec-small.md.tmpl`](core/templates/spec-small.md.tmpl)) landed by a docs-only PR, plus one issue that points at it and carries an `<!-- engsys:issue-meta -->` contract block (`touches`, `spec_refs`, `verify`). It costs two merges: the spec PR, then the implementation PR.
      - **Tier M (1–2 tripwires):** Mini-spec in `docs/specs/<slug>.md` ([`core/templates/spec-mini.md.tmpl`](core/templates/spec-mini.md.tmpl)) reviewed by Melvin + Nyx, plus ordered issues.
      - **Tier L (3+ tripwires or multi-phase):** Full multi-persona spec ([`core/templates/spec-full.md.tmpl`](core/templates/spec-full.md.tmpl)), a phased tracker board, and phased issues.
    - Issues cite spec sections that [`core/lib/spec-slice.mjs`](core/lib/spec-slice.mjs) extracts for the implementer; [`core/lib/contract-check.mjs`](core/lib/contract-check.mjs) checks the diff against each issue's `touches` and `spec_refs` before push.
@@ -252,7 +256,8 @@ For organizations running multiple repositories or multiple always-on hosts ([`d
 ```text
 core/
   agents/             11 core specialists (melvin, aaron, isabelle, bert, jody, leith, marcelo, patricia, nyx, otto, gary)
-  commands/           /spec (deprecated aliases: /design-change, /generate-project), /implement-project, /implement-issue, /pre-push,
+  commands/           /spec, /spike, /prototype, /promote (deprecated aliases of /spec: /design-change, /generate-project),
+                      /implement-project, /implement-issue, /file-issue, /pre-push,
                       /prep-review*, /project-closeout, /naturalize, /merge-monster, /maintenance-monster, /resource-broker
   skills/             stack-agnostic skills: git-workflow-agents, code-review, gh-cli, github-actions, pre-push,
                       refactor, llm-structured-outputs, web-design-reviewer, webapp-testing, chrome-devtools,
@@ -264,7 +269,8 @@ core/
   lib/                harness-io.mjs (tri-harness hook adapter), spec-slice.mjs, contract-check.mjs, untrusted.mjs, git-env.mjs,
                       monster.sh, claim.mjs, lease/ (GitHub-ref CAS baton), memory/ (SQLite FTS5 index-db & ref-store)
   scripts/            memory-brief.mjs, memory-sync.mjs, harvest-findings.mjs, validate-lessons.mjs,
-                      worker-run.mjs, worker-package.mjs
+                      worker-run.mjs, worker-package.mjs, start-gate.mjs, land-spec.mjs,
+                      explore-start.mjs, explore-checkpoint.mjs, proto-ledger.mjs, git-prune-contained-branches.sh
   lessons-library/    51 curated, frontmatter-validated cross-project lessons
   workflows/          long-form procedures & multi-provider worker briefs
   templates/          CLAUDE.md.tmpl (also renders AGENTS.md / GEMINI.md), spec-{full,mini,small,spike,proto}.md.tmpl,
