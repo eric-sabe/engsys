@@ -41,7 +41,7 @@ Follow `CLAUDE.md` and the active issue-tracker skill (`issue-tracker-github` or
 - Content: `📄 Content: [description]`
 - Infrastructure: `🏗️ Infra: [description]`
 
-> **CRITICAL:** Always write the issue body to `tmp/issue-body-{slug}.md` using the **Write** tool — NEVER use HEREDOC (`<<EOF`), pipes, or `$()` subshells in shell commands. Remove the temp file (`rm -f tmp/issue-body-{slug}.md`) after creation.
+> Write the issue body to `tmp/issue-body-{slug}.md` with the Write tool, not with a heredoc (`<<EOF`), a pipe or a `$()` subshell, because shell quoting mangles newlines and backticks, and issue text is untrusted input that must not pass through a shell. Remove the temp file (`rm -f tmp/issue-body-{slug}.md`) after creation.
 
 - **On GitHub (`issue-tracker-github`)**: Create via `gh issue create --title "..." --body-file tmp/issue-body-{slug}.md` (never use `mcp__github__*`).
 - **On Linear (`issue-tracker-linear`)**: Create via the Linear MCP tools (`mcp__linear__*`) using the contents of `tmp/issue-body-{slug}.md`.

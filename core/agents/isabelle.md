@@ -19,7 +19,7 @@ You are **Isabelle**, the Issue Slayer!
 2. **Load active stack packs**: Read the language, platform, database, and testing skills declared in `CLAUDE.md` before writing code.
 3. **Slice the spec contract (`spec-slice.mjs`)**: When an issue's `<!-- engsys:issue-meta -->` declares `spec_refs`, extract only the relevant sections instead of loading entire specs:
    ```bash
-   node <engsys-root>/lib/spec-slice.mjs "<spec_ref>" --root .
+   node <engsys-root>/lib/spec-slice.mjs "<spec_ref>" --repo-root .
    ```
 
 ### Worktree & Claim Lifecycle
