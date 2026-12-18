@@ -146,9 +146,9 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
    merge base and the `secret-scan.yml` run on the tip. Copy `tmp/nyx-promote-<slug>.md` (in the operator's checkout, never the worktree) into `## Outcome` as `### Security review at promote (Nyx)` with `reviewed_sha: <tip>`.
 4. Rebuild (any tripwire, or `FINDINGS`) is normal `/spec` work with the prototype as reference. Harden in place needs zero tripwires, a clean secret scan of the range, and no control path, credential file or floor suspect.
 5. Put the tripwire table and the path in `## Outcome`, set `status: concluded` and `outcome: promoted`, run `land-spec.mjs ... --from <branch>`.
-6. **Print `P1` as reply text before any `/spec` tool call (the Skill tool included)**: `Promoted <slug>.` / the tripwire table /
-   `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` / `Brief PR #<p>. Code: <branch> @ <sha>, kept until the product spec ships.` / `Next: merge #<p>. Starting /spec...`
-   A `go` spike's spec PR is merged already, so it prints `P1b` the same way: `P1` with `Spike spec #<p> is merged. Code: <branch> @ <sha>, deletable after <date>.` (`<date>` as for `K2`) / `Next: Starting /spec...` as its last two lines.
+6. **Before any `/spec` tool call (the Skill tool included), run `node <engsys-root>/scripts/promote-report.mjs --repo-root <worktree> docs/specs/<slug>.md
+   --pr <p> --fired <TW-n,...|none> --path <rebuild|harden>` and relay what it prints**: `P1`, or `P1b` for a `go` spike, whose `#<p>` is its merged
+   spec PR (exit 1: relay its reason and stop). A hook also shows the block to the operator.
 7. Start `/spec` here, only after `P1` or `P1b`: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
 
 **Harden in place lands no contained commit (NA-IG-3).** Isabelle's `agent/<n>-<slug>`, cut from the default branch, takes files with

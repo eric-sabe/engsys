@@ -145,6 +145,9 @@ describe('explore-relay (#491)', () => {
       const r = spawnSync(process.execPath, [path.join(into, '.claude', 'hooks', 'explore-relay.mjs')], { input: JSON.stringify(payload(startOut())), encoding: 'utf8', cwd: into, timeout: 20000 });
       assert.equal(r.status, 0, r.stderr);
       assert.match(JSON.parse(r.stdout).systemMessage, /^A spike rarely needs high reasoning effort: .*\nStarted spike a in /s);
+      // promote-report.mjs, whose P1 block the same hook relays, ships in the copy layout too.
+      const help = spawnSync(process.execPath, [path.join(into, '.claude', 'scripts', 'promote-report.mjs'), '--help'], { encoding: 'utf8', cwd: into, timeout: 20000 });
+      assert.equal(help.status, 0, help.stderr);
     } finally {
       fs.rmSync(into, { recursive: true, force: true });
     }

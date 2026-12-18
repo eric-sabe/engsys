@@ -151,9 +151,9 @@ const OWNERS = {
   K3: 'core/workflows/explore-workflow.md',
   // P11: the /prototype prose prints K4 from § Prototype; the /promote prose prints P1 to P8 from § Promote.
   K4: 'core/workflows/explore-workflow.md',
-  P1: 'core/workflows/explore-workflow.md',
-  // #491: a go spike's P1, whose spec PR is merged before /promote.
-  P1b: 'core/workflows/explore-workflow.md',
+  // #491: promote-report.mjs prints P1, and P1b for a go spike, whose spec PR is merged before /promote.
+  P1: 'core/scripts/promote-report.mjs',
+  P1b: 'core/scripts/promote-report.mjs',
   P2: 'core/workflows/explore-workflow.md',
   P3: 'core/workflows/explore-workflow.md',
   P4: 'core/workflows/explore-workflow.md',
@@ -1731,9 +1731,8 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     assert.ok(text.includes('2. Start as § Spike step 2, relaying its lines and `K1` first.'), '§ Prototype step 2');
     assert.ok(!/print `K1`/i.test(text), 'the session relays K1; it never composes it');
     const keep = text.slice(text.indexOf('**Keep.**'));
-    const p1 = keep.indexOf('6. **Print `P1` as reply text before any `/spec` tool call (the Skill tool included)**');
-    const p1b = keep.indexOf("A `go` spike's spec PR is merged already, so it prints `P1b`");
-    assert.ok(p1 > 0 && p1 < p1b && p1b < keep.indexOf('7. Start `/spec` here, only after `P1` or `P1b`'), 'P1, and P1b for a go spike, are their own step, before /spec starts');
+    const p1 = keep.indexOf('6. **Before any `/spec` tool call (the Skill tool included), run `node <engsys-root>/scripts/promote-report.mjs --repo-root <worktree> docs/specs/<slug>.md\n   --pr <p> --fired <TW-n,...|none> --path <rebuild|harden>` and relay what it prints**: `P1`, or `P1b` for a `go` spike');
+    assert.ok(p1 > 0 && p1 < keep.indexOf('7. Start `/spec` here, only after `P1` or `P1b`'), 'promote-report prints P1 or P1b in its own step, before /spec starts');
     assert.ok(text.includes('it retries that push, then prints `K1` (and a spike\'s effort line): relay them as in step 2.'), '§ Resume relays K1 after a K5 retry');
     assert.ok(text.includes('skip keep steps 1 and 5;'), 'a go spike skips the land step but not P1');
     assert.match(read('core/commands/prototype.md'), /Once it exits 0, your next reply opens with the `C1` to `C3` lines and `K1` it printed above its\s+`started` line: as text before any other tool call, or else atop the reply that ends your turn\./);
