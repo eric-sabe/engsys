@@ -1,6 +1,6 @@
 # Worker time limit line: measurement
 
-Status: in progress since 2026-12-18 (UTC). The 900 s and 3,600 s runs are done, and the 300 s runs began at 04:55:47 UTC. The keep or drop decision for the line waits on the 300 s results and the judge. The design was amended three times while the runs were under way; the amendments section below records what changed, when, and which results had been seen.
+Status: done, 2026-12-18 (UTC). By the decision rule the line stays: all three conditions hold. When both arms' runs finished, though, the judge preferred the diff from the run without the line in 11 of 16 pairs (Results); the operator may weigh that against the rule. The design was amended three times while the runs were under way; the amendments section below records what changed, when, and which results had been seen.
 
 ## Question
 
@@ -80,4 +80,50 @@ Third amendment, 2026-12-18 at 04:56 UTC, after review. The gate command exits 0
 
 ## Results
 
-Pending: the results will be added when the 300 s cell and the judge sessions are done. The harness log (`gym/worker-time-limit/logs/batch5.log`) records the first 300 s start at 2026-12-18T04:55:47Z, after the second amendment (04:42 UTC) that fixed the 300 s rule.
+The harness log (`gym/worker-time-limit/logs/batch5.log`) records the first 300 s start at 2026-12-18T04:55:47Z, after the second amendment (04:42 UTC) that fixed the 300 s rule and the third (04:56 UTC, written before any 300 s run had finished). The last run ended at 05:14:44Z and the last judge session at about 05:26Z. All 32 runs (30 decided, 2 reruns) report `apiKeySource` `none`, and all 54 judge sessions returned a verdict.
+
+### Decision
+
+The line stays. Each condition of the rule holds:
+
+1. At 300 s the with arm completed 5 of 6 tasks and the without arm 2 of 6.
+2. Pooled over the three limits, the with arm completed 14 of 15 and the without arm 10 of 15.
+3. At 300 s the judge preferred the with arm in 7 of 12 pairs, the without arm in 4, with 1 tie.
+
+### Runs
+
+A completed task is a run that ended `IMPLEMENTED` with gate command exit 0. Cost is the CLI's API-price estimate for finished runs (a killed run reports none); a subscription run is not billed that amount.
+
+| `timeout_sec` | Arm | Runs | Timed out | BLOCKED | IMPLEMENTED | Gate command exit 0 | Completed tasks | Median wall s | Cost per completed task (USD) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 300 | without | 6 | 4 | 0 | 2 | 6 | 2 | 300 | 0.60 |
+| 300 | with | 6 | 1 | 0 | 5 | 6 | 5 | 218.5 | 0.49 |
+| 900 | without | 6 | 1 | 0 | 5 | 6 | 5 | 365 | 1.01 |
+| 900 | with | 6 | 0 | 0 | 6 | 6 | 6 | 260.5 | 0.72 |
+| 3,600 | without | 3 | 0 | 0 | 3 | 3 | 3 | 412 | 1.19 |
+| 3,600 | with | 3 | 0 | 0 | 3 | 3 | 3 | 421 | 1.18 |
+| pooled | without | 15 | 5 | 0 | 10 | 15 | 10 | 300 | 0.98 |
+| pooled | with | 15 | 1 | 0 | 14 | 15 | 14 | 259 | 0.74 |
+
+The 900 s and 3,600 s cells were killed at `timeout_sec` plus 60 s, a deviation from production: runs got 60 s more than production would allow, so the absolute time-out share is slightly understated. Both arms got the same extra 60 s, so the comparison between them holds. The 300 s cell was killed at 300 s, as production does.
+
+No run ended `BLOCKED` in either arm at any limit, so the line did not work the way the issue expected. It did not make workers stop and report what remained. With the line, runs finished sooner (median 259 s against 364 s over the finished runs) and timed out less often (1 of 15 against 5 of 15). One difference in how the workers spent their time fits this, though 12 runs per arm cannot establish it as the cause. At 300 s and 900 s, none of the 12 runs with the line started the full test suite (`node scripts/run-tests.mjs` with no suite named), against 4 of 12 without it. At 3,600 s, where the line says "about 60 minutes", both arms ran the full suite (3 runs with the line, 2 without). The 900 s run that timed out spent its last 510 s in such a full-suite run.
+
+### Judge
+
+| `timeout_sec` | Pairs | with wins | without wins | Ties | Pairs where both runs finished: with / without / tie |
+| --- | --- | --- | --- | --- | --- |
+| 300 | 12 | 7 | 4 | 1 | 0 / 3 / 0 |
+| 900 | 12 | 4 | 8 | 0 | 2 / 8 / 0 |
+| 3,600 | 3 | 2 | 0 | 1 | 2 / 0 / 1 |
+| All | 27 | 13 | 12 | 2 | 4 / 11 / 1 |
+
+Most of the with arm's wins at 300 s (7 of 7) and at 900 s (2 of 4) are pairs where the without run timed out, and a timed-out run counts as no change. Where both runs finished, the judge preferred the run without the line in 11 of 16 pairs, and in 11 of 13 at 300 s and 900 s. The rule does not use this split, and it was not planned before the results were read. It suggests that the line makes a finished run less thorough, the same direction as the skipped full-suite runs above. The counts are small, the pairs share runs (each run appears in two to four pairs), and one judge model read diffs without running them, so the finding is a signal to watch, not a measured effect.
+
+### Load
+
+The 1-minute load average is in each run's `result.json` (start, end, mean and maximum over 30 s samples). One pair stands out: #335 rep 1 at 300 s, where both arms ran together and both timed out, at the cell's highest load (mean 86.3, maximum 146.3; the cell's other runs had means from 33.8 to 78.0). Both arms were rerun together at 05:17 UTC at a load near 15, and both ended `IMPLEMENTED` with gate command exit 0 (with the line in 170 s, without in 119 s). Both runs are kept. The decision tables use the pre-set runs only. Counting the reruns in place of the high-load pair gives 6 of 6 against 3 of 6 at 300 s, which does not change the decision.
+
+### Limitations
+
+Each cell has 3 to 6 runs per arm, of one model (Sonnet at effort high) on three gym issues. The runs were simulated outside worker-run, so they measure the model's response to the frame, not the sandbox or the receipt checks. Five other lanes shared the machine, and load varied between runs from about 15 to above 200. The judge is one model family (Gemini through `agy`) reading diffs without running them.
