@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # post-clear-reground.sh — SessionStart hook, matcher "clear|resume".
-# Fires after a /clear or a --continue/--resume: the conversation (and any
-# loaded skill) is gone, CLAUDE.md and the memory INDEX reload, but the BODIES
-# of memory files do not. This stdout is injected into the fresh context so the
-# session re-grounds its fleet + subagent operating discipline before acting.
+# Fires after a /clear or a --continue/--resume. After a clear the conversation
+# (and any loaded skill) is gone, CLAUDE.md and the memory INDEX reload, but the
+# BODIES of memory files do not. After a resume the conversation and its skills
+# are restored, but time has passed and live state may have moved. The payload's
+# "source" field picks the opening line; the numbered list is the same for both.
+# This stdout is injected into the context so the session re-grounds its fleet +
+# subagent operating discipline before acting.
 # Sibling of post-compact-reground.sh (matcher "compact").
-# Must be fast and fail-open: static text only, no network calls, no state reads. The one
-# exception is the operator time line below: it formats the current time from OPERATOR_* env, no I/O.
+# Must be fast and fail-open: static text only, no network calls, no state reads. Two exceptions:
+# the hook payload on stdin (read only when stdin is not a terminal; empty or unreadable gives the
+# clear text), and the operator time line below, which formats the current time from OPERATOR_* env.
 # Rendered by the engsys installer; static content, no project fills.
 # The plugin root: under Claude Code only its own CLAUDE_PLUGIN_ROOT counts (the same rule as
 # core/lib/harness-io.mjs resolvePluginRoot), so an ENGSYS_PLUGIN_ROOT from a settings env or the
@@ -15,6 +19,18 @@ if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ]; then PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT"
 elif [ -n "${COPILOT_PLUGIN_ROOT:-}" ]; then PLUGIN_ROOT="$COPILOT_PLUGIN_ROOT"
 elif [ -n "${AGY_PLUGIN_ROOT:-}" ]; then PLUGIN_ROOT="$AGY_PLUGIN_ROOT"
 else PLUGIN_ROOT="${ENGSYS_PLUGIN_ROOT:-}"; fi
+# The SessionStart payload names its source (startup, resume, clear, compact). Only "resume" changes
+# the opening line; anything else, including no payload at all, gets the clear text.
+SOURCE=""
+if [ ! -t 0 ]; then
+  PAYLOAD="$(cat 2>/dev/null || true)"
+  SOURCE="$(printf '%s' "$PAYLOAD" | grep -oE '"source"[[:space:]]*:[[:space:]]*"[a-z]+"' | head -1 | sed -E 's/.*"([a-z]+)"$/\1/' || true)"
+fi
+if [ "$SOURCE" = "resume" ]; then
+  OPENING="This session was resumed: the conversation above is restored, but time has passed and live state may have moved on. Before acting on anything in it, re-check:"
+else
+  OPENING="Context was just cleared. CLAUDE.md and the memory INDEX reloaded, but your prior conversation, any loaded skill, and the memory-file BODIES did NOT. Re-ground before acting:"
+fi
 TIME_LINE=""
 if [ -n "${OPERATOR_TIMEZONE:-}${OPERATOR_CLOCK:-}" ] && [ -n "$PLUGIN_ROOT" ] && [ -f "$PLUGIN_ROOT/lib/operator-time.mjs" ] && command -v node >/dev/null 2>&1; then
   TIME_LINE="$(node "$PLUGIN_ROOT/lib/operator-time.mjs" context-line 2>/dev/null || true)"
@@ -23,8 +39,6 @@ fi
 # scans a heredoc inside $( ) for quotes, so an unpaired apostrophe in the text ("agent's") fails the whole hook.
 # read -d '' returns 1 at the heredoc's end, hence || true; it keeps the text's final newline, which $( ) dropped.
 IFS= read -r -d '' BODY <<'EOF' || true
-Context was just cleared or resumed. CLAUDE.md and the memory INDEX reloaded, but your prior conversation, any loaded skill, and the memory-file BODIES did NOT. Re-ground before acting:
-
 1. ROLE SKILL — if this session runs a long-lived role skill (merge-monster, maintenance-monster, or similar): re-invoke it, or re-read its SKILL.md + every references/*.md file that SKILL.md names (merge-monster: references/runbook-details.md; maintenance-monster: references/phase-details.md) + config (.claude/*.yml, or the fleet-config-dir copy whose path heads state.md) + <state_dir>/state.md, then reconcile against live GitHub per its Session-startup steps. A /clear drops the skill; a launch script that primes the role via a first-turn slash command does NOT re-fire it after a clear.
 
 2. SUBAGENT ORCHESTRATION — the discipline most easily lost on a clear:
@@ -40,7 +54,9 @@ Context was just cleared or resumed. CLAUDE.md and the memory INDEX reloaded, bu
 
 Full detail: CLAUDE.md § "Subagent orchestration" and § "Context compaction".
 EOF
-BODY="${BODY%$'\n'}"
+BODY="$OPENING
+
+${BODY%$'\n'}"
 if [ -n "$TIME_LINE" ]; then
   BODY="$BODY
 $TIME_LINE"

@@ -84,3 +84,39 @@ test('re-ground hooks: under Claude Code an ENGSYS_PLUGIN_ROOT elsewhere never r
     }
   } finally { fs.rmSync(evil, { recursive: true, force: true }); }
 });
+
+// #453 (H-2): the clear|resume hook reads `source` from its stdin payload. A resume restores the
+// conversation and its skills, so its opening line says so; a clear, or no payload, keeps the clear text.
+const CLEAR_OPENING = 'Context was just cleared. CLAUDE.md and the memory INDEX reloaded, but your prior conversation, any loaded skill, and the memory-file BODIES did NOT. Re-ground before acting:';
+const RESUME_OPENING = 'This session was resumed: the conversation above is restored, but time has passed and live state may have moved on. Before acting on anything in it, re-check:';
+const CLEAR_HOOK = path.join(ROOT, 'templates', 'post-clear-reground.sh.tmpl');
+const regroundWith = (stdio, input) => execFileSync('bash', [CLEAR_HOOK], { env: { ...base, ...ET }, encoding: 'utf8', input, stdio });
+
+test('#453: the clear|resume hook opens by source and keeps the time line, the JSON shape and the SKILL.md references', () => {
+  for (const [source, opening] of [['clear', CLEAR_OPENING], ['resume', RESUME_OPENING]]) {
+    const obj = JSON.parse(regroundWith('pipe', JSON.stringify({ session_id: 's', hook_event_name: 'SessionStart', source })));
+    assert.equal(obj.additionalContext, obj.hookSpecificOutput.additionalContext, source);
+    assert.equal(obj.hookSpecificOutput.hookEventName, 'SessionStart', source);
+    const c = obj.additionalContext;
+    assert.equal(c.split('\n')[0], opening, `${source}: opening line`);
+    assert.doesNotMatch(c, /cleared or resumed/, source);
+    assert.match(c, LINE, `${source}: time line`);
+    assert.match(c, /SKILL\.md[^\n]*references\/\*\.md/, `${source}: re-read references alongside SKILL.md`);
+    for (const ref of ['references/runbook-details.md', 'references/phase-details.md']) assert.ok(c.includes(ref), `${source}: names ${ref}`);
+    assert.match(c, /^1\. ROLE SKILL/m, `${source}: the numbered list follows`);
+  }
+});
+
+test('#453: with no stdin, or a payload with another source, the clear|resume hook prints the clear text and exits 0', () => {
+  // stdin from /dev/null: empty, so the hook must not wait for a payload. execFileSync throws on a non-zero exit.
+  const none = JSON.parse(regroundWith(['ignore', 'pipe', 'pipe']));
+  assert.equal(none.additionalContext.split('\n')[0], CLEAR_OPENING);
+  for (const input of ['', 'not json', '{"source":"startup"}', '{"source":"RESUME"}', '{"note":"\\"source\\":\\"resume\\""}']) {
+    assert.equal(JSON.parse(regroundWith('pipe', input)).additionalContext.split('\n')[0], CLEAR_OPENING, JSON.stringify(input));
+  }
+});
+
+test('#453: the plugin conventions say a resume restores the conversation', () => {
+  const c = context({});
+  assert.match(c, /after `\/clear`, which drops any loaded skill, or after `--continue` or `--resume`, which restore the conversation/);
+});
