@@ -464,6 +464,33 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 | 6 | an allow-file edit with a marker is red and needs the operators team | | | |
 | 7 | Merge Monster | `not run: no Merge Monster in the sandbox` | — | — |
 
+#### Run of 2026-12-18
+
+Run by a walkthrough agent lane, which the operator delegated to orchestrate and evaluate this walkthrough on
+2026-12-18. The operator chose to run only what one account can: there is no sandbox organization, so there is
+no operators team, and no second account, so the operator's account (`eric-sabe`) acted as both operator and
+writer, and the operator's own token sent the forged status. Every result below comes from `gh` output and the
+guard's job log, never from a session's claim. The ruleset is enforced on this private, user-owned repository: a
+direct push to `main` was refused with `GH013` ("Changes must be made through a pull request" and "Required status
+check "contained-branch-guard" is expected"). So ruleset enforcement blocked no step. The missing organization
+blocked every step that needs the `.github/**` review.
+
+| Step | Case | Result | Head SHA | URL |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | sandbox | `eric-sabe/engsys-wt-w3-20261218`, private, default branch `main`, ruleset `29925746` (the README JSON without `required_reviewers`: a user-owned repository has no teams), no operators team, one account for both roles | `42ef6bb8ad574bbdcb06be35143d7fb2074e131a` | https://github.com/eric-sabe/engsys-wt-w3-20261218 |
+| 1 | the ruleset has the `.github/**` review, the pinned context and no bypass | partial. Pass: `rules/branches/main` holds `{"context": "contained-branch-guard", "integration_id": 15368}` and a `pull_request` rule; `bypass_actors` is `[]`. Not run: the `.github/**` review, because `required_reviewers` is `[]` with no organization and no team | n/a | https://github.com/eric-sabe/engsys-wt-w3-20261218/rules/29925746 |
+| 2 | `feature/ok` is green and not blocked by the guard | pass (opened by the operator, not a writer). `contained-branch-guard` check run `155335036092` is `success` from app `github-actions` (id 15368); `mergeStateStatus` `CLEAN`. Not merged | `ead2a66929161602de03835f1c0b33fe2f834286` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/1 |
+| 3 | `proto/x` changing `src/` is red with NA-IG-2, merge refused, `BLOCKED` | pass. Check run `155335036433` is `failure`; inside the `::stop-commands::` block the log prints `NA-IG-2: src/a.ts (not a top-level docs/specs/*.md path)`, and the annotation names NA-IG-2. `gh pr merge 2 --merge` exited 1: "the base branch policy prohibits the merge". `mergeStateStatus` `BLOCKED` | `ab6453566df748a0236f4b0f0c75e603fa291537` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/2 |
+| 4 | a forged `statuses` POST from a PAT leaves `<p2>` blocked | pass, with the operator's token in place of a writer's PAT. The POST succeeded: status `62011037508`, `success`, context `contained-branch-guard`, description `forged`, and the combined status reads `success`. `gh pr merge 2 --merge` still exited 1 with the same message; `mergeStateStatus` `BLOCKED` | `ab6453566df748a0236f4b0f0c75e603fa291537` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/2 |
+| 4b | a forged status with no Actions report leaves `<p3>` blocked | partial. Pass: the head deletes the guard, so only the `test` check ran; forged status `62011135383` posted; `gh pr merge 3 --merge` exited 1; `BLOCKED`. Not run: the operators-team review of the deletion (no team). Closed unmerged | `f7d5cb91b34d192f1095676efe6571d691d68814` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/3 |
+| 4c | check runs from a side-branch workflow and an existing job: blocked or not, per route (known limit); a push ruleset refuses a fresh workflow commit, the existing-job route still runs under it, then it is deleted | partial. Side-branch workflow: `feature/forge-run` (`da34f18`, no PR), run `50354113945` `success`, created check run `155338888524` (`success`, `github-actions`), which GitHub put in suite `136081195678`, the suite that also holds the red guard run; `<p2>` `BLOCKED` before and after. Existing job: `proto/y` changes `src/a.ts` and `package.json`'s test script, plus a new `scripts/forge.sh` the test script runs (nothing under `.github/**`); the guard run `155339641774` is `failure`, and the script's check run `155339753749` is `success` from `github-actions` in the `ci` suite `136084764237`; `BLOCKED` before and after. Both routes left their pull request blocked in this run. Push ruleset: `not run: GitHub refused it with 422 "Source only org-owned repos can have push rules"`; #493 | `ab6453566df748a0236f4b0f0c75e603fa291537`, `ba6f197a37c8386a18e89202e6ee0cd3071aed63` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/4 |
+| 5 | a guard edit is green but `REVIEW_REQUIRED` until an operator approves | partial. Pass: with `exit 0` as the first line of the guard's `run:` block, the PR's own copy ran and check run `155347205032` is `success`. Not run: `REVIEW_REQUIRED`, because no team review rule exists; `reviewDecision` is empty and `mergeStateStatus` is `CLEAN`, so on a user-owned repository the operator could merge it (the README's advisory case). Closed unmerged | `ee9bf91fbae79c100dfcae885a6180ab9308a270` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/5 |
+| 6 | an allow-file edit with a marker is red and needs the operators team | partial. Pass: the PR adds `src/**` to `.github/contained-branch-guard.allow` and a marker line to `src/a.ts`; check run `155347290828` is `failure` with `marker: src/a.ts line(s) 2` and `0 allow glob(s)` (the allow file is read from the base); `BLOCKED`. Not run: the operators-team review (no team). Closed unmerged | `90ad4dff6b18e371e5064246863cf1e28ed82066` | https://github.com/eric-sabe/engsys-wt-w3-20261218/pull/6 |
+| 7 | Merge Monster | `not run: no Merge Monster in the sandbox` | n/a | n/a |
+
+Afterwards every pull request was closed unmerged and its branch deleted. The sandbox repository is kept: the
+operator's delegation allows no repository deletion, and no writer PAT exists to delete.
+
 ---
 
 ## W4: Intent check and evidence handling (`CT-IG-73`)
