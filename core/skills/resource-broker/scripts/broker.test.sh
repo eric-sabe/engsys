@@ -509,11 +509,17 @@ ctx_transcript() { # ctx_transcript <cache-read tokens>: the session's transcrip
 HBD=(env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW ENGSYS_SESSION=acme-broker ENGSYS_SESSIONS_DIR="$T/sessions" bash "$S/broker-heartbeat.sh" --config-dir "$CFG" --status running)
 ctx_transcript 200000
 run "${HBD[@]}"
-has "ctx 200000 (not over the default) → status: running" "$(cat "$FAKE/gh/issues/101/body")" "status: running"
+rc_is "ctx 200000: the heartbeat exits 0" 0
+has "…wrote a heartbeat" "$OUT" "heartbeat: "
+has "…with status running (not over the default)" "$OUT" "(running)"
+has "…and the ledger says status: running" "$(cat "$FAKE/gh/issues/101/body")" "status: running"
 hasnt "…and no ROTATION_REQUESTED" "$OUT" "ROTATION_REQUESTED"
-ctx_transcript 250000
+ctx_transcript 200001
 run "${HBD[@]}"
-has "ctx 250000 (over 200000, under the 300000 the docs once stated) → rotation requested — ctx 250k" "$(cat "$FAKE/gh/issues/101/body")" "status: rotation requested — ctx 250k"
+rc_is "ctx 200001: the heartbeat exits 0" 0
+has "…wrote a heartbeat" "$OUT" "heartbeat: "
+has "…one token over the default → rotation requested — ctx 200k" "$(cat "$FAKE/gh/issues/101/body")" "status: rotation requested — ctx 200k"
+has "…and the heartbeat says what to do" "$OUT" "ROTATION_REQUESTED broker (rotation requested — ctx 200k)"
 rm -f "$STATE/.watch/rotation-requested"
 
 echo "== E. a grant nudge reaches a waiting session"
