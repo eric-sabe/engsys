@@ -420,6 +420,78 @@ export function emitSessionStartContext(harness, additionalContext, { jsonMode =
 }
 
 /**
+ * Claude Code's cap on one hook output string (`additionalContext`, `systemMessage`, plain stdout),
+ * in JavaScript characters, measured per string even when several hooks run for one event. A longer
+ * string reaches the model only as an "Output too large" notice, a file path and a 2,000-character
+ * preview. Measured on Claude Code 2.1.348 (engsys#472): 10,000 characters arrived whole, 10,001 did
+ * not, and 10,000 multibyte characters (11,341 UTF-8 bytes) arrived whole.
+ */
+export const HOOK_CONTEXT_CHAR_LIMIT = 10_000;
+
+/**
+ * Split markdown into consecutive parts of at most `budget` characters, cutting only before a
+ * `## ` heading outside a fenced code block. Sections stay in order and whole, so the parts joined
+ * with '' give back `text` exactly. A single section longer than `budget` becomes its own part
+ * (over budget): callers that must stay under a cap check the part lengths. Any line opening
+ * with ``` or ~~~ toggles the fence, so a ~~~ fence wrapping a ``` fence (or the reverse) is
+ * misread; the engsys template has no nested fences.
+ */
+export function splitAtHeadings(text, budget) {
+  const sections = [];
+  let current = '';
+  let fenced = false;
+  for (const line of String(text ?? '').split(/(?<=\n)/)) {
+    if (/^(```|~~~)/.test(line)) fenced = !fenced;
+    else if (!fenced && line.startsWith('## ') && current) {
+      sections.push(current);
+      current = '';
+    }
+    current += line;
+  }
+  if (current) sections.push(current);
+  const parts = [];
+  for (const section of sections) {
+    if (parts.length && parts[parts.length - 1].length + section.length <= budget) parts[parts.length - 1] += section;
+    else parts.push(section);
+  }
+  return parts;
+}
+
+/**
+ * Read a hook's JSON payload from `stdin` without hanging: a terminal is not read, and a stream
+ * that has not ended after `timeoutMs` is dropped. Resolves to the parsed object, or null when
+ * there is no payload or it is not JSON. A closed fd 0 reads as empty (Node reopens it on
+ * /dev/null at startup).
+ */
+export function readHookPayload(stdin = process.stdin, { timeoutMs = 1000 } = {}) {
+  if (!stdin || stdin.isTTY) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let raw = '';
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      let obj = null;
+      try { obj = raw.trim() ? JSON.parse(raw) : null; } catch { obj = null; }
+      resolve(obj && typeof obj === 'object' ? obj : null);
+    };
+    const timer = setTimeout(() => {
+      try { stdin.destroy(); } catch { /* already closed */ }
+      finish();
+    }, timeoutMs);
+    try {
+      stdin.setEncoding('utf8');
+      stdin.on('data', (d) => { raw += d; });
+      stdin.on('end', finish);
+      stdin.on('error', finish);
+    } catch {
+      finish();
+    }
+  });
+}
+
+/**
  * CT-06: Stop / SubagentStop block output descriptor.
  */
 export function emitStopBlock(harness, reason) {

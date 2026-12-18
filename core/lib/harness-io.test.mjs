@@ -2,7 +2,9 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { PassThrough, Readable } from 'node:stream';
 import {
+  HOOK_CONTEXT_CHAR_LIMIT,
   detectHarness,
   emitPostToolContext,
   emitPreToolAllowWithContext,
@@ -12,7 +14,9 @@ import {
   normalizeHookInput,
   normalizeToolName,
   parseHookInput,
+  readHookPayload,
   resolvePluginRoot,
+  splitAtHeadings,
   writeHookResult,
 } from './harness-io.mjs';
 
@@ -207,5 +211,53 @@ describe('core/lib/harness-io.mjs', () => {
     assert.equal(code, 2);
     assert.equal(outStr, '');
     assert.equal(errStr, 'fenced only\n');
+  });
+});
+
+describe('splitAtHeadings and the hook output cap (#472)', () => {
+  const doc = '## A\n\naaaa\n\n## B\n\n```md\n## not a heading inside a fence\n```\nbbbb\n\n## C\n\ncccc\n';
+
+  test('the cap is the 10,000 characters measured on Claude Code 2.1.348', () => {
+    assert.equal(HOOK_CONTEXT_CHAR_LIMIT, 10_000);
+  });
+
+  test('cuts only before a ## heading outside a fence, and the parts join back exactly', () => {
+    const sections = splitAtHeadings(doc, 0);
+    assert.deepEqual(sections.map((s) => s.split('\n')[0]), ['## A', '## B', '## C']);
+    assert.ok(sections[1].includes('## not a heading inside a fence'));
+    for (const budget of [0, 10, 30, 60, 1000]) assert.equal(splitAtHeadings(doc, budget).join(''), doc, String(budget));
+  });
+
+  test('packs whole sections in order up to the budget', () => {
+    const [a, b, c] = splitAtHeadings(doc, 0);
+    assert.deepEqual(splitAtHeadings(doc, a.length + b.length), [a + b, c]);
+    assert.deepEqual(splitAtHeadings(doc, a.length + b.length - 1), [a, b + c]);
+    assert.deepEqual(splitAtHeadings(doc, b.length + c.length - 1), [a, b, c]);
+    assert.deepEqual(splitAtHeadings(doc, 1000), [doc]);
+  });
+
+  test('a section over the budget is its own part, and text before the first heading is a section of its own', () => {
+    const big = `## Big\n\n${'x'.repeat(50)}\n`;
+    assert.deepEqual(splitAtHeadings(`intro\n${big}## S\n`, 20), ['intro\n', big, '## S\n']);
+    assert.deepEqual(splitAtHeadings('', 100), []);
+    assert.deepEqual(splitAtHeadings('no headings at all\n', 5), ['no headings at all\n']);
+  });
+});
+
+describe('readHookPayload (#482 review)', () => {
+  test('parses a JSON payload, and gives null for none, non-JSON, a terminal or a stream that never ends', async () => {
+    assert.deepEqual(await readHookPayload(Readable.from(['{"hook_event_name":', '"SessionStart"}'])), { hook_event_name: 'SessionStart' });
+    assert.equal(await readHookPayload(Readable.from([])), null);
+    assert.equal(await readHookPayload(Readable.from(['not json'])), null);
+    assert.equal(await readHookPayload(Readable.from(['"a string"'])), null);
+    const tty = Readable.from(['{"a":1}']);
+    tty.isTTY = true;
+    assert.equal(await readHookPayload(tty), null);
+    const open = new PassThrough();
+    open.write('{"partial":');
+    const started = Date.now();
+    assert.equal(await readHookPayload(open, { timeoutMs: 50 }), null);
+    assert.ok(Date.now() - started < 2000);
+    assert.ok(open.destroyed, 'the stream is closed so the process can exit');
   });
 });
