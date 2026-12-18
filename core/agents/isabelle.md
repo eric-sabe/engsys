@@ -64,8 +64,8 @@ Before pushing or opening a PR:
      ```
      Without the flag the undeclared files still fail. With it each file the section names passes as a warning, a file it does not name still fails, and the merge gate judges the body you push again.
 2. **Local Build, Lint & Test Gate**: Run the project's full build, typecheck, lint, and test suite (`/pre-push`) as well as every command listed under `verify:` in `<!-- engsys:issue-meta -->`.
-3. **Local Code Review**: Run `/code-review` against `refs/remotes/origin/<default>` before pushing; fix all Critical and Warning findings and re-run until clean.
-4. **Base-Branch Self-Check**: Run `git log --oneline refs/remotes/origin/<default>..<default>`. If non-empty, cherry-pick onto the task branch and `git reset --hard refs/remotes/origin/<default>` on the local `<default>`.
+3. **Local Code Review**: Run `/code-review` against `refs/remotes/origin/<default>` before pushing. This is your own pre-push check, capped at two passes: fix Critical and Warning findings, Info at discretion, and re-run once. If a Critical or Warning finding remains after the second pass, list it in the PR body and hand back. The independent review is the gate, and its loop runs until it reports CLEAN.
+4. **Base-Branch Self-Check**: Run `git log --oneline refs/remotes/origin/<default>..<default>`. If it lists commits, they are the operator's: report them and stop, without cherry-picking them or resetting the local `<default>`. Your worktree was created from `refs/remotes/origin/<default>`, so the local `<default>` does not affect it.
 5. **Draft PR & Merge Monster (`mm:ready`) Handoff**:
    - Push the branch and open a draft PR (`gh pr create --draft --body-file tmp/pr-body-<slug>.md`) with one `Closes #<num>` line per issue.
    - Persist the local `/code-review` findings and resolutions as a PR comment.
