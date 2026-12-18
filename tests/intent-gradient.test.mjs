@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TIER_L_MODES, parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
-import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, controlPathList } from '../core/lib/tripwire-paths.mjs';
 import * as exploreStart from '../core/scripts/explore-start.mjs';
@@ -512,7 +512,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       ['core/workflows/agent-implementation-workflow.md', '<n>', '## Phase 3:', '## Phase 4:'],
       ['core/agents/isabelle.md', '<n>', '### Verification, Contract Check & PR Handoff', '### Your Team'],
       ['core/workflows/implement-project-workflow.md', '<num>', '6. Run the project\'s pre-push gate', '7. **Run a local code review'],
-      ['core/commands/implement-issue.md', '\\$ARGUMENTS', '4. **Pre-push gate**', '5. **Local code review**'],
+      ['core/commands/implement-issue.md', '<n>', '4. **Pre-push gate**', '5. **Local code review**'],
     ]) {
       const text = read(file);
       const section = phase(text, from, to);
@@ -548,7 +548,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
 
   it('CT-IG-29: /implement-issue runs start-gate.mjs before the first worktree step and stops on any non-zero exit', () => {
     const text = read('core/commands/implement-issue.md');
-    const gate = text.search(/start-gate\.mjs \$ARGUMENTS --repo <owner\/name>/);
+    const gate = text.search(/start-gate\.mjs <n> --repo <owner\/name>/);
     const worktree = text.search(/git worktree add/);
     const claim = text.search(/\*\*Claim\*\*/);
     const isabelle = text.search(/\*\*Before invoking Isabelle\*\*/);
@@ -559,6 +559,36 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.match(text, /\*\*Stop on any non-zero exit\*\*/);
     assert.match(text, /relay the script's stderr/);
     assert.match(text, /never from `origin`/);
+  });
+
+  // #497: the operator names the repository as an argument, and with none the session asks once, offering origin's value.
+  it('#497: /implement-issue, /file-issue #<n> and /spec #<n> take --repo <owner/name>, and ask once with origin as the suggestion', () => {
+    for (const [file, from] of [
+      ['core/commands/implement-issue.md', '**The repository**'],
+      ['core/commands/file-issue.md', '1. `<n>` must be digits.'],
+      ['core/commands/spec.md', '4. **`/spec #<n>'],
+    ]) {
+      const text = read(file);
+      const front = parseYaml(text.slice(4, text.indexOf('\n---\n', 4)));
+      assert.match(front['argument-hint'], /#?<(n|issue-number)> \[--repo <owner\/name>\]$/, `${file}: the argument hint shows --repo`);
+      assert.ok(text.includes(from), `${file}: ${from}`);
+      const rule = text.slice(text.indexOf(from)).split('\n')[0];
+      assert.match(rule, /`--repo( <owner\/name>)?`/, `${file}: the rule names the --repo argument`);
+      assert.match(rule, /ask the operator once/, `${file}: with no repository the session asks once`);
+      assert.match(rule, /`origin`'s `owner\/name` \(from `git remote get-url origin`\)/, `${file}: and offers origin's value`);
+      assert.match(rule, /confirm or replace/, `${file}: which the operator confirms rather than types`);
+      // #507 review: the repository is free text that reaches a shell command, so the rule validates it with the very
+      // patterns issue-contract.mjs enforces (quoted from the code, so the two cannot drift) and single-quotes it.
+      assert.ok(rule.includes(`\`<n>\` must match \`${ISSUE_NUMBER_RE.source}\``), `${file}: <n> is checked against ISSUE_NUMBER_RE`);
+      assert.ok(rule.includes(`\`<owner/name>\` must match \`${REPO_RE.source}\``), `${file}: <owner/name> is checked against REPO_RE`);
+      for (const need of ['no `.git` suffix', 'no `/.` or `/..` ending; otherwise stop and ask.', 'Pass each as one single-quoted argument.', 'name different repositories, stop and ask.']) {
+        assert.ok(rule.includes(need), `${file}: ${need}`);
+      }
+    }
+    // The body never pastes the raw argument string where only the issue number belongs.
+    const impl = read('core/commands/implement-issue.md');
+    assert.equal(impl.match(/\$ARGUMENTS/g).length, 1, 'implement-issue.md names $ARGUMENTS once, in its Arguments line');
+    assert.match(impl, /^Arguments: `\$ARGUMENTS`\. The first is the issue number `<n>`/m);
   });
 
   it('CT-IG-29: agent-implementation-workflow.md Phase 0 runs start-gate.mjs before any claim or worktree and stops on any non-zero exit', () => {
@@ -1225,6 +1255,14 @@ describe('SPEC-2026-INTENT-GRADIENT W2 walkthrough script (#340)', () => {
     ];
     for (const [id, subs] of quotes) for (const line of fill(id, subs)) assert.ok(text.includes(line), `${id}: ${line}`);
     assert.ok(text.includes(fill('F2', { n: '<m>' })[0]), 'the escalated bug ends with F2 too');
+  });
+
+  it('#497: every /implement-issue, /file-issue #<n> and /spec #<n> that W1 and W2 tell the operator to run passes --repo', () => {
+    const w12 = all.slice(all.indexOf('## W1 — '), all.indexOf('## W3 — '));
+    const runs = [...w12.matchAll(/(?:run|Run|from) `(\/(?:implement-issue|file-issue #|spec #)[^`]*)`/g)].map((m) => m[1]);
+    assert.ok(runs.length >= 12, `W1 and W2 run the three commands (${runs.length} found)`);
+    for (const cmd of runs) assert.match(cmd, / --repo <owner\/name>$/, `${cmd} names the repository`);
+    assert.equal((w12.match(/every `\/implement-issue`, `\/file-issue #<n>` and `\/spec #<n>` step\npasses it as `--repo`/g) || []).length, 2, 'W1 and W2 each say so');
   });
 
   it('CT-IG-46: W2 covers the four AC rows and the negatives, and refuses before any worktree', () => {

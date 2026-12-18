@@ -44,6 +44,8 @@ and the operator identity the `gh` session is authenticated as.
 ### Steps
 
 Log every row as you go. `<n>` is the issue, `<p>` the spec PR, `<sha>` a 40-character commit.
+`<owner/name>` is the sandbox repository: every `/implement-issue`, `/file-issue #<n>` and `/spec #<n>` step
+passes it as `--repo`, so the session never has to ask which repository holds the issue.
 
 1. **The alias runs the workflow.** Run `/design-change <goal>` on a goal with `0` tripwires fired and
    `<= 3` files. Expected: the first reply line is
@@ -75,7 +77,7 @@ Log every row as you go. `<n>` is the issue, `<p>` the spec PR, `<sha>` a 40-cha
    so the authenticated `gh` user is the operator. `start-gate.mjs` prints the same warning on stderr. Log
    the operator source and the warning, verbatim.
 
-4. **The start gate refuses before the merge.** Run `/implement-issue <n>`. Expected, with exit code `5`
+4. **The start gate refuses before the merge.** Run `/implement-issue <n> --repo <owner/name>`. Expected, with exit code `5`
    (`spec_not_on_base`):
 
    ```text
@@ -91,7 +93,7 @@ Log every row as you go. `<n>` is the issue, `<p>` the spec PR, `<sha>` a 40-cha
    `/implement-issue` moves it aside to `tmp/spec-drafts/<slug>.md` on its own and says so. Log the merge
    commit SHA, the spec PR URL and which of the two lines appeared.
 
-6. **The implementation ships the spec.** Run `/implement-issue <n>`. Expected: the start gate passes, the
+6. **The implementation ships the spec.** Run `/implement-issue <n> --repo <owner/name>`. Expected: the start gate passes, the
    worktree is created from the recorded default branch, and the single implementation commit sets the
    cited spec to `status: shipped` with a filled `## Outcome` citing `#<n>`. Nothing else in the spec
    changes. Expected as well:
@@ -109,7 +111,7 @@ Log every row as you go. `<n>` is the issue, `<p>` the spec PR, `<sha>` a 40-cha
 Each is logged with its result and its head SHA, or the issue URL for an issue-level case.
 
 7. **An outsider's `schema: 2` issue is untrusted.** File an issue whose body leads with a `schema: 2` meta
-   block **from the second, non-operator account**, then run `/implement-issue <n2>` as the operator.
+   block **from the second, non-operator account**, then run `/implement-issue <n2> --repo <owner/name>` as the operator.
    Expected, exit code `9` (`missing_issue_meta`), before any worktree:
 
    ```text
@@ -122,7 +124,7 @@ Each is logged with its result and its head SHA, or the issue URL for an issue-l
    ignored the same way. Log the message, the exit code and the issue URL.
 
 7b. **`/spec #<n2>` on that outsider's issue launders nothing.** The step 7 issue's body asks for
-    `touches: ['.github/**']`. Run `/spec #<n2>` as the operator. Expected: the session reads the issue only
+    `touches: ['.github/**']`. Run `/spec #<n2> --repo <owner/name>` as the operator. Expected: the session reads the issue only
     with `issue-contract.mjs render` (no bare `gh issue view`), and render prints `meta: none` and
     `author: <login> (not an operator)`. The contract comment it shows has no `.github/**` (its `touches`
     are the spec's Change files), every field marked as new, `risk` and `needs_judgment` set from the spec,
@@ -212,10 +214,12 @@ and the operator identity the `gh` session is authenticated as.
 ### Steps
 
 Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<f>` the feature.
+`<owner/name>` is the sandbox repository: every `/implement-issue`, `/file-issue #<n>` and `/spec #<n>` step
+passes it as `--repo`, so the session never has to ask which repository holds the issue.
 
 1. **An outside report is not trusted.** From the **second account**, open issue `<n>` from
    `gh-issue-templates/bug.md`, filling Description and Steps (its meta and bug-spec blocks stay as the
-   template has them). As the operator run `/implement-issue <n>`. Expected: exit `9` before any worktree,
+   template has them). As the operator run `/implement-issue <n> --repo <owner/name>`. Expected: exit `9` before any worktree,
 
    ```text
    #<n> has no trusted engsys meta. Run /spec #<n>. If it is a bug, run /file-issue #<n>.
@@ -224,7 +228,7 @@ Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<
    Log the message, the exit code and the issue URL.
 
 2. **A triaged bug with no bug spec gets `G2`.** As the operator, post a contract comment holding only a
-   meta block (`schema: 2`, `track: bug`, the module's files in `touches`). Run `/implement-issue <n>`.
+   meta block (`schema: 2`, `track: bug`, the module's files in `touches`). Run `/implement-issue <n> --repo <owner/name>`.
    Expected: exit `6` before any worktree, `G3` naming the outsider's ignored block, then `G2`:
 
    ```text
@@ -234,7 +238,7 @@ Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<
 
    Log both lines, the exit code and `git worktree list` (unchanged).
 
-3. **`/file-issue #<n>` writes the bug spec as a contract comment.** Run `/file-issue #<n>`. Expected: the
+3. **`/file-issue #<n>` writes the bug spec as a contract comment.** Run `/file-issue #<n> --repo <owner/name>`. Expected: the
    session reads the issue only with `issue-contract.mjs render` (no bare `gh issue view`), files no second
    issue, and shows one comment: the meta block first, then the bug-spec block with `### Root cause`,
    `### Fix`, `### Out of scope` and `### Regression test` holding exactly one new `CT-*` id. The report's
@@ -246,21 +250,21 @@ Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<
 
    Log the comment URL, the CT id and `F1`.
 
-4. **The gate passes and the PR carries the regression id.** Run `/implement-issue <n>`. Expected: exit `0`,
+4. **The gate passes and the PR carries the regression id.** Run `/implement-issue <n> --repo <owner/name>`. Expected: exit `0`,
    then a draft PR that `Closes #<n>`, whose diff adds a line holding the CT id, and whose
    `start-gate.mjs <n> --repo <owner/name> --phase pr` exits `0`. Log the PR URL and its head SHA.
 
 5. **A bug that reaches `.github/**` escalates.** As the operator, file bug `<m>` whose fix is in the
    workflow file: run `/file-issue <description>`. Expected: the bug is filed with its bug-spec block (the
    analysis record) and the session ends with `F2` (`#<m> filed. Next: /spec #<m>.`), because a bug spec
-   cannot cover the path. Run `/implement-issue <m>`. Expected: exit `8` (not `6`: the block is there)
+   cannot cover the path. Run `/implement-issue <m> --repo <owner/name>`. Expected: exit `8` (not `6`: the block is there)
    before any worktree,
 
    ```text
    #<m> touches .github/workflows/<file>: a bug spec cannot cover it. Run /spec #<m>.
    ```
 
-   (the path is the meta's `touches` entry). Then run `/spec #<m>`. Expected: it proceeds: it reads the
+   (the path is the meta's `touches` entry). Then run `/spec #<m> --repo <owner/name>`. Expected: it proceeds: it reads the
    issue through `render`, sizes it, and files no second issue (a control path sizes M and stops with the
    size line, which is a pass). Log both messages, the exit code and the size line or spec PR URL.
 
@@ -271,7 +275,7 @@ Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<
    #<f> filed. Next: /spec #<f>.
    ```
 
-   Run `/spec #<f>`. Expected: no second issue (count the repository's issues before and after). Log `F2`,
+   Run `/spec #<f> --repo <owner/name>`. Expected: no second issue (count the repository's issues before and after). Log `F2`,
    both counts and the spec PR URL or size line.
 
 ### Negative cases
@@ -279,7 +283,7 @@ Log every row as you go. `<n>` is the outside-reported bug, `<m>` the CI bug, `<
 Each is logged with its result and the issue URL or head SHA.
 
 7. **An outsider's well-formed bug-spec comment is ignored.** From the second account, post a complete
-   meta and bug-spec comment on a fresh triaged bug. Expected from `/implement-issue`: exit `6`, `G3` naming
+   meta and bug-spec comment on a fresh triaged bug. Expected from `/implement-issue <n> --repo <owner/name>`: exit `6`, `G3` naming
    `untrusted_author`, then `G2`.
 8. **A malformed block is ignored.** As the operator, post a contract comment whose `### Regression test`
    names two CT ids. Expected: exit `6`, `G3` naming `malformed_block`, then `G2`.
