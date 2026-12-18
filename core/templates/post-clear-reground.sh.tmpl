@@ -9,8 +9,9 @@
 # subagent operating discipline before acting.
 # Sibling of post-compact-reground.sh (matcher "compact").
 # Must be fast and fail-open: static text only, no network calls, no state reads. Two exceptions:
-# the hook payload on stdin (read only when stdin is not a terminal; empty or unreadable gives the
-# clear text), and the operator time line below, which formats the current time from OPERATOR_* env.
+# the hook payload on stdin (read only when fd 0 is open and is not a terminal; a closed, empty or
+# unreadable stdin gives the clear text), and the operator time line below, which formats the current
+# time from OPERATOR_* env.
 # Rendered by the engsys installer; static content, no project fills.
 # The plugin root: under Claude Code only its own CLAUDE_PLUGIN_ROOT counts (the same rule as
 # core/lib/harness-io.mjs resolvePluginRoot), so an ENGSYS_PLUGIN_ROOT from a settings env or the
@@ -21,8 +22,10 @@ elif [ -n "${AGY_PLUGIN_ROOT:-}" ]; then PLUGIN_ROOT="$AGY_PLUGIN_ROOT"
 else PLUGIN_ROOT="${ENGSYS_PLUGIN_ROOT:-}"; fi
 # The SessionStart payload names its source (startup, resume, clear, compact). Only "resume" changes
 # the opening line; anything else, including no payload at all, gets the clear text.
+# With fd 0 closed, the pipe that $( ) makes would take fd 0 and cat would read its own output and
+# never return, so a closed stdin (no /dev/fd/0) is skipped like a terminal.
 SOURCE=""
-if [ ! -t 0 ]; then
+if [ ! -t 0 ] && [ -e /dev/fd/0 ]; then
   PAYLOAD="$(cat 2>/dev/null || true)"
   SOURCE="$(printf '%s' "$PAYLOAD" | grep -oE '"source"[[:space:]]*:[[:space:]]*"[a-z]+"' | head -1 | sed -E 's/.*"([a-z]+)"$/\1/' || true)"
 fi

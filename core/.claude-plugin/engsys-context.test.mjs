@@ -99,6 +99,7 @@ test('#453: the clear|resume hook opens by source and keeps the time line, the J
     assert.equal(obj.hookSpecificOutput.hookEventName, 'SessionStart', source);
     const c = obj.additionalContext;
     assert.equal(c.split('\n')[0], opening, `${source}: opening line`);
+    assert.ok(c.startsWith(`${opening}\n\n1. ROLE SKILL`), `${source}: a blank line, then the numbered list`);
     assert.doesNotMatch(c, /cleared or resumed/, source);
     assert.match(c, LINE, `${source}: time line`);
     assert.match(c, /SKILL\.md[^\n]*references\/\*\.md/, `${source}: re-read references alongside SKILL.md`);
@@ -114,6 +115,14 @@ test('#453: with no stdin, or a payload with another source, the clear|resume ho
   for (const input of ['', 'not json', '{"source":"startup"}', '{"source":"RESUME"}', '{"note":"\\"source\\":\\"resume\\""}']) {
     assert.equal(JSON.parse(regroundWith('pipe', input)).additionalContext.split('\n')[0], CLEAR_OPENING, JSON.stringify(input));
   }
+});
+
+// Review of #469, I1: with fd 0 closed, the pipe $( ) makes takes fd 0, and a cat in it would read
+// its own output forever. The hook must skip the read and print the clear text at once.
+test('#453: with stdin closed, the clear|resume hook prints the clear text and exits 0', () => {
+  const out = execFileSync('bash', ['-c', 'exec <&-; exec bash "$1"', 'reground', CLEAR_HOOK],
+    { env: { ...base, ...ET }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
+  assert.ok(JSON.parse(out).additionalContext.startsWith(`${CLEAR_OPENING}\n\n1. ROLE SKILL`));
 });
 
 test('#453: the plugin conventions say a resume restores the conversation', () => {
