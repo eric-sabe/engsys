@@ -1,6 +1,6 @@
 ---
 description: "Answer one feasibility question in a timeboxed throwaway branch. Only the spec lands on main."
-argument-hint: [a question ending in "?", or the slug of an open spike to resume]
+argument-hint: '[a question ending in "?", or the slug of an open spike to resume]'
 ---
 
 Follow `## Spike` in [<engsys-root>/workflows/explore-workflow.md](<engsys-root>/workflows/explore-workflow.md).

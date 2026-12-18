@@ -1,6 +1,6 @@
 ---
 description: Publish a staged review package to a shared drive (as native Doc/Slides) and announce in chat
-argument-hint: <slug> [--channel #name] [--republish]
+argument-hint: "<slug> [--channel #name] [--republish]"
 ---
 
 Publish a review package previously staged by `/prep-review`. Full workflow reference: [<engsys-root>/workflows/review-workflow.md](<engsys-root>/workflows/review-workflow.md).
