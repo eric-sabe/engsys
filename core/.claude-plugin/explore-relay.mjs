@@ -20,7 +20,8 @@
 // /spec with no P1, as in the walkthrough.
 //
 // Only a real invocation counts (#508 security re-review): `node <path>/explore-start.mjs ...` or
-// `node <path>/promote-report.mjs ...`, optionally after one `cd <dir> &&`, with no later `;`, `&&`, `|`, `#`, backtick,
+// `node <path>/promote-report.mjs ...`, optionally after one `cd <dir> &&` or `cd <dir>;` (sessions write both: 2 of
+// 8 recorded starts used the `;` form), with no later `;`, `&&`, `|`, `#`, backtick,
 // `$(` or newline except one trailing `; echo "exit=$?"`. A command that only mentions the name (a comment, a git log
 // path, `--help; cat notes.txt`) relays nothing. Then the facts are checked on disk: the spec file the block names
 // exists (not a symlink) in the worktree or `--repo-root`, and its frontmatter names the same branch (and, for P1, the
@@ -73,7 +74,7 @@ function fieldsOf(line) {
 export function invocation(command, name) {
   const c = String(command ?? '');
   if (c.length > 4000 || /[\n\r`]|\$\(/.test(c)) return null;
-  const m = new RegExp(`^\\s*(?:cd\\s+("?)([^\\s";&|#]+)\\1\\s*&&\\s*)?node\\s+("?)[^\\s"]*\\/${name}\\.mjs\\3(?=\\s|$)(.*)$`).exec(c);
+  const m = new RegExp(`^\\s*(?:cd\\s+("?)([^\\s";&|#]+)\\1\\s*(?:&&|;)\\s*)?node\\s+("?)[^\\s"]*\\/${name}\\.mjs\\3(?=\\s|$)(.*)$`).exec(c);
   if (!m) return null;
   const args = m[4].replace(/\s*;\s*echo\s+"?exit=\$\?"?\s*$/, '');
   if (/[;|#]|&&/.test(args)) return null;

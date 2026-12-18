@@ -118,6 +118,8 @@ describe('explore-relay (#491)', () => {
       'node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md; echo "exit=$?"',
       'cd /r && node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md 2>&1; echo "exit=$?"',
       'node "/p/scripts/explore-start.mjs" --repo a/b --resume x',
+      // As two recorded headless starts wrote it.
+      'cd /r/repo; node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md; echo "exit=$?"',
     ]) assert.ok(runsExploreStart(c), c);
     for (const c of [
       // The re-review's probes.
@@ -125,7 +127,8 @@ describe('explore-relay (#491)', () => {
       // A bare name, a prefixed name, other chaining, substitution.
       'node explore-start.mjs x', 'node .claude/scripts/xexplore-start.mjs x', 'node .claude/scripts/explore-start.mjsx', 'node .claude/scripts/explore-start.mjs x | tee log',
       'node .claude/scripts/explore-start.mjs x && cat notes.txt', 'node .claude/scripts/explore-start.mjs $(cat x)', 'node .claude/scripts/explore-start.mjs `cat x`',
-      'node .claude/scripts/explore-start.mjs x\ncat notes.txt', 'echo hi && node .claude/scripts/explore-start.mjs x', undefined,
+      'node .claude/scripts/explore-start.mjs x\ncat notes.txt', 'echo hi && node .claude/scripts/explore-start.mjs x', 'cd /r; cd /s; node .claude/scripts/explore-start.mjs x',
+      'cd /r; git ls-remote origin; node .claude/scripts/explore-start.mjs x; echo "exit=$?"', undefined,
     ]) assert.equal(runsExploreStart(c), false, String(c));
     assert.ok(runsPromoteReport('cd /r && node .claude/scripts/promote-report.mjs --repo-root /r docs/specs/a.md --pr 2 --fired none --path harden; echo "exit=$?"'));
     for (const c of ['cat docs/notes.md # promote-report.mjs', 'git show HEAD:x -- scripts/promote-report.mjs', 'node .claude/scripts/xpromote-report.mjs --pr 2',
