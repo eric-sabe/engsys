@@ -364,7 +364,7 @@ git push --force-with-lease origin agent/<child-slug>
 [ ] Every issue assigned to the implementer
 [ ] Each issue has its own implementation commit referencing #N (or a single co-commit citing all overlapping issue numbers per the file-overlap exception)
 [ ] Pre-push gate passes (build, lint, tests, and path-gated gates)
-[ ] Local review run; Critical + Warning findings resolved, re-run clean
+[ ] Local review run (two passes at most); Critical + Warning fixed or listed in the PR body
 [ ] Branch pushed to origin
 [ ] PR created as DRAFT, work items linked/closed per link-pr (GitHub: one Closes line per issue)
 [ ] Review findings posted onto the work item via comment-issue, as a marked comment (or "0 findings")
