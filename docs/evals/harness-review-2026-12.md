@@ -1,6 +1,6 @@
 # Harness review, December 2026 (engsys#461)
 
-On 2026-12-18 (UTC), in chat, the operator closed the harness phase of project 41 with three decisions, each taken from a measurement run the same day. Tier L keeps both spec modes, with `fixed` as the default. The build role's effort, the worker time-limit line and the monster rotation threshold stay as #457, #458 and #456 set them. The prompt audit and the harness audit run again when the fleet next adopts a model for any role.
+On 2026-12-18 (UTC), in chat, the operator closed the harness phase of project 41 with three decisions, each taken from a measurement run the same day. Tier L keeps both spec modes, with `fixed` as the default. The build role's effort, the worker time-limit line and the monster rotation threshold stay as #457, #458 and #456 set them. The prompt audit and the harness audit run again when the fleet next adopts a model for any role after this review.
 
 This record is for whoever runs those audits next. It assumes the reader knows the fleet's roles and the Tier L spec workflow (`core/workflows/spec-workflow.md`), but has not seen the four measurements. Each section gives the decision, the figures it rests on and the caveats its measurement states; the full method and per-run data are in the linked eval documents.
 
@@ -12,7 +12,7 @@ The phase began with two audits run after Anthropic's "Unhobbling agent harnesse
 | Effort per role | build role `high` (was `medium`); implement and review workers keep `high` | #476 | [effort-sweep-2026-12.md](effort-sweep-2026-12.md) |
 | Worker time-limit line | kept in the worker frame | #473 | [worker-time-limit-2026-12.md](worker-time-limit-2026-12.md) |
 | Monster rotation threshold | 200,000 tokens by default | #468 | [monster-wake-cost-2026-12.md](monster-wake-cost-2026-12.md) |
-| Re-audit trigger | the next model the fleet adopts for any role | #461 | none |
+| Re-audit trigger | the next model the fleet adopts for any role after 2026-12-18 | #461 | none |
 
 All four measurements ran on 2026-12-18 on the operator's Claude subscription through the `claude` CLI, with no API key. Their costs are the CLI's `total_cost_usd`, the list price of the tokens used; nothing was billed per token, so the figures rank options by token spend and say nothing about subscription quota.
 
@@ -96,4 +96,4 @@ The measurement states these caveats:
 
 ## The next model the fleet adopts triggers a re-audit
 
-When the fleet adopts a new model for any role, the prompt audit and the harness audit run again, and so do the #457 effort sweep and the #458 time-limit measurement, on the new model. Each decision above was measured on the models the fleet ran in December 2026 (Opus 5.5, Sonnet 5.5 and, for the monsters, Opus 4.8), and the effort levels in particular are calibrated per model. A re-run can start from the method sections of the four eval documents.
+When the fleet adopts a new model for any role after this review (2026-12-18), the prompt audit and the harness audit run again, and so do the #457 effort sweep and the #458 time-limit measurement, on the new model. Each decision above was measured on the models the fleet ran in December 2026 (Opus 5.5, Sonnet 5.5 and, for the monsters, Opus 4.8), and the effort levels in particular are calibrated per model. The move of the fleet's `fable` tier to Claude Fable 5.2 (#455) does not count: it happened inside this phase, before the audits and measurements that the trigger re-runs. A re-run can start from the method sections of the four eval documents.
