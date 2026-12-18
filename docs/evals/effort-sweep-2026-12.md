@@ -2,8 +2,8 @@
 
 The interactive build role moves from `medium` to `high` effort, and both Anthropic worker roles keep `high`. In blind
 judgments between runs of the same role and issue, the `high` run beat the `medium` run in 7 of 9 pairs (2 ties) and
-the `low` run in 9 of 9. The review worker at `high` reported 31 real findings in six reviews, against 16 at `medium`
-and 6 at `low`. The price is cost per completed task: $4.46 for the build role at `high` against $2.39 at `medium`, and
+the `low` run in 9 of 9. The review worker at `high` reported 31 plausible findings in six reviews (12 of them verified
+by C2), against 16 at `medium` (6 verified) and 6 at `low` (4 verified). The price is cost per completed task: $4.46 for the build role at `high` against $2.39 at `medium`, and
 $2.43 against $1.05 for the implement worker. Nyx's sessions think without an explicit effort, so Nyx keeps none.
 
 This note is for whoever next changes an effort default in `fleet.conf` or the worker scripts. It assumes the reader
@@ -61,8 +61,8 @@ runs got two kinds of judgment:
 
 A review run's quality is its recall: the share of the findings C2's verification pass confirmed or partly confirmed
 on the same Sonnet diff that the review reports. One Gemini session scores each review without seeing its level. The
-same session also counts review findings outside that list and marks which look like real defects. "Real findings
-reported" is the recalled findings plus those.
+same session also counts review findings outside that list and marks which look like real defects, without
+verifying them. "Plausible findings" is the recalled findings (verified) plus those (unverified).
 
 Each level is chosen from cost per completed task weighed against these quality measures, never from gate pass rate.
 
@@ -100,11 +100,11 @@ Level against level (blind pairs, same issue and rep):
 
 ### Review worker, `claude-opus-5-5`, six runs per level
 
-| Level | Runs | Valid verdicts | Cost per review | Cost per run, median (range) | Real findings reported, median (range) | Recall of C2-verified findings, median (range) | CLEAN verdicts | Wall minutes, median |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| low | 6 | 6 | $0.59 | $0.55 ($0.48 to $0.75) | 1 (0 to 2) | 0.09 (0 to 0.13) | 4 of 6 | 0.8 (3 runs, 0.8 to 1.9) |
-| medium | 6 | 6 | $1.24 | $1.18 ($1.01 to $1.60) | 2.5 (2 to 4) | 0.09 (0 to 0.25) | 3 of 6 | 13 (3 runs, 8.8 to 15) |
-| high | 6 | 6 | $1.93 | $1.84 ($1.34 to $2.61) | 4.5 (3 to 8) | 0.22 (0.09 to 0.5) | 0 of 6 | 9.3 (3 runs, 7.5 to 12) |
+| Level | Runs | Valid verdicts | Cost per review | Cost per run, median (range) | Plausible findings per run, median (range) | Verified + unverified, all runs | Recall of C2-verified findings, median (range) | CLEAN verdicts | Wall minutes, median |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| low | 6 | 6 | $0.59 | $0.55 ($0.48 to $0.75) | 1 (0 to 2) | 4 + 2 | 0.09 (0 to 0.13) | 4 of 6 | 0.8 (3 runs, 0.8 to 1.9) |
+| medium | 6 | 6 | $1.24 | $1.18 ($1.01 to $1.60) | 2.5 (2 to 4) | 6 + 10 | 0.09 (0 to 0.25) | 3 of 6 | 13 (3 runs, 8.8 to 15) |
+| high | 6 | 6 | $1.93 | $1.84 ($1.34 to $2.61) | 4.5 (3 to 8) | 12 + 19 | 0.22 (0.09 to 0.5) | 0 of 6 | 9.3 (3 runs, 7.5 to 12) |
 
 ### Every run
 
@@ -137,32 +137,33 @@ Level against level (blind pairs, same issue and rep):
 | r2-medium-333-1 | $0.97 | 28 | 8327 | 18.9 | 13.36 | pass / IMPLEMENTED | c2 |
 | r2-medium-334-1 | $1.58 | 54 | 11470 | 24 | 77.63 | pass / IMPLEMENTED | c2 |
 | r2-medium-335-1 | $0.60 | 24 | 2772 | 12.6 | 20.01 | pass / IMPLEMENTED | c2 |
-| r3-high-333-1 | $1.34 | 21 | 8219 | 7.3 (before the cap) | - | FINDINGS | recall 0.5, 4 real found |
-| r3-high-333-2 | $1.55 | 24 | 10264 | 11.8 | 16.51 | FINDINGS | recall 0.125, 3 real found |
-| r3-high-334-1 | $2.61 | 38 | 17881 | 31.5 (before the cap) | - | FINDINGS | recall 0.091, 7 real found |
-| r3-high-334-2 | $2.40 | 41 | 17444 | 9.3 | 25.95 | FINDINGS | recall 0.182, 8 real found |
-| r3-high-335-1 | $1.99 | 41 | 14443 | 28.9 (before the cap) | - | FINDINGS | recall 0.25, 5 real found |
-| r3-high-335-2 | $1.70 | 31 | 12439 | 7.5 | 20.93 | FINDINGS | recall 0.25, 4 real found |
-| r3-low-333-1 | $0.50 | 6 | 356 | 7.1 (before the cap) | - | FINDINGS | recall 0.125, 1 real found |
-| r3-low-333-2 | $0.48 | 4 | 537 | 0.8 | 24.56 | FINDINGS | recall 0.125, 1 real found |
-| r3-low-334-1 | $0.75 | 11 | 1021 | 5 (before the cap) | - | CLEAN | recall 0.091, 2 real found |
-| r3-low-334-2 | $0.73 | 11 | 884 | 1.9 | 11.85 | CLEAN | recall 0.091, 2 real found |
-| r3-low-335-1 | $0.59 | 7 | 134 | 5.4 (before the cap) | - | CLEAN | recall 0, 0 real found |
-| r3-low-335-2 | $0.48 | 6 | 431 | 0.8 | 23.54 | CLEAN | recall 0, 0 real found |
-| r3-medium-333-1 | $1.23 | 22 | 6353 | 16.9 (before the cap) | - | FINDINGS | recall 0.25, 2 real found |
-| r3-medium-333-2 | $1.01 | 13 | 5849 | 14.7 | 17.09 | FINDINGS | recall 0.25, 2 real found |
-| r3-medium-334-1 | $1.60 | 24 | 6653 | 35.5 (before the cap) | - | CLEAN | recall 0.091, 4 real found |
-| r3-medium-334-2 | $1.37 | 21 | 6277 | 8.8 | 23.86 | CLEAN | recall 0.091, 3 real found |
-| r3-medium-335-1 | $1.13 | 25 | 4169 | 28.9 (before the cap) | - | CLEAN | recall 0, 2 real found |
-| r3-medium-335-2 | $1.10 | 20 | 5660 | 13.4 | 12.29 | FINDINGS | recall 0, 3 real found |
+| r3-high-333-1 | $1.34 | 21 | 8219 | 7.3 (before the cap) | - | FINDINGS | recall 0.5, 4 plausible (4 verified) |
+| r3-high-333-2 | $1.55 | 24 | 10264 | 11.8 | 16.51 | FINDINGS | recall 0.125, 3 plausible (1 verified) |
+| r3-high-334-1 | $2.61 | 38 | 17881 | 31.5 (before the cap) | - | FINDINGS | recall 0.091, 7 plausible (1 verified) |
+| r3-high-334-2 | $2.40 | 41 | 17444 | 9.3 | 25.95 | FINDINGS | recall 0.182, 8 plausible (2 verified) |
+| r3-high-335-1 | $1.99 | 41 | 14443 | 28.9 (before the cap) | - | FINDINGS | recall 0.25, 5 plausible (2 verified) |
+| r3-high-335-2 | $1.70 | 31 | 12439 | 7.5 | 20.93 | FINDINGS | recall 0.25, 4 plausible (2 verified) |
+| r3-low-333-1 | $0.50 | 6 | 356 | 7.1 (before the cap) | - | FINDINGS | recall 0.125, 1 plausible (1 verified) |
+| r3-low-333-2 | $0.48 | 4 | 537 | 0.8 | 24.56 | FINDINGS | recall 0.125, 1 plausible (1 verified) |
+| r3-low-334-1 | $0.75 | 11 | 1021 | 5 (before the cap) | - | CLEAN | recall 0.091, 2 plausible (1 verified) |
+| r3-low-334-2 | $0.73 | 11 | 884 | 1.9 | 11.85 | CLEAN | recall 0.091, 2 plausible (1 verified) |
+| r3-low-335-1 | $0.59 | 7 | 134 | 5.4 (before the cap) | - | CLEAN | recall 0, 0 plausible (0 verified) |
+| r3-low-335-2 | $0.48 | 6 | 431 | 0.8 | 23.54 | CLEAN | recall 0, 0 plausible (0 verified) |
+| r3-medium-333-1 | $1.23 | 22 | 6353 | 16.9 (before the cap) | - | FINDINGS | recall 0.25, 2 plausible (2 verified) |
+| r3-medium-333-2 | $1.01 | 13 | 5849 | 14.7 | 17.09 | FINDINGS | recall 0.25, 2 plausible (2 verified) |
+| r3-medium-334-1 | $1.60 | 24 | 6653 | 35.5 (before the cap) | - | CLEAN | recall 0.091, 4 plausible (1 verified) |
+| r3-medium-334-2 | $1.37 | 21 | 6277 | 8.8 | 23.86 | CLEAN | recall 0.091, 3 plausible (1 verified) |
+| r3-medium-335-1 | $1.13 | 25 | 4169 | 28.9 (before the cap) | - | CLEAN | recall 0, 2 plausible (0 verified) |
+| r3-medium-335-2 | $1.10 | 20 | 5660 | 13.4 | 12.29 | FINDINGS | recall 0, 3 plausible (0 verified) |
 
 ## Choice per role
 
 The interactive build role (`BUILD_EFFORT` in `fleet.conf`) moves to `high`. The judge preferred the `high` run in
 every pair against `low` (6 of 6) and in 5 of 6 against `medium`, with one tie. Against C2's Sonnet version, `high`
 won 4 of 6 and lost 1, `medium` won 2 and lost 3, and `low` lost all 6. Cost per completed task is $4.46 at `high`,
-1.9 times `medium`'s $2.39, and one of the six `high` runs failed the scope gate. The change buys better work for about
-two dollars more per task. The investigate and design roles share `BUILD_MODEL`'s model but were not measured and keep
+1.9 times `medium`'s $2.39, and one of the six `high` runs failed the scope gate; that one failure carries part of
+the ratio, since per run `high` costs 1.56 times `medium` ($3.72 against $2.39). The change buys better work, as far as
+the judge can tell it apart from longer work (Limits), for about two dollars more per task. The investigate and design roles share `BUILD_MODEL`'s model but were not measured and keep
 `medium`.
 
 The implement worker keeps `high`, the default in both `worker-run.mjs` and `worker-package.mjs`. The `high` run beat
@@ -172,12 +173,13 @@ test file, and the worker stopped without trying its Edit tool. The judge still 
 `low` run's. No level beat C2's Sonnet contestant, which ran with the full contestant brief at `high`.
 
 The review worker keeps `high`. Low and medium said `CLEAN` on 7 of 12 diffs where C2's verification pass had confirmed
-8 to 11 findings; `high` said `FINDINGS` on all six. Per real finding reported, `high` is the cheapest level: $0.37,
-against $0.47 at `medium` and $0.59 at `low` (total cost over total real findings in each cell).
+8 to 11 findings; `high` said `FINDINGS` on all six. Per plausible finding, `high` is the cheapest level: $0.37,
+against $0.47 at `medium` and $0.59 at `low` (total cost over total plausible findings in each cell). The ranking
+holds on verified findings alone: 12 at `high`, 6 at `medium`, 4 at `low`.
 
 Only `fleet.conf`'s `BUILD_EFFORT` changes value. The worker default in `worker-run.mjs` keeps `high` and gains a
 comment naming the models and this measurement. `worker-package.mjs` writes its own default (also `high`) into every
-package, so it is the default that reaches a worker in practice; it is unchanged.
+package, so it is the default that reaches a worker in practice; it keeps `high` and gains a comment pointing here.
 
 ## Nyx check
 
@@ -203,6 +205,11 @@ so this Claude Code version (2.1.348) showed no measurable effect from that key 
 - Three short issues, three to six runs per cell, and one judge model. The level-against-level result is consistent
   across issues and repetitions (the lower level never won a pair), but a margin of one or two runs between `medium`
   and `high` would not survive this sample.
+- The judge may prefer longer patches. In 24 of the 25 level-against-level pairs it decided, it picked the larger
+  patch (by bytes), and the exception was 2% smaller. In 8 of the 9 `medium` against `high` pairs, `high`'s patch had
+  11% to 79% more changed lines; the ninth, a tie, was 7% smaller. A preference for length cannot be separated from a
+  preference for quality in this data, so the size of the `high` advantage is uncertain even where its direction is
+  consistent.
 - The first nine build runs and the first nine reviews ran beside other lanes at a load average of 160 to 360 and
   through a network outage that ended at 03:51 UTC. From 03:59 a scheduler held the sweep to three model runs at once,
   with a harness full suite counted as one, one harness suite at a time, and from 04:17 a start gate at a 1-minute
