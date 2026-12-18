@@ -558,38 +558,56 @@ recorded by GitHub, not written by the session. Setup is in `core/fleet/identity
   `performed_via_github_app` as that App. The HMAC check still runs as a second layer. A verdict posted with the fleet App
   token is rejected (`verdict_not_from_security_app`), and a PR that needs a verdict asks for a review instead
   (`no_valid_verdict`, exit 3). Verdicts posted before the switch were posted by the fleet App, so they stop counting.
+- An edit doesn't change who GitHub names as a comment's author, and anyone with write access to the repository, the
+  fleet App included, can edit a comment. So `mm-preflight.sh` also reads each comment's edit state over GraphQL
+  (`lastEditedAt`, `includesCreatedEdit`), and a verdict comment from the security App that was ever edited, or whose
+  edit state can't be read, fails the gate whatever else the PR holds (`verdict_comment_edited`,
+  `verdict_edit_state_unknown`). An operator clears it by deleting that comment; the next verdict then decides.
 
 Both settings are off by default, and each is inert without the other: a fleet with neither behaves as before. Set the
 launch side first and the merge side once the security lane has posted one verdict as the new App.
 
 Where the App's private key lives decides who besides the security lane can mint its token, and engsys leaves that choice
-to the operator. Two options:
+to the operator. On a single OS user, no option below stops an attended session from minting. `security-verdict.mjs post`
+mints through `gh-app-token.mjs`, running as the fleet user and reading `GH_APP_PEM` from a file, so whatever lets the
+security lane mint lets every other process of the fleet user mint too. The options:
 
-- **A separate macOS user.** The key file belongs to a second user (mode 0600) and the fleet user can't read it. The
-  security lane has to mint as that user, for example through a `sudo` rule that lets the fleet user run only
-  `gh-app-token.mjs` as the second user with that env file. Sessions of the fleet user can then ask for a token through
-  the same rule, so the rule is the boundary: scope it to the one command, and expect an attended session with a shell to
-  be able to run it.
-- **A Keychain item restricted to the launcher.** The key is a Keychain item whose access list names only the minting
-  program, so another process of the fleet user gets a prompt or a refusal instead of the key. engsys does not implement
-  this: `gh-app-token.mjs` reads `GH_APP_PEM` from a file, and nothing in engsys calls the Keychain. A wrapper that reads
-  the item and hands the key to the minter is the operator's to write and review.
+- **A separate macOS user.** The key file belongs to a second user (mode 0600) and the fleet user can't read it.
+  engsys can't mint with that key as shipped, because the post reads the key as the fleet user. It needs an
+  operator-supplied wrapper around the minting step, for example a `sudo` rule that lets the fleet user run only
+  `gh-app-token.mjs` as the second user. Any process of the fleet user can then run the same rule. engsys does not ship
+  that wrapper.
+- **A Keychain item restricted to the minting program.** The key is a Keychain item whose access list names only the
+  minting program. engsys does not implement this either: `gh-app-token.mjs` reads `GH_APP_PEM` from a file, and nothing
+  in engsys calls the Keychain. If the access list names `node`, any `node` process of the fleet user qualifies.
 
 With the key in a plain file of the fleet user, the App still separates the identities on GitHub, but any process of that
-user can read the file and mint a token: the same exposure as the HMAC key.
+user can read the file and mint a token: the same exposure as the HMAC key. Hiding the env file's path is no protection
+either: it is in `fleet.local.conf`, and the session launcher's argv carries it while a launch runs.
 
 What engsys guarantees, whatever the key storage: the env file's path reaches only security-env launch lines, never
 another line, the launcher's or tmux server's environment or a log; the token is minted per verdict post and never
-cached; merge-monster accepts only what GitHub attributes to the App. What it does not guarantee, and the operator
-verifies on the host: that an attended session can't read the key or run the minting step.
+cached; merge-monster accepts only what GitHub attributes to the App, from a comment that was never edited. What it does
+not guarantee: that an attended session can't read the key or run the minting step. Only a boundary outside the fleet
+user, which engsys does not provide, gives that.
 
-Residual risk. Two roles hold the security App: every Nyx session on `security.env` or `nyx.env`, and the maintenance
-monster, which runs on the security env file because it posts the signed verdicts. Any process in those sessions can
-read the env file's path and mint a security token, not only `security-verdict.mjs post`. The maintenance monster reads
-PR and issue content that anyone with write access, or an outside contributor, can author, so a maintenance monster that
-such content has prompt-injected could post a verdict the merge gate accepts. A compromised Nyx session can do the same.
-Narrowing the security line to Nyx-only sessions, and moving verdict posting out of the maintenance monster, would remove
-the maintenance monster from that set; it is an operator decision and is not built.
+Residual risk:
+
+- Two roles hold the security App: every Nyx session on `security.env` or `nyx.env`, and the maintenance monster, which
+  runs on the security env file because it posts the signed verdicts. Any process in those sessions can read the env
+  file's path and mint a security token, not only `security-verdict.mjs post`. The maintenance monster reads PR and issue
+  content that anyone with write access, or an outside contributor, can author, so a maintenance monster that such
+  content has prompt-injected could post a verdict the merge gate accepts. A compromised Nyx session can do the same.
+  Narrowing the security line to Nyx-only sessions, and moving verdict posting out of the maintenance monster, would
+  remove the maintenance monster from that set; it is an operator decision and is not built.
+- Deleting a comment is not detected. The fleet App can delete the security App's FINDINGS, which clears a sticky block
+  on a PR that doesn't require a verdict. To keep such PRs blocked, require the verdict on the paths that matter
+  (`security_sensitive_globs`, or the `security_sensitive_label`): a PR that requires one waits for a fresh review
+  (exit 3) when its FINDINGS disappears. A FINDINGS posted after a PASS for the same head is the exception: deleting it
+  revives the PASS even when a verdict is required, so treat a second review of an unchanged head as a review to watch.
+- The checking side runs as the same OS user. A hostile fleet-user process can edit the fleet's merge config to drop
+  `security_verdict_app`, or merge with the fleet token directly unless branch protection (a required review or status
+  the fleet App can't satisfy) stops it.
 
 **Signed memory refs: `FLEET_MEMORY_SIGNING_KEY=on` (F5, FeedFrwd/ff-engsys-fleet#60).** Monsters publish history to
 `refs/engsys/memory/*` (docs/memory-spec.md §9), and a reader has to know which fleet wrote a ref. GitHub's own metadata

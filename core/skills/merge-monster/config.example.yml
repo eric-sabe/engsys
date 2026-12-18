@@ -47,7 +47,8 @@ ready_requirements:
   # The security lane's own GitHub App (eric-sabe/engsys#220). Set, it turns the verdict check on, and a
   # `nyx-review` comment counts only when GitHub reports its author as <slug>[bot] posting through that App
   # (user.login, user.type, performed_via_github_app; read over REST), with the HMAC above still required. A verdict
-  # posted with the fleet App token is then rejected. The slug is given without [bot]; the id is optional and,
+  # posted with the fleet App token is then rejected, and so is any verdict comment of that App that was ever edited
+  # (GitHub keeps the original author on an edit). The slug is given without [bot]; the id is optional and,
   # when set, must match too. Read only from the fleet's merge configs and --config, never from the working
   # directory's own copy. Pair it with GH_SECURITY_APP_ENV in the fleet conf (core/fleet/identity/README.md § 8).
   # security_verdict_app: acme-security

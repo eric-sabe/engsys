@@ -270,6 +270,13 @@ verdict's only proof of origin is an HMAC whose key every process of the fleet u
 verdict post always uses it for this App, so the shared cache under `~/.cache/` never holds a security token.
 
 Where `GH_APP_PEM` lives is the operator's decision, and it decides who besides the security lane can mint this App's
-token. The fleet guide describes the two options, a separate macOS user or a Keychain item restricted to the launcher;
-engsys implements neither, and its tools and tests never call the Keychain. A key in a plain file of the fleet user
-separates the identities on GitHub but not on the host: any process of that user can read it.
+token. On a single OS user, no documented option stops an attended session from minting: the verdict post runs
+`gh-app-token.mjs` as the fleet user and reads `GH_APP_PEM` from a file, so whatever lets the security lane mint lets
+every other process of the fleet user mint too. The fleet guide (§ 6.1) describes the two options. A separate macOS user
+holding the key needs an operator-supplied wrapper around the minting step, which engsys does not ship. A Keychain item
+restricted to the minting program is not implemented either, and engsys's tools and tests never call the Keychain. A key
+in a plain file of the fleet user separates the identities on GitHub but not on the host: any process of that user can
+read it.
+
+GitHub keeps a comment's original author after an edit, and the fleet App can edit comments, so merge-monster also
+refuses a verdict comment from this App that was ever edited (fleet guide § 6.1).
