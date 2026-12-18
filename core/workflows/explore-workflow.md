@@ -41,8 +41,8 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
 2. Start: run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md`. **No edit
    other than the spec before it exits 0.** Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop;
    `/spike <slug>` retries the push once access is fixed. Any other non-zero exit: relay it and stop. **Once it exits
-   0, your next reply text, before any other tool call, relays the lines it printed under `Reply to the operator`**:
-   `C1` to `C3`, a spike's effort line and `K1` (`Started ...`, the line before `started kind=...`), verbatim.
+   0, your next reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike's effort
+   line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.
 3. Explore in the worktree. Work only in `<worktree>`. **Checkpoint** at every change of approach, before every
    reply to the operator, and at least every 10 tool calls:
    1. append one line to `## Log`: `<UTC time> tried X -> result -> next` (the time from `date -u +%H:%MZ`);
@@ -58,7 +58,7 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
      trees, so the next commit passes, and the refused commit is folded away before the push. Never work around it.
    - `7`: `## Log` holds no line the branch's last commit lacks, so nothing was committed. Append the line, run it again.
    - anything else: relay the message and stop.
-4. Conclude: run a last checkpoint: `explore-checkpoint.mjs <slug> -m "spike(<slug>): final state"`. Then, in
+4. Conclude: run a last checkpoint: `explore-checkpoint.mjs <slug> -m "spike(<slug>): final state"` (exit `7`: log first). Then, in
    the worktree's spec, fill `## Outcome`: the answer; the evidence, quoted inline (at most 20 lines per item), each
    labelled `<path>@<sha>` with the final checkpoint's commit (`git rev-parse HEAD` in the worktree), never a bare
    `file:line`, because the branch is deleted later; and what doing it for real would need. Set
@@ -142,7 +142,7 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
 **Iterate.** One line in `## Decision log` and one in `## Log`, a checkpoint, no PR; the brief stays `active`. Print `P3` `Logged. Next: /prototype <slug>.`
 
 **Keep.**
-1. A last checkpoint: its tip is the `final_sha` every step below reads.
+1. A last checkpoint: its tip is the `final_sha` every step below reads. Exit `7` means uncommitted work with no new `## Log` line: log it, re-run.
 2. Tripwires `TW-1..TW-6`. Pre-pass, which can only add: `env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip> | node --input-type=module -e 'import {matchTripwires} from "<engsys-root>/lib/tripwire-paths.mjs"; let s=""; for await (const c of process.stdin) s+=c; for (const h of matchTripwires(s.split("\0").filter(Boolean))) console.log(h.tw, JSON.stringify(h.path))'`.
    Every tripwire in `## Containment obligations` (a spike's "If built for real") fires, and a dependency manifest or
    lockfile in the diff fires `TW-3`. Judge the rest, citing a file for each one marked not firing. On doubt, rebuild.
@@ -150,9 +150,9 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
    merge base and the `secret-scan.yml` run on the tip. Copy `tmp/nyx-promote-<slug>.md` (in the operator's checkout, never the worktree) into `## Outcome` as `### Security review at promote (Nyx)` with `reviewed_sha: <tip>`.
 4. Rebuild (any tripwire, or `FINDINGS`) is normal `/spec` work with the prototype as reference. Harden in place needs zero tripwires, a clean secret scan of the range, and no control path, credential file or floor suspect.
 5. Put the tripwire table and the path in `## Outcome`, set `status: concluded` and `outcome: promoted`, run `land-spec.mjs ... --from <branch>`.
-6. **Print `P1` as reply text before any `/spec` tool call (the Skill tool included)**: `Promoted <slug>.` / the tripwire table /
-   `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` / `Brief PR #<p>. Code: <branch> @ <sha>, kept until the product spec ships.` / `Next: merge #<p>. Starting /spec...`
-   A `go` spike's spec PR is merged already, so it prints `P1b` the same way: `P1` with `Spike spec #<p> is merged. Code: <branch> @ <sha>, deletable after <date>.` (`<date>` as for `K2`) / `Next: Starting /spec...` as its last two lines.
+6. **Before any `/spec` tool call (the Skill tool included), run `node <engsys-root>/scripts/promote-report.mjs --repo-root <worktree> docs/specs/<slug>.md
+   --pr <p> --fired <TW-n,...|none> --path <rebuild|harden>` and relay what it prints**: `P1`, or `P1b` for a `go` spike, whose `#<p>` is its merged
+   spec PR (exit 1: relay its reason and stop). A hook also shows the block to the operator.
 7. Start `/spec` here, only after `P1` or `P1b`: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
 
 **Harden in place lands no contained commit (NA-IG-3).** Isabelle's `agent/<n>-<slug>`, cut from the default branch, takes files with

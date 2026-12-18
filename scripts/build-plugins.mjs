@@ -142,6 +142,9 @@ const coreHooksManifest = {
     PostToolUse: [
       { matcher: 'Edit|MultiEdit', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/singleton-write-guard.mjs"' }] },
       { hooks: [{ type: 'command', command: INBOX_HOOK('post-tool-use') }] },
+      // explore-start's K1 (and a spike's effort line) shown to the operator as a systemMessage (#491): sessions
+      // read them in the script's output and did not relay them.
+      { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/explore-relay.mjs"', timeout: 5 }] },
     ],
     // Memory brief (engsys#128, docs/memory-spec.md §6): push Class A lessons + Class B pointers
     // into a subagent's context before it starts. Fails open to {} on any error/timeout — kept

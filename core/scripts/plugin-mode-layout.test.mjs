@@ -153,6 +153,7 @@ describe('plugin-mode module resolution (engsys#140 C1)', () => {
 			{ phase: 'P10', rel: join('scripts', 'explore-start.mjs') },
 			{ phase: 'P10', rel: join('scripts', 'explore-checkpoint.mjs') },
 			{ phase: 'P10', rel: join('scripts', 'proto-ledger.mjs') },
+			{ phase: 'P10', rel: join('scripts', 'promote-report.mjs') },
 		];
 		const { base, pluginRoot } = makePluginRoot();
 		try {
