@@ -167,7 +167,7 @@ engsys verify --into .
   - `/spec`: Adaptive Spec-Driven Development for work headed to real users, sized by 6 escalation tripwires: `Tier S` a one-screen spec plus one issue with an `engsys:issue-meta` contract, `Tier M` mini-spec in `docs/specs/<slug>.md`, `Tier L` full spec with architecture/security review and a dependency-ordered issue board. Every tier lands its spec by a docs-only PR first. `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
   - `/spike <question>`: answer one feasibility question in a timeboxed worktree on a `spike/<slug>` branch. Only the spec lands on the default branch.
   - `/prototype <idea>`: build a demoable throwaway on a `proto/<slug>` branch to test whether the idea is worth building. Only the brief lands on the default branch.
-  - `/promote <slug> [keep|kill|iterate]`: conclude a prototype, or take a `go` spike forward. Keep starts `/spec` with the brief as evidence; spike and prototype code reaches the default branch only that way.
+  - `/promote <slug> [keep|kill|iterate]`: decide what happens to a prototype (keep it, kill it, or iterate and leave it open), or take a `go` spike forward. Keep starts `/spec` with the brief as evidence; spike and prototype code reaches the default branch only that way.
   - `/implement-issue <N>` or `/implement-project` — Isolated worktree implementation with automatic subagent memory injection.
   - `/pre-push` — Run stack-specific verification and contract checks before pushing.
   - `/project-closeout` — Verify everything merged, clean up worktrees, and harvest lessons.

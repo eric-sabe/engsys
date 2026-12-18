@@ -20,7 +20,7 @@ contract comments live in `<engsys-root>/workflows/spec-workflow.md`.
 
 **Design commands and the tracker.** engsys has four design commands, `/spec`, `/spike`, `/prototype`
 and `/promote`: three independent entry points, not a ladder. Only `/spec` files issues (one at Tier S,
-ordered issues through Jody at Tier M and L). `/spike` and `/prototype` file no issue and touch no board. They
+ordered issues at Tier M and L (through Jody at Tier L)). `/spike` and `/prototype` file no issue and touch no board. They
 work on a `spike/<slug>` or `proto/<slug>` branch, and only their spec reaches the default branch, through
 a docs-only PR that `land-spec.mjs` opens from a `spec/<slug>` head; that PR closes nothing. `/promote`
 on a kept prototype or a `go` spike starts `/spec`, which files the product issues here as usual and

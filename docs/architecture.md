@@ -270,13 +270,14 @@ Eleven core specialists: a product/UX designer (`leith`), a planner (`jody`), a 
 
 ### Commands (core, stack-agnostic)
 
-`spec` (Adaptive SDD; `design-change` and `generate-project` are deprecated aliases) → `implement-project` / `implement-issue` → `file-issue` →
-`project-closeout` → `pre-push`, plus `design-audit`/`-local`/`design-critique`,
+`spec` (Adaptive SDD; `design-change` and `generate-project` are deprecated aliases), `spike`,
+`prototype` and `promote`; then `implement-project` / `implement-issue`, `file-issue`, `project-closeout` and
+`pre-push`; plus `design-audit`/`-local`/`design-critique`,
 the `prep-review*` review-package flow, and `naturalize`; and for an always-on fleet,
 `merge-monster`, `maintenance-monster`, `resource-broker`, `fleet-prime` and `fleet-bootstrap`. Commands invoke agents
 by name and reference long-form procedure in `core/workflows/`.
 
-Four of these are design commands, specified in
+The first four, `spec`, `spike`, `prototype` and `promote`, are design commands, specified in
 [`SPEC-2026-INTENT-GRADIENT`](specs/intent-gradient-universal-specs.md). They are three independent entry points, not
 a ladder: `spec` is the default for work headed to real users; `spike` (can this work at all?) and `prototype` (is it
 worth building?) are optional, for an unproven idea; `promote` is only the exit from a prototype or a `go` spike. Every
