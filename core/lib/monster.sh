@@ -359,23 +359,25 @@ monster_context_tokens() {
     2>/dev/null | tail -n 1
 }
 
-# monster_rotate_tokens [CONFIGURED] [COMPACT_WINDOW]: prints `<tokens><TAB><warning>` (engsys#144).
-#   Default (when CONFIGURED is unset): 70% of the effective compaction window — CLAUDE_CODE_AUTO_COMPACT_WINDOW
-#   when set (e.g. 250000 -> 175000), else 1000000 when the model has `[1m]` (-> 700000), else 200000 (-> 140000).
-#   0 = off. When a configured value is >= the effective compaction point (CLAUDE_CODE_AUTO_COMPACT_WINDOW when
-#   set), emits a warning and clamps to window * 7 / 10 so rotation fires before auto-compaction.
+# monster_rotate_tokens [CONFIGURED] [COMPACT_WINDOW]: prints `<tokens><TAB><warning>` (engsys#144, #456).
+#   The threshold bounds cost per wake. An idle monster resends its whole context on every wake and reads it from
+#   the prompt cache, so a wake costs about context x the cache-read price, and a rotation costs one cache write
+#   of the startup context. 200000 is close to the cheapest point between the two
+#   (docs/evals/monster-wake-cost-2026-12.md); the model's window does not set it.
+#   Default (when CONFIGURED is unset): MONSTER_ROTATE_DEFAULT (200000) whatever the model, or 70% of
+#   CLAUDE_CODE_AUTO_COMPACT_WINDOW when that is smaller (e.g. 250000 -> 175000). 0 = off. When a configured
+#   value is >= CLAUDE_CODE_AUTO_COMPACT_WINDOW, emits a warning and clamps to window * 7 / 10 so rotation fires
+#   before auto-compaction.
+MONSTER_ROTATE_DEFAULT=200000
 monster_rotate_tokens() {
-  local cfg="${1:-}" win="${2-${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}}" eff_win=200000 def warn="" v=""
+  local cfg="${1:-}" win="${2-${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}}" def="$MONSTER_ROTATE_DEFAULT" warn="" v=""
   case "$win" in
     '' | *[!0-9]*) win="" ;;
     *) win="${win#"${win%%[!0]*}"}" ;;
   esac
-  if [ -n "$win" ]; then
-    eff_win="$win"
-  else
-    case "${ANTHROPIC_MODEL:-}${CLAUDE_MODEL:-}" in *"[1m]"*) eff_win=1000000 ;; esac
+  if [ -n "$win" ] && [ $((win * 7 / 10)) -lt "$def" ]; then
+    def=$((win * 7 / 10))
   fi
-  def=$((eff_win * 7 / 10))
   case "$cfg" in
     '') v="$def" ;;
     *[!0-9]*)

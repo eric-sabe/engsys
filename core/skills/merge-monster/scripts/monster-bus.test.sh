@@ -987,8 +987,28 @@ printf '{"transcript_path":"relative.jsonl"}\n' >"$T/sessions/acme-mm.json"
 rt() { monster_rotate_tokens "$@" | cut -f1; }
 rw() { monster_rotate_tokens "$@" | cut -f2; }
 [ "$(rt "" 250000)" = 175000 ] && [ -z "$(rw "" 250000)" ] && ok "rotate_context_tokens unset + 250k window → 175000 (engsys#144)" || bad "unset 250k" "$(monster_rotate_tokens "" 250000)"
-[ "$(rt "" "")" = 140000 ] && [ -z "$(rw "" "")" ] && ok "  …unset with no window → 140000 (70% of 200k)" || bad "unset 200k" "$(monster_rotate_tokens "" "")"
-[ "$(ANTHROPIC_MODEL="claude-opus-4-6[1m]" rt "" "")" = 700000 ] && ok "  …unset with [1m] model → 700000" || bad "unset 1m" "$(ANTHROPIC_MODEL="claude-opus-4-6[1m]" monster_rotate_tokens "" "")"
+[ "$(rt "" "")" = 200000 ] && [ -z "$(rw "" "")" ] && ok "  …unset with no window gives 200000, the cost-per-wake default (engsys#456)" || bad "unset no window" "$(monster_rotate_tokens "" "")"
+for m in "claude-opus-4-8" "claude-opus-5-5" "claude-opus-4-6[1m]" "claude-sonnet-5-5[1m]" ""; do
+  [ "$(ANTHROPIC_MODEL="$m" CLAUDE_MODEL="$m" rt "" "")" = 200000 ] && ok "  …unset with model '${m:-none}' gives 200000 (the model name never sets it)" \
+    || bad "unset model $m" "$(ANTHROPIC_MODEL="$m" CLAUDE_MODEL="$m" monster_rotate_tokens "" "")"
+done
+[ "$(rt "" 1000000)" = 200000 ] && [ -z "$(rw "" 1000000)" ] && ok "  …unset with a 1M window gives 200000 (70% of the window only when smaller)" || bad "unset 1M window" "$(monster_rotate_tokens "" 1000000)"
+[ "$(rt "" 250000)" = 175000 ] && ok "  …unset with a 250k window gives 175000 (smaller than 200000)" || bad "unset 250k min" "$(monster_rotate_tokens "" 250000)"
+[ "$(rt 0 "")" = 0 ] && [ "$(rt 000 1000000)" = 0 ] && [ -z "$(rw 0 "")" ] && ok "rotate_context_tokens 0 = off, with or without a window" || bad "0 = off" "$(monster_rotate_tokens 0 "")"
+[ "$(rt 450000 "")" = 450000 ] && [ -z "$(rw 450000 "")" ] && [ "$(ANTHROPIC_MODEL="claude-opus-4-6[1m]" rt 90000 "")" = 90000 ] \
+  && ok "a configured value overrides the default, above or below it, whatever the model" || bad "configured override" "$(monster_rotate_tokens 450000 "")"
+[ "$(rt 450000 1000000)" = 450000 ] && [ -z "$(rw 450000 1000000)" ] && ok "  …and is kept under a larger compaction window" || bad "configured under 1M window" "$(monster_rotate_tokens 450000 1000000)"
+[ "$(rt abc "")" = 200000 ] && case "$(rw abc "")" in *"using the default (200000)"*) true ;; *) false ;; esac \
+  && ok "a non-integer value warns and uses 200000" || bad "non-integer" "$(monster_rotate_tokens abc "")"
+TR250="$T/transcript-250k.jsonl"
+usage_line 1000 2000 247000 >"$TR250"
+rm -rf "$SD/.watch"
+monster_rotation_status "$SD" running "" "$TR250"
+[ "$MONSTER_STATUS" = "rotation requested — ctx 250k" ] && ok "unset threshold rotates an idle 250k session (no window, any model)" || bad "unset 250k ctx rotation" "$MONSTER_STATUS"
+rm -rf "$SD/.watch"
+monster_rotation_status "$SD" running 300000 "$TR250"
+[ "$MONSTER_STATUS" = running ] && ok "  …a configured 300000 holds it off" || bad "configured 300k holds off" "$MONSTER_STATUS"
+rm -rf "$SD/.watch"
 [ "$(rt 300000 250000)" = 175000 ] && case "$(rw 300000 250000)" in *"clamped to 175000"*) true ;; *) false ;; esac \
   && ok "configured 300000 with a 250k window → warning + clamped to 175000" || bad "300k/250k clamp" "$(monster_rotate_tokens 300000 250000)"
 TR200="$T/transcript-200k.jsonl"

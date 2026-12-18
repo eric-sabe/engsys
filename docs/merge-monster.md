@@ -206,7 +206,8 @@ review):
   fleet-launched session's transcript path (under
   `$XDG_STATE_HOME/engsys/sessions/`). Each heartbeat reads the last
   main-thread usage from the transcript's last 64 KB; past
-  `rotate_context_tokens` (default 300000) with nothing active it writes the
+  `rotate_context_tokens` (default 200000, which bounds cost per wake; see
+  `docs/evals/monster-wake-cost-2026-12.md`) with nothing active it writes the
   sticky status `rotation requested — ctx <N>k`, which the fleet supervisor
   already acts on. It is a backstop under the model's own rotation rule.
 - **Fence.** Every write to GitHub goes through `mm-act.sh`: it checks the
