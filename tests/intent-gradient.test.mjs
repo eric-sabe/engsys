@@ -758,10 +758,10 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     for (const ok of ['Refs #4', 'Never write Closes, Fixes or Resolves for the issue.']) assert.doesNotMatch(ok, CLOSING);
   });
 
-  it('CT-IG-30: spec-workflow.md is within its 375-line budget, which #335 spent on the schema flip and #459 on the Tier L mode', () => {
+  it('CT-IG-30: spec-workflow.md is within its 342-line budget, which #335 spent on the schema flip', () => {
     const lines = lineCount(read(WF));
-    assert.ok(lines <= 375, `${lines} lines`);
-    assert.ok(lines >= 362, `${lines} lines: the file is not supposed to shrink either`);
+    assert.ok(lines <= 342, `${lines} lines`);
+    assert.ok(lines >= 330, `${lines} lines: the file is not supposed to shrink either`);
   });
 
   it('CT-IG-30: the Tier S route writes a spec, lands it with land-spec, prints R1, and merging the spec PR is the approval', () => {
@@ -2068,7 +2068,7 @@ describe('#372 spec-gate-report.yml: report-only, base-only, least privilege', (
 describe('#459 Tier L modes and panel (drift test)', () => {
   // Each file states the Tier L contract once, in one form:
   //   Modes: `fixed`, `on-demand`. Panel: `Leith`, ...; `Otto` on `TW-5`, `Aaron` on `TW-6`.
-  const FILES = ['core/workflows/spec-workflow.md', 'core/templates/CLAUDE.md.tmpl', 'core/commands/spec.md'];
+  const FILES = ['core/workflows/spec-workflow.md', 'core/workflows/spec-tier-l-on-demand.md', 'core/templates/CLAUDE.md.tmpl', 'core/commands/spec.md'];
   const CONTRACT_RE = /Modes: ((?:`[a-z-]+`(?:, )?)+)\. Panel: ((?:`[A-Z][a-z]+`(?:, )?)+); ((?:`[A-Z][a-z]+` on `TW-\d`(?:, )?)+)\./g;
   const ticked = (list) => [...list.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
   function tierLContract(text) {
@@ -2084,7 +2084,7 @@ describe('#459 Tier L modes and panel (drift test)', () => {
   }
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-  it('CT-459-01: the workflow, the CLAUDE.md template and /spec name the same modes and the same Tier L panel', () => {
+  it('CT-459-01: spec-workflow.md, the on-demand workflow, the CLAUDE.md template and /spec name the same modes and the same Tier L panel', () => {
     const contracts = FILES.map((f) => [f, tierLContract(read(f))]);
     for (const [f, c] of contracts) assert.equal(c.count, 1, `${f} states the Tier L contract exactly once`);
     const [first, ...rest] = contracts;
@@ -2118,6 +2118,9 @@ describe('#459 Tier L modes and panel (drift test)', () => {
     const wf = read('core/workflows/spec-workflow.md');
     for (const mode of TIER_L_MODES) assert.ok(wf.includes(`\`tier L ${mode}\``), `the Phase 2 reply names \`tier L ${mode}\``);
     assert.match(wf, /`spec\.tier_l_mode` in `engsys\.config\.yaml`/);
+    assert.ok(wf.includes('[spec-tier-l-on-demand.md](spec-tier-l-on-demand.md)'), 'spec-workflow.md sends on-demand to its own file');
+    const od = read('core/workflows/spec-tier-l-on-demand.md');
+    for (const keep of ['4C', '4G', 'Phase 6']) assert.ok(od.includes(keep), `the on-demand loop keeps ${keep}`);
     assert.match(wf, /^tier: L\ntier_l_mode: fixed$/m, 'the Phase 3 frontmatter example records the mode beside tier: L');
   });
 
