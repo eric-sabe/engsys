@@ -1,5 +1,5 @@
 ---
-description: File a bug with its bug spec (Bert investigates, writes the spec after the analysis), or write the bug spec for an existing issue with /file-issue #<n>
+description: "File a bug with its bug spec (Bert investigates, writes the spec after the analysis), or write the bug spec for an existing issue with /file-issue #<n>"
 argument-hint: "<brief description of the bug> | #<n> [--repo <owner/name>]"
 ---
 

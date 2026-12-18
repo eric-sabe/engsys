@@ -1,5 +1,5 @@
 ---
-description: Start a Resource Broker session — arbitrate a pool of scarce host resources (test ports, databases, emulators) among fleet sessions: reap grants whose holder died, relay grant nudges to waiting sessions, actuate host-tier windows when directed. Actuates access; never decides environment health
+description: "Start a Resource Broker session: arbitrate a pool of scarce host resources (test ports, databases, emulators) among fleet sessions: reap grants whose holder died, relay grant nudges to waiting sessions, actuate host-tier windows when directed. Actuates access; never decides environment health"
 argument-hint: "[fleet config dir: /abs/path]"
 ---
 
