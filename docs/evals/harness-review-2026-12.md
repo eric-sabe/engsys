@@ -37,8 +37,8 @@ The measurement states these caveats:
 - The installed harness already contained the design this input asked for, so every run was primed by the answer. Both modes saw the same harness, so the comparison between them stays fair, but absolute quality and the size of the gap may differ on another input.
 - The operator's second turn was reconstructed from short assents in the original session, and GitHub was an offline stand-in.
 - The `fixed` specs are about 3.4 times longer, and LLM judges tend to prefer longer answers, so a judge preference for `fixed` may be partly length.
-- Blinding is partial, with tells left in both modes: the `fixed` specs keep their reconciliation tables and renamed UX finding ids, and the `on-demand` specs keep sentences saying Nyx reviewed the full draft.
-- GPT showed a position bias (it picked the first spec in 20 of 30 sessions); swapping the order cancels it.
+- Blinding is partial, with tells left in both modes: the `fixed` specs keep their reconciliation tables and renamed UX finding ids, one `fixed` spec keeps two upper-case references to the UX persona, and the `on-demand` specs keep sentences saying Nyx reviewed the full draft.
+- GPT showed a position bias (it picked the first spec in 20 of 30 sessions); swapping the order cancels it. Each judge split 4 of its 9 cross-mode pairs by order, so each judge's preference rests on few pairs it held in both orders.
 
 ## The build role runs at `high` effort; the worker defaults stay `high`
 
