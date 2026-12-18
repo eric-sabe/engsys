@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, EFFORT_LINE, GUARD_CONTEXT, GUARD_WORKFLOW, KINDS, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k1, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
+import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, EFFORT_LINE, GUARD_CONTEXT, RELAY_LINE, GUARD_WORKFLOW, KINDS, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k1, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-start.mjs');
@@ -216,26 +216,66 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0, 'the effort line, once, for a spike only');
         if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
         assert.equal(lines.filter((l) => l.startsWith('Started ')).length, 1, 'K1 once');
+        // The relay request heads the relayed block: after `pushed`, before the C lines (C2 here: a private repo, so no C2;
+        // the stubbed level is not enforced, so C1), the effort line and K1.
+        const relay = lines.indexOf(RELAY_LINE);
+        assert.ok(relay > 0 && lines[relay - 1].startsWith(`pushed ${prefix}/a `), `the relay line follows pushed: ${r.stdout}`);
+        assert.ok(lines.slice(relay + 1, -2).every((l) => /^(containment:|contained branches|env:)/.test(l) || l === EFFORT_LINE), `only C lines and the effort line sit between it and K1: ${r.stdout}`);
+        assert.ok(lines.slice(relay + 1).some((l) => l.startsWith('containment: ')), 'C1 is under the relay line');
       });
     }
   });
 
-  test('CT-IG-60 (#491): K1 is printed only on a start that exits 0: not on a refusal, a K5 push failure or a resume', () => {
-    withSandbox((sb) => {
-      sb.write('docs/specs/a.md', spec({ extra: ['started_at: 2026-12-01T00:00:00Z'] }));
-      const refused = sb.start();
-      assert.notEqual(refused.code, 0);
-      assert.doesNotMatch(refused.stdout + refused.stderr, /^Started /m);
-      sb.write('docs/specs/a.md', spec());
-      sb.writable(false);
-      const k5run = sb.start();
-      assert.equal(k5run.code, 5, k5run.stderr);
-      assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |rarely needs high reasoning effort/m);
-      sb.writable(true);
-      const resumed = sb.resume('a');
-      assert.equal(resumed.code, 0, resumed.stderr);
-      assert.doesNotMatch(resumed.stdout, /^Started |rarely needs high reasoning effort/m);
-    });
+  test('CT-IG-60 (#491): the effort line is worded as the workflow relays it', () => {
+    assert.equal(EFFORT_LINE, 'A spike rarely needs high reasoning effort: you may lower it for this session now.');
+    assert.equal(RELAY_LINE, 'Reply to the operator with the lines from here to the started line, verbatim, before your next tool call:');
+  });
+
+  test('CT-IG-60 (#491): K1 is printed on a start that exits 0 and on the --resume that finishes a K5 start; never on a refusal, a K5 failure or a resume of a pushed branch', () => {
+    for (const [tier, prefix, cmd, word, timebox] of [['X', 'spike', 'spike', 'spike', '90m'], ['P', 'proto', 'prototype', 'prototype', '1d']]) {
+      withSandbox((sb) => {
+        sb.write('docs/specs/a.md', spec({ tier, extra: ['started_at: 2026-12-01T00:00:00Z'] }));
+        const refused = sb.start();
+        assert.notEqual(refused.code, 0);
+        assert.doesNotMatch(refused.stdout + refused.stderr, /^Started |reasoning effort/m);
+        sb.write('docs/specs/a.md', spec({ tier }));
+        sb.writable(false);
+        const k5run = sb.start();
+        assert.equal(k5run.code, 5, k5run.stderr);
+        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort|^Reply to the operator/m);
+        assert.match(k5run.stdout, /^containment: /m, 'a K5 exit still prints the C lines, for the session to relay with K5');
+        sb.writable(true);
+        // The resume that retries the K5 push finishes the start: effort line (a spike only), K1, then `resumed`.
+        const finished = sb.resume('a');
+        assert.equal(finished.code, 0, finished.stderr);
+        const lines = finished.stdout.trim().split('\n');
+        assert.match(lines.at(-1), new RegExp(`^resumed kind=${word} slug=a `));
+        assert.equal(lines.at(-2), `Started ${word} a in ${sb.wt(`${prefix}-a`)} on ${prefix}/a. Timebox ${timebox}. Resume with /${cmd} a.`);
+        assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0);
+        if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
+        const relay = lines.indexOf(RELAY_LINE);
+        assert.ok(relay > 0 && /^pushed .*: the spec-first push that failed before$/.test(lines[relay - 1]), finished.stdout);
+        // A resume of the pushed branch stays silent.
+        const again = sb.resume('a');
+        assert.equal(again.code, 0, again.stderr);
+        assert.doesNotMatch(again.stdout, /^Started |reasoning effort|^Reply to the operator/m);
+      });
+    }
+  });
+
+  test('CT-IG-61 (#491 review): a spec with no timebox, or one that is not <n>m, <n>h or <n>d, is refused with nothing left behind', () => {
+    for (const bad of [null, 'soon', '90']) {
+      withSandbox((sb) => {
+        const text = spec().replace('timebox: 90m\n', bad === null ? '' : `timebox: ${bad}\n`);
+        assert.equal(text.includes('timebox: 90m'), false);
+        sb.write('docs/specs/a.md', text);
+        const r = sb.start();
+        assert.equal(r.code, 1, `${bad}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, /^invalid_timebox: timebox: .* must match/m);
+        assert.doesNotMatch(r.stdout, /Timebox undefined|^Started /m);
+        assertNothingLeft(sb);
+      });
+    }
   });
 
   test('CT-IG-60: tier P gives worktree proto-a on proto/a with `spec(a): open prototype spec`', () => {
