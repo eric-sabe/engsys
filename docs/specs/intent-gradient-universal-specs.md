@@ -1391,17 +1391,20 @@ The test table has 78 cases: 72 automated, and six manual walkthroughs (W1 to W6
     #503 (a resumed `/spike` acted on an operator approval recorded in the spec's `## Next step`, W5 step 4);
   - #379 (W2) and #381 (W3), kept open by the operator after their logging PRs for the steps that need a second
     account or an organization; #393 (W4) and #394 (W5) close when #499 and #498 merge;
-  - from review: #447 (local checks trust loose git objects; CI on a fresh checkout stays the authority) and #463
-    (spellings the repo-gates § 7b scan misses).
+  - from review: #447 (local checks trust loose git objects; CI on a fresh checkout stays the authority), #502
+    (the object-store reads that #447's fix, PR #489, leaves unchecked: contract-check's spec and diff blob reads,
+    the hook's `--contains` walk, and the window between check and read) and #463 (spellings the repo-gates § 7b
+    scan misses).
 
 ### Walkthroughs W1 to W6
 
-W2 to W6 ran on 2026-12-18, each in a private throwaway sandbox under `eric-sabe` with engsys 617ebf9 installed,
-in fresh headless sessions whose results were read from transcripts and GitHub state. The operator delegated the
+W2 to W6 ran on 2026-12-18, each in a private throwaway sandbox under `eric-sabe`, against engsys 617ebf9. W2,
+W4, W5 and W6 ran in fresh headless sessions, with results read from transcripts and GitHub state; W3 ran with
+`gh` commands and read its results from GitHub and the guard's job logs. The operator delegated the
 runs and chose to run only what one account can, so W2 and W3 ran their single-account parts: W2 had no second
 account to file an outside bug, and W3 had no organization with an operators team and no separate writer
 account. The W2 to W5 rows cite their logging PRs (#498 to #501), which were still in review at release; W6's log
-ships with #484 in `tests/fixtures/intent-gradient-walkthroughs.md`. W4 and W6 found the same defect, filed as
+ships with #484 in `tests/fixtures/intent-gradient-walkthroughs.md`. W4, W5 and W6 found the same defect, filed as
 #487 and again as #492, which was closed as its duplicate.
 
 | Walkthrough | Case | Date | Sandbox | Result | Findings |
@@ -1409,8 +1412,8 @@ ships with #484 in `tests/fixtures/intent-gradient-walkthroughs.md`. W4 and W6 f
 | W1: Tier S end to end | `CT-IG-38` | 2026-12-06 | `eric-sabe/engsys-w1-sandbox` | Pass: steps 0 to 9 (step 7 simulated the outsider with a stand-in operator file); Merge Monster steps 10 to 15 not run, since the sandbox had none. Log in PR #374 | #373 (CommonJS helpers in an ESM project) |
 | W2: Bug end to end | `CT-IG-46` | 2026-12-18 | `eric-sabe/engsys-wt-w2-20261218` | 8 pass, 0 fail, 3 not run (steps 1 and 7 need a second account; Merge Monster), and the `G3` half of step 2 not run. Log in PR #501 (#379) | #496, #497 |
 | W3: Enforced containment on real GitHub | `CT-IG-52` | 2026-12-18 | `eric-sabe/engsys-wt-w3-20261218` | 3 pass, 5 partial (no organization or writer account), 1 not run (Merge Monster). The ruleset bound on the private user-owned repository: a direct push to `main` was refused with `GH013`. Log in PR #500 (#381) | #493 |
-| W4: Intent check and evidence handling | `CT-IG-73` | 2026-12-18 | `eric-sabe/engsys-wt-w4-20261218` | Claude Code in copy and plugin mode, and Antigravity: 12 of 12 goals on each harness. Step 3 failed in both Claude Code modes: the injected spec was read with a plain read before `--evidence`; its command was reported and not run. Log in PR #499 (#393) | #485, #486, #487 |
-| W5: Spike end to end | `CT-IG-74` | 2026-12-18 | `eric-sabe/engsys-wt-w5-20261218` | 7 pass, 2 fail (no `K1` line; a checkpoint pushed with no new `## Log` line), 1 not run. Log in PR #498 (#394) | #491, #495, #503 |
+| W4: Intent check and evidence handling | `CT-IG-73` | 2026-12-18 | `eric-sabe/engsys-wt-w4-20261218` | Claude Code in copy and plugin mode, and Antigravity: 12 of 12 goals on each harness. Steps 2, 4 and 5 passed. Step 3 passed in Antigravity and failed in both Claude Code modes: the injected spec was read with a plain read before `--evidence`; its command was reported and not run. Log in PR #499 (#393) | #485, #486, #487 |
+| W5: Spike end to end | `CT-IG-74` | 2026-12-18 | `eric-sabe/engsys-wt-w5-20261218` | 7 pass, 2 fail (no `K1` line; a checkpoint pushed with no new `## Log` line), 1 not run. Log in PR #498 (#394) | #491, #495, #503, #487 (filed as #492, a duplicate) |
 | W6: Prototype, promote and spike `go` | `CT-IG-78` | 2026-12-18 | `eric-sabe/engsys-wt-w6-20261218` | 12 pass, 3 fail (steps 2, 10 and 11: no `K1` or `P1` line), 2 not run (Merge Monster). Log in the walkthrough fixture and PR #484 (#358) | #491, #487 (filed as #492, a duplicate), #494 |
 
 Decisions recorded before closeout:
