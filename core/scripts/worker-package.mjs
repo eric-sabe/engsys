@@ -137,6 +137,8 @@ const pconf = (providers.workers || {})[provider];
 if (!pconf || pconf.enabled === false) fatal(`provider "${provider}" is not enabled in providers.json.`, 'Enable it in engsys.config.yaml and re-install.');
 const family = pconf.family || provider;
 const model = arg('model', (pconf.models || {})[role]);
+// The worker effort default that reaches workers (worker-run's own default applies only to packages without one).
+// High measured best for the anthropic implement and review workers: docs/evals/effort-sweep-2026-12.md.
 const effort = arg('effort', 'high');
 const timeoutSec = Number((providers.timeouts || {})[role] || 3600);
 

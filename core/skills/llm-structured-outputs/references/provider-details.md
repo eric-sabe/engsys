@@ -5,11 +5,11 @@
 
 ---
 
-## Anthropic Claude 5.5 (`claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5`) + Opus 4.8 (Security) + Fable 5.1
+## Anthropic Claude 5.5 (`claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5`) + Opus 4.8 (Security) + Fable 5.2
 
-**Model IDs:** `claude-opus-5-5` (judgment & synthesis) · `claude-sonnet-5-5` (execution) · `claude-haiku-5-5` (fast probes) · `claude-opus-4-8` (security lane without the 5.5 cyber classifier) · `claude-fable-5-1` (escalation)
+**Model IDs:** `claude-opus-5-5` (judgment & synthesis) · `claude-sonnet-5-5` (execution) · `claude-haiku-5-5` (fast probes) · `claude-opus-4-8` (security lane without the 5.5 cyber classifier) · `claude-fable-5-2` (escalation)
 **Context window:** 500K–1M tokens
-**Max output tokens:** 128K (`claude-opus-5-5` / `claude-opus-4-8` / `claude-fable-5-1`), 64K (`claude-sonnet-5-5` / `claude-haiku-5-5`)
+**Max output tokens:** 128K (`claude-opus-5-5` / `claude-opus-4-8` / `claude-fable-5-2`), 64K (`claude-sonnet-5-5` / `claude-haiku-5-5`)
 **Structured outputs status:** Generally available (GA) — no beta header required
 
 ### API parameter: `output_config.format`
@@ -19,7 +19,7 @@ The API parameter is `output_config.format` (`output_config: { format: { type: "
 ```typescript
 // TypeScript — direct API call
 const response = await anthropic.messages.create({
-  model: "claude-sonnet-5-5", // or "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-8" (security), "claude-fable-5-1"
+  model: "claude-sonnet-5-5", // or "claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-8" (security), "claude-fable-5-2"
   max_tokens: 4096,
   messages: [{ role: "user", content: prompt }],
   output_config: {

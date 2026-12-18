@@ -47,7 +47,7 @@ try {
     [
       '## Hooks',
       '',
-      `The engsys plugin wires two \`SessionStart\` re-ground hooks — matcher \`compact\` (after a context compaction) and \`clear|resume\` (after \`/clear\`, \`--continue\` or \`--resume\`, which drop any loaded skill) — and re-injects these conventions on every session start. Each enabled stack-pack plugin injects its own guidance and may add post-edit reminders; the project's \`.claude/settings.json\` may wire more (e.g. its own post-edit reminders).${hasFleetPrime ? ' Run `/engsys:fleet-prime` to re-ground on demand.' : ''}`,
+      `The engsys plugin wires two \`SessionStart\` re-ground hooks — matcher \`compact\` (after a context compaction) and \`clear|resume\` (after \`/clear\`, which drops any loaded skill, or after \`--continue\` or \`--resume\`, which restore the conversation) — and re-injects these conventions on every session start. Each enabled stack-pack plugin injects its own guidance and may add post-edit reminders; the project's \`.claude/settings.json\` may wire more (e.g. its own post-edit reminders).${hasFleetPrime ? ' Run `/engsys:fleet-prime` to re-ground on demand.' : ''}`,
       '',
     ].join('\n'),
   );

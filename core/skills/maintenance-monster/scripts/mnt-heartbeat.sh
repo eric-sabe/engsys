@@ -4,7 +4,7 @@
 # status.
 #
 # Usage: mnt-heartbeat.sh --repo owner/name --issue N [--status "text"] [--state-dir DIR [--session NAME]]
-#                       [--rotate-context-tokens 300000] [--transcript PATH]
+#                       [--rotate-context-tokens 200000] [--transcript PATH]
 #   --state-dir  the monster's state_dir: renew this session's maintain baton first (engsys#62). The
 #                heartbeat is the HOLDER's human surface, so without a held baton it is not written:
 #                exit 1 + BATON_LOST (lost: stop all mutations now) or exit 5 (no baton in this
@@ -14,7 +14,7 @@
 #                moved the role's home away from this fleet.
 #   --rotate-context-tokens  context-aware rotation (engsys#125), with --state-dir: when the session's last
 #                main-thread usage (input + cache creation + cache read, from the last 64 KB of its
-#                transcript) is over this (default 300000; 0 = off) and nothing is active (no
+#                transcript) is over this (default 200000, monster_rotate_tokens; 0 = off) and nothing is active (no
 #                <state-dir>/active, no running subagent), the status becomes `rotation requested — ctx <N>k`
 #                and stays so for that transcript, and a ROTATION_REQUESTED line says what to do. The
 #                transcript is the one the SessionStart hook recorded for ENGSYS_SESSION (--transcript wins).

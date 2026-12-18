@@ -50,8 +50,11 @@ export function runClaudeCli({ frame, worktree, model, effort, role, timeoutSec,
 		},
 	);
 	writeFileSync(transcriptPath, `${run.stdout || ''}${run.stderr || ''}`);
+	// A timeout is told from a failure by the kill itself (engsys#458): spawnSync reports ETIMEDOUT when it killed the CLI
+	// at timeoutSec. worker-run logs such a run as outcome "timed_out".
+	const timedOut = run.error?.code === 'ETIMEDOUT';
 	if (run.error) {
-		return { ok: false, status: run.status, signal: run.signal, detail: `\`claude -p\` could not run: ${run.error.message}` };
+		return { ok: false, status: run.status, signal: run.signal, timedOut, detail: `\`claude -p\` could not run: ${run.error.message}` };
 	}
 
 	// The final message must come from the structured result, not a stdout
@@ -75,17 +78,31 @@ export function runClaudeCli({ frame, worktree, model, effort, role, timeoutSec,
 			ok: false,
 			status: run.status,
 			signal: run.signal,
+			timedOut,
 			detail: 'claude produced no parseable JSON result — the final message cannot be trusted from a stdout scrape.',
 		};
 	}
 	writeFileSync(lastMessagePath, obj.result);
 	const modelsReported = Object.keys(obj.modelUsage || {});
 	if (!modelsReported.length && obj.model) modelsReported.push(obj.model);
+	// Usage by billing class, from the same result object: on an agentic run most tokens are cache reads, so output
+	// tokens alone understate the cost. A field the result lacks is null.
+	const u = obj.usage && typeof obj.usage === 'object' ? obj.usage : {};
+	const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 	return {
 		ok: true,
 		status: run.status,
 		signal: run.signal,
+		timedOut,
 		tokens: obj.usage?.output_tokens ?? null,
+		usage: {
+			input: num(u.input_tokens),
+			cache_write: num(u.cache_creation_input_tokens),
+			cache_read: num(u.cache_read_input_tokens),
+			output: num(u.output_tokens),
+			cost_usd: num(obj.total_cost_usd),
+			turns: num(obj.num_turns),
+		},
 		modelsReported,
 		isError: obj.is_error === true || obj.subtype === 'error',
 	};

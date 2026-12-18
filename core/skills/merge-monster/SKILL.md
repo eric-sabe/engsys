@@ -155,6 +155,7 @@ If `messaging:` is configured, route every author nudge (**bounced**, **escalate
 - **Context is cache; files and GitHub are truth.** After any compaction or `/clear`, re-read this `SKILL.md` **and** `references/runbook-details.md`, the config, and `state.md`, then re-snapshot live GitHub (Session startup 1–3) before acting. A summary of your rules is not your rules.
 - **Flush at the moment you learn it, never at session end**: per-PR quirks → a comment on that PR; counters and flake observations → the journal; durable lessons → the repo's lessons location; queue truth → `state.md` every wake.
 - Never read raw CI logs or full `gh … --json` dumps inline — dispatch a subagent and keep conclusions.
+- **Rotation bounds cost per wake.** Every wake resends your whole context, read from the prompt cache, so an idle wake costs about context x the cache-read price: about $0.10 at 200k tokens on Opus 4.8 and $0.35 at 700k. The heartbeat therefore asks for rotation past `rotate_context_tokens` (default `200000` whatever the model and its window; `0` = off), close to the size where a relaunch's cache write costs less than the wakes it saves (`docs/evals/monster-wake-cost-2026-12.md`).
 - On `ROTATION_REQUESTED` or high context pressure when idle, post a digest, run `<skill-dir>/scripts/mm-baton.sh rotate --repo <repo> --state-dir <state_dir> --ledger <ledger_issue> --session <name>`, and stop. Never leave the baton for the next session — its token dies with you; an unreleased baton blocks your own relaunch until the lease expires.
 
 ## Hard rules

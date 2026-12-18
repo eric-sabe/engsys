@@ -789,9 +789,11 @@ heartbeat **"rotation requested"** (exact phrase — the fleet supervisor keys
 on it), `mnt-baton.sh release … --reason rotation`, stop. The fleet supervisor ([agent-sessions](../../agent-sessions/SKILL.md))
 relaunches you within minutes; startup reconcile recovers from durable state.
 The heartbeat's context-aware backstop applies here too (Merge Monster
-§ Context discipline; `rotate_context_tokens`, default 70% of
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW` when set, e.g. `175000` for a 250k window,
-else `140000` / `700000` for `[1m]`): write the
+§ Context discipline; `rotate_context_tokens`, default `200000` whatever the
+model, or 70% of `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when that is smaller). The
+threshold bounds cost per wake: each idle wake rereads the whole context from
+the prompt cache, so its cost grows with context size
+(`docs/evals/monster-wake-cost-2026-12.md`). Write the
 finding you are triaging to `<state_dir>/active` while it is in flight and
 empty the file when it is disposed, since an active finding is what holds a
 rotation off. On `ROTATION_REQUESTED`, rotate as above.
