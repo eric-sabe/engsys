@@ -79,6 +79,15 @@ describe('promote-report (#491)', () => {
         ['a slug with a space', r.stdout.replace('Promoted a.', 'Promoted a b.')],
       ]) assert.equal(call(stdout), null, what);
       assert.equal(call(r.stdout, 'cat /tmp/p1.txt'), null, 'another command');
+      // The facts on disk (#508 security re-review): another --repo-root, or a spec whose final_sha or branch differs.
+      assert.equal(call(r.stdout, `node .claude/scripts/promote-report.mjs --repo-root ${dir}/nope docs/specs/a.md --pr 3 --fired TW-3 --path rebuild`), null, 'no spec there');
+      assert.equal(call(r.stdout, 'node .claude/scripts/promote-report.mjs docs/specs/a.md --pr 3 --fired TW-3 --path rebuild'), null, 'no --repo-root to check');
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'a.md'), spec({ finalSha: 'b'.repeat(40) }));
+      assert.equal(call(r.stdout), null, 'the spec\'s final_sha differs');
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'a.md'), spec({ branch: 'proto/a-2' }));
+      assert.equal(call(r.stdout), null, 'the spec\'s branch differs');
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'a.md'), spec());
+      assert.equal(call(r.stdout, `cd ${dir} && node .claude/scripts/promote-report.mjs --repo-root . docs/specs/a.md --pr 3 --fired TW-3 --path rebuild; echo "exit=$?"`), P1, 'a relative --repo-root after cd');
     });
   });
 
@@ -87,6 +96,11 @@ describe('promote-report (#491)', () => {
       [spec({ status: 'active' }), ['TW-3', 'rebuild'], /^not_concluded: /],
       [spec({ outcome: 'killed' }), ['TW-3', 'rebuild'], /^not_promotable: /],
       [spec({ tier: 'X', outcome: 'no-go' }), ['TW-3', 'rebuild'], /^not_promotable: /],
+      [spec({ tier: 'S', outcome: 'promoted' }), ['TW-3', 'rebuild'], /^not_promotable: /],
+      [spec({ finalSha: 'a'.repeat(41) }), ['TW-3', 'rebuild'], /^no_final_sha: /],
+      [spec({ finalSha: 'a'.repeat(39) }), ['TW-3', 'rebuild'], /^no_final_sha: /],
+      [spec({ finalSha: `${SHA}x` }), ['TW-3', 'rebuild'], /^no_final_sha: /],
+      [spec({ finalSha: SHA.toUpperCase() }), ['TW-3', 'rebuild'], /^no_final_sha: /],
       [spec(), ['TW-3', 'harden'], /^harden_with_tripwires: /],
       [spec(), ['none', 'rebuild'], /^rebuild_without_tripwires: /],
       [spec({ finalSha: null }), ['TW-3', 'rebuild'], /^no_final_sha: /],
