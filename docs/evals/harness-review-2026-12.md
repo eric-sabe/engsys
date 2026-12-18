@@ -28,7 +28,7 @@ The measurement ran `/spec` three times in each mode on one input: the goal and 
 | Wall time, minutes, mean (range) | 75.4 (64.6 to 85.6) | 45.7 (42.5 to 52.1) |
 | Subagents started | 10 to 12 | 3 to 4 |
 
-[TODO(#477 round 3): the blind judges' cross-mode tallies, per judge and pooled, and the per-run split, from `spec-mode-2026-12.md` once its third judging round lands. Do not fill from the second round, whose redaction was faulty.]
+Spec quality does not separate the modes beyond the spread between runs of one mode. Two blind judges compared each cross-mode pair in both orders, and they disagree: Gemini 4 Neon preferred the `fixed` spec in 14 of 18 sessions and GPT-6.2 Sol in 8 of 18, so together they preferred `fixed` in 22 of 36. By `on-demand` run, `fixed` won 11 of 12 sessions against o1, 5 of 12 against o2 and 6 of 12 against o3. Both judges ranked the `on-demand` runs o2 over o3 over o1 in all 12 within-mode sessions, so the best and worst `on-demand` runs fall on either side of the `fixed` specs. In their stated reasons the judges credited the `fixed` specs with mechanical enforcement (approval checks read from a pinned base, merge-time and push-time gates) and larger test plans, and faulted them for repetition and for contradictions between a decision log and the sections built from it. They credited the `on-demand` specs with internal consistency and faulted them for leaving security boundaries to agent instructions. These tallies come from the third judging round; the first two were excluded because their redaction leaked the mode or deleted spec content.
 
 The measurement states these caveats:
 
@@ -36,7 +36,9 @@ The measurement states these caveats:
 - Cost is notional, as above.
 - The installed harness already contained the design this input asked for, so every run was primed by the answer. Both modes saw the same harness, so the comparison between them stays fair, but absolute quality and the size of the gap may differ on another input.
 - The operator's second turn was reconstructed from short assents in the original session, and GitHub was an offline stand-in.
-- The `fixed` specs are about 3.4 times longer, and LLM judges tend to prefer longer answers, so a judge preference for `fixed` may be partly length. The redaction also leaves the `fixed` specs' reconciliation tables, so blinding is partial.
+- The `fixed` specs are about 3.4 times longer, and LLM judges tend to prefer longer answers, so a judge preference for `fixed` may be partly length.
+- Blinding is partial, with tells left in both modes: the `fixed` specs keep their reconciliation tables and renamed UX finding ids, and the `on-demand` specs keep sentences saying Nyx reviewed the full draft.
+- GPT showed a position bias (it picked the first spec in 20 of 30 sessions); swapping the order cancels it.
 
 ## The build role runs at `high` effort; the worker defaults stay `high`
 
