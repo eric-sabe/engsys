@@ -931,6 +931,23 @@ describe('spec-slice --index and --evidence --ref (#487)', () => {
     });
   });
 
+  it('the printed --evidence command survives a repository path holding a quote and a space', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-slice-q-'));
+    const root = path.join(parent, "it's a repo");
+    try {
+      fs.mkdirSync(path.join(root, 'docs', 'specs'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'docs', 'specs', 'webhook-replay.md'), INJECTED);
+      const line = cli(['--index'], { repoRoot: root }).out.trimEnd();
+      const cmd = line.slice(line.indexOf('load with --evidence: ') + 'load with --evidence: '.length, line.indexOf('  (title withheld'));
+      assert.equal(cmd, cmdFor(root, 'docs/specs/webhook-replay.md'));
+      const r = spawnSync('/bin/sh', ['-c', cmd], { cwd: parent, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(r.stdout.startsWith(evidenceHeader('spike', 'docs/specs/webhook-replay.md')));
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   it('--index prints an injected title or frontmatter value inert: quoted as data, one line, control characters removed, enum values only', () => {
     withSpecDir((root, write) => {
       // A product title carrying a forged closer, a quote, bidi and zero-width characters and an imperative.
@@ -1002,6 +1019,17 @@ describe('spec-slice --index and --evidence --ref (#487)', () => {
         assert.equal(evLines.at(-1), ENVELOPE_END);
       }
       assert.ok(!out.includes('Spike: replaying'), 'no ambiguous title is printed');
+      // #510 re-review probe: the parser closes at a `---x` line, so the tier X written after it went unread.
+      write('closer.md', ['---', 'spec_id: SPEC-2026-Q', 'status: active', 'tier: S', 'owners: [eric]', 'generated: 2026-12-01', '---x', 'tier: X', 'branch: spike/q', '---', '', '# Spike: replaying', ''].join('\n'));
+      const probe = cli(['--index'], { repoRoot: root }).out.split('\n').find((l) => l.startsWith('docs/specs/closer.md'));
+      assert.match(probe, / {2}tier ambiguous {2}.*a frontmatter closer that is not an exact --- line/);
+      assert.ok(!probe.includes('Spike: replaying'));
+      const pev = cli(['--evidence', 'docs/specs/closer.md'], { repoRoot: root });
+      assert.equal(pev.code, 0, pev.err);
+      assert.equal(pev.out.split('\n')[1], ENVELOPE_BEGIN);
+      // Control: an exact closer and a `---` rule later in the body are not ambiguous.
+      write('rule.md', product('S', 'Ruled').replace('Body.', 'Body.\n\n---\n\nMore.'));
+      assert.match(cli(['--index'], { repoRoot: root }).out, /^docs\/specs\/rule\.md {2}tier S {2}status active {2}title \(data\): "Ruled"$/m);
       // Control: a product spec with none of these is still refused by --evidence and listed with its title.
       write('plain.md', product('S', 'Plain'));
       assert.equal(cli(['--evidence', 'docs/specs/plain.md'], { repoRoot: root }).code, 1);
