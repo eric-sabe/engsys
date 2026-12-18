@@ -68,15 +68,13 @@ need author identity and edit history that Linear cannot verify the way GitHub's
 (Architecture § 7, "Linear"), so a Linear issue gets no `/spec #<n>` contract comment and
 no bug spec; Tier M and L specs cite their issues from the spec as before.
 
-**Design commands on Linear.** engsys has four design commands, `/spec`, `/spike`, `/prototype` and
-`/promote`: three independent entry points, not a ladder. `/spike` and `/prototype` create no Linear
-issue and touch no project. They work on a `spike/<slug>` or `proto/<slug>` git branch, and only their
-spec reaches the default branch, through a docs-only pull request on the git host that closes no Linear
-issue. `/promote` on a kept prototype or a `go` spike starts `/spec`, which files the product issues here
-as it does for any other work and records the brief as `promoted_from`. `/design-change` and
-`/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0. The git host enforces the
-docs-only rule with the guard from "Upgrading for SPEC-2026-INTENT-GRADIENT" in
-`<engsys-root>/templates/repo-gates/README.md`.
+**Design commands on Linear.** `/spec`, `/spike`, `/prototype` and `/promote` are three entry points,
+not a ladder. `/spike` and `/prototype` create no Linear issue and touch no project. They work on a
+`spike/<slug>` or `proto/<slug>` git branch, and only their spec reaches the default branch, by a docs-only
+pull request that closes no issue. `/promote` on a kept prototype or a `go` spike starts
+`/spec`, which files the product issues here as usual and records the brief as `promoted_from`. The `/spec` aliases
+`/design-change` and `/generate-project` are removed in v2.5.0. The git host enforces the docs-only rule with
+the guard from "Upgrading for SPEC-2026-INTENT-GRADIENT" in `<engsys-root>/templates/repo-gates/README.md`.
 
 ```text
 save_issue(team: "ABC", title: "<title>", description: <contents of tmp/issue-body-<slug>.md>,
