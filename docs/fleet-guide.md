@@ -1821,8 +1821,9 @@ flags by `fleet launch`. engsys sets no model policy; this section is the patter
 The scaffold creates the first knobs (`OPUS_MODEL`…`HAIKU_MODEL`, `SECURITY_MODEL`, and `<ROLE>_MODEL` /
 `<ROLE>_EFFORT` for `MM`, `MAINTAIN`, `BUILD`, `INVESTIGATE`, `DESIGN`); the names are conventions, not
 requirements. Its defaults: the merge monster on the judgment tier at high effort, the maintenance monster
-on `SECURITY_MODEL` (keep `MAINTAIN_MODEL` equal to it), interactive roles on the judgment tier at medium. Any key you
-define in `fleet.conf` is available to every template as `__KEY__`.
+on `SECURITY_MODEL` (keep `MAINTAIN_MODEL` equal to it), the interactive roles on the judgment tier, build at high
+effort and investigate and design at medium (`docs/evals/effort-sweep-2026-12.md`). Any key you define in `fleet.conf`
+is available to every template as `__KEY__`.
 
 ### Alias pins
 
