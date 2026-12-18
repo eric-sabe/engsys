@@ -224,7 +224,7 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         assert.ok(lines.slice(relay + 1, -2).every((l) => /^(containment:|contained branches|env:)/.test(l) || l === EFFORT_LINE), `only C lines and the effort line sit between it and K1: ${r.stdout}`);
         assert.ok(lines.slice(relay + 1).some((l) => l.startsWith('containment: ')), 'C1 is under the relay line');
         // The PostToolUse hook (core/.claude-plugin/explore-relay.mjs) relays exactly the effort line and K1 from this output.
-        const hook = relayMessage({ tool_name: 'Bash', tool_input: { command: `node explore-start.mjs --repo acme/widget docs/specs/a.md; echo "exit=$?"` }, tool_response: { stdout: `${r.stdout}exit=0\n` } });
+        const hook = relayMessage({ tool_name: 'Bash', tool_input: { command: `node .claude/scripts/explore-start.mjs --repo acme/widget docs/specs/a.md; echo "exit=$?"` }, tool_response: { stdout: `${r.stdout}exit=0\n` } });
         assert.equal(hook, [...(tier === 'X' ? [EFFORT_LINE] : []), lines.at(-2)].join('\n'), 'the hook relays the effort line and K1 of a real start');
       });
     }
@@ -259,7 +259,7 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
         const relay = lines.indexOf(RELAY_LINE);
         assert.ok(relay > 0 && /^pushed .*: the spec-first push that failed before$/.test(lines[relay - 1]), finished.stdout);
-        const resumeCall = (stdout) => relayMessage({ tool_name: 'Bash', tool_input: { command: 'node explore-start.mjs --repo acme/widget --resume a' }, tool_response: { stdout } });
+        const resumeCall = (stdout) => relayMessage({ tool_name: 'Bash', tool_input: { command: 'node .claude/scripts/explore-start.mjs --repo acme/widget --resume a' }, tool_response: { stdout } });
         assert.equal(resumeCall(finished.stdout), [...(tier === 'X' ? [EFFORT_LINE] : []), lines.at(-2)].join('\n'), 'the hook relays K1 when a resume finishes a K5 start');
         // A resume of the pushed branch stays silent.
         const again = sb.resume('a');

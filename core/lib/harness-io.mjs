@@ -461,9 +461,9 @@ export function splitAtHeadings(text, budget) {
  * Read a hook's JSON payload from `stdin` without hanging: a terminal is not read, and a stream
  * that has not ended after `timeoutMs` is dropped. Resolves to the parsed object, or null when
  * there is no payload or it is not JSON. A closed fd 0 reads as empty (Node reopens it on
- * /dev/null at startup).
+ * /dev/null at startup). A payload over `maxBytes` characters is dropped the same way.
  */
-export function readHookPayload(stdin = process.stdin, { timeoutMs = 1000 } = {}) {
+export function readHookPayload(stdin = process.stdin, { timeoutMs = 1000, maxBytes = Infinity } = {}) {
   if (!stdin || stdin.isTTY) return Promise.resolve(null);
   return new Promise((resolve) => {
     let raw = '';
@@ -482,7 +482,11 @@ export function readHookPayload(stdin = process.stdin, { timeoutMs = 1000 } = {}
     }, timeoutMs);
     try {
       stdin.setEncoding('utf8');
-      stdin.on('data', (d) => { raw += d; });
+      stdin.on('data', (d) => {
+        raw += d;
+        // Past maxBytes the payload is dropped, not parsed (explore-relay caps it at 2 MB).
+        if (raw.length > maxBytes) { raw = ''; try { stdin.destroy(); } catch { /* already closed */ } finish(); }
+      });
       stdin.on('end', finish);
       stdin.on('error', finish);
     } catch {
