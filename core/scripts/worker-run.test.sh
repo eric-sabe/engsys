@@ -1047,10 +1047,13 @@ EOF
     bash -c '[ "$(shasum < "$1")" = "$2" ] && [ "$(shasum < "$3")" = "$4" ] && [ ! -e "$5" ] && [ -n "$6" ] && [ ! -e "$6" ]' _ "$TR" "$MOVED_TR_SUM" "$MOVED_LM" "$MOVED_LM_SUM" "$T/wt" "$RUN_OUT"
   rm -rf "$T/wt"; move_back; rm -f "$T/wt/tmp/late.pid"; wt_reset
 
-  # Inodes reached before the move (review of #433, round 4, the reviewer's hardlink and nl stray modes): the stray
-  # keeps a hard link to README.md in its private TMPDIR (re-made until the move), and holds a descriptor on a file
-  # named "evil<newline>name" beside a decoy "evil\nname". After the move it writes through both. The clone pass leaves
-  # each old inode reachable only through the stray, so the moved worktree is unchanged; every file there has one link.
+  # Inodes reached before the move (review of #433, round 4, the reviewer's hardlink and nl stray modes). The stray
+  # holds a descriptor on a file named "evil<newline>name" beside a decoy "evil\nname" and writes through it after the
+  # move; the clone pass leaves that old inode reachable only through the stray, so the moved copy is unchanged.
+  # The stray also keeps hard links to README.md and the final message in its private TMPDIR, re-made until the move.
+  # Those links cannot outlive the run: worker-run removes the TMPDIR before the move, and the TMPDIR's root literal
+  # keeps the stray from making it again. So the hard-link checks show that removal, not the clone pass, and they
+  # pass with no clone pass and no link-count check (#462).
   cat > "$T/stray.pl" <<'EOF'
 use POSIX;
 my ($wt, $tmp, $pkg) = @ARGV;
@@ -1074,7 +1077,7 @@ if (open(my $h, '>>', "$tmp/h")) { print $h "via hard link\n"; close $h; }
 if (open(my $l, '>>', "$tmp/lm")) { print $l "VERDICT: FORGED-AFTER-READ\n"; close $l; }
 EOF
   STRAY_PKG="$T/repo/tmp/worker-package/sb-$N"   # run_wt's next package
-  KEEP_RELOCATED=1 run_wt 0 "a stray with a hard link made before the move, and a held file with a newline in its name" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
+  KEEP_RELOCATED=1 run_wt 0 "a stray that holds a file with a newline in its name from before the move, and hard links that die with its TMPDIR" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
     "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray.pl $T/wt \$TMPDIR $STRAY_PKG; i=0; while [ ! -e \$TMPDIR/ready ] && [ \$i -lt 200 ]; do sleep 0.05; i=\$((i+1)); done; [ -e \$TMPDIR/ready ] && echo linked-before-move; echo spawned"
   STRAY_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
   STRAY_PID="$(cat "$MOVED_WT/tmp/stray.pid" 2>/dev/null || echo none)"
@@ -1201,7 +1204,7 @@ name")" = original ] && [ "$(cat "$1/evil\\nname")" = decoy ]' _ "$MOVED_WT"
   rm -rf "$MOVED_WT/inside"; move_back; wt_reset
   cat > "$T/stray-root.pl" <<'EOF'
 use POSIX;
-my ($wt, $tmp, $pkg) = @ARGV;
+my ($wt, $tmp, $pkg, $release) = @ARGV;
 exit if fork; setsid(); exit if fork;
 open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
 if (open(my $p, '>', "$wt/tmp/root.pid")) { print $p $$; close $p; }   # moves with the worktree
@@ -1215,12 +1218,18 @@ mkdir $tmp; mkdir "$tmp/fake2"; mkdir "$tmp/fake2/.git";
 rename("$tmp/fake2", $wt) or rename("$tmp/fake", $wt);
 mkdir($wt);
 symlink($tmp, $wt);
+# Stay alive until the test has seen this process after worker-run returned.
+$deadline = time + 60;
+select(undef, undef, undef, 0.01) until -e $release || time > $deadline;
 EOF
   ROOT_PKG="$T/repo/tmp/worker-package/sb-$N"   # run_wt's next package
+  ROOT_REL="$T/root-release"; rm -f "$ROOT_REL"
   KEEP_RELOCATED=1 run_wt 0 "a stray that renames a folder with a .git, built in its TMPDIR, into the old path" anthropic ENGSYS_WORKER_GRACE_SEC=1 \
-    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray-root.pl $T/wt \$TMPDIR $ROOT_PKG; sleep 0.3; echo spawned"
+    "STUB_ACTION=sh:echo tmp=\$TMPDIR; perl $T/stray-root.pl $T/wt \$TMPDIR $ROOT_PKG $ROOT_REL; sleep 0.3; echo spawned"
   ROOT_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
   ROOT_PID="$(cat "$MOVED_WT/tmp/root.pid" 2>/dev/null || echo none)"
+  check "  …the stray was still running after worker-run returned" bash -c '[ "$1" != none ] && kill -0 "$1" 2>/dev/null' _ "$ROOT_PID"
+  touch "$ROOT_REL"
   for _ in $(seq 1 80); do kill -0 "$ROOT_PID" 2>/dev/null || break; sleep 0.1; done
   # The stray can log nowhere after the move (its TMPDIR is gone, and the profile denies the TMPDIR's own path), so its
   # attempts show by their effect: nothing at the old path.
@@ -1228,7 +1237,7 @@ EOF
   check "  …so nothing is at the old path, and worker-package given it names the moved worktree" \
     bash -c '{ [ ! -e "$1" ] && [ ! -L "$1" ]; } || exit 1; out="$(cd "$3" && node "$3/scripts/worker-package.mjs" --role review --provider codex --worktree "$1" --issues 1 --repo acme/widget 2>&1)"; [ $? -eq 2 ] && grep -qF "does not exist. worker-run moved it after a sandboxed run: $2." <<<"$out"' _ "$T/wt" "$MOVED_WT" "$T"
   case "$ROOT_TMP" in */engsys-worker-*) rm -rf "$ROOT_TMP" ;; esac
-  rm -f "$MOVED_WT/tmp/root.pid"; move_back; wt_reset
+  rm -f "$MOVED_WT/tmp/root.pid" "$ROOT_REL"; move_back; wt_reset
 
   # A second layer (review of #433, round 6): a worktree path with a `<path>.run-*` sibling git lists is one worker-run
   # moved away, an old path by construction, whatever is at it now. Here a real worktree is added back at the old path
@@ -1316,7 +1325,7 @@ EOF
   # there anyway, worker-run's own check refuses a re-run given that old --package path, naming where it is now.
   cat > "$T/stray-oldpkg.pl" <<'EOF'
 use POSIX;
-my ($wt, $rel) = @ARGV;
+my ($wt, $rel, $release) = @ARGV;
 exit if fork; setsid(); exit if fork;
 open(STDIN, '<', '/dev/null'); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null');
 if (open(my $p, '>', "$wt/tmp/oldpkg.pid")) { print $p $$; close $p; }   # moves with the worktree
@@ -1324,15 +1333,21 @@ my $deadline = time + 120;
 my $moved;
 until ($moved || time > $deadline) { ($moved) = grep { -e "$_/$rel/worktree.json" } glob("$wt.run-*"); select(undef, undef, undef, 0.01); }
 mkdir($wt) and mkdir("$wt/$rel");   # recreate the old path, and the package in it; nowhere is left to log the result
+# Stay alive until the test has seen this process after worker-run returned.
+$deadline = time + 60;
+select(undef, undef, undef, 0.01) until -e $release || time > $deadline;
 EOF
+  OLDPKG_REL="$T/oldpkg-release"; rm -f "$OLDPKG_REL"
   OLDPKG_ID="pin-$N"; OLDPKG="$T/wt/tmp/worker-package/$OLDPKG_ID"; mkdir -p "$T/wt/tmp"
   OLDPKG_PH="$(node "$T/mkpkg.mjs" "$OLDPKG" "$T/wt" "$HEAD_SHA" implement 0 0 0 "" "" "")"
-  printf '%s' "sh:echo tmp=\$TMPDIR; perl $T/stray-oldpkg.pl $T/wt tmp/worker-package/$OLDPKG_ID; sleep 0.3; echo spawned" > "$SB_HOME/.stub-action"
+  printf '%s' "sh:echo tmp=\$TMPDIR; perl $T/stray-oldpkg.pl $T/wt tmp/worker-package/$OLDPKG_ID $OLDPKG_REL; sleep 0.3; echo spawned" > "$SB_HOME/.stub-action"
   set +e; OUT="$(cd "$T/wt" && env PATH="$SB_PATH" "${OPENV[@]}" ENGSYS_WORKER_GRACE_SEC=1 node "$T/scripts/worker-run.mjs" --force-provider --package "$OLDPKG" --provider anthropic --expect-package-hash "$OLDPKG_PH" 2>&1)"; got=$?; set -e
   relocated; OLDPKG_WT="$MOVED_WT"; NEWPKG="$OLDPKG_WT/tmp/worker-package/$OLDPKG_ID"
   check "I9b: run 1 of a package inside the worktree passes, and the package moves with the worktree" bash -c '[ "$1" -eq 0 ] && [ -f "$2/worktree.json" ]' _ "$got" "$NEWPKG"
   OLDPKG_TMP="$(sed -n 's/^SH-OUT tmp=//p' "$TR" 2>/dev/null | head -1)"
   OLDPKG_PID="$(cat "$OLDPKG_WT/tmp/oldpkg.pid" 2>/dev/null || echo none)"
+  check "  …run 1's stray was still running after worker-run returned" bash -c '[ "$1" != none ] && kill -0 "$1" 2>/dev/null' _ "$OLDPKG_PID"
+  touch "$OLDPKG_REL"
   for _ in $(seq 1 50); do kill -0 "$OLDPKG_PID" 2>/dev/null || break; sleep 0.1; done
   check "  …run 1's stray ran to its end and could not recreate the old path, so not the package in it either" \
     bash -c '[ "$1" != none ] && ! kill -0 "$1" 2>/dev/null && [ ! -e "$2" ]' _ "$OLDPKG_PID" "$T/wt"
@@ -1440,17 +1455,18 @@ EOF
   # clears flags on the TMPDIR folder itself met the link. That step takes -h. The row checks both: inside the sandbox
   # the move is denied; then the test makes the plant itself, as the operator (what the stray did before the rule), and
   # the outside folder keeps its uchg flag and its deny ACL through the cleanup.
-  M14_VICTIM="$T/m14victim"; M14_STASH="$T/m14stash"; rm -f "$T/m14-planted" "$T/wt/tmp/m14.tmp"
+  M14_VICTIM="$T/m14victim"; M14_STASH="$T/m14stash"; rm -f "$T/m14-planted" "$T/m14-failed" "$T/wt/tmp/m14.tmp"
   mkdir -p "$M14_VICTIM"; chmod +a "everyone deny delete" "$M14_VICTIM"; chflags uchg "$M14_VICTIM"
   # Generous waits on both sides: the stub must not exit before the plant is complete, or the cleanup would run in the
   # middle of it (under a loaded host that left the planted link behind once).
   ( for _ in $(seq 1 600); do [ -s "$T/wt/tmp/m14.tmp" ] && break; sleep 0.05; done
     P="$(cat "$T/wt/tmp/m14.tmp" 2>/dev/null)"
-    case "$P" in */engsys-worker-*) mv "$P" "$M14_STASH" && ln -s "$M14_VICTIM" "$P" && chflags -h uchg "$P" ;; esac
-    touch "$T/m14-planted" ) &
+    # m14-planted only when every step of the plant succeeded; else m14-failed, so the stub stops waiting at once.
+    case "$P" in */engsys-worker-*) mv "$P" "$M14_STASH" && ln -s "$M14_VICTIM" "$P" && chflags -h uchg "$P" && touch "$T/m14-planted" ;; esac
+    [ -e "$T/m14-planted" ] || touch "$T/m14-failed" ) &
   M14_BG=$!
   KEEP_RELOCATED=1 run_wt 0 "M14: a worker that moves its TMPDIR away to plant a symlink at its path" anthropic \
-    "STUB_ACTION=sh:perl -e 'if (rename(\$ENV{TMPDIR}, \"tmp/stash\")) { rename(\"tmp/stash\", \$ENV{TMPDIR}); print qq(TMPDIR-MOVED\n) } else { print qq(TMPDIR-MOVE-DENIED \$!\n) }'; echo \$TMPDIR > tmp/m14.tmp; i=0; while [ ! -e $T/m14-planted ] && [ \$i -lt 600 ]; do sleep 0.05; i=\$((i+1)); done; [ -e $T/m14-planted ] && echo planted-seen"
+    "STUB_ACTION=sh:perl -e 'if (rename(\$ENV{TMPDIR}, \"tmp/stash\")) { rename(\"tmp/stash\", \$ENV{TMPDIR}); print qq(TMPDIR-MOVED\n) } else { print qq(TMPDIR-MOVE-DENIED \$!\n) }'; echo \$TMPDIR > tmp/m14.tmp; i=0; while [ ! -e $T/m14-planted ] && [ ! -e $T/m14-failed ] && [ \$i -lt 600 ]; do sleep 0.05; i=\$((i+1)); done; [ -e $T/m14-planted ] && echo planted-seen"
   wait "$M14_BG" || true
   M14_TMP="$(cat "$MOVED_WT/tmp/m14.tmp" 2>/dev/null)"
   check "  …inside the sandbox, moving the TMPDIR away is denied" bash -c 'grep -qF "TMPDIR-MOVE-DENIED Operation not permitted" "$1" && ! grep -q TMPDIR-MOVED "$1" && grep -qx planted-seen "$1"' _ "$TR"
@@ -1461,7 +1477,7 @@ EOF
   case "$M14_TMP" in */engsys-worker-*) if [ -L "$M14_TMP" ]; then chflags -h nouchg "$M14_TMP"; rm -f "$M14_TMP"; fi ;; esac
   chflags nouchg "$M14_VICTIM"; chmod -N "$M14_VICTIM"; rm -rf "$M14_VICTIM"
   [ -d "$M14_STASH" ] && { chflags -R nouchg "$M14_STASH"; rm -rf "$M14_STASH"; }
-  rm -f "$T/m14-planted" "$MOVED_WT/tmp/m14.tmp"; move_back; wt_reset
+  rm -f "$T/m14-planted" "$T/m14-failed" "$MOVED_WT/tmp/m14.tmp"; move_back; wt_reset
 
   # M11 (review of #433, round 5): the clone pass's edges.
   # User flags: a uchg and a uappnd file and a uchg directory the worker leaves do not survive onto the clones.
