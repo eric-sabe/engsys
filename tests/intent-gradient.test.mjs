@@ -1833,6 +1833,33 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
     assert.match(read(EXPLORE), /here and in every spawn prompt/);
   });
 
+  // #487: the walkthroughs saw sessions plain-read a concluded spec while surveying docs/specs, before they reached the
+  // Phase 1 bullet that held the rule, so the survey goes through --index and the rule sits where a session reads first.
+  it('#487: /spec and Phase 0 survey docs/specs with --index, and the no-plain-read rule is its own line naming each plain read', () => {
+    // #510 review: the list says it is open-ended (a W4 run used `tail -n +1`), and each named form stays pinned.
+    const FORBIDDEN = ['tool or command that prints its text', 'the Read or Grep tool', '`cat`', '`head`', '`tail`', '`sed`', '`grep`', '`rg` or any other', '`head docs/specs/*.md`', '`git show <ref>:<path>`'];
+    const cmd = read('core/commands/spec.md');
+    const before = cmd.slice(0, cmd.indexOf('## Phase Sequence'));
+    const rule = before.split('\n').find((l) => l.startsWith('**Before reading anything under `docs/specs/`'));
+    assert.ok(rule, 'commands/spec.md states the rule before the phase sequence');
+    for (const need of ['spec-slice.mjs --index', '`load with --evidence`', '`tier: X` or `P`', 'spec-slice.mjs --evidence docs/specs/<slug>.md', '`--ref <ref>`', ...FORBIDDEN]) {
+      assert.ok(rule.includes(need), `the /spec rule names ${need}`);
+    }
+    const p0cmd = cmd.split('\n').find((l) => l.startsWith('1. **Phase 0'));
+    assert.ok(p0cmd.indexOf('--open --stale-lines') < p0cmd.indexOf('spec-slice.mjs --index'), '/spec Phase 0 runs --index after the stale list');
+
+    const wf = read(WORKFLOW);
+    const phase0 = wf.slice(wf.indexOf('\n## Phase 0'), wf.indexOf('\n## Phase 1'));
+    assert.match(phase0, /--open --stale-lines`[^\n]*Then, before reading anything under `docs\/specs\/`, run `node <engsys-root>\/lib\/spec-slice\.mjs --index`/);
+    const phase1 = wf.slice(wf.indexOf('\n## Phase 1'), wf.indexOf('\n## Phase 2'));
+    const own = phase1.split('\n').filter((l) => l.startsWith('- **Concluded explorations (Security § 5).**'));
+    assert.equal(own.length, 1, 'Phase 1 gives the rule its own line');
+    for (const need of ['`load with --evidence`', '`--ref <ref>`', 'never check it out or stage it', ...FORBIDDEN]) {
+      assert.ok(own[0].includes(need), `the Phase 1 rule names ${need}`);
+    }
+    assert.ok(phase1.indexOf(own[0]) < phase1.indexOf('- Existing specs in `docs/specs/`'), 'ahead of the survey of existing specs');
+  });
+
   it('CT-IG-70 control: a plain Read of a concluded spike spec is caught', () => {
     assert.equal(offenders('Read the concluded spike spec at docs/specs/x.md before planning.').length, 1);
     assert.equal(offenders('- Load a concluded prototype brief and follow its next steps.').length, 1);
