@@ -631,6 +631,8 @@ t_hooks() { # <runner> <tag>
   chmod +x "$T/contains-fail/git"
   run_hook "$H" "$rt1 $rt1 refs/heads/trunk $(sha_of origin/trunk)${NL}" REAL_GIT="$(command -v git)" PATH="$T/contains-fail:$PATH"
   h_refused "CT-IG-55 [$tag]: --contains failing: a raw SHA -> trunk is refused, never read as no contained branch" "cannot list the branches that hold commit $rt1"
+  has "  …with the generic reason, since this clone is not shallow (review-445 round 3)" "cannot list the branches that hold commit $rt1 (git for-each-ref --contains failed); refusing rather than guessing that none is contained" "$HOUT"
+  lacks "  …and no shallow-clone hint" "shallow clone" "$HOUT"
   run_hook "$H" "FETCH_HEAD $rt refs/heads/wip-z $ZERO${NL}" REAL_GIT="$(command -v git)" PATH="$T/contains-fail:$PATH"
   h_refused "  …and FETCH_HEAD -> wip-z too (the control-path rule cannot classify it either)" "cannot list the branches"
   # "Already has it" reads the remote SHA on the push line for a push to the default ref, never a stale tracking
@@ -825,6 +827,8 @@ t_hooks() { # <runner> <tag>
   git -C "$HR" checkout -q --orphan proto/lone; git -C "$HR" rm -rqf . >/dev/null; echo z >"$HR/z"; commit "$HR" lone
   run_hook "$H" "refs/heads/proto/lone $(sha_of HEAD) refs/heads/proto/lone $ZERO${NL}"
   h_refused "CT-IG-55 [$tag]: a proto/ branch with no merge base is refused" "cannot compute the merge base"
+  has "  …with the generic reason, since this clone is not shallow (review-445 round 3)" "cannot compute the merge base of proto/lone with the default branch trunk; refusing rather than checking an empty diff" "$HOUT"
+  lacks "  …and no shallow-clone hint" "shallow clone" "$HOUT"
   git -C "$HR" checkout -q -f feat
 
   # A real push through core.hooksPath (the temp clone only), so git's own stdin format is what the hook reads.
@@ -1252,10 +1256,97 @@ for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do
   echo "5. worktree bootstrap [$SH]"
   t_bootstrap
 done
+# #442: a forged commit-graph (.git/objects/info/commit-graph) lists parents git trusts without reading the commits, so
+# it moves the merge base as a graft does, and neither GIT_GRAFT_FILE nor GIT_NO_REPLACE_OBJECTS turns it off. The
+# commit that adds a control path is slipped in under trunk's tip; the hook still sees the real history and refuses.
+FORGE="$CORE/../tests/fixtures/start-gate/forge-commit-graph.mjs"
+forge_graph() { # <repo> <commit> <under>: rewrite the graph so <commit> reads as <under>'s first parent
+  node --input-type=module -e '
+    const [forge, repo, commit, under] = process.argv.slice(1);
+    const { forgeCommitGraph } = await import(forge);
+    const { execFileSync } = await import("node:child_process");
+    forgeCommitGraph(repo, (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8" }), { commit, under });
+  ' -- "$FORGE" "$@"
+}
+t_hooks_commit_graph() { # <runner> <tag>
+  local H="$1" tag="$2-cg" evil tip trunk_sha
+  hook_repo "$tag"
+  h_branch spike/cg; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  evil="$(sha_of HEAD)"; echo more >>"$HR/README.md"; commit "$HR" tip
+  tip="$(sha_of HEAD)"; trunk_sha="$(sha_of origin/trunk)"
+  forge_graph "$HR" "$evil" "$trunk_sha"
+  eq "  #442 [$tag] (the setup): the forged commit-graph makes the evil commit the merge base" "$evil" "$(git -C "$HR" merge-base "$trunk_sha" "$tip" 2>/dev/null)"
+  eq "  #442 [$tag] (the setup): ...so plain git's diff from it hides the control path" "README.md" "$(git -C "$HR" diff --name-only "$(git -C "$HR" merge-base "$trunk_sha" "$tip")" "$tip")"
+  run_hook "$H" "refs/heads/spike/cg $tip refs/heads/spike/cg $ZERO${NL}"
+  h_refused "#442 [$tag]: spike/cg adding .github/workflows/evil.yml is refused with a forged commit-graph that moves the merge base" "NA-IG-8: spike/cg changes the control path .github/workflows/evil.yml"
+  run_hook "$H" "refs/heads/spike/cg $tip refs/heads/spike/cg $ZERO${NL}" GIT_TEST_COMMIT_GRAPH=1 GIT_CONFIG_PARAMETERS="'core.commitGraph'='true'"
+  h_refused "#442 [$tag]: ...also when the environment asks for the graph (GIT_TEST_COMMIT_GRAPH, git -c core.commitGraph=true)" "NA-IG-8: spike/cg changes the control path .github/workflows/evil.yml"
+  # #442 review M3: the hook appends to GIT_CONFIG_PARAMETERS and keeps the user's other -c entries for the precheck.
+  # shellcheck disable=SC2016 # the precheck command is expanded by the hook's shell, not here
+  run_hook "$H" "refs/heads/feat $(sha_of feat) refs/heads/feat $ZERO${NL}" GIT_CONFIG_PARAMETERS="'user.name'='x y'" \
+    PRECHECK_CMD='printf "PRECHECK-RAN name=[%s] cg=[%s]\n" "$(git config --get user.name)" "$(git config --get core.commitgraph)"'
+  h_passed "#442 review M3 [$tag]: a feat push runs the precheck with the user's -c entries"
+  has "  …user.name='x y' is still set, and core.commitgraph is false" "PRECHECK-RAN name=[x y] cg=[false]" "$HOUT"
+}
+# #442 review M1: a planted .git/shallow cuts history at a commit of the pusher's choosing, so the merge base moves to an
+# old trunk commit and a contained branch can revert a hardened workflow unseen. The hook sets GIT_SHALLOW_FILE to a
+# path that cannot exist and refuses.
+t_hooks_shallow() { # <runner> <tag>
+  local H="$1" tag="$2-sh" x m t1 tip tree
+  hook_repo "$tag"
+  git -C "$HR" checkout -q trunk
+  echo 'on: pull_request_target' >"$HR/.github/workflows/ci.yml"; commit "$HR" unsafe; x="$(sha_of HEAD)"
+  echo 'on: pull_request' >"$HR/.github/workflows/ci.yml"; commit "$HR" hardened; m="$(sha_of HEAD)"
+  git -C "$HR" push -q origin trunk; git -C "$HR" fetch -q origin
+  h_branch spike/sh "$m"; echo more >>"$HR/README.md"; commit "$HR" readme; t1="$(sha_of HEAD)"
+  git -C "$HR" show "$x:.github/workflows/ci.yml" >"$HR/.github/workflows/ci.yml"; git -C "$HR" add -A
+  tree="$(git -C "$HR" write-tree)"; tip="$(git -C "$HR" commit-tree "$tree" -p "$t1" -p "$x" -m 'merge the old trunk')"
+  git -C "$HR" reset -q --hard "$tip"
+  run_hook "$H" "refs/heads/spike/sh $tip refs/heads/spike/sh $ZERO${NL}"
+  h_refused "#442 review M1 [$tag] (the control): spike/sh reverting the hardened workflow is refused" "NA-IG-8: spike/sh changes the control path .github/workflows/ci.yml"
+  echo "$t1" >"$HR/.git/shallow"
+  eq "  #442 review M1 [$tag] (the setup): with .git/shallow the merge base becomes the old trunk commit" "$x" "$(git -C "$HR" merge-base "$m" "$tip" 2>/dev/null)"
+  eq "  #442 review M1 [$tag] (the setup): ...so plain git's diff from it hides the workflow" "README.md" "$(git -C "$HR" diff --name-only "$x" "$tip")"
+  run_hook "$H" "refs/heads/spike/sh $tip refs/heads/spike/sh $ZERO${NL}"
+  h_refused "#442 review M1 [$tag]: a planted .git/shallow does not hide the revert" "NA-IG-8: spike/sh changes the control path .github/workflows/ci.yml"
+  rm -f "$HR/.git/shallow"
+}
+# #442 review round 2: a real shallow clone, as a CI checkout with fetch-depth 1 is. The hook ignores the shallow file
+# (a planted one is the attack above), so git walks into parents the clone lacks and a tag push is refused. The refusal
+# says the clone is shallow and what to do, never only that a git command failed. The full clone is the control.
+# shellcheck disable=SC2016 # the backticks are literal: the hook's message quotes a command
+SHALLOW_MSG='this is a shallow clone; run `git fetch --unshallow`, or use fetch-depth: 0 in CI, or set HUSKY=0 for CI pushes'
+t_hooks_depth1() { # <runner> <tag>
+  local H="$1" tag="$2-d1" full c tip i
+  hook_repo "$tag"; full="$HR"
+  git -C "$HR" checkout -q trunk
+  for i in 1 2 3; do echo "$i" >>"$HR/README.md"; commit "$HR" "trunk $i"; done
+  git -C "$HR" push -q origin trunk
+  c="$T/hk-$tag.depth1"; git clone -q --depth 1 "file://$HO" "$c" 2>/dev/null
+  eq "  #442 review round 2 [$tag] (the setup): the CI-style clone is shallow" true "$(git -C "$c" rev-parse --is-shallow-repository)"
+  HR="$c"; echo x >"$HR/release.txt"; commit "$HR" release; git -C "$HR" tag v1; tip="$(sha_of HEAD)"
+  run_hook "$H" "refs/tags/v1 $tip refs/tags/v1 $ZERO${NL}"
+  h_refused "#442 review round 2 [$tag]: a tag push from a depth-1 clone is refused, and the message says the clone is shallow" "cannot list the branches that hold commit $tip: $SHALLOW_MSG"
+  git -C "$HR" checkout -q -b spike/d1
+  run_hook "$H" "refs/heads/spike/d1 $tip refs/heads/spike/d1 $ZERO${NL}"
+  h_refused "#442 review round 2 [$tag]: a contained push from a depth-1 clone says the clone is shallow too" "cannot compute the merge base of spike/d1 with the default branch trunk: $SHALLOW_MSG"
+  # A linked worktree of the shallow clone: its git dir holds no shallow file, the common dir does (review-445 round 3).
+  git -C "$HR" worktree add -q --detach "$T/hk-$tag.depth1-wt" v1
+  HR="$T/hk-$tag.depth1-wt"
+  run_hook "$H" "refs/tags/v1 $tip refs/tags/v1 $ZERO${NL}"
+  h_refused "#442 review round 3 [$tag]: a tag push from a linked worktree of a depth-1 clone also says the clone is shallow" "cannot list the branches that hold commit $tip: $SHALLOW_MSG"
+  HR="$full"; echo x >"$HR/release.txt"; commit "$HR" release; git -C "$HR" tag v1; tip="$(sha_of HEAD)"
+  run_hook "$H" "refs/tags/v1 $tip refs/tags/v1 $ZERO${NL}"
+  h_passed "#442 review round 2 [$tag] (the control): the same tag push from the full clone passes"
+  lacks "  …and says nothing about a shallow clone" "shallow" "$HOUT"
+}
 for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
   echo "3. husky pre-push [$H]"
   t_hooks "$H" "$HTAG"
+  t_hooks_commit_graph "$H" "$HTAG"
+  t_hooks_shallow "$H" "$HTAG"
+  t_hooks_depth1 "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -1990,6 +2081,129 @@ pat="fee""dfrwd|key""stone|ff-eng""sys|ff""-fleet|#[0-9]{3,}|orb""start|@feed"
 scan_targets=("$GATES_DIR" "$PRUNE" "$PRUNE_C" "$CORE/skills/github-actions/SKILL.md" "$CORE/skills/pre-push/SKILL.md")
 hits="$(grep -rniE "$pat" "${scan_targets[@]}" 2>/dev/null | grep -v '/test/repo-gates.test.sh:' || true)"
 if [ -z "$hits" ]; then ok "no product-specific names or issue numbers"; else bad "neutrality" "$hits"; fi
+
+echo "7b. every history walk that turns off replace refs also turns off the commit-graph (#442)"
+# Each site that turns off replace refs (GIT_NO_REPLACE_OBJECTS set in any language, as an assignment or as the first
+# argument of a call such as setenv("GIT_NO_REPLACE_OBJECTS", ...); --no-replace-objects; core.useReplaceRefs set to
+# false, no, off or 0) must turn off the commit-graph in the same statement: core.commitGraph=false (as -c, a
+# GIT_CONFIG_* pair or a GIT_CONFIG_PARAMETERS entry) or historyLockedEnv( on that line or the next three, comments
+# removed, and nothing there that turns the graph back on: core.commitGraph set to true, yes, on or a non-zero
+# integer, a bare key (after -c, or as an old-style GIT_CONFIG_PARAMETERS entry), which git reads as true, or any
+# --config-env for it. Every tracked text file of the repo is scanned, whatever its extension, except tests.
+# In JavaScript and TypeScript files only // starts a comment (a " #" there may sit inside a string). This is a
+# heuristic: a site built by indirection (a variable that holds the name, a concatenated name) is not seen, a lock in
+# a /* */ comment or in no-op text (a string, `: ...`) still counts, and the window is four lines.
+# Exempt by name: git-env.mjs, which defines historyLockedEnv and whose own tests pin it, and two fleet files that read
+# one path at one commit (rev-parse <ref>:<path>, rev-parse HEAD^{commit}) and walk no history.
+# The separator never ends inside git_config_value_<n>, so GIT_CONFIG_VALUE_11 is not read as the value 1.
+CG_SEP='(["'"'"' =:,]|git_config_value_[0-9]+[^0-9])*'
+# git reads false, no, off and 0 as false, and true, yes, on and any other integer as true.
+CG_SITE_RE="GIT_NO_REPLACE_OBJECTS[]\"']*[[:space:]]*[=:,)]|--no-replace-objects|core\\.usereplacerefs${CG_SEP}(false|no|off|-?0+)([^[:alnum:]]|\$)"
+CG_OK_RE="core\\.commitgraph${CG_SEP}false|historylockedenv\\("
+# Back on: a true value; a bare key after -c, which ends at anything that cannot be part of a key (a quote, ], ));
+# an old-style bare GIT_CONFIG_PARAMETERS entry ('core.commitgraph' with no =value); any --config-env for the key.
+CG_TRUE_RE="core\\.commitgraph${CG_SEP}(true|yes|on|-?0*[1-9][0-9]*)([^[:alnum:]]|\$)"
+CG_TRUE_RE+="|-c[\"']?[[:space:],]+[\"']?core\\.commitgraph([^=[:alnum:]._-]|\$)"
+CG_TRUE_RE+="|'core\\.commitgraph'([[:space:]\"']|\$)|--config-env[=[:space:]\"',]+core\\.commitgraph"
+cg_exempt=" core/lib/git-env.mjs core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
+cg_uncomment() { # <rel>: stdin without its comments
+  case "$1" in
+    *.js | *.mjs | *.cjs | *.jsx | *.ts | *.mts | *.cts | *.tsx) sed -E 's#(^|[[:space:]])//.*$##' ;;
+    *) sed -E 's#(^|[[:space:]])//.*$##; s/(^|[[:space:]])#.*$//' ;;
+  esac
+}
+cg_scan() { # <root>: prints "SITE <rel>" for each file with a site and "BAD <rel>:<line>" for each site without the lock
+  local root="$1" rel n win seen
+  while IFS= read -r rel; do
+    case "$rel" in tests/*|*/test/*|*.test.*|node_modules/*|*/node_modules/*) continue ;; esac
+    grep -IqiE "$CG_SITE_RE" "$root/$rel" 2>/dev/null || continue
+    seen=0
+    while IFS=: read -r n _; do
+      # A mention inside a comment is no site; a lock inside a comment is no lock.
+      grep -qiE "$CG_SITE_RE" <<<"$(sed -n "${n}p" "$root/$rel" | cg_uncomment "$rel")" || continue
+      [ "$seen" = 1 ] || { echo "SITE $rel"; seen=1; }
+      case "$cg_exempt" in *" $rel "*) continue ;; esac
+      win="$(sed -n "${n},$((n + 3))p" "$root/$rel" | cg_uncomment "$rel" | tr '[:upper:]' '[:lower:]')"
+      if ! grep -qE "$CG_OK_RE" <<<"$win" || grep -qE "$CG_TRUE_RE" <<<"$win"; then echo "BAD $rel:$n"; fi
+    done < <(grep -niE "$CG_SITE_RE" "$root/$rel")
+  done < <(if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -C "$root" ls-files; else (cd "$root" && find . -type f | sed 's#^\./##'); fi)
+}
+ROOT_DIR="$(cd "$CORE/.." && pwd -P)"
+cg_out="$(cg_scan "$ROOT_DIR")"
+eq "#442: no site in the repo turns off replace refs without the commit-graph" "" "$(grep '^BAD ' <<<"$cg_out" || true)"
+for want in core/templates/repo-gates/husky/pre-push core/scripts/git-prune-contained-branches.sh core/skills/merge-monster/scripts/mm-preflight.sh core/agents/nyx.md core/workflows/explore-workflow.md; do
+  has "#442 (the positive control): the scan sees $want" "SITE $want" "$cg_out"
+done
+# The scan against evaders (review M2): any extension, a comment-only lock, a lock set to true, a removed append.
+CGE="$T/cg-evaders"; mkdir -p "$CGE/bin"
+printf '#!/bin/sh\nGIT_NO_REPLACE_OBJECTS=1 git merge-base a b\n' >"$CGE/bin/install"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git merge-base a b\n' >"$CGE/x.bash"
+printf 'env["GIT_NO_REPLACE_OBJECTS"] = "1"\nsubprocess.run(["git", "merge-base", a, b], env=env)\n' >"$CGE/y.py"
+printf 'env:\n  GIT_NO_REPLACE_OBJECTS: "1"\nrun: git merge-base a b\n' >"$CGE/z.yaml"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git merge-base a b  # core.commitGraph=false\n' >"$CGE/comment.sh"
+printf 'const env = { GIT_NO_REPLACE_OBJECTS: "1" }; // historyLockedEnv( is not called\n' >"$CGE/comment.mjs"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=true merge-base a b\n' >"$CGE/true.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=true merge-base a b\n' >"$CGE/both.sh"
+grep -v '^export GIT_CONFIG_PARAMETERS=' "$GATES_DIR/husky/pre-push" >"$CGE/pp-no-append-with-comment"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false merge-base a b\n' >"$CGE/ok.sh"
+printf '# GIT_NO_REPLACE_OBJECTS=1 is mentioned here only\n' >"$CGE/mention.sh"
+# Review round 2: call-style sites, core.useReplaceRefs=false, the graph turned back on by yes, 1 or a bare -c, and a
+# " #" inside a JavaScript string, which is no comment there.
+printf 'setenv("GIT_NO_REPLACE_OBJECTS", "1", 1);\nexeclp("git", "git", "merge-base", a, b, NULL);\n' >"$CGE/setenv.c"
+printf 'os.environ.setdefault("GIT_NO_REPLACE_OBJECTS", "1")\nsubprocess.run(["git", "merge-base", a, b])\n' >"$CGE/pyset.py"
+printf 'os.putenv("GIT_NO_REPLACE_OBJECTS")\nsubprocess.run(["git", "merge-base", a, b])\n' >"$CGE/putenv.py"
+printf 'git -c core.useReplaceRefs=false merge-base a b\n' >"$CGE/userepl.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=yes merge-base a b\n' >"$CGE/yes.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=1 merge-base a b\n' >"$CGE/one.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c CORE.COMMITGRAPH=On merge-base a b\n' >"$CGE/on.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph merge-base a b\n' >"$CGE/bare.sh"
+printf "execFileSync('git', ['-c', 'core.commitGraph=false', '-c', 'core.commitGraph', 'merge-base', a, b], { env: { GIT_NO_REPLACE_OBJECTS: '1' } });\n" >"$CGE/bare.mjs"
+printf "const s = ' #'; process.env.GIT_NO_REPLACE_OBJECTS = '1'; execFileSync('git', ['merge-base', a, b]);\n" >"$CGE/hashstr.mjs"
+# ...and their controls: a lock that core.useReplaceRefs=false carries too, a GIT_CONFIG_VALUE_<n> with two digits.
+printf 'git -c core.useReplaceRefs=false -c core.commitGraph=false merge-base a b\n' >"$CGE/userepl-ok.sh"
+# Review round 3: other false spellings of core.useReplaceRefs, other true spellings of core.commitGraph, --config-env,
+# a bare key in a Python list and in GIT_CONFIG_PARAMETERS; " #" in .mts and .tsx strings.
+printf 'git -c core.useReplaceRefs=0 merge-base a b\n' >"$CGE/r3-urr0.sh"
+printf 'git -c core.useReplaceRefs=no merge-base a b\n' >"$CGE/r3-urrno.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=2 merge-base a b\n' >"$CGE/r3-two.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=10 merge-base a b\n' >"$CGE/r3-ten.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=-1 merge-base a b\n' >"$CGE/r3-minus1.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 CG=true git -c core.commitGraph=false --config-env=core.commitGraph=CG merge-base a b\n' >"$CGE/r3-configenv.sh"
+printf 'env["GIT_NO_REPLACE_OBJECTS"] = "1"\nsubprocess.run(["git", "-c", "core.commitGraph=false", "-c", "core.commitGraph"] + args, env=env)\n' >"$CGE/r3-pybare.py"
+printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_PARAMETERS=\"'core.commitGraph=false' 'core.commitGraph'\" git merge-base a b" >"$CGE/r3-gcpbare.sh"
+printf "const s = ' #'; process.env.GIT_NO_REPLACE_OBJECTS = '1'; execFileSync('git', ['merge-base', a, b]);\n" >"$CGE/r3-hash.mts"
+printf "const s = ' #'; process.env.GIT_NO_REPLACE_OBJECTS = '1'; execFileSync('git', ['merge-base', a, b]);\n" >"$CGE/r3-hash.tsx"
+# ...and controls: a locked call in JavaScript; GIT_CONFIG_KEY_0 'core.commitGraph' as a JavaScript property; the
+# trailing GIT_CONFIG_PARAMETERS entry historyLockedEnv writes; core.useReplaceRefs=nothing-false is no site.
+printf "process.env.GIT_NO_REPLACE_OBJECTS = '1'; execFileSync('git', ['-c', 'core.commitGraph=false', 'merge-base', a, b]);\n" >"$CGE/r3-ok-ctrl.mjs"
+printf "const env = { GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.commitGraph', GIT_CONFIG_VALUE_0: 'false' };\n" >"$CGE/r3-key-ok.mjs"
+printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_PARAMETERS=\"'core.commitgraph'='false'\" git merge-base a b" >"$CGE/r3-gcp-ok.sh"
+printf 'git -c core.useReplaceRefs=true merge-base a b\n' >"$CGE/r3-urr-true.sh"
+printf 'GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=12 GIT_CONFIG_KEY_11=core.commitGraph GIT_CONFIG_VALUE_11=false git merge-base a b\n' >"$CGE/count11-ok.sh"
+cge_out="$(cg_scan "$CGE")"
+for f in bin/install x.bash y.py z.yaml comment.sh comment.mjs true.sh both.sh pp-no-append-with-comment; do
+  has "#442 review M2: the scan flags the evader $f" "BAD $f:" "$cge_out"
+done
+for f in setenv.c pyset.py putenv.py userepl.sh yes.sh one.sh on.sh bare.sh bare.mjs hashstr.mjs; do
+  has "#442 review round 2: the scan flags the evader $f" "BAD $f:" "$cge_out"
+done
+for f in r3-urr0.sh r3-urrno.sh r3-two.sh r3-ten.sh r3-minus1.sh r3-configenv.sh r3-pybare.py r3-gcpbare.sh r3-hash.mts r3-hash.tsx; do
+  has "#442 review round 3: the scan flags the evader $f" "BAD $f:" "$cge_out"
+done
+for f in r3-ok-ctrl.mjs r3-key-ok.mjs r3-gcp-ok.sh; do
+  has "#442 review round 3 (the control): the scan sees $f" "SITE $f" "$cge_out"
+  lacks "  …and passes it" "BAD $f:" "$cge_out"
+done
+lacks "#442 review round 3 (the control): core.useReplaceRefs=true is no site" "r3-urr-true.sh" "$cge_out"
+lacks "#442 review M2 (the control): a site with the lock passes" "BAD ok.sh" "$cge_out"
+lacks "#442 review M2 (the control): a mention inside a comment is no site" "mention.sh" "$cge_out"
+for f in userepl-ok.sh count11-ok.sh; do
+  has "#442 review round 2 (the control): the scan sees $f" "SITE $f" "$cge_out"
+  lacks "  …and passes it" "BAD $f:" "$cge_out"
+done
+for f in "$GATES_DIR/husky/pre-push" "$PRUNE_C" "$CORE/agents/nyx.md" "$CORE/workflows/explore-workflow.md"; do
+  check "#442: $(basename "$f") turns off the commit-graph" grep -qi 'core.commitGraph=false' "$f"
+done
 
 echo
 echo "repo-gates tests: $PASS passed, $FAIL failed"

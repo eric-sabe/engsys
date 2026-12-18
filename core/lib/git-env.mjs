@@ -71,55 +71,25 @@ export function appendGitConfig(env, key, value) {
 }
 
 /**
- * The environment additions that keep a gate's view of history its own (engsys#371 review): no `refs/replace/*`, no
- * `info/grafts` file, and no commit-graph, whose parent lists git trusts without checking them against the commits
- * (a forged `.git/objects/info/commit-graph` moves a merge base just as a graft does). `env` is the environment the
+ * The environment additions that keep a gate's view of history its own (engsys#371 review, #442): no `refs/replace/*`,
+ * no `info/grafts` file, no `shallow` file, and no commit-graph, whose parent lists and root-tree ids git trusts without
+ * checking them against the commits (a forged `.git/objects/info/commit-graph` moves a merge base, or swaps a tree, just
+ * as a graft does). `env` is the environment the
  * child will otherwise get; its own `GIT_CONFIG_*` entries are kept.
  */
 export function historyLockedEnv(env) {
-  const out = { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts' };
-  // Two more ways an inherited environment turns the commit-graph back on (review-435 round 3): GIT_TEST_COMMIT_GRAPH,
-  // and a core.commitGraph entry in GIT_CONFIG_PARAMETERS (`git -c`), which git reads after GIT_CONFIG_COUNT's entries.
+  // No shallow file either (#442 review M1): a planted .git/shallow cuts history at a commit of the worker's choosing,
+  // which moves a merge base as a graft does. A real shallow clone then fails closed.
+  const out = { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null/no-grafts', GIT_SHALLOW_FILE: '/dev/null/no-shallow' };
+  // GIT_TEST_COMMIT_GRAPH turns the commit-graph on whatever the config says (review-435 round 3).
   delete out.GIT_TEST_COMMIT_GRAPH;
-  if (out.GIT_CONFIG_PARAMETERS !== undefined) {
-    const kept = withoutConfigKey(String(out.GIT_CONFIG_PARAMETERS), 'core.commitgraph');
-    if (kept === null || kept === '') delete out.GIT_CONFIG_PARAMETERS; // unparsable: drop it whole rather than guess
-    else out.GIT_CONFIG_PARAMETERS = kept;
-  }
+  // GIT_CONFIG_PARAMETERS (`git -c`) is read after GIT_CONFIG_COUNT's entries, so an inherited core.commitGraph=true,
+  // or an include.path / includeIf.*.path entry whose file sets it, would win over the COUNT entry (review-435 rounds 3
+  // and 4). A trailing core.commitgraph=false entry, the last config git reads, beats them all. Every inherited entry is
+  // kept as it is (#442 review M4): git's own format has forms (`'x.y'=` for a bare -c, newline separators) that a
+  // rewrite could get wrong, and the trailing entry makes rewriting unnecessary.
+  out.GIT_CONFIG_PARAMETERS = `${out.GIT_CONFIG_PARAMETERS ? `${out.GIT_CONFIG_PARAMETERS} ` : ''}'core.commitgraph'='false'`;
   return appendGitConfig(out, 'core.commitGraph', 'false');
-}
-
-/**
- * GIT_CONFIG_PARAMETERS (git's `-c` list: space-separated entries `'key'='value'` or `'key=value'`, each part
- * single-quoted, with `'\''` for a quote and `'\!'` for a `!`, as git's sq_quote writes it) without the entries
- * whose key is `key` (case-insensitive). null when the text does not parse.
- */
-export function withoutConfigKey(params, key) {
-  const quoted = /'((?:[^']|'\\[!']')*)'/y;
-  const unq = (s) => s.replace(/'\\([!'])'/g, '$1');
-  const kept = [];
-  let i = 0;
-  while (i < params.length) {
-    if (params[i] === ' ') { i += 1; continue; }
-    const start = i;
-    quoted.lastIndex = i;
-    const k = quoted.exec(params);
-    if (!k) return null;
-    i = quoted.lastIndex;
-    let name = unq(k[1]);
-    if (params[i] === '=') {
-      quoted.lastIndex = i + 1;
-      const v = quoted.exec(params);
-      if (!v) return null;
-      i = quoted.lastIndex;
-    } else {
-      const eq = name.indexOf('=');
-      if (eq >= 0) name = name.slice(0, eq);
-    }
-    if (i < params.length && params[i] !== ' ') return null;
-    if (name.trim().toLowerCase() !== key.toLowerCase()) kept.push(params.slice(start, i));
-  }
-  return kept.join(' ');
 }
 
 /**

@@ -469,7 +469,8 @@ describe('SPEC-2026-INTENT-GRADIENT argv only (#323)', () => {
       assert.match(c, /core\.fsmonitor=false/);
     }
     assert.match(src, /GIT_LITERAL_PATHSPECS: '1'/);
-    assert.match(src, /GIT_NO_REPLACE_OBJECTS: '1'/);
+    // No replace refs, grafts, shallow file or commit-graph, for git and for any git gh starts (#442).
+    assert.match(src, /const toolEnv = \(env\) => \(\{ \.\.\.historyLockedEnv\(scrubbedGitEnv\(env\)\)/);
     // GIT_INDEX_FILE is set after the scrub, never taken from the caller. The scrubbed env goes through historyLockedEnv
     // (no replace refs, no grafts, no commit-graph; engsys#371 review round 2 N1).
     const scrub = src.indexOf('...historyLockedEnv(scrubbedGitEnv(env))');
@@ -1895,7 +1896,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const p = section('Promote');
     for (const need of [
       'judgement tier', 'dispatches Melvin', 'never from chat', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md',
-      '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<tip>`', '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects merge-base <default tip> <tip>`', '(`git ls-remote origin HEAD`)', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
+      '`env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false diff --name-status --ignore-submodules=none <merge-base>..<tip>`', '`env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false merge-base <default tip> <tip>`', '(`git ls-remote origin HEAD`)', 'a slug argument must match `^[a-z0-9-]+$` and name one', '`P5`', '`P6`', '`P7`', '`P8`', 'no writes', 'Kill proceeds', 'numbered list (slug, kind, age, timebox status)',
       'A `go` spike skips the verdict and takes keep, its spec never rewritten', "Nyx's review goes into the product spec", 'An active spike takes only `kill`', 'Unclear twice',
       '`## Decision log`', 'a checkpoint, no PR', '`P3`', 'relay any `warning: not discarded` line beside `P2`',
     ]) assert.ok(p.includes(need), `§ Promote covers ${need}`);
@@ -1925,8 +1926,8 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
 
   it('CT-IG-76: the tripwire pre-pass in § Promote runs as written: tripwire-paths.mjs reads the paths from stdin, never from the command line', () => {
     const p = section('Promote');
-    const cmd = /`GIT_GRAFT_FILE=(\/dev\/null\/no-grafts) git (--no-replace-objects diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
-    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path), grafts and replace refs off and every submodule change shown');
+    const cmd = /`env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=(\/dev\/null\/no-grafts) GIT_SHALLOW_FILE=\/dev\/null\/no-shallow git (--no-replace-objects -c core\.commitGraph=false diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip>) \| node --input-type=module -e '([^']+)'`/.exec(p);
+    assert.ok(cmd, 'the pre-pass one-liner, with --no-renames (a rename out of a sensitive path must show its old path), grafts, a shallow file, replace refs and the commit-graph off, GIT_TEST_COMMIT_GRAPH unset, and every submodule change shown');
     const graftFile = cmd[1];
     cmd.splice(1, 1); // the indexes below: [1] the git arguments, [2] the program
     const script = cmd[2].replace('<engsys-root>/lib/tripwire-paths.mjs', path.join(ROOT, 'core', 'lib', 'tripwire-paths.mjs'));
@@ -1971,8 +1972,8 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     const promote = nyx.slice(at(nyx, '### Promote Review', 'nyx.md'), nyx.indexOf('### Stack Knowledge'));
     for (const need of ['`tmp/nyx-promote-<slug>.md`', '`NYX-VERDICT: PASS | FINDINGS`', '`### Security review at promote (Nyx)`', '`reviewed_sha: <final_sha>`',
       'before `/spec`', 'never replaces', 'final_sha', 'spec-slice.mjs --repo-root <worktree> --evidence docs/specs/<slug>.md', 'full shortcut ledger',
-      '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects diff --name-status --ignore-submodules=none <merge-base>..<final_sha>`', '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects merge-base <default tip> <final_sha>`',
-      '(`git ls-remote origin HEAD`), never a local ref', '`GIT_GRAFT_FILE=/dev/null/no-grafts git --no-replace-objects show <final_sha>:<path>`', '`<engsys-root>/lib/tripwire-paths.mjs`', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
+      '`env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false diff --name-status --ignore-submodules=none <merge-base>..<final_sha>`', '`env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false merge-base <default tip> <final_sha>`',
+      '(`git ls-remote origin HEAD`), never a local ref', '`env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false show <final_sha>:<path>`', '`<engsys-root>/lib/tripwire-paths.mjs`', 'fired `TW-3`', 'credential-file lists', 'secret-scan result', 'containment level',
       '`NA-*` rows', 'one obligation per stub', "in the operator's checkout, never in the contained worktree", '`FINDINGS` forces the rebuild path', 'signed security verdict does not apply at `/promote`']) {
       assert.ok(promote.includes(need), `nyx.md promote review: ${need}`);
     }

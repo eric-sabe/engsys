@@ -2345,6 +2345,18 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
       const env = historyLockedEnv(scrubbedGitEnv(process.env));
       assert.equal(execFileSync('git', ['config', 'user.name'], { cwd: sb.repo, env, encoding: 'utf8' }).trim(), 'Fleet Bot');
       assert.equal(execFileSync('git', ['config', 'core.commitGraph'], { cwd: sb.repo, env, encoding: 'utf8' }).trim(), 'false');
+      // #442: an inherited GIT_TEST_COMMIT_GRAPH, a `git -c core.commitGraph=true` and an include.path whose file sets it
+      // all leave the gate's diff on the real history.
+      const inc = path.join(sb.dir, 'evil.gitconfig');
+      fs.writeFileSync(inc, '[core]\n\tcommitGraph = true\n');
+      Object.assign(process.env, { GIT_TEST_COMMIT_GRAPH: '1', GIT_CONFIG_PARAMETERS: `'core.commitGraph'='true' 'include.path'='${inc}'` });
+      const again = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(again.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(again.undeclaredTouches));
+      // #442 review M1: a planted .git/shallow that cuts history at evil (no common ancestor left for plain git).
+      fs.writeFileSync(path.join(sb.repo, '.git', 'shallow'), `${evil}\n`);
+      assert.notEqual(spawnSync('git', ['merge-base', 'refs/remotes/origin/trunk', 'HEAD'], { cwd: sb.repo }).status, 0, 'control: plain git finds no merge base');
+      const cut = verifyContract({ repoRoot: sb.repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+      assert.ok(cut.undeclaredTouches.includes('evil/x.sh'), JSON.stringify(cut));
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

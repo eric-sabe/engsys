@@ -16,6 +16,10 @@
 #   - the branch is checked out in no worktree of THIS clone (worktrees of other clones are not
 #     seen: run it from the clone that has them);
 #   - no open pull request has it as its head (a failed lookup keeps it).
+# Every decision reads a fresh bare store of this run, fetched from origin (the default branch and the spike/ and proto/
+# branches), never this clone's object store: a forged loose object, an object in an alternates directory, a planted
+# shallow file or commit-graph in the clone could make an uncontained tip's parent read as final_sha. index-pack hashes
+# every object the store receives, and the store has no alternates, shallow file, commit-graph or replace refs.
 # Before each delete, the spec's final_sha is kept on origin under a hidden ref,
 # refs/engsys/contained/<final_sha>, pushed create-only (`--force-with-lease=<ref>:`, which refuses
 # to overwrite). Merge Monster's preflight counts every such ref as a contained tip, and the ref keeps
@@ -46,7 +50,8 @@
 # already pushed.
 set -euo pipefail
 ROTATE='deleting a branch does not remove pushed objects: rotate any secret that was pushed.'
-trap 'echo "$ROTATE"' EXIT
+STORE=""
+trap 'if [ -n "$STORE" ]; then rm -rf "$STORE"; fi; echo "$ROTATE"' EXIT
 
 usage() {
   sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -73,10 +78,15 @@ command -v jq >/dev/null 2>&1 || { echo "jq not found: nothing is deleted." >&2;
 # git on this clone only: no inherited GIT_DIR (a hook exports it) or any other variable that points git at
 # another repository, work tree, index, object store or ref namespace. The operator's own git settings (an SSH
 # command, credential helpers) stay: the deletes are pushed as the operator.
+# History as the commits hold it: no replace refs, no grafts file, no shallow file and no commit-graph, any of which
+# could make an uncontained tip's parent read as final_sha. `-c core.commitGraph=false` comes last in git's -c list, so
+# it outranks any inherited setting; GIT_TEST_COMMIT_GRAPH is unset. G runs in this clone (listing, fetching, pushing);
+# S runs in the run's own bare store, where every decision about history is made.
 LOCATION_VARS='GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE GIT_QUARANTINE_PATH'
-G=(env)
-for v in $LOCATION_VARS; do G+=(-u "$v"); done
-G+=(GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 git)
+GENV=(env)
+for v in $LOCATION_VARS GIT_TEST_COMMIT_GRAPH; do GENV+=(-u "$v"); done
+GENV+=(GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts)
+G=("${GENV[@]}" git -c core.commitGraph=false)
 
 TOP="$("${G[@]}" rev-parse --show-toplevel 2>/dev/null)" || { echo "Not inside a git work tree." >&2; exit 1; }
 cd "$TOP"
@@ -98,20 +108,32 @@ if ! [[ $DEFAULT =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ ]] || ! "${G[@]}" check-ref-f
 fi
 PRUNE_REFS=(); [ "$APPLY" -eq 0 ] || PRUNE_REFS=(--prune)   # the dry run leaves stale remote-tracking refs as they are
 "${G[@]}" fetch --quiet --no-tags ${PRUNE_REFS[@]+"${PRUNE_REFS[@]}"} origin || { echo "git fetch origin failed: nothing is deleted." >&2; exit 1; }
-DEFAULT_SHA="$("${G[@]}" rev-parse --verify --quiet "refs/remotes/origin/$DEFAULT^{commit}")" \
-  || { echo "refs/remotes/origin/$DEFAULT is missing after the fetch: nothing is deleted." >&2; exit 1; }
+# The run's own bare store: origin's default branch and its spike/ and proto/ branches, fetched by URL, so every object
+# passes index-pack and is named by its own hash. Nothing in it comes from this clone's object store.
+URL="$("${G[@]}" remote get-url origin 2>/dev/null)" || { echo "origin has no URL: nothing is deleted." >&2; exit 1; }
+STORE="$(mktemp -d "${TMPDIR:-/tmp}/prune-contained.XXXXXX")" || { echo "no temporary store: nothing is deleted." >&2; exit 1; }
+S=("${GENV[@]}" GIT_SHALLOW_FILE=/dev/null/no-shallow git -c core.commitGraph=false -c fetch.writeCommitGraph=false --git-dir="$STORE")
+"${S[@]}" init --quiet --bare >/dev/null || { echo "could not create the store: nothing is deleted." >&2; exit 1; }
+"${S[@]}" fetch --quiet --no-tags -- "$URL" "+refs/heads/$DEFAULT:refs/prune/default" \
+  '+refs/heads/spike/*:refs/prune/heads/spike/*' '+refs/heads/proto/*:refs/prune/heads/proto/*' \
+  || { echo "could not fetch origin into the run's store: nothing is deleted." >&2; exit 1; }
+DEFAULT_SHA="$("${S[@]}" rev-parse --verify --quiet "refs/prune/default^{commit}")" \
+  || { echo "origin's $DEFAULT is missing from the run's store: nothing is deleted." >&2; exit 1; }
 
 # Every spec on the default branch: the frontmatter parsed by spec-slice.mjs itself, never by this script.
 # shellcheck disable=SC2016 # JavaScript: the ${...} are template literals
 SPECS_JS='
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-const [lib, sha] = process.argv.slice(1);
+const [lib, sha, store] = process.argv.slice(1);
 const { parseSpecFrontmatter, inspectSpecLifecycle } = await import(pathToFileURL(`${lib}/spec-slice.mjs`).href);
 const env = { ...process.env };
 for (const k of process.env.LOCATION_VARS.split(" ")) delete env[k];
+env.GIT_GRAFT_FILE = "/dev/null/no-grafts";
+env.GIT_SHALLOW_FILE = "/dev/null/no-shallow";
+delete env.GIT_TEST_COMMIT_GRAPH;
 env.GIT_NO_REPLACE_OBJECTS = "1";
-const git = (args) => execFileSync("git", args, { env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+const git = (args) => execFileSync("git", ["-c", "core.commitGraph=false", `--git-dir=${store}`, ...args], { env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 const str = (v) => (typeof v === "string" ? v : v === undefined || v === null ? null : String(v));
 const specs = [];
 // Every blob under docs/specs/, at any depth and any mode: a file that names a branch in `branch:` counts as a candidate even when
@@ -131,7 +153,7 @@ for (const e of git(["ls-tree", "-r", "-z", "--full-tree", sha, "--", "docs/spec
 }
 process.stdout.write(`${JSON.stringify({ today: new Date().toISOString().slice(0, 10), specs })}\n`);
 '
-SPECS="$(LOCATION_VARS="$LOCATION_VARS" node --input-type=module -e "$SPECS_JS" -- "$LIB" "$DEFAULT_SHA")" \
+SPECS="$(LOCATION_VARS="$LOCATION_VARS" node --input-type=module -e "$SPECS_JS" -- "$LIB" "$DEFAULT_SHA" "$STORE")" \
   || { echo "Could not read the specs on $DEFAULT: nothing is deleted." >&2; exit 1; }
 
 # The branches checked out in any worktree of this clone.
@@ -167,14 +189,14 @@ keep_reason() {
       || { echo "promoted_not_shipped (no spec on $DEFAULT that names $sid in promoted_from is shipped yet)"; return; }
   fi
   # The tip: one parent, final_sha; and it changes only docs/specs/<name>.md files, each a regular file.
-  parents="$("${G[@]}" rev-list --parents -n 1 "$tip")" || { echo "tip_unreadable"; return; }
+  parents="$("${S[@]}" rev-list --parents -n 1 "$tip")" || { echo "tip_unreadable"; return; }
   [ "$parents" = "$tip $final" ] || { echo "tip_not_conclusion (the tip is not one commit on final_sha $final)"; return; }
   # NUL-separated and read in (meta, path) pairs, since a path may hold a newline. A read that fails yields no entry: kept.
   entries=0 bad=0
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
     entries=$((entries + 1))
     if ! [[ $path =~ $SPEC_PATH_RE ]] || [ "${meta:8:6}" != 100644 ]; then bad=1; fi
-  done < <("${G[@]}" diff-tree --no-commit-id --no-renames -r -z --raw "$tip" 2>/dev/null)
+  done < <("${S[@]}" diff-tree --no-commit-id --no-renames -r -z --raw "$tip" 2>/dev/null)
   [ "$entries" -gt 0 ] || { echo "tip_not_conclusion (the tip changes nothing)"; return; }
   [ "$bad" -eq 0 ] || { echo "tip_not_conclusion (the tip changes more than specs)"; return; }
   if [ -n "$WORKTREES" ] && grep -Fxq -- "$b" <<<"$WORKTREES"; then echo "in_worktree"; return; fi
@@ -192,6 +214,8 @@ while IFS=' ' read -r tip ref; do
   case "$(printf '%s' "$b" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in spike/*|proto/*) ;; *) continue ;; esac
   found=$((found + 1))
   if ! [[ $b =~ $BRANCH_RE ]] || ! "${G[@]}" check-ref-format "refs/heads/$b" 2>/dev/null; then keep "$b" "invalid_name"; continue; fi
+  # The tip as origin holds it, from the run's store; this clone's remote-tracking ref only names the branch.
+  tip="$("${S[@]}" rev-parse --verify --quiet "refs/prune/heads/$b^{commit}")" || { keep "$b" "not_on_origin (origin has no such branch now)"; continue; }
   why="$(keep_reason "$b" "$tip")"
   if [ -n "$why" ]; then keep "$b" "$why"; continue; fi
   # the final_sha keep_reason validated (40 hex, as preflight counts it), read again and checked again

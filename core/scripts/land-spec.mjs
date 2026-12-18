@@ -397,7 +397,7 @@ function runTool(bin, args, { cwd, env, timeout = 120000 }) {
 }
 
 /** The environment of gh: repo-location variables scrubbed too, and no replace refs for any git it starts. */
-const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1' });
+const toolEnv = (env) => ({ ...historyLockedEnv(scrubbedGitEnv(env)), GIT_NAMESPACE: undefined }); // any git that gh starts reads history as the gates do (#442)
 
 // ---------------------------------------------------------------------------------------------
 // The run

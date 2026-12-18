@@ -294,7 +294,7 @@ async function gitOk(ctx, args, what, opts = {}) {
 }
 
 /** The environment of gh: repo-location variables scrubbed too. */
-const toolEnv = (env) => ({ ...scrubbedGitEnv(env), GIT_NAMESPACE: undefined, GIT_NO_REPLACE_OBJECTS: '1' });
+const toolEnv = (env) => ({ ...historyLockedEnv(scrubbedGitEnv(env)), GIT_NAMESPACE: undefined }); // any git that gh starts reads history as the gates do (#442)
 
 // ---------------------------------------------------------------------------------------------
 // Git reads (shared with explore-checkpoint.mjs and proto-ledger.mjs)

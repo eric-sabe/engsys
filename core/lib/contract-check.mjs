@@ -1159,7 +1159,8 @@ const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 // entries it inherits and these are appended after them.
 const NO_REPLACE = () => {
   const own = historyLockedEnv(process.env);
-  return Object.fromEntries(Object.entries(own).filter(([k]) => /^GIT_(NO_REPLACE_OBJECTS|GRAFT_FILE|CONFIG_(COUNT|KEY_\d+|VALUE_\d+))$/.test(k)));
+  // GIT_TEST_COMMIT_GRAPH is undefined here, so hermeticGit's merge drops the inherited one (#442).
+  return { ...Object.fromEntries(Object.entries(own).filter(([k]) => /^GIT_(NO_REPLACE_OBJECTS|GRAFT_FILE|SHALLOW_FILE|CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS))$/.test(k))), GIT_TEST_COMMIT_GRAPH: undefined };
 };
 
 /**
