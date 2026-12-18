@@ -85,6 +85,9 @@ lessons:
   into: docs/agent-lessons/library  # where seeded lessons land (project-local lessons stay at docs/agent-lessons/)
 
 # /spec (core/workflows/spec-workflow.md, Phase 4).
+# fixed stays the default, which the operator judged the better fit for audited or regulated work. on-demand cost
+# about half as much and took about 40% less time per spec, and spec quality did not separate the modes
+# (docs/evals/harness-review-2026-12.md in engsys).
 spec:
   tier_l_mode: fixed    # fixed | on-demand: the Tier L design loop's default; a reply such as `tier L on-demand` overrides it per spec
 
