@@ -3,11 +3,14 @@
 # Wired in .claude/settings.json under hooks.PostToolUse (Edit|Write|MultiEdit).
 # Keep this list short and high-signal: invariants accrete as the codebase grows.
 #
-# Each distinct reminder line prints once per session. The payload's session_id names a marker
-# directory, $TMPDIR/engsys-reminders-<uid>/<session_id>/, holding one file per reminder already
-# shown. A payload without a usable session_id (missing, or not 1-128 of A-Z a-z 0-9 _ -) prints
-# every matching reminder every time and writes nothing. So does a marker root or session directory
-# that is a symlink, is not a directory, is not owned by this user, or cannot be made.
+# Each distinct reminder line prints once per session. The payload's session id (session_id, else
+# sessionId, else conversationId, as core/lib/harness-io.mjs reads it) names a marker directory,
+# $TMPDIR/engsys-reminders-<uid>/<session_id>/, holding one file per reminder already shown. A
+# payload without a usable id (missing, or not 1-128 of A-Z a-z 0-9 _ -) prints every matching
+# reminder every time and writes nothing. So does a marker root or session directory that is a
+# symlink, is not a directory, is not owned by this user, or cannot be made.
+# scripts/build-plugins.mjs copies the lines between BEGIN and END marker block into the
+# plugin-mode pack hooks (#467), where they run unrendered: keep installer placeholders out of them.
 #
 # Two sources of reminders:
 #   1. Project cases (below) — rendered from naturalize.hook_patterns in engsys.config.yaml.
@@ -50,8 +53,17 @@ reminders="$(all_reminders)"
 
 [ -z "$reminders" ] && exit 0
 
+# BEGIN marker block
 # The session id becomes a path component, so anything but a plain id is dropped, never encoded.
-session_id="$(printf '%s' "$payload" | grep -oE '"session_id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true)"
+# Keys are tried in harness-io.mjs's order (Claude Code, Copilot CLI, Antigravity). The first key
+# with a string value is used even when that value is unusable, as `??` would use it.
+session_id=''
+for id_key in session_id sessionId conversationId; do
+  id_pair="$(printf '%s' "$payload" | grep -oE "\"$id_key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 || true)"
+  [ -n "$id_pair" ] || continue
+  session_id="$(printf '%s' "$id_pair" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/')"
+  break
+done
 case "$session_id" in
   ''|*[!A-Za-z0-9_-]*) session_id='' ;;
 esac
@@ -96,6 +108,7 @@ EOF
     [ -z "$reminders" ] && exit 0
   fi
 fi
+# END marker block
 
 json_escape() {
   local s=$1

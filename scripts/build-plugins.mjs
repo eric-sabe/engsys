@@ -10,7 +10,8 @@
 // `.mcp.json` where the pack declares MCP servers) — paths the copy-mode installer never
 // copies — so plugin mode cannot change a copy-mode install. Components (agents/, commands/, skills/) are auto-discovered from each plugin root; this script only adds
 // manifests, hook wiring, and small generated hook scripts derived from each pack's own sources
-// (claude.fragment.md, settings.fragment.json mcpServers, hooks/post-edit-reminders.*.sh).
+// (claude.fragment.md, settings.fragment.json mcpServers, hooks/post-edit-reminders.*.sh), plus
+// the once-per-session marker block of core/templates/post-edit-reminders.sh.tmpl.
 //
 // Usage: node scripts/build-plugins.mjs          # (re)generate
 //        node scripts/build-plugins.mjs --check  # exit 1 if generated files are stale (CI)
@@ -44,23 +45,64 @@ node -e 'const fs=require("fs");const c=fs.readFileSync(process.argv[1],"utf8");
 exit 0
 `;
 
+// The once-per-session marker block of the copy-mode post-edit hook (#454), lifted from the template
+// at build time so plugin mode runs the same lines (#467). A pack plugin is its own root and cannot
+// read core/templates at run time. The block is every line strictly between the template's
+// `# BEGIN marker block` and `# END marker block` lines; it reads $payload and filters $reminders,
+// and may exit 0 when every line was shown. The installer never renders it here, so a {{ in it is an
+// error. --check reports the pack hooks stale whenever the template's block changes.
+const REMINDER_TEMPLATE = 'core/templates/post-edit-reminders.sh.tmpl';
+function reminderMarkerBlock() {
+  const fail = (why) => { throw new Error(`build-plugins: ${REMINDER_TEMPLATE}: ${why}`); };
+  const lines = fs.readFileSync(path.join(REPO, REMINDER_TEMPLATE), 'utf8').split('\n');
+  const at = (sentinel) => {
+    const hits = lines.flatMap((l, i) => (l === sentinel ? [i] : []));
+    if (hits.length !== 1) fail(`expected exactly one "${sentinel}" line, found ${hits.length}`);
+    return hits[0];
+  };
+  const start = at('# BEGIN marker block');
+  const end = at('# END marker block');
+  if (end <= start + 1) fail('the marker block is empty or its END line comes before BEGIN');
+  const block = lines.slice(start + 1, end).join('\n');
+  if (block.includes('{{')) fail('the marker block holds an installer placeholder ({{), which plugin mode would paste unrendered');
+  for (const needle of ['"$payload"', 'own_dir() {', 'reminders="$fresh"', '<<EOF\n$reminders\nEOF']) {
+    if (!block.includes(needle)) fail(`the marker block no longer contains ${JSON.stringify(needle)}; update reminderMarkerBlock()`);
+  }
+  return block;
+}
+
 const packPostEditSh = `#!/usr/bin/env bash
 ${GEN}
 # PostToolUse Edit|Write|MultiEdit (plugin mode): run this pack's hooks/post-edit-reminders.*.sh
 # with the edited path and return any reminder as additionalContext (plain PostToolUse stdout
 # never reaches the model). Fail-open.
+#
+# Each distinct reminder line is returned once per session, as in copy mode: the marker block below
+# is copied from ${REMINDER_TEMPLATE}, so edit it there. Markers live under
+# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. The id is
+# the payload's session_id, sessionId or conversationId, in that order. A payload without a usable
+# id, or a marker directory that is a symlink, is not a directory, is not owned by this user or
+# cannot be made, returns every reminder every time and writes nothing.
 root="\${CLAUDE_PLUGIN_ROOT:-\${COPILOT_PLUGIN_ROOT:-\${AGY_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
-file="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
+payload="$(cat || true)"
+# The edited path, from the payload shapes core/lib/harness-io.mjs reads: tool_input (Claude Code),
+# toolArgs (Copilot CLI, an object or a JSON string), toolCall.args or toolCall.arguments (Antigravity).
+file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&(j.toolCall.args||j.toolCall.arguments))||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
 [ -n "$file" ] || exit 0
-msg=""
+reminders=""
 for h in "$root"/hooks/post-edit-reminders.*.sh; do
   [ -f "$h" ] || continue
   r="$(bash "$h" "$file" 2>/dev/null || true)"
-  [ -n "$r" ] && msg="\${msg:+$msg
+  [ -n "$r" ] && reminders="\${reminders:+$reminders
 }$r"
 done
-[ -n "$msg" ] || exit 0
-node -e 'const m=process.argv[1];process.stdout.write(JSON.stringify({additionalContext:m,hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:m}}))' "$msg" 2>/dev/null || printf '%s\\n' "$msg"
+[ -n "$reminders" ] || exit 0
+
+# BEGIN marker block from ${REMINDER_TEMPLATE}
+${reminderMarkerBlock()}
+# END marker block
+
+node -e 'const m=process.argv[1];process.stdout.write(JSON.stringify({additionalContext:m,hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:m}}))' "$reminders" 2>/dev/null || printf '%s\\n' "$reminders"
 exit 0
 `;
 

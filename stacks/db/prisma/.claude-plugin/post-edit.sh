@@ -3,16 +3,84 @@
 # PostToolUse Edit|Write|MultiEdit (plugin mode): run this pack's hooks/post-edit-reminders.*.sh
 # with the edited path and return any reminder as additionalContext (plain PostToolUse stdout
 # never reaches the model). Fail-open.
+#
+# Each distinct reminder line is returned once per session, as in copy mode: the marker block below
+# is copied from core/templates/post-edit-reminders.sh.tmpl, so edit it there. Markers live under
+# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. The id is
+# the payload's session_id, sessionId or conversationId, in that order. A payload without a usable
+# id, or a marker directory that is a symlink, is not a directory, is not owned by this user or
+# cannot be made, returns every reminder every time and writes nothing.
 root="${CLAUDE_PLUGIN_ROOT:-${COPILOT_PLUGIN_ROOT:-${AGY_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
-file="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
+payload="$(cat || true)"
+# The edited path, from the payload shapes core/lib/harness-io.mjs reads: tool_input (Claude Code),
+# toolArgs (Copilot CLI, an object or a JSON string), toolCall.args or toolCall.arguments (Antigravity).
+file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&(j.toolCall.args||j.toolCall.arguments))||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
 [ -n "$file" ] || exit 0
-msg=""
+reminders=""
 for h in "$root"/hooks/post-edit-reminders.*.sh; do
   [ -f "$h" ] || continue
   r="$(bash "$h" "$file" 2>/dev/null || true)"
-  [ -n "$r" ] && msg="${msg:+$msg
+  [ -n "$r" ] && reminders="${reminders:+$reminders
 }$r"
 done
-[ -n "$msg" ] || exit 0
-node -e 'const m=process.argv[1];process.stdout.write(JSON.stringify({additionalContext:m,hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:m}}))' "$msg" 2>/dev/null || printf '%s\n' "$msg"
+[ -n "$reminders" ] || exit 0
+
+# BEGIN marker block from core/templates/post-edit-reminders.sh.tmpl
+# The session id becomes a path component, so anything but a plain id is dropped, never encoded.
+# Keys are tried in harness-io.mjs's order (Claude Code, Copilot CLI, Antigravity). The first key
+# with a string value is used even when that value is unusable, as `??` would use it.
+session_id=''
+for id_key in session_id sessionId conversationId; do
+  id_pair="$(printf '%s' "$payload" | grep -oE "\"$id_key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 || true)"
+  [ -n "$id_pair" ] || continue
+  session_id="$(printf '%s' "$id_pair" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/')"
+  break
+done
+case "$session_id" in
+  ''|*[!A-Za-z0-9_-]*) session_id='' ;;
+esac
+[ "${#session_id}" -gt 128 ] && session_id=''
+
+# A directory this user owns and that is not a symlink. [ -d ] and [ -O ] follow a symlink, so
+# [ ! -L ] comes first: a link planted at either level would send markers elsewhere.
+own_dir() { [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ]; }
+
+uid="$(id -u 2>/dev/null || true)"
+case "$uid" in
+  ''|*[!0-9]*) session_id='' ;;
+esac
+
+if [ -n "$session_id" ]; then
+  tmp_root="${TMPDIR:-/tmp}"
+  # One root per user, so users of a shared /tmp do not share a root. A root or session directory
+  # planted by another user fails own_dir, and the hook prints every time. Each level is made with a
+  # plain mkdir (no -p through a planted path) and checked before the next one is made.
+  marker_root="${tmp_root%/}/engsys-reminders-$uid"
+  marker_dir="$marker_root/$session_id"
+  mkdir -m 700 "$marker_root" 2>/dev/null || true
+  if own_dir "$marker_root"; then mkdir -m 700 "$marker_dir" 2>/dev/null || true; fi
+  if own_dir "$marker_root" && own_dir "$marker_dir"; then
+    nl=$'\n'
+    fresh=''
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -z "$line" ] && continue
+      # cksum (CRC and byte count) is in every POSIX userland. A collision would hide one
+      # reminder for the rest of one session, and a project has a handful of reminders.
+      marker="$marker_dir/$(printf '%s' "$line" | cksum | tr -c '0-9\n' '-' | tr -d '\n')"
+      if ( set -C; : > "$marker" ) 2>/dev/null; then
+        fresh="${fresh}${fresh:+$nl}${line}"
+      elif [ ! -e "$marker" ]; then
+        # The marker could not be written (a read-only directory, a full disk): show the reminder.
+        fresh="${fresh}${fresh:+$nl}${line}"
+      fi
+    done <<EOF
+$reminders
+EOF
+    reminders="$fresh"
+    [ -z "$reminders" ] && exit 0
+  fi
+fi
+# END marker block
+
+node -e 'const m=process.argv[1];process.stdout.write(JSON.stringify({additionalContext:m,hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:m}}))' "$reminders" 2>/dev/null || printf '%s\n' "$reminders"
 exit 0
