@@ -101,7 +101,7 @@ test('hook I/O: exit 2 + stderr reason on block; exit 0 + silence on allow; fail
 
 test('hook I/O under Antigravity: a Stop block is {"decision":"continue"} on exit 0, once per turn (engsys#520)', () => {
   const run = (input) => spawnSync(process.execPath, [HOOK, 'stop'], { input: JSON.stringify(input), env: { ...process.env, ENGSYS_HANDBACK_DIR: DIR, HARNESS: 'claude' }, encoding: 'utf8' });
-  recordHandback({ session_id: 'conv-520', agent_id: 'a520', agent_type: 'engsys:bert', last_assistant_message: 'STATUS: INCOMPLETE — tests still running' });
+  recordHandback({ session_id: 'conv-520', agent_id: 'a520', agent_type: 'engsys:bert', last_assistant_message: 'STATUS: INCOMPLETE: tests still running' });
   const agy = { conversationId: 'conv-520', workspacePaths: ['/w'], hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', continuationActive: false };
   const blocked = run(agy);
   assert.equal(blocked.status, 0, 'agy fails open on a non-zero exit, so the block exits 0');
