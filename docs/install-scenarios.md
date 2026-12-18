@@ -69,7 +69,12 @@ project's own agents/commands/skills — never in the lockfile — are left exac
 as they were. After uninstall, the repo is back to its prior system.
 
 Commit `.claude/.engsys-backup/` if you want rollback to work for teammates too,
-or add it to `.gitignore` to keep it local.
+or add it to `.gitignore` to keep it local. If you commit it, leave out its copy
+of `.claude/settings.local.json`: that file is per-machine, and a teammate's
+uninstall would restore your MCP server approvals and permissions into their own
+`settings.local.json`. A `.gitignore` line `**/.claude/settings.local.json`
+excludes both the live file and the backup's copy
+(`.claude/.engsys-backup/files/.claude/settings.local.json`).
 
 ## Flags
 
