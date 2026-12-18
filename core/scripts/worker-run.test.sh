@@ -84,7 +84,8 @@ export function run({ worktree, packageDir, transcriptPath, lastMessagePath }) {
     const f = join(worktree, 'docs', 'specs', 'tier-s.md');
     writeFileSync(f, readFileSync(f, 'utf8').replace('tier: S', 'tier: M'));
   }
-  return { ok: true, status: Number(process.env.WORKER_TEST_STATUS ?? 0), tokens: null };
+  const usage = process.env.WORKER_TEST_USAGE ? { usage: JSON.parse(process.env.WORKER_TEST_USAGE) } : {};
+  return { ok: true, status: Number(process.env.WORKER_TEST_STATUS ?? 0), tokens: null, ...usage };
 }
 EOF
 
@@ -192,12 +193,13 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   N=$((N+1))
   if [ "$got" -eq "$want" ]; then PASS=$((PASS+1)); echo "  ok  ($got) $name";
   else FAIL=$((FAIL+1)); echo "  FAIL want=$want got=$got  $name"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+  rm -f "$T/last-run.log.jsonl"; cp "$T/repo/tmp/worker-dispatch.log.jsonl" "$T/last-run.log.jsonl" 2>/dev/null || true   # the cleanup below removes it
   git -C "$T/repo" checkout -q -- . 2>/dev/null || true
   git -C "$T/repo" clean -qfd -e tmp/worker-package -e tmp/issue-1.json 2>/dev/null || true
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD WORKER_TEST_USAGE 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -568,7 +570,6 @@ else
   FAIL=$((FAIL+1)); echo "  FAIL CT-15: got copilot=$GOT_COPILOT agy=$GOT_AGY"
 fi
 
-
 # ============================================================================
 # engsys#367: the OS sandbox around the adapters that run no sandbox of their own, the git-layout check and the
 # hardened git calls. Every harness CLI here is a stub: no model, no network, no paid API.
@@ -641,10 +642,13 @@ if (act === 'edit') {
   try { fs.linkSync(src, dst); fs.appendFileSync(dst, 'written through a hard link\n'); } catch (e) { denied(`link ${src}`, e); }
   fs.writeFileSync('worker-out.txt', 'x');
 }
-const final = `stub done\nRECEIPT: package=${r[1]} issues=${r[2]}\nSTATUS: IMPLEMENTED`;
+// STUB_STATUS replaces the STATUS line (an empty value drops it); STUB_USAGE is the usage part of claude's JSON result.
+const status = process.env.STUB_STATUS ?? 'STATUS: IMPLEMENTED';
+const final = `stub done\nRECEIPT: package=${r[1]} issues=${r[2]}${status ? `\n${status}` : ''}`;
 if (me === 'claude') {
   const model = process.env.ANTHROPIC_MODEL || args[args.indexOf('--model') + 1];
-  console.log(JSON.stringify({ result: final, modelUsage: { [model]: {} }, usage: { output_tokens: 1 } }));
+  const usage = process.env.STUB_USAGE ? JSON.parse(process.env.STUB_USAGE) : { usage: { output_tokens: 1 } };
+  console.log(JSON.stringify({ result: final, modelUsage: { [model]: {} }, ...usage }));
 } else console.log(final);
 EOF
 chmod +x "$T/stubbin/harness-stub"
@@ -721,6 +725,23 @@ check "  …the file the link named is unchanged, and --out is a file of its own
   bash -c '[ "$(cat "$1")" = original ] && [ "$(stat -f %i "$1")" != "$(stat -f %i "$2")" ] && grep -qF "copied to --out $2" <<<"$3"' _ "$T/out-target.txt" "$T/out-link.txt" "$OUT"
 rm -f "$T/out-target.txt" "$T/out-link.txt"; clear_env
 
+# engsys#450: worker-run logs the adapter's usage object, keeping only the six known fields, each a finite number or
+# null. An adapter that reports no usage (Copilot, Antigravity, this test adapter by default) gets a row without one.
+row_ok() { # $1=log file $2=JS assertions on `row`, the last row of the log
+  node -e 'const fs = require("fs"); const assert = require("assert/strict"); const rows = fs.readFileSync(process.argv[1], "utf8").trim().split("\n"); const row = JSON.parse(rows[rows.length - 1]); eval(process.argv[2]);' "$1" "$2"
+}
+clear_env; mkpkg c450a review 0 0
+msg "Reviewed." "RECEIPT: package=$H8 issues=#1" "VERDICT: CLEAN"
+run_case 0 "an adapter that reports no usage: the run is unchanged" --package "$PKG"
+check "  …and its log row has tokens but no usage key" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.outcome, "CLEAN"); assert.ok("tokens" in row); assert.ok(!("usage" in row));'
+clear_env; mkpkg c450b review 0 0
+msg "Reviewed." "RECEIPT: package=$H8 issues=#1" "VERDICT: CLEAN"
+export WORKER_TEST_USAGE='{"input":1,"cache_write":"2","cache_read":null,"output":4,"cost_usd":0.5,"extra":"not logged"}'
+run_case 0 "an adapter's usage with a string field and an unknown key: the run is unchanged" --package "$PKG"
+check "  …the row keeps the six known fields, a non-number becomes null, and the unknown key is dropped" row_ok "$T/last-run.log.jsonl" \
+  'assert.deepEqual(row.usage, { input: 1, cache_write: null, cache_read: null, output: 4, cost_usd: 0.5, turns: null });'
+clear_env
+
 clear_env
 if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped rows run on macOS (sandbox-exec), where CI runs; bwrap is covered by its argument test below"; fi
 [ "$SBX" = 1 ] && for prov in anthropic deepseek copilot agy antigravity; do
@@ -786,6 +807,26 @@ if [ "$SBX" = 1 ]; then
   run_wt 2 "agy with only AGY_ADC_AUTH (Application Default Credentials): refused, ADC is not accepted" agy STUB_ACTION=edit GEMINI_API_KEY= GOOGLE_API_KEY= AGY_ADC_AUTH=1
   wt_reset
   run_wt 0 "deepseek needs none of them (its own DEEPSEEK_API_KEY)" deepseek STUB_ACTION=edit CLAUDE_CONFIG_DIR="$T/nocred" CLAUDE_CODE_OAUTH_TOKEN= ANTHROPIC_API_KEY=
+  wt_reset
+
+  # Token usage by billing class (engsys#450): the claude adapter reads input, cache writes, cache reads, output, cost
+  # and turns from the CLI's JSON result, and worker-run logs them beside tokens. The stub claude prints the usage it
+  # is given; no model runs.
+  LOG450="$T/wt/tmp/worker-dispatch.log.jsonl"
+  run_wt 0 "anthropic: a result with full usage, the run passes as before" anthropic STUB_ACTION=edit \
+    'STUB_USAGE={"usage":{"input_tokens":11,"cache_creation_input_tokens":2200,"cache_read_input_tokens":33000,"output_tokens":44},"total_cost_usd":0.5625,"num_turns":6}'
+  check "  …the dispatch log row holds every field beside tokens" row_ok "$LOG450" \
+    'assert.equal(row.exit, 0); assert.equal(row.outcome, "IMPLEMENTED"); assert.equal(row.tokens, 44); assert.deepEqual(row.usage, { input: 11, cache_write: 2200, cache_read: 33000, output: 44, cost_usd: 0.5625, turns: 6 });'
+  check "  …and the STATUS line is as before" has_out "STATUS: IMPLEMENTED  (tokens=44)"
+  wt_reset
+  run_wt 0 "anthropic: a result with only output_tokens, the run passes as before" anthropic STUB_ACTION=edit 'STUB_USAGE={"usage":{"output_tokens":7}}'
+  check "  …tokens is logged, and usage holds null for each missing field" row_ok "$LOG450" \
+    'assert.equal(row.exit, 0); assert.equal(row.tokens, 7); assert.deepEqual(row.usage, { input: null, cache_write: null, cache_read: null, output: 7, cost_usd: null, turns: null });'
+  wt_reset
+  run_wt 2 "anthropic: a run that ends without its STATUS line is still refused when it reports usage" anthropic STUB_ACTION=edit STUB_STATUS= \
+    'STUB_USAGE={"usage":{"input_tokens":5,"output_tokens":9},"total_cost_usd":0.25,"num_turns":3}'
+  check "  …and the refusal row records what the run cost" row_ok "$LOG450" \
+    'assert.equal(row.exit, 2); assert.ok(row.reason); assert.deepEqual(row.usage, { input: 5, cache_write: null, cache_read: null, output: 9, cost_usd: 0.25, turns: 3 });'
   wt_reset
 
   # The Keychain (operator decision) is closed by the profile: the Keychain and authorization services and the

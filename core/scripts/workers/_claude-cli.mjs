@@ -81,11 +81,23 @@ export function runClaudeCli({ frame, worktree, model, effort, role, timeoutSec,
 	writeFileSync(lastMessagePath, obj.result);
 	const modelsReported = Object.keys(obj.modelUsage || {});
 	if (!modelsReported.length && obj.model) modelsReported.push(obj.model);
+	// Usage by billing class, from the same result object: on an agentic run most tokens are cache reads, so output
+	// tokens alone understate the cost. A field the result lacks is null.
+	const u = obj.usage && typeof obj.usage === 'object' ? obj.usage : {};
+	const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 	return {
 		ok: true,
 		status: run.status,
 		signal: run.signal,
 		tokens: obj.usage?.output_tokens ?? null,
+		usage: {
+			input: num(u.input_tokens),
+			cache_write: num(u.cache_creation_input_tokens),
+			cache_read: num(u.cache_read_input_tokens),
+			output: num(u.output_tokens),
+			cost_usd: num(obj.total_cost_usd),
+			turns: num(obj.num_turns),
+		},
 		modelsReported,
 		isError: obj.is_error === true || obj.subtype === 'error',
 	};

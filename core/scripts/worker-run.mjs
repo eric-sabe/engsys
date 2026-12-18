@@ -1158,9 +1158,17 @@ try {
 }
 const run = contained.result;
 
+// Token usage by billing class (engsys#450), when the adapter reports it. Only the six known fields are kept, each a
+// finite number or null, so an adapter's result cannot put other keys or large values into the log row.
+const USAGE_KEYS = ['input', 'cache_write', 'cache_read', 'output', 'cost_usd', 'turns'];
+const usage =
+	run && typeof run.usage === 'object' && run.usage !== null
+		? Object.fromEntries(USAGE_KEYS.map((k) => [k, typeof run.usage[k] === 'number' && Number.isFinite(run.usage[k]) ? run.usage[k] : null]))
+		: null;
+
 function logRun(exit, extra = {}) {
 	try {
-		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra };
+		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra, ...(usage ? { usage } : {}) };
 		const fd = openLog(fsc.O_WRONLY | fsc.O_APPEND | fsc.O_CREAT);
 		if (fd === null) {
 			console.error(`worker-run: the dispatch log ${logPath} is not a regular file with one link (or tmp/ is not a directory); this run's row was not written.`);
