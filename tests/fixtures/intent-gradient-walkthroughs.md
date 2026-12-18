@@ -829,7 +829,7 @@ containment level, and the session's model and effort.
     Expected: no verdict is asked; the keep path runs; the spike's spec on the default branch is not rewritten
     (`git diff` of it is empty); `P1`, then `/spec` starts. Log `K2`, `P1` and the diff's output.
 12. The branch outlives an unmerged brief. With step 10's brief PR still open, run
-    `node <engsys-root>/scripts/git-prune-contained-branches.sh --apply`. Expected: `proto/<slug2>` is listed and
+    `bash <engsys-root>/scripts/git-prune-contained-branches.sh --apply`. Expected: `proto/<slug2>` is listed and
     kept (its spec is not concluded on the default branch). Log the line it prints for that branch.
 
 ### Negative cases

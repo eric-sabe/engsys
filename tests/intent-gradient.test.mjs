@@ -1817,7 +1817,7 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
     ['W5', 'CT-IG-74', ['`K1`', '`T1`', '`T2`', '`K3`', '--resume', '`## Next step`', 'W5-REAL-ENV-MARKER', 'first-commit check: pass', 'only changed file is']],
     ['W6', 'CT-IG-78', ['`P5`', '`P6`', '`P7`', '`P8`', '`P4`', '`P2`', '`P1`', '`K2`', '`K4`', '`T3`', '`T4`', 'removed@<sha>', 'exits 5',
       '--discard-uncommitted', '`Discarded uncommitted work:`', 'package-lock.json', 'tmp/nyx-promote-<slug2>.md', '`reviewed_sha`', 'never harden in place',
-      '`promoted_from: <spec_id>`', 'git-prune-contained-branches.sh --apply', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'no writes']],
+      '`promoted_from: <spec_id>`', '`bash <engsys-root>/scripts/git-prune-contained-branches.sh --apply`', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'no writes']],
   ]) {
     it(`${id}: ${w} is scripted in the walkthrough fixture with W1's sections, in order, and leaks nothing`, () => {
       const all = read('tests/fixtures/intent-gradient-walkthroughs.md');
