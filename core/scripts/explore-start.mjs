@@ -641,10 +641,10 @@ export const EFFORT_LINE = 'A spike rarely needs high reasoning effort: you may 
 
 /**
  * Printed above the lines a session relays when a start finishes (C1 to C3, the effort line, K1). In the W5 and W6
- * walkthroughs, and in a headless rerun with the workflow's relay rule alone, sessions went from the `started` line
- * straight to their next tool call; the request sits in the output they read last.
+ * walkthroughs, and in headless reruns with a request for text before the next tool call, sessions went from the
+ * `started` line straight to their next tool call; so the request also allows the top of the reply that ends the turn.
  */
-export const RELAY_LINE = 'Reply to the operator with the lines from here to the started line, verbatim, before your next tool call:';
+export const RELAY_LINE = 'Open your next reply to the operator with the lines from here to the started line, verbatim, as text before any other tool call or else atop the reply that ends your turn:';
 
 /** K5 (Product § 9). */
 export function k5(branch, gitError, cmd, slug) {

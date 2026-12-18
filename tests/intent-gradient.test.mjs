@@ -1718,16 +1718,16 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     assert.doesNotMatch(front, /^model\s*:/m, 'no model: frontmatter (AI section, "Model and effort")');
     for (const need of ['explore-start.mjs', 'explore-checkpoint.mjs', 'explore-workflow.md', '## Spike', 'K1']) assert.ok(text.includes(need), `${SPIKE} names ${need}`);
     assert.match(text, /\]\(<engsys-root>\/workflows\/explore-workflow\.md\)/, 'it links the workflow');
-    assert.match(text, /Once it exits 0, your next reply text, before any other tool call, relays the `C1` to `C3` lines, the\s+effort line and `K1`/, 'it relays what explore-start printed (#491)');
+    assert.match(text, /Once it exits 0, your next reply opens with the `C1` to `C3` lines, the effort line and `K1` it printed\s+above its `started` line: as text before any other tool call, or else atop the reply that ends your turn\./, 'it relays what explore-start printed (#491)');
   });
 
   it('CT-IG-71 (#491): § Spike step 2 and § Prototype step 2 relay the script\'s C1-C3, effort and K1 lines as the first reply text; § Promote prints P1 before /spec, for a go spike too', () => {
     const text = read(EXPLORE);
     const spike = text.slice(text.indexOf('\n2. Start: run'), text.indexOf('\n3. Explore in the worktree'));
-    for (const need of ['**Once it exits\n   0, your next reply text, before any other tool call, relays the lines it printed under `Reply to the operator`**:\n   `C1` to `C3`, a spike\'s effort line and `K1`', 'the line before `started kind=...`', 'verbatim', 'Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop']) {
+    for (const need of ['**Once it exits\n   0, your next reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike\'s effort\n   line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.', 'Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop']) {
       assert.ok(spike.includes(need), `§ Spike step 2: ${need}`);
     }
-    assert.ok(exploreStart.RELAY_LINE.startsWith('Reply to the operator '), 'the workflow names the line explore-start prints');
+    assert.ok(exploreStart.RELAY_LINE.startsWith('Open your next reply '), 'the workflow names the line explore-start prints');
     assert.ok(text.includes('2. Start as § Spike step 2, relaying its lines and `K1` first.'), '§ Prototype step 2');
     assert.ok(!/print `K1`/i.test(text), 'the session relays K1; it never composes it');
     const keep = text.slice(text.indexOf('**Keep.**'));
@@ -1736,7 +1736,7 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     assert.ok(p1 > 0 && p1 < p1b && p1b < keep.indexOf('7. Start `/spec` here, only after `P1` or `P1b`'), 'P1, and P1b for a go spike, are their own step, before /spec starts');
     assert.ok(text.includes('it retries that push, then prints `K1` (and a spike\'s effort line): relay them as in step 2.'), '§ Resume relays K1 after a K5 retry');
     assert.ok(text.includes('skip keep steps 1 and 5;'), 'a go spike skips the land step but not P1');
-    assert.match(read('core/commands/prototype.md'), /Once it exits 0, your next reply text, before any other tool call, relays the `C1` to `C3` lines and\s+`K1`/);
+    assert.match(read('core/commands/prototype.md'), /Once it exits 0, your next reply opens with the `C1` to `C3` lines and `K1` it printed above its\s+`started` line: as text before any other tool call, or else atop the reply that ends your turn\./);
   });
 
   it('CT-IG-71: ## Spike appears exactly once in explore-workflow.md, and it covers the steps, the checkpoint rule, the timebox, resume and the floor', () => {
