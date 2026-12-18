@@ -57,23 +57,22 @@ function normalizeHarnessName(raw) {
 }
 
 /**
- * The harness a hook payload's shape proves, or null when the shape proves none: Antigravity's camelCase
- * fields (`toolCall`, `conversationId`, `workspacePaths`) or Claude Code's snake_case `hook_event_name` /
- * `tool_name`.
+ * The harness a hook payload's shape proves, or null when the shape proves none. Claude Code's snake_case
+ * `hook_event_name` or `tool_name` is tested first. Antigravity is proven only by top-level fields Claude Code
+ * never sends (`toolCall`, `conversationId`, `workspacePaths`), never by a tool's arguments: those are chosen
+ * by the model, so a Claude Code payload for an MCP tool whose `tool_input` holds `TargetFile` must still read
+ * as Claude Code (engsys#518 review), or a deny would go out in a shape Claude Code does not treat as a block.
  */
 function decisivePayloadHarness(o) {
   if (!o || typeof o !== 'object') return null;
-  const tName = o.tool_name ?? o.toolName ?? (o.toolCall && o.toolCall.name);
+  if ('hook_event_name' in o || 'tool_name' in o) return 'claude';
   if (
-    AGY_TOOLS.has(tName) ||
     (o.toolCall && typeof o.toolCall === 'object') ||
     'conversationId' in o ||
-    Array.isArray(o.workspacePaths) ||
-    (o.tool_input && ('CommandLine' in o.tool_input || 'TargetFile' in o.tool_input))
+    Array.isArray(o.workspacePaths)
   ) {
     return 'antigravity';
   }
-  if ('hook_event_name' in o || 'tool_name' in o) return 'claude';
   return null;
 }
 
