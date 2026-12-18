@@ -202,6 +202,20 @@ assemble_trust_env() {
   local name="$1" prompt="$2" role="$3" flags="$4" session_env="$5" workdir="$6" identity="$7" cmd
   cmd="$identity"
   cmd+="unset ENGSYS_MEMORY_SIGNING_KEY_FILE && "   # F5: never inherited; set below, after the env file, for merge/maintain
+  # engsys#220 (option A): the security lane's own GitHub App. With --security-app-env (core/fleet/launch.sh passes it from
+  # GH_SECURITY_APP_ENV), the lines the verdict key goes to (same test, key or not) are told the PATH of that App's env file
+  # (ENGSYS_SECURITY_APP_ENV_FILE), and `security-verdict.mjs post` runs its gh calls with it: the verdict is then posted
+  # by the security App's bot, which merge-monster can require (ready_requirements.security_verdict_app). Every other
+  # line has it unset. Only the path: the token is minted per call and never cached (GH_APP_CACHE=none in post).
+  local grant_app=0
+  if [ -n "$SECURITY_APP_ENV" ] && has_capability security_lane && [ "$role" != merge ] && is_security_env "$session_env"; then
+    grant_app=1
+  fi
+  if [ "$grant_app" = 1 ]; then
+    cmd+="export ENGSYS_SECURITY_APP_ENV_FILE=$(printf %q "$SECURITY_APP_ENV") && "
+  else
+    cmd+="unset ENGSYS_SECURITY_APP_ENV_FILE && "
+  fi
   # engsys#197 (option B), narrowed by engsys#229: only a security-ENV session (security.env / nyx.env, the
   # security lane) on a security_lane harness is handed the PATH of the fleet's verdict key
   # (ENGSYS_SECURITY_VERDICT_KEY_FILE, passed by core/fleet/launch.sh as --verdict-key-file from
@@ -218,20 +232,6 @@ assemble_trust_env() {
     cmd+="export ENGSYS_SECURITY_VERDICT_KEY_FILE=$(printf %q "$VERDICT_KEY_FILE") && "
   else
     cmd+="unset ENGSYS_SECURITY_VERDICT_KEY_FILE && "
-  fi
-  # engsys#220 (option A): the security lane's own GitHub App. With --security-app-env (core/fleet/launch.sh passes it from
-  # GH_SECURITY_APP_ENV), the lines the verdict key goes to (same test, key or not) are told the PATH of that App's env file
-  # (ENGSYS_SECURITY_APP_ENV_FILE), and `security-verdict.mjs post` runs its gh calls with it: the verdict is then posted
-  # by the security App's bot, which merge-monster can require (ready_requirements.security_verdict_app). Every other
-  # line has it unset. Only the path: the token is minted per call and never cached (GH_APP_CACHE=none in post).
-  local grant_app=0
-  if [ -n "$SECURITY_APP_ENV" ] && has_capability security_lane && [ "$role" != merge ] && is_security_env "$session_env"; then
-    grant_app=1
-  fi
-  if [ "$grant_app" = 1 ]; then
-    cmd+="export ENGSYS_SECURITY_APP_ENV_FILE=$(printf %q "$SECURITY_APP_ENV") && "
-  else
-    cmd+="unset ENGSYS_SECURITY_APP_ENV_FILE && "
   fi
   cmd+="unset ENGSYS_MEMORY_CONFIG && "   # engsys#262: cleared here, set again below for a line on a per-session login dir
   cmd+="unset ENGSYS_MM_CONFIG && "   # engsys#229: cleared here, set again below for a merge-role line once its config dir is known
