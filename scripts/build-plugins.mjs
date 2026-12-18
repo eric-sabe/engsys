@@ -85,7 +85,9 @@ ${GEN}
 # cannot be made, returns every reminder every time and writes nothing.
 root="\${CLAUDE_PLUGIN_ROOT:-\${COPILOT_PLUGIN_ROOT:-\${AGY_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
 payload="$(cat || true)"
-file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
+# The edited path, from the payload shapes core/lib/harness-io.mjs reads: tool_input (Claude Code),
+# toolArgs (Copilot CLI, an object or a JSON string), toolCall.args or toolCall.arguments (Antigravity).
+file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&(j.toolCall.args||j.toolCall.arguments))||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
 [ -n "$file" ] || exit 0
 reminders=""
 for h in "$root"/hooks/post-edit-reminders.*.sh; do
