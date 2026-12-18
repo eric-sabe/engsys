@@ -28,6 +28,6 @@ Issue context: $ARGUMENTS
 Messages (Product § 9; print exactly, filling the placeholders):
 
 - `F1`: `#<n> filed with bug spec (regression test <CT id>). Next: /implement-issue <n>.`
-- `F2`: `#<n> filed. Next: /spec #<n>, which writes its spec on this issue.`
+- `F2`: `#<n> filed. Next: /spec #<n>.`
 
 If unsure whether to file or fix: ask. Typos and one-liners just fix.

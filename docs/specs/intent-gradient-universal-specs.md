@@ -217,7 +217,7 @@ on the bug issue, not in `docs/specs/`.
   bug spec (Architecture § 6); it goes through `/spec #<n>`, which writes a Tier M spec on the same issue
   (the Tier M design loop runs, no second issue is filed, the spec cites the issue). The contract comment
   keeps `track: bug` and adds `spec_refs`, so the start gate takes the spec route and accepts the bug once
-  the spec PR merges. An escalated bug carries `spec_refs` and needs no bug-spec block.
+  the spec PR merges and the spec's `issues:` lists the bug. An escalated bug carries `spec_refs` and needs no bug-spec block.
 - **Outcome.** The closing PR and the local-review-findings comment are the as-built record. A deviation
   from the bug spec is stated in a marked `<!-- engsys:bug-outcome -->` comment. The regression test's
   `CT-*` id must appear in the diff.
@@ -360,9 +360,9 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `P6` | No verdict | `No verdict, nothing changed. /promote <slug> when ready.` |
 | `P7` | Already concluded | `<slug> is concluded (<outcome>). Cite it from /spec, or start a new /spike.` |
 | `P8` | Dirty worktree on keep or iterate | `Uncommitted changes in <worktree>. Commit and push them (/prototype <slug> resumes and checkpoints) or discard them, then re-run.` |
-| `R1` | `/spec` Tier S done | `Spec docs/specs/<slug>.md (Tier S). Issue #<n>. Spec PR #<p>.` / `Next: merge #<p> to approve; then /implement-issue <n>.` |
+| `R1` | `/spec` Tier S done (a `/spec #<n>` bug's Tier M spec prints `Tier M` in place of `Tier S`) | `Spec docs/specs/<slug>.md (Tier S). Issue #<n>. Spec PR #<p>.` / `Next: merge #<p> to approve; then /implement-issue <n>.` |
 | `F1` | `/file-issue`, bug | `#<n> filed with bug spec (regression test <CT id>). Next: /implement-issue <n>.` |
-| `F2` | `/file-issue`, not a bug or a bug a bug spec cannot cover | `#<n> filed. Next: /spec #<n>, which writes its spec on this issue.` |
+| `F2` | `/file-issue`, not a bug or a bug a bug spec cannot cover | `#<n> filed. Next: /spec #<n>.` |
 | `G1` | Start gate exit 5, spec PR open | `Spec PR #<p> for #<n> is open, not merged. Merge it to approve the spec.` |
 | `G1b` | Start gate exit 5, no open spec PR | `#<n> cites <path>, which is not on <default> and has no open PR. Re-run /spec #<n> or close the issue.` |
 | `G2` | Start gate exit 6 | `#<n> is a bug with no bug spec. Run /file-issue #<n> to analyse it, then re-run /implement-issue <n>.` |
@@ -1521,9 +1521,13 @@ Decisions recorded before closeout:
 
 - **A bug a bug spec cannot cover.** `G5` and `F2` send such a bug to `/spec #<n>`, which before this
   decision stopped at the size line on every one of them, because a sensitive path fires a tripwire and
-  sizes the issue M. `/spec #<n>` now writes a Tier M spec on the existing bug issue: the Tier M design
-  loop runs, no second issue is filed and the spec cites the issue. Its contract comment keeps
-  `track: bug` and adds `spec_refs`, so the start gate takes the spec route (`G1` until the spec PR
-  merges, then it passes) and the bug builds from that spec. `G5` and `F2` still name `/spec #<n>`, and
-  their text now says what it does. Any other issue that sizes M, and every issue that sizes L, still
-  stops with nothing written.
+  sizes the issue M. `/spec #<n>` now writes a Tier M spec on the existing bug issue: Phase 3 with
+  `spec-mini.md.tmpl` (its `## Change` lists the files the fix may touch), Phase 4B and 4C with Otto or
+  Aaron where `TW-5` or `TW-6` fires, and Phase 6 without the board and issue checks. No second issue is
+  filed and the spec's `issues:` lists the bug. Its contract comment keeps `track: bug` and adds
+  `spec_refs`, with `touches` from `## Change`, so the start gate takes the spec route: `G1` until the
+  spec PR merges, then a pass, and a cited spec whose `issues:` does not list the bug fails
+  `bug_spec_not_cited`. The bug then builds from that spec. `G5` and `F2` still name `/spec #<n>`;
+  `G5`'s text now says what it does, and `F2` keeps its text, since for a feature `/spec #<n>` may size
+  M or L and stop. Any other issue that sizes M, and every issue that sizes L, still stops with nothing
+  written.

@@ -1477,6 +1477,8 @@ export function verifyContract({
   const implicitTouches = []; // exact spec paths cited by schema-2 issues (Architecture § 6)
   const allRefs = new Set();
   const bugIssues = []; // the issues that proceed on a bug spec (requiredSpec 'bug_spec')
+  const bugRefOwners = new Map(); // #496: ref -> the bugs on the spec route that cite it, whose number its issues: must list
+  let bugSpecNotCited = false;
   const escalations = [];
   // Glob work is bounded per check (#378): one meter for the touches overlap, one for the diff, one for touches matching.
   const meters = { touches: globBudget(), diff: globBudget(), match: globBudget() };
@@ -1499,6 +1501,7 @@ export function verifyContract({
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
       for (const r of refs) {
         strictRefs.add(r);
+        if (meta.track === 'bug') bugRefOwners.set(r, [...(bugRefOwners.get(r) ?? []), { label, num: m.num ?? null }]);
         try {
           const sp = lexicalSpecPath(parseSpecRef(r).specPath);
           if (!implicitTouches.includes(sp)) implicitTouches.push(sp);
@@ -1609,6 +1612,17 @@ export function verifyContract({
       // behaves exactly as before), so a legacy issue citing a spec its own branch adds still passes (review round 2,
       // G2-N1).
       const text = readSpec(start || strictRefs.has(ref) ? source : head, specPath);
+      // #496: a bug on the spec route builds only from a spec written for it, so the cited spec's `issues:` (read at the
+      // base) must list the bug's number. A caller that passes no number cannot be checked, and says so.
+      for (const { label, num } of bugRefOwners.get(ref) ?? []) {
+        const listed = parseSpecFrontmatter(text).frontmatter.issues;
+        if (num === null) {
+          if (!warnings.includes('spec_issues_unchecked')) warnings.push('spec_issues_unchecked');
+        } else if (!(Array.isArray(listed) && listed.some((x) => String(x).trim() === String(num)))) {
+          bugSpecNotCited = true;
+          fail('bug_spec_not_cited', `#${num} is a bug citing ${specPath}, whose issues: list does not name #${num}; a bug builds only from a spec written for it (${label}). Run /spec #${num}.`);
+        }
+      }
       if (start) continue; // presence only
       const sliced = sliceSpecText(text, heading, { specPath });
       resolvedSpecSlices.push(sliced);
@@ -1748,6 +1762,8 @@ export function verifyContract({
         ? 'glob_unbounded'
         : invalidPath
         ? 'invalid_spec_path'
+        : bugSpecNotCited
+        ? 'bug_spec_not_cited'
         : specNotShipped
           ? 'spec_not_shipped'
           : missingRegressionIds.length > 0

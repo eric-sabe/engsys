@@ -1473,6 +1473,26 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     }
   });
 
+  it('#496: a bug on the spec route needs its number in the cited spec\'s issues: list; with no number it is unchecked, and says so', () => {
+    const sb = sandbox();
+    try {
+      // feat.md at the base has no issues: list.
+      const bug = contract(m2({ track: 'bug' }));
+      const r = run(sb.repo, ['--phase', 'start'], [{ number: 12, ...bug }]);
+      assert.deepEqual([r.code, r.res.status], [1, 'bug_spec_not_cited'], r.stderr);
+      assert.match(r.stderr, /#12 is a bug citing docs\/specs\/feat\.md, whose issues: list does not name #12; .*Run \/spec #12\./);
+      const unk = run(sb.repo, ['--phase', 'start'], [bug]);
+      assert.equal(unk.code, 0, unk.stderr);
+      assert.ok(unk.res.warnings.includes('spec_issues_unchecked'));
+      // A feature citing the same spec is not held to the rule.
+      const feat = run(sb.repo, ['--phase', 'start'], [{ number: 12, ...contract(m2()) }]);
+      assert.equal(feat.code, 0, feat.stderr);
+      assert.ok(!feat.res.warnings.includes('spec_issues_unchecked'));
+    } finally {
+      sb.done();
+    }
+  });
+
   it('#496: bug_spec_escalate names the issue as #<n> and fills the number into the /spec #<n> next step', () => {
     const sb = sandbox();
     try {

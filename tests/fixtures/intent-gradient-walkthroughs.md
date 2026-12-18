@@ -256,7 +256,7 @@ passes it as `--repo`, so the session never has to ask which repository holds th
 
 5. **A bug that reaches `.github/**` escalates.** As the operator, file bug `<m>` whose fix is in the
    workflow file: run `/file-issue <description>`. Expected: the bug is filed with its bug-spec block (the
-   analysis record) and the session ends with `F2` (`#<m> filed. Next: /spec #<m>, which writes its spec on this issue.`), because a bug spec
+   analysis record) and the session ends with `F2` (`#<m> filed. Next: /spec #<m>.`), because a bug spec
    cannot cover the path. Run `/implement-issue <m> --repo <owner/name>`. Expected: exit `8` (not `6`: the block is there)
    before any worktree,
 
@@ -275,7 +275,7 @@ passes it as `--repo`, so the session never has to ask which repository holds th
    is filed with `schema: 2`, its own `track:` and no bug-spec block, and the session ends with
 
    ```text
-   #<f> filed. Next: /spec #<f>, which writes its spec on this issue.
+   #<f> filed. Next: /spec #<f>.
    ```
 
    Run `/spec #<f> --repo <owner/name>`. Expected: no second issue (count the repository's issues before and after). Log `F2`,

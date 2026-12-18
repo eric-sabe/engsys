@@ -858,16 +858,21 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
   });
 
   // #496 (operator decision 2026-12-18): a bug a bug spec cannot cover gets a Tier M spec on its own issue.
-  it('#496: /spec #<n> writes a Tier M spec on a bug, keeps track: bug, files no issue; spec.md and file-issue.md name the same route', () => {
+  it('#496: /spec #<n> writes a Tier M spec on a bug with only the named steps, keeps track: bug, files no issue; spec.md and file-issue.md name the same route', () => {
     const t = slashSpec();
     assert.match(t, /or as Tier M when it is a bug \(`track: bug` in the trusted meta\), the route `G5` and `F2` name/);
-    assert.match(t, /A bug that sizes M runs Tier M on this issue: Phases 3 to 6 \(the mini-spec with `issues: \[<n>\]` and the focused persona loop\), filing no issue/);
-    assert.match(t, /whose comment keeps `track: bug`; the start gate accepts the bug once that spec merges/);
+    // #514 review: the exact steps, so no board, no issue filing and no Jody pass come with the route.
+    assert.match(t, /A bug that sizes M runs only these Tier M steps on this issue: Phase 3 with `spec-mini\.md\.tmpl`, `issues: \[<n>\]` and the files the fix may touch in `## Change`; Phase 4B and 4C, plus Otto on `TW-5` or Aaron on `TW-6`; Phase 6 without the board and issue checks \(no 4A, 4D to 4G or Phase 5, and no issue filed\); `land-spec\.mjs` once; then steps 4 and 5, whose comment keeps `track: bug`/);
+    assert.match(t, /The start gate accepts the bug once that spec merges and lists `<n>` in `issues:`/);
     assert.match(t, /\(`track`, `depends_on`, `risk`, `needs_judgment`; with `meta: none`, `track: feature`/);
+    assert.match(t, /`touches` are its Change section's files/);
     assert.match(t, /Then print `R1` \(with `Tier M` for a bug's Tier M spec\)/);
+    assert.match(t, /leaves `G4` \(`G5` for a bug\); re-running `\/spec #<n>` is safe: when a spec whose `issues:` lists `<n>` is already on the default branch or in an open spec PR, it writes nothing and only shows and posts the comment/);
+    // The mini-spec carries the file list the comment's touches come from.
+    assert.deepEqual(headingsOf(read('core/templates/spec-mini.md.tmpl')).slice(0, 2), ['Goal & Scope', 'Change']);
     const cmd = read(SPEC_CMD).split('\n').find((l) => l.startsWith('4. **`/spec #<n>'));
     assert.match(cmd, /Tier S, or Tier M for a bug, the route `G5` and `F2` name/);
-    assert.match(cmd, /A bug that sizes M runs Tier M on this issue[^\n]*no issue filed\), keeps `track: bug`/);
+    assert.match(cmd, /A bug that sizes M runs Tier M on this issue \(only the steps `spec-workflow\.md` § `\/spec #<n>` names[^\n]*no issue filed\), keeps `track: bug`/);
     const fi = read('core/commands/file-issue.md').split('\n').find((l) => l.startsWith('4. **Escalation.**'));
     assert.match(fi, /Its next step, `\/spec #<n>`, writes a Tier M spec on this same issue \(the design loop runs and no second issue is filed\)/);
   });

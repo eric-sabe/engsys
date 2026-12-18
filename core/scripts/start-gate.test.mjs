@@ -1105,6 +1105,31 @@ describe('#496: a sensitive-path bug reaches the gate through its Tier M spec', 
     });
   });
 
+  test('a merged spec whose issues: list does not name the bug fails, at both phases; one that names it passes', () => {
+    withSandbox({ spec: false }, (sb) => {
+      onDefaultBranch(sb, { 'docs/specs/ci-fix.md': TIER_M.replace('issues: [12]', 'issues: [99]') });
+      sb.fixture({ graphql: withComment(specComment()) });
+      let r = sb.gate(ARGS());
+      assert.equal(r.code, 1, r.stderr);
+      assert.ok(r.stderr.includes("#12 is a bug citing docs/specs/ci-fix.md, whose issues: list does not name #12; a bug builds only from a spec written for it (Issue-json[1]). Run /spec #12."), r.stderr);
+      fs.rmSync(path.join(sb.repo, 'tmp'), { recursive: true, force: true });
+      gitC(sb.repo, ['checkout', '-q', '-b', 'agent/12-ci-fix']);
+      fs.mkdirSync(path.join(sb.repo, '.github', 'workflows'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, CI), 'on: push\n');
+      gitC(sb.repo, ['add', '--', CI]);
+      gitC(sb.repo, ['commit', '-q', '-m', 'fix (#12)']);
+      r = sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']);
+      assert.equal(r.code, 1, r.stderr);
+      assert.equal(JSON.parse(r.stdout).status, 'bug_spec_not_cited');
+      // A feature citing the same spec is not held to the rule.
+      gitC(sb.repo, ['checkout', '-q', 'trunk']);
+      fs.rmSync(path.join(sb.repo, 'tmp'), { recursive: true, force: true });
+      sb.fixture({ body: meta(['schema: 2', 'track: feature', 'touches:', `  - ${CI}`, 'spec_refs:', '  - docs/specs/ci-fix.md']) });
+      r = sb.gate(ARGS());
+      assert.deepEqual([r.code, r.stderr], [0, ''], r.stderr);
+    });
+  });
+
   test('control: the same comment from a non-operator is ignored, so the bug still gives G5', () => {
     withSandbox({ spec: false }, (sb) => {
       onDefaultBranch(sb, { 'docs/specs/ci-fix.md': TIER_M });
