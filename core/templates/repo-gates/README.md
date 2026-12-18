@@ -119,6 +119,26 @@ the PR head: the file list and the spec texts at the head come from the API. Its
 `GITHUB_TOKEN`, no secret, with `contents: read`, `pull-requests: read`, `issues: read` and `checks: write`
 (a neutral check run on the head needs the last one).
 
+On a public repository GitHub blocks `pull_request_target` by default: every run ends in "Startup failure"
+before the job starts, the pull request gets neither check run, and the run page's annotation says
+"GitHub restricts `pull_request_target` on public repositories by default". A public repository needs an
+Actions policy that allows the event for this workflow. Add it under Settings, then Actions, then Policies,
+or with the API:
+
+```bash
+gh api -X POST repos/OWNER/REPO/actions/policies -H "X-GitHub-Api-Version: 2026-03-10" --input - <<'EOF'
+{
+  "name": "Allow pull_request_target for spec-gate-report",
+  "enforcement": "active",
+  "conditions": { "workflow_path": { "include": [".github/workflows/spec-gate-report.yml"], "exclude": [] } },
+  "rules": [ { "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target"] } } ]
+}
+EOF
+```
+
+Keep the `workflow_path` target. A policy without one covers every workflow in the repository, and its
+event list then applies to all of them. Private and internal repositories need no policy.
+
 It runs when the pull request is opened, pushed to, reopened, marked ready or has its title or body edited.
 Editing a closing issue, or linking one from the pull request's sidebar, does not re-run it: push again or
 edit the body to refresh the checks. Because `pull_request_target` always runs the default branch's copy of

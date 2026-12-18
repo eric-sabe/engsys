@@ -26,6 +26,8 @@ name: Spec Gate Report
 # Adopt: copy this file unchanged into .github/workflows/. It runs spec-gate-report.mjs from the first of
 # core/scripts/, .claude/scripts/ or .agents/scripts/ that holds it, so the repo must commit an engsys copy-mode
 # install (plugin-mode installs commit no scripts and are not covered). The repo-gates README has the details.
+# A public repository must also add an Actions policy that allows pull_request_target for this file, since GitHub
+# blocks that event on public repositories by default; the README's "The spec gate report" has the policy.
 
 on:
   pull_request_target:
