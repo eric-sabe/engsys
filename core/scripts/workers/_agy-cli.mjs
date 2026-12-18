@@ -49,14 +49,18 @@ export function runAgyCli({ frame, worktree, model, role, timeoutSec, transcript
 	const stdout = String(run.stdout || '');
 	const stderr = String(run.stderr || '');
 	writeFileSync(transcriptPath, `${stdout}${stderr}`);
+	// A timeout is told from a failure by the kill itself (engsys#458): spawnSync reports ETIMEDOUT when it killed the CLI
+	// at timeoutSec. worker-run logs such a run as outcome "timed_out".
+	const timedOut = run.error?.code === 'ETIMEDOUT';
 	if (run.error) {
-		return { ok: false, status: run.status, signal: run.signal, detail: `\`${bin} chat\` could not run: ${run.error.message}` };
+		return { ok: false, status: run.status, signal: run.signal, timedOut, detail: `\`${bin} chat\` could not run: ${run.error.message}` };
 	}
 	if (run.status !== 0) {
 		return {
 			ok: false,
 			status: run.status,
 			signal: run.signal,
+			timedOut,
 			detail: `\`${bin} chat\` exited ${run.status ?? `signal ${run.signal}`}.`,
 		};
 	}
@@ -78,6 +82,7 @@ export function runAgyCli({ frame, worktree, model, role, timeoutSec, transcript
 			ok: false,
 			status: run.status,
 			signal: run.signal,
+			timedOut,
 			detail: 'agy produced an empty final message.',
 		};
 	}
@@ -86,6 +91,7 @@ export function runAgyCli({ frame, worktree, model, role, timeoutSec, transcript
 		ok: true,
 		status: run.status,
 		signal: run.signal,
+		timedOut,
 		tokens,
 		modelsReported: model ? [model] : [],
 		isError: false,

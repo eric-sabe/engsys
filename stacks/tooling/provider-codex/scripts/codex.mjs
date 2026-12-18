@@ -50,9 +50,12 @@ export function run({ frame, worktree, model, effort, timeoutSec, transcriptPath
 		},
 	);
 	writeFileSync(transcriptPath, `${run.stdout || ''}${run.stderr || ''}`);
+	// A timeout is told from a failure by the kill itself (engsys#458): spawnSync reports ETIMEDOUT when it killed the CLI
+	// at timeoutSec. worker-run logs such a run as outcome "timed_out".
+	const timedOut = run.error?.code === 'ETIMEDOUT';
 	if (run.error) {
-		return { ok: false, status: run.status, signal: run.signal, detail: `\`codex exec\` could not run: ${run.error.message}` };
+		return { ok: false, status: run.status, signal: run.signal, timedOut, detail: `\`codex exec\` could not run: ${run.error.message}` };
 	}
 	const tokens = readFileSync(transcriptPath, 'utf8').match(/tokens used\s*\n?\s*([\d,]+)/)?.[1] ?? null;
-	return { ok: true, status: run.status, signal: run.signal, tokens };
+	return { ok: true, status: run.status, signal: run.signal, timedOut, tokens };
 }

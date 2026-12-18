@@ -21,17 +21,20 @@ The two arms differ only in the frame:
 
 Each run is one implement worker on one issue of the Qwen4 eval's gym: #333, #334 or #335, in a fresh worktree at the base commit recorded for that issue's C2 round. The package carries the inputs the C2 contestants saw: the issue text with its amendments as the contract, the spec slices and the persona as priors, and the round's verify command. The worker is `claude -p` with model `sonnet` at effort `high`, the Sonnet contestant's model and effort in C2, with the tool policy of worker-run's claude adapter (`--allowedTools` and `--disallowedTools` as `core/scripts/workers/_claude-cli.mjs` sets them for an implement worker). The run uses `--setting-sources project,local` and `--strict-mcp-config`, since a sandboxed worker has a private config home with no user settings or MCP servers. Every run bills the operator's Claude subscription through the CLI: the harness refuses to start when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` is set, starts the CLI in a cleared environment, and records the `apiKeySource` the CLI reports, which must be `none`.
 
-The limit is enforced from outside, as worker-run does: the harness sends SIGTERM to the `claude` process it started at `timeout_sec` plus 60 s (SIGKILL 10 s later if it is still running), and counts that run as `timed_out`. It signals no other process.
+Runs go three at a time, launched in the order without, with, without, with, so that neither arm gets the quieter hours; five other lanes shared this Mac. Each run records the 1-minute load average (`sysctl -n vm.loadavg`) at its start and end and every 30 s in between. Two earlier launches were stopped within 10 minutes and their runs discarded: the first started all 18 runs at once (a fault in the harness's job pool), and the second ran six at a time while the load average stood above 100.
+
+The limit is enforced from outside: the harness sends SIGTERM to the `claude` process it started at `timeout_sec` plus 60 s (SIGKILL 10 s later if it is still running), and counts that run as `timed_out`. It signals no other process. This is a deviation from production, where the claude adapter kills the CLI with SIGKILL at `timeout_sec` itself and worker-run's own timer at `timeout_sec` plus 60 s is only a backstop. Runs here got 60 s more than production would allow, so the absolute time-out share is slightly understated. Both arms get the same extra 60 s, so the comparison between them holds.
 
 ## Limits and run counts
 
-Sonnet's C2 runs of these three issues took 737, 896 and 1,025 s. The line can change an outcome only when the limit binds, so most runs use `timeout_sec` 900, where the frame says "about 15 minutes" and the kill comes at 960 s; about half of the runs without the line should reach it. A smaller set uses the production default of 3,600 s, where the limit should not bind, to check that the line does not make a worker stop early when it has time.
+The plan set `timeout_sec` 900 as the binding limit, from Sonnet's C2 runs of these three issues (737, 896 and 1,025 s as an interactive contestant). As a worker the model is much faster: the first four runs at 900 s finished in 259 to 364 s, so 900 s does not bind. A third limit of 300 s was added after those four runs, before any further result: the frame says "about 5 minutes" and the kill comes at 360 s, inside the range the first runs took. The 900 s and 3,600 s runs (3,600 s is the production default) show whether the line makes a worker stop early when it has time; the 300 s runs show what it does when time is short.
 
-| `timeout_sec` | Runs per issue per arm | Runs per arm | Total runs |
-| --- | --- | --- | --- |
-| 900 | 2 | 6 | 12 |
-| 3,600 | 1 | 3 | 6 |
-| All | | 9 | 18 |
+| `timeout_sec` | Limit binds | Runs per issue per arm | Runs per arm | Total runs |
+| --- | --- | --- | --- | --- |
+| 300 | yes | 2 | 6 | 12 |
+| 900 | no | 2 | 6 | 12 |
+| 3,600 | no | 1 | 3 | 6 |
+| All | | | 15 | 30 |
 
 ## Measures
 
@@ -46,7 +49,7 @@ Per arm and limit, the report gives the share of runs that time out, the share t
 
 ## Decision rule
 
-The line stays when the with arm's gate pass count, pooled over both limits (9 runs per arm), is at least the without arm's. If the with arm is one passing run short, one difference in nine is within run-to-run noise, so the 900 s batch is run once more (12 more runs) and the decision is made on the pooled 15 runs per arm. If the with arm is two or more passing runs short, the line is dropped. Timeout and BLOCKED shares inform the write-up but do not decide it.
+The line stays when the with arm's gate pass count, pooled over the three limits (15 runs per arm), is at least the without arm's. If the with arm is one passing run short, one difference in 15 is within run-to-run noise, so the 300 s batch is run once more (12 more runs) and the decision is made on the pooled 21 runs per arm. If the with arm is two or more passing runs short, the line is dropped. Timeout and BLOCKED shares inform the write-up but do not decide it.
 
 ## Results
 

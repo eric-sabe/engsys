@@ -402,6 +402,14 @@ const effort = arg('effort', manifest.effort || 'high');
 	}
 }
 const timeoutSec = Number(manifest.timeout_sec || (providers.timeouts || {})[role] || 3600);
+// A limit that is not a number would show the worker "about NaN minutes", and one past about 2,147,424 s overflows
+// Node's timers, which then fire after 1 ms (engsys#458 review).
+if (!Number.isFinite(timeoutSec) || timeoutSec < 1 || timeoutSec > 2_000_000) {
+	unavailable(
+		`the time limit ${JSON.stringify(manifest.timeout_sec ?? (providers.timeouts || {})[role])} is not a number of seconds from 1 to 2,000,000.`,
+		'Rebuild the package with a valid timeout_sec, or fix providers.timeouts in engsys.config.yaml and re-install.',
+	);
+}
 
 // ---------------------------------------------------------------------------
 // The OS sandbox (engsys#367). anthropic, deepseek, copilot and agy/antigravity run a harness CLI with no sandbox of
@@ -1151,7 +1159,7 @@ function removePrivateTmp() {
 process.on('exit', removePrivateTmp);
 
 let contained;
-const runStarted = Date.now();
+const runStarted = performance.now();
 try {
 	contained = await runContained({
 		frame,
@@ -1169,13 +1177,18 @@ try {
 	removePrivateTmp();
 }
 const run = contained.result;
-const runMs = Date.now() - runStarted;
+const runMs = performance.now() - runStarted;
 
-// A timeout is its own outcome in the dispatch log (engsys#458), so timeouts can be counted. Every adapter kills its
-// CLI at timeoutSec, and worker-run kills the adapter host 60 s later: a run that failed (no result, a non-zero exit or
-// a signal) after the limit had passed was killed by it. A run that succeeded is never a timeout, however long it took.
+// A timeout is its own outcome in the dispatch log (engsys#458), so timeouts can be counted. Each adapter kills its CLI
+// at timeoutSec and says so in its result (timedOut: spawnSync's ETIMEDOUT, or the API call's TimeoutError), and
+// worker-run kills the adapter host 60 s later. An adapter that says nothing either way (one written before this field)
+// is judged by the clock: a failed run (no result, a non-zero exit or a signal) after timeoutSec had passed. The clock
+// alone would misjudge an adapter that spends time before its timer starts (grok probes its route first), so an
+// adapter's own answer wins. A run that succeeded is never a timeout, however long it took.
 const runFailed = !run || run.ok !== true || run.status !== 0 || Boolean(run.signal);
-const timedOut = contained.timedOut === true || (runFailed && runMs >= timeoutSec * 1000);
+const timedOut =
+	contained.timedOut === true ||
+	(typeof run?.timedOut === 'boolean' ? run.timedOut : runFailed && runMs >= timeoutSec * 1000);
 
 // Token usage by billing class (engsys#450), when the adapter reports it. Only the six known fields are kept, so an
 // adapter's result cannot put other keys or large values into the log row: token counts and turns as non-negative
@@ -1431,7 +1444,7 @@ if (contained.leftover || contained.stuck) {
 
 if (timedOut) {
 	unavailableLogged(
-		`the worker ran past its time limit (${timeoutSec}s) and was killed${run?.detail ? `: ${run.detail}` : ''}.`,
+		`the worker ran past its time limit (${timeoutSec}s) and was killed${typeof run?.status === 'number' && run.status !== 0 ? ` (it exited ${run.status}${run.signal ? `, signal ${run.signal}` : ''})` : run?.signal ? ` (signal ${run.signal})` : ''}${run?.detail ? `: ${run.detail}` : ''}.`,
 		`Read ${transcriptPath}, then split the work, raise timeout_sec, or fall back.`,
 	);
 }

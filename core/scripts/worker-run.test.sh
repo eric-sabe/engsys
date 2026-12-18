@@ -89,7 +89,9 @@ export function run({ worktree, packageDir, transcriptPath, lastMessagePath }) {
     writeFileSync(f, readFileSync(f, 'utf8').replace('tier: S', 'tier: M'));
   }
   const usage = process.env.WORKER_TEST_USAGE ? { usage: JSON.parse(process.env.WORKER_TEST_USAGE) } : {};
-  return { ok: true, status: Number(process.env.WORKER_TEST_STATUS ?? 0), tokens: null, ...usage };
+  // WORKER_TEST_TIMEDOUT: the adapter's own answer to "did the limit kill it" (engsys#458); unset, the result lacks it.
+  const timed = process.env.WORKER_TEST_TIMEDOUT ? { timedOut: process.env.WORKER_TEST_TIMEDOUT === '1' } : {};
+  return { ok: true, status: Number(process.env.WORKER_TEST_STATUS ?? 0), tokens: null, ...usage, ...timed };
 }
 EOF
 
@@ -154,7 +156,7 @@ const fh = {}; for (const [r, c] of Object.entries(files)) fh[r] = sha(c);
 const manifest = { run_id: 'test-run', role, provider: 'test', family: 'test', model: 'test-1',
   effort: 'high', repo: 'acme/widget', worktree, base: 'HEAD~1', head, issues: [1],
   fix_round: fixRound === '1', force: { binding: ['contract/', 'verify.md'], priors: ['brief.md'], hypothesis: [] },
-  files: fh, timeout_sec: Number(process.env.MKPKG_TIMEOUT_SEC || 60), created_at: new Date().toISOString(),
+  files: fh, timeout_sec: process.env.MKPKG_TIMEOUT_SEC ? JSON.parse(process.env.MKPKG_TIMEOUT_SEC) : 60, created_at: new Date().toISOString(),
   ...(blockedContract === '1' ? { issue_contract: { 1: { status: 'ok', metaSource: null, ignored: [{ where: 'body', reason: 'untrusted_author' }] } } } : {}),
   ...(blockedContract === 'no_external' ? { issue_contract: { 1: { status: 'ok', metaSource: 'body', ignored: [], no_external: { required: true, because: ['body: a meta block sets no_external'] } } } } : {}) };
 const packageHash = packageHashOf(manifest);
@@ -203,7 +205,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD WORKER_TEST_USAGE WORKER_TEST_SLEEP MKPKG_TIMEOUT_SEC 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD WORKER_TEST_USAGE WORKER_TEST_SLEEP WORKER_TEST_TIMEDOUT MKPKG_TIMEOUT_SEC 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -775,6 +777,30 @@ clear_env; mkpkg c458e implement 0 0
 msg "Issue #1: nothing." "RECEIPT: package=$H8 issues=#1" "STATUS: BLOCKED"
 run_case 1 "an implement worker with the default 60 s limit" --package "$PKG"
 check "  …its frame says about 1 minute" grep -qF "Time limit: about 1 minute." "$PKG/frame.txt"
+clear_env; export MKPKG_TIMEOUT_SEC=90; mkpkg c458h implement 0 0
+msg "Issue #1: nothing." "RECEIPT: package=$H8 issues=#1" "STATUS: BLOCKED"
+run_case 1 "an implement worker with a 90 s limit" --package "$PKG"
+check "  …its frame rounds down to about 1 minute, never up" grep -qF "Time limit: about 1 minute." "$PKG/frame.txt"
+# An adapter's own answer wins over the clock (review of #458): a CLI that fails late in its window without being
+# killed is a failure, and one the adapter says was killed is a timeout however soon it returned.
+clear_env; export MKPKG_TIMEOUT_SEC=1; mkpkg c458f implement 0 0
+export WORKER_TEST_MUTATE=1 WORKER_TEST_SLEEP=2 WORKER_TEST_STATUS=9 WORKER_TEST_TIMEDOUT=0
+run_case 2 "a worker that exits 9 after its 1 s limit, which its adapter says did not kill it, did not run" --package "$PKG"
+check "  …its log row is no timeout" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.exit, 2); assert.ok(!("outcome" in row));'
+check "  …and the refusal says it exited 9" has_out "the worker process exited 9."
+clear_env; mkpkg c458g implement 0 0
+export WORKER_TEST_MUTATE=1 WORKER_TEST_STATUS=137 WORKER_TEST_TIMEDOUT=1
+run_case 2 "a worker its adapter says the limit killed, though it returned at once, did not run" --package "$PKG"
+check "  …its log row says outcome timed_out" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.outcome, "timed_out"); assert.equal(row.timeout_sec, 60);'
+check "  …and the refusal names the limit and the exit" has_out "the worker ran past its time limit (60s) and was killed (it exited 137)."
+# A limit that is not a number of seconds from 1 to 2,000,000 is refused before anything runs (review of #458).
+for bad in '"abc"' 0.5 3000000; do
+  clear_env; export MKPKG_TIMEOUT_SEC="$bad"; mkpkg "c458i-$N" implement 0 0
+  export WORKER_TEST_MUTATE=1
+  run_case 2 "a package with timeout_sec $bad is refused" --package "$PKG"
+  check "  …naming the valid range" has_out "is not a number of seconds from 1 to 2,000,000."
+  check "  …and nothing ran (no log row)" test ! -e "$T/last-run.log.jsonl"
+done
 clear_env
 
 clear_env
@@ -870,6 +896,13 @@ if [ "$SBX" = 1 ]; then
   rm -f "$SB_HOME/.stub-usage"
   check "  …the row keeps the token counts and turns, and logs cost_usd as null" row_ok "$LOG450" \
     'assert.equal(row.provider, "deepseek"); assert.equal(row.tokens, 44); assert.deepEqual(row.usage, { input: 11, cache_write: 22, cache_read: 33, output: 44, turns: 6, cost_usd: null });'
+  wt_reset
+
+  # A negative cost from the CLI is logged as null, and the counts stay (review of #464).
+  run_wt 0 "anthropic: a result with a negative total_cost_usd, the run passes as before" anthropic STUB_ACTION=edit \
+    'STUB_USAGE={"usage":{"input_tokens":3,"output_tokens":4},"total_cost_usd":-0.5,"num_turns":2}'
+  check "  …cost_usd is null and the counts stay" row_ok "$LOG450" \
+    'assert.equal(row.exit, 0); assert.deepEqual(row.usage, { input: 3, cache_write: null, cache_read: null, output: 4, cost_usd: null, turns: 2 });'
   wt_reset
 
   # engsys#458: the claude adapter kills the CLI at timeout_sec. A stub claude that sleeps past a 2 s limit is logged as

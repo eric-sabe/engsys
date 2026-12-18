@@ -56,14 +56,18 @@ export function runCopilotCli({ frame, worktree, model, effort, role, timeoutSec
 	const stdout = String(run.stdout || '');
 	const stderr = String(run.stderr || '');
 	writeFileSync(transcriptPath, `${stdout}${stderr}`);
+	// A timeout is told from a failure by the kill itself (engsys#458): spawnSync reports ETIMEDOUT when it killed the CLI
+	// at timeoutSec. worker-run logs such a run as outcome "timed_out".
+	const timedOut = run.error?.code === 'ETIMEDOUT';
 	if (run.error) {
-		return { ok: false, status: run.status, signal: run.signal, detail: `\`${bin} -p\` could not run: ${run.error.message}` };
+		return { ok: false, status: run.status, signal: run.signal, timedOut, detail: `\`${bin} -p\` could not run: ${run.error.message}` };
 	}
 	if (run.status !== 0) {
 		return {
 			ok: false,
 			status: run.status,
 			signal: run.signal,
+			timedOut,
 			detail: `\`${bin} -p\` exited ${run.status ?? `signal ${run.signal}`}.`,
 		};
 	}
@@ -87,6 +91,7 @@ export function runCopilotCli({ frame, worktree, model, effort, role, timeoutSec
 			ok: false,
 			status: run.status,
 			signal: run.signal,
+			timedOut,
 			detail: 'copilot produced an empty final message.',
 		};
 	}
@@ -95,6 +100,7 @@ export function runCopilotCli({ frame, worktree, model, effort, role, timeoutSec
 		ok: true,
 		status: run.status,
 		signal: run.signal,
+		timedOut,
 		tokens,
 		modelsReported,
 		isError: false,
