@@ -857,6 +857,21 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     assert.match(t, /Order and recovery[^\n]*leaves `G4`[^\n]*re-running `\/spec #<n>` is safe/);
   });
 
+  // #496 (operator decision 2026-12-18): a bug a bug spec cannot cover gets a Tier M spec on its own issue.
+  it('#496: /spec #<n> writes a Tier M spec on a bug, keeps track: bug, files no issue; spec.md and file-issue.md name the same route', () => {
+    const t = slashSpec();
+    assert.match(t, /or as Tier M when it is a bug \(`track: bug` in the trusted meta\), the route `G5` and `F2` name/);
+    assert.match(t, /A bug that sizes M runs Tier M on this issue: Phases 3 to 6 \(the mini-spec with `issues: \[<n>\]` and the focused persona loop\), filing no issue/);
+    assert.match(t, /whose comment keeps `track: bug`; the start gate accepts the bug once that spec merges/);
+    assert.match(t, /\(`track`, `depends_on`, `risk`, `needs_judgment`; with `meta: none`, `track: feature`/);
+    assert.match(t, /Then print `R1` \(with `Tier M` for a bug's Tier M spec\)/);
+    const cmd = read(SPEC_CMD).split('\n').find((l) => l.startsWith('4. **`/spec #<n>'));
+    assert.match(cmd, /Tier S, or Tier M for a bug, the route `G5` and `F2` name/);
+    assert.match(cmd, /A bug that sizes M runs Tier M on this issue[^\n]*no issue filed\), keeps `track: bug`/);
+    const fi = read('core/commands/file-issue.md').split('\n').find((l) => l.startsWith('4. **Escalation.**'));
+    assert.match(fi, /Its next step, `\/spec #<n>`, writes a Tier M spec on this same issue \(the design loop runs and no second issue is filed\)/);
+  });
+
   it('CT-IG-30: the contract comment launders nothing, shows every widening, and posts only after "post" in a later turn', () => {
     const t = slashSpec();
     assert.match(t, /Each field comes from the trusted `meta` that `render` printed[^\n]*or from the spec just written/);

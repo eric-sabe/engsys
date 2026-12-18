@@ -1397,6 +1397,7 @@ export function verifyContract({
   repoRoot = process.cwd(),
   issueBodies = [],
   issueContracts = [],
+  issueNumbers = [],
   changedFiles = null,
   baseRef = null,
   prBody = '',
@@ -1463,7 +1464,8 @@ export function verifyContract({
       const why = (c.ignored ?? []).map((x) => x?.reason).filter(Boolean);
       fail('missing_issue_meta', `Issue-json[${idx + 1}]: no trusted <!-- engsys:issue-meta --> block${why.length ? ` (ignored: ${why.join(', ')})` : ''}.`);
     } else {
-      metas.push({ label: `Issue-json[${idx + 1}]`, meta: c.meta, bugSpec: c.bugSpec ?? null, ignored: Array.isArray(c.ignored) ? c.ignored : [] });
+      const num = /^[1-9][0-9]{0,9}$/.test(String(issueNumbers[idx] ?? '')) ? Number(issueNumbers[idx]) : null;
+      metas.push({ label: `Issue-json[${idx + 1}]`, num, meta: c.meta, bugSpec: c.bugSpec ?? null, ignored: Array.isArray(c.ignored) ? c.ignored : [] });
     }
   }
   if (bodiesWithMeta === 0 && issueContracts.length === 0) {
@@ -1690,7 +1692,12 @@ export function verifyContract({
 
   if (escalations.length) {
     const named = escalations.slice(0, 5).map((x) => `${x.path} (${x.unbounded ? `${x.unbounded}; ` : ''}${x.tw ?? `security_sensitive_globs: ${x.glob}`}, ${x.source})`);
-    fail('bug_spec_escalate', `${[...new Set(escalations.map((x) => x.issue))].join(', ')}: a bug spec cannot cover a sensitive path: ${named.join(', ')}${escalations.length > 5 ? `, and ${escalations.length - 5} more` : ''}. Run /spec #<n>.`);
+    // #496: name each issue as #<n> and fill the number into the next step (G5's route); an issue whose number the
+    // caller did not pass keeps its input label and the placeholder.
+    const numOf = new Map(metas.map((m) => [m.label, m.num ?? null]));
+    const who = [...new Set(escalations.map((x) => (numOf.get(x.issue) ? `#${numOf.get(x.issue)}` : x.issue)))];
+    const next = [...new Set(escalations.map((x) => `/spec #${numOf.get(x.issue) ?? '<n>'}`))].join(', ');
+    fail('bug_spec_escalate', `${who.join(', ')}: a bug spec cannot cover a sensitive path: ${named.join(', ')}${escalations.length > 5 ? `, and ${escalations.length - 5} more` : ''}. Run ${next} to write a Tier M spec on ${who.length > 1 ? 'each issue' : 'this issue'}.`);
   }
 
   // Bug regression test (Architecture § 6): at --phase pr, each bug spec's CT-* id appears in an added line of the diff,
@@ -1863,6 +1870,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 
   const issueBodies = (values['issue-file'] || []).map((f) => fs.readFileSync(path.resolve(f), 'utf8'));
   const issueContracts = [];
+  const issueNumbers = []; // each --issue-json file's issue number, for the messages that name it (#496)
   const recordedBases = new Map(); // sha -> the record
   let unrecorded = 0; // --issue-json files that record no base
   for (const f of values['issue-json'] || []) {
@@ -1870,6 +1878,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     try {
       const doc = JSON.parse(fs.readFileSync(path.resolve(f), 'utf8'));
       parsed = readIssueContract(doc);
+      if (!parsed.error) issueNumbers.push(doc.number);
       // The base start-gate resolved (the default branch's commit), recorded beside the contract.
       if (!parsed.error && doc.base !== undefined) {
         const b = doc.base;
@@ -1952,6 +1961,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     repoRoot,
     issueBodies,
     issueContracts,
+    issueNumbers,
     changedFiles,
     baseRef: base ?? null,
     prBody,

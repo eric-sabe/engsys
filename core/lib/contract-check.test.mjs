@@ -1473,6 +1473,26 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     }
   });
 
+  it('#496: bug_spec_escalate names the issue as #<n> and fills the number into the /spec #<n> next step', () => {
+    const sb = sandbox();
+    try {
+      const r = run(sb.repo, ['--phase', 'start'], [{ number: 12, ...bugContract({ touches: ['.github/workflows/**'] }) }]);
+      assert.deepEqual([r.code, r.res.status], [8, 'bug_spec_escalate'], r.stderr);
+      assert.deepEqual(r.res.escalations, [{ issue: 'Issue-json[1]', source: 'touches', path: '.github/workflows/**', tw: 'TW-6' }], 'the JSON keeps its label');
+      assert.match(r.stderr, /^contract-check: #12: a bug spec cannot cover a sensitive path: \.github\/workflows\/\*\* \(TW-6, touches\)\. Run \/spec #12 to write a Tier M spec on this issue\.$/m);
+      assert.doesNotMatch(r.stderr, /Issue-json|#<n>/);
+      const two = run(sb.repo, ['--phase', 'start'], [{ number: 12, ...bugContract({ touches: ['.github/workflows/**'] }) }, { number: 13, ...bugContract({ touches: ['package-lock.json'] }) }]);
+      assert.equal(two.code, 8, two.stderr);
+      assert.match(two.stderr, /#12, #13: a bug spec cannot cover a sensitive path: .*Run \/spec #12, \/spec #13 to write a Tier M spec on each issue\./);
+      // A number that is not an issue number is never printed: the label and the placeholder stay.
+      const odd = run(sb.repo, ['--phase', 'start'], [{ number: '12; rm -rf /', ...bugContract({ touches: ['.github/workflows/**'] }) }]);
+      assert.match(odd.stderr, /Issue-json\[1\]: a bug spec cannot cover .*Run \/spec #<n> to write/);
+      assert.doesNotMatch(odd.stderr, /rm -rf/);
+    } finally {
+      sb.done();
+    }
+  });
+
   it('CT-IG-40: a trusted bug spec touching .github/workflows/**, a security_sensitive_globs entry or package-lock.json gives 8 bug_spec_escalate (x3)', () => {
     const sb = sandbox();
     try {
@@ -1487,7 +1507,8 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
         const r = run(sb.repo, ['--phase', 'start', ...flags], [bugContract({ touches })]);
         assert.deepEqual([r.code, r.res.status], [8, 'bug_spec_escalate'], `${touches}: ${r.stderr}`);
         assert.deepEqual(r.res.escalations, [{ issue: 'Issue-json[1]', source: 'touches', ...hit }]);
-        assert.match(r.stderr, /a bug spec cannot cover a sensitive path: .*Run \/spec #<n>\./);
+        // With no issue number in the --issue-json file the label and the placeholder stay (#496).
+        assert.match(r.stderr, /Issue-json\[1\]: a bug spec cannot cover a sensitive path: .*Run \/spec #<n> to write a Tier M spec on this issue\./);
       }
       // Control: the security_sensitive_globs entry escalates only because the file names it.
       const r = run(sb.repo, ['--phase', 'start'], [bugContract({ touches: ['services/payments/**'] })]);
