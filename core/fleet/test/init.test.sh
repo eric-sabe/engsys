@@ -435,7 +435,7 @@ has "roster: identity preflight rendered" "$R" "PREFLIGHT=bash $E/core/fleet/ide
 has "roster: azure preflight rendered" "$R" "PREFLIGHT=bash $E/stacks/cloud/azure/fleet/az-sp-login.sh $HOME/.config/acme/azure-sp.env"
 has "roster: merge monster" "$R" "acme-mm|$P|/engsys:merge-monster|--model claude-opus-5-5 --effort high --remote-control --dangerously-skip-permissions"
 has "roster: maintenance monster with the security env" "$R" "acme-maintain|$P|/engsys:maintenance-monster|--model claude-opus-4-8 --effort high --remote-control --dangerously-skip-permissions|$STATE/env/security.env"
-has "roster: build" "$R" "acme-build|$P||--add-dir $HOME/git/worktrees --model claude-opus-5-5 --effort medium --remote-control --permission-mode auto"
+has "roster: build" "$R" "acme-build|$P||--add-dir $HOME/git/worktrees --model claude-opus-5-5 --effort high --remote-control --permission-mode auto"
 has "roster: investigate" "$R" "acme-investigate|$P||--add-dir $HOME/git/worktrees --model claude-opus-5-5 --effort medium --remote-control --permission-mode auto"
 has "roster: design" "$R" "acme-design|$P||--add-dir $HOME/git/worktrees --model claude-opus-5-5 --effort medium --remote-control --permission-mode auto"
 eq "five windows launched" "$(grep -c . "$FAKE/tmux/windows")" 5

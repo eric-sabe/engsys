@@ -386,6 +386,10 @@ const model = arg('model', (pconf.models || {})[role] || manifest.model);
 if (!model) {
 	unavailable(`no model configured for ${provider}/${role}.`, 'Set providers.workers.' + provider + '.models.' + role + ' or pass --model.');
 }
+// The default stays high. Measured 2026-12-18 for the anthropic provider (docs/evals/effort-sweep-2026-12.md): the
+// implement worker on claude-sonnet-5-5 and the review worker on claude-opus-5-5 each did better work at high than at
+// low or medium, and cost more per completed task. Other providers were not measured. worker-package.mjs writes its
+// own default (also high) into the manifest, so a change here alone reaches only packages built without one.
 const effort = arg('effort', manifest.effort || 'high');
 
 // no_external is decided when the package is built, for the provider it was built for. The provider (and so the
