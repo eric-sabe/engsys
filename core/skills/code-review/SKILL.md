@@ -8,8 +8,8 @@ metadata:
 # Local Code Review
 
 Review happens **locally, before `git push`**, so PRs open already-reviewed and CI minutes aren't
-spent on a post-push review loop. Go in clean — a clean local review means the first CI run is
-also the last.
+spent on a post-push review loop. Aim to go in clean: a clean local review means the first CI run
+is also the last.
 
 ## Reviewer roles
 

@@ -139,7 +139,7 @@ git commit -F tmp/commit-msg-<issue-number>.txt
 
 ## Phase 3: Verify + Contract Gate + Review Before Push
 
-When all issue commits are complete, validate locally, **run the contract check** (the start gate, in its pr phase), and **run the local code review** before pushing or opening the PR. Go in clean: a clean local review means the first CI run is also the last.
+When all issue commits are complete, validate locally, **run the contract check** (the start gate, in its pr phase), and **run the local code review** before pushing or opening the PR. Aim to go in clean: a clean local review means the first CI run is also the last.
 
 ```bash
 git fetch origin                       # local main is often stale in a worktree
