@@ -14,7 +14,8 @@ code never does. For anything real users or real data will touch, use `/spec` in
 1. Stale list: first run `node <engsys-root>/lib/spec-slice.mjs --open --stale-lines` and print what it prints.
    It never blocks.
 2. Spec first: write `docs/specs/<slug>.md` from `spec-spike.md.tmpl`, then run
-   `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md`. No other edit before it
+   `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md` as its own command (at most a
+   `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands, also on a re-run). No other edit before it
    exits 0. Once it exits 0, your next reply opens with the `C1` to `C3` lines, the effort line and `K1` it printed
    above its `started` line: as text before any other tool call, or else atop the reply that ends your turn.
 3. Explore and checkpoint: at every change of approach, before every reply and at least every 10 tool calls,

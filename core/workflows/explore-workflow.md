@@ -43,11 +43,11 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
    thing would fire under `## If built for real`, and the first `## Next step`. `status: active`,
    `branch: spike/<slug>`, `timebox: 90m` unless the operator named one. Never write `started_at` or
    `containment`. Quote external text only in a fenced `text` block headed `source: <url or #n>`, at most 20 lines.
-2. Start: run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md`. **No edit
-   other than the spec before it exits 0.** Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop;
-   `/spike <slug>` retries the push once access is fixed. Any other non-zero exit: relay it and stop. **Once it exits
-   0, your next reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike's effort
-   line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.
+2. Start: run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md` as its own command
+   (at most a `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands; the same when you re-run it after
+   fixing a refusal). **No edit other than the spec before it exits 0.** Exit 5 printed `K5`: relay it and any `C1` to `C3`
+   lines, then stop; `/spike <slug>` retries the push once access is fixed. Any other non-zero exit: relay it and stop. **Once it exits 0, your next
+   reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike's effort line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.
 3. Explore in the worktree. Work only in `<worktree>`. **Checkpoint** at every change of approach, before every
    reply to the operator, and at least every 10 tool calls:
    1. append one line to `## Log`: `<UTC time> tried X -> result -> next` (the time from `date -u +%H:%MZ`);

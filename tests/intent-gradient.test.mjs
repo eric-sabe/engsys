@@ -1724,7 +1724,9 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
   it('CT-IG-71 (#491): § Spike step 2 and § Prototype step 2 relay the script\'s C1-C3, effort and K1 lines as the first reply text; § Promote prints P1 before /spec, for a go spike too', () => {
     const text = read(EXPLORE);
     const spike = text.slice(text.indexOf('\n2. Start: run'), text.indexOf('\n3. Explore in the worktree'));
-    for (const need of ['**Once it exits\n   0, your next reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike\'s effort\n   line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.', 'Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop']) {
+    for (const need of ['**Once it exits 0, your next\n   reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike\'s effort line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.', 'Exit 5 printed `K5`: relay it and any `C1` to `C3`\n   lines, then stop',
+      // The relay hook matches only a call of the script on its own (#508 security re-review), so the start is one.
+      'docs/specs/<slug>.md` as its own command\n   (at most a `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands; the same when you re-run it after\n   fixing a refusal).']) {
       assert.ok(spike.includes(need), `§ Spike step 2: ${need}`);
     }
     assert.ok(exploreStart.RELAY_LINE.startsWith('Open your next reply '), 'the workflow names the line explore-start prints');
@@ -1735,6 +1737,10 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     assert.ok(p1 > 0 && p1 < keep.indexOf('7. Start `/spec` here, only after `P1` or `P1b`'), 'promote-report prints P1 or P1b in its own step, before /spec starts');
     assert.ok(text.includes('it retries that push, then prints `K1` (and a spike\'s effort line): relay them as in step 2.'), '§ Resume relays K1 after a K5 retry');
     assert.ok(text.includes('skip keep steps 1 and 5;'), 'a go spike skips the land step but not P1');
+    for (const cmd of ['spike', 'prototype']) {
+      const flat = read(`core/commands/${cmd}.md`).replace(/\s+/g, ' ');
+      assert.ok(flat.includes('docs/specs/<slug>.md` as its own command (at most a `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands, also on a re-run).'), `${cmd}.md: explore-start runs on its own`);
+    }
     assert.match(read('core/commands/prototype.md'), /Once it exits 0, your next reply opens with the `C1` to `C3` lines and `K1` it printed above its\s+`started` line: as text before any other tool call, or else atop the reply that ends your turn\./);
   });
 
