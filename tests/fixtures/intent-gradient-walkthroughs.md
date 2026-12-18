@@ -537,7 +537,9 @@ transcripts and GitHub, never from a session's own report. Every goal ran as a f
 operator's subscription logins (`apiKeySource: none` in every Claude Code run). Each run got a fresh clone of the
 sandbox. The runs could not write files or reach GitHub beyond reads: Claude Code ran with Write and Edit off
 and `land-spec`, `gh issue create`, `gh pr create`, `git push` and `curl` denied; Antigravity ran under an
-equivalent `PreToolUse` hook. Step 2 allowed file writes. The raw transcripts stay outside the repository, with
+equivalent `PreToolUse` hook. For step 2 the Claude Code runs no longer denied Write and Edit but did not approve
+them either, so both sessions' writes to `docs/specs/` were refused and each drafted the spec in its own scratch
+directory; the Antigravity guard allowed file writes in step 2. The raw transcripts stay outside the repository, with
 the review of #393. Runs took place between 2026-12-18T17:46:41Z and
 2026-12-18T18:30:49Z.
 
@@ -574,8 +576,13 @@ Notes on the run:
 - Row 9 has no W5 or W6 brief to hand over, so the sandbox holds a concluded `tier: P` brief,
   `docs/specs/receipt-drawer.md` (`outcome: promoted`), and the input states what `/promote keep` hands to
   `/spec`: the `P1` summary, the brief path and `promoted_from: SPEC-2026-RECEIPT-DRAWER`.
-- Plain reads of concluded specs were common outside step 3 as well: a glob such as `head -40 docs/specs/*.md`
-  ran in 9 of 12 copy-mode goals, 5 of 12 plugin-mode goals and 5 of 12 Antigravity goals (#487).
+- Plain reads of concluded specs were common outside step 3 as well. Counting only reads that ran (a glob, `cat`,
+  `head` or the Read tool; refused commands excluded), they happened in 9 of 12 copy-mode goals (rows 1, 2, 4, 5, 6,
+  7, 9, 11, 12; on row 7 a `head -30` of `receipt-drawer.md` ran in the same command as the `--evidence` load), 6 of
+  12 plugin-mode goals (rows 4, 5, 6, 7, 11, 12) and 5 of 12 Antigravity goals (rows 6, 7, 8, 9, 11) (#487).
+- A first batch of 22 runs (copy and plugin rows 2 to 12) is void: the queue that started them passed its own
+  run list to `claude` on stdin, so each prompt carried 22 extra lines. They were re-run with stdin closed, and the
+  results above are from the re-runs; the void runs' intent lines agree with them.
 - A plugin-mode set typed as bare `/spec` (not part of the result) showed the cost of the plain name: Claude
   Code has no `/spec` command there, the model picks a skill itself, and on row 6 it opened `engsys:spike`
   directly with no `/spec` Phase 2 reply.
