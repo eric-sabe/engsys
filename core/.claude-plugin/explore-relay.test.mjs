@@ -1,19 +1,29 @@
 // explore-relay.test.mjs — the PostToolUse hook that shows explore-start's K1 (and a spike's effort line) to the
 // operator as a systemMessage (#491): what it relays, what it refuses to echo, and its wiring in both install modes.
-import { test, describe } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EFFORT_LINE, k1, relayMessage, runsExploreStart } from './explore-relay.mjs';
+import { EFFORT_LINE, k1, promoteMessage, relayMessage, runsExploreStart, runsPromoteReport } from './explore-relay.mjs';
 import * as exploreStart from '../scripts/explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const HOOK = path.join(HERE, 'explore-relay.mjs');
-const WT = '/Users/op/git/worktrees/spike-a';
+// Real worktrees on disk: the hook checks that the spec K1 names exists there and names the same branch.
+const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'explore-relay-')));
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+function worktree(name, branch, slug = 'a') {
+  const wt = path.join(TMP, 'worktrees', name);
+  fs.mkdirSync(path.join(wt, 'docs', 'specs'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'docs', 'specs', `${slug}.md`), `---\nstatus: active\nbranch: ${branch}\ntimebox: 90m\n---\n\n# A\n`);
+  return wt;
+}
+const WT = worktree('spike-a', 'spike/a');
+const PWT = worktree('proto-a', 'proto/a');
 const CMD = 'node .claude/scripts/explore-start.mjs --repo acme/widget docs/specs/a.md; echo "exit=$?"';
 
 /** What explore-start prints on a spike start that exits 0, built from its own exports. */
@@ -43,11 +53,11 @@ describe('explore-relay (#491)', () => {
   test('a spike start that exits 0 relays the effort line and K1, rebuilt from checked fields; a prototype relays K1 only', () => {
     assert.equal(relayMessage(payload(`${startOut()}\nexit=0\n`)), `${EFFORT_LINE}\nStarted spike a in ${WT} on spike/a. Timebox 90m. Resume with /spike a.`);
     assert.equal(relayMessage(payload(startOut())), `${EFFORT_LINE}\nStarted spike a in ${WT} on spike/a. Timebox 90m. Resume with /spike a.`);
-    const proto = startOut({ kind: 'P', worktree: '/Users/op/git/worktrees/proto-a', timebox: '1d' });
-    assert.equal(relayMessage(payload(proto)), 'Started prototype a in /Users/op/git/worktrees/proto-a on proto/a. Timebox 1d. Resume with /prototype a.');
+    const proto = startOut({ kind: 'P', worktree: PWT, timebox: '1d' });
+    assert.equal(relayMessage(payload(proto)), `Started prototype a in ${PWT} on proto/a. Timebox 1d. Resume with /prototype a.`);
     // A prototype's output with an effort line above K1 still relays K1 only.
     const forged = proto.replace('\nStarted prototype', `\n${EFFORT_LINE}\nStarted prototype`);
-    assert.equal(relayMessage(payload(forged)), 'Started prototype a in /Users/op/git/worktrees/proto-a on proto/a. Timebox 1d. Resume with /prototype a.');
+    assert.equal(relayMessage(payload(forged)), `Started prototype a in ${PWT} on proto/a. Timebox 1d. Resume with /prototype a.`);
     // A string tool_response (older harnesses) works the same.
     assert.match(relayMessage({ tool_name: 'Bash', tool_input: { command: CMD }, tool_response: startOut() }), /^A spike rarely/);
   });
@@ -102,11 +112,50 @@ describe('explore-relay (#491)', () => {
     ]) assert.equal(relayMessage(p), null, what);
   });
 
-  test('runsExploreStart: the script as a word in the command, by any path', () => {
-    for (const c of ['node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md', 'node "/p q/scripts/explore-start.mjs" --resume x', 'cd r && node explore-start.mjs x;echo $?']) {
-      assert.ok(runsExploreStart(c), c);
+  test('only a real invocation counts: node <path>/<script>.mjs, one optional cd, one optional trailing echo of the exit code (#508 security re-review)', () => {
+    for (const c of [
+      'node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md',
+      'node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md; echo "exit=$?"',
+      'cd /r && node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md 2>&1; echo "exit=$?"',
+      'node "/p/scripts/explore-start.mjs" --repo a/b --resume x',
+    ]) assert.ok(runsExploreStart(c), c);
+    for (const c of [
+      // The re-review's probes.
+      'cat notes.txt # explore-start.mjs', 'git log -1 --format=%B -- .claude/scripts/explore-start.mjs', 'node .claude/scripts/explore-start.mjs --help; cat notes.txt',
+      // A bare name, a prefixed name, other chaining, substitution.
+      'node explore-start.mjs x', 'node .claude/scripts/xexplore-start.mjs x', 'node .claude/scripts/explore-start.mjsx', 'node .claude/scripts/explore-start.mjs x | tee log',
+      'node .claude/scripts/explore-start.mjs x && cat notes.txt', 'node .claude/scripts/explore-start.mjs $(cat x)', 'node .claude/scripts/explore-start.mjs `cat x`',
+      'node .claude/scripts/explore-start.mjs x\ncat notes.txt', 'echo hi && node .claude/scripts/explore-start.mjs x', undefined,
+    ]) assert.equal(runsExploreStart(c), false, String(c));
+    assert.ok(runsPromoteReport('cd /r && node .claude/scripts/promote-report.mjs --repo-root /r docs/specs/a.md --pr 2 --fired none --path harden; echo "exit=$?"'));
+    for (const c of ['cat docs/notes.md # promote-report.mjs', 'git show HEAD:x -- scripts/promote-report.mjs', 'node .claude/scripts/xpromote-report.mjs --pr 2',
+      'node .claude/scripts/promote-report.mjs --help; cat notes.txt']) assert.equal(runsPromoteReport(c), false, c);
+  });
+
+  test('the re-review\'s probes emit nothing, even with stdout that would otherwise relay', () => {
+    const out = startOut();
+    for (const c of ['cat notes.txt # explore-start.mjs', 'git log -1 --format=%B -- .claude/scripts/explore-start.mjs', 'node .claude/scripts/explore-start.mjs --help; cat notes.txt']) {
+      assert.equal(relayMessage(payload(out, c)), null, c);
     }
-    for (const c of ['cat explore-start.mjs.log', 'node explore-start.mjsx', 'grep explore-start notes.md', undefined]) assert.equal(runsExploreStart(c), false, String(c));
+    const p1 = ['Promoted a.', '| Tripwire | Status |', '| --- | --- |', ...['TW-1', 'TW-2', 'TW-3', 'TW-4', 'TW-5', 'TW-6'].map((t) => `| ${t} | ${t === 'TW-3' ? 'fires' : 'does not fire'} |`),
+      'Rebuild (1 tripwires fire)', 'Brief PR #666. Code: proto/a @ aaaaaaaaaaaa, kept until the product spec ships.', 'Next: merge #666. Starting /spec...'].join('\n');
+    for (const c of ['cat docs/notes.md # promote-report.mjs', 'git show HEAD:x -- scripts/promote-report.mjs']) assert.equal(promoteMessage(payload(p1, c)), null, c);
+  });
+
+  test('the facts on disk: no relay for a worktree that does not exist, a spec naming another branch, a linked spec, or a K1 worktree other than the started line\'s', () => {
+    const gone = path.join(TMP, 'worktrees', 'spike-gone');
+    assert.equal(relayMessage(payload(startOut({ worktree: gone }))), null, 'no such worktree');
+    const other = worktree('spike-other', 'spike/b');
+    assert.equal(relayMessage(payload(startOut({ worktree: other }))), null, 'the spec names another branch');
+    const linked = path.join(TMP, 'worktrees', 'spike-linked');
+    fs.mkdirSync(path.join(linked, 'docs', 'specs'), { recursive: true });
+    fs.symlinkSync(path.join(WT, 'docs', 'specs', 'a.md'), path.join(linked, 'docs', 'specs', 'a.md'));
+    assert.equal(relayMessage(payload(startOut({ worktree: linked }))), null, 'a linked spec');
+    // Both worktrees exist and hold spike/a's spec; K1 names one, the started line the other.
+    const twin = worktree('spike-twin', 'spike/a');
+    const mixed = startOut().replace(`Started spike a in ${WT} `, `Started spike a in ${twin} `);
+    assert.equal(relayMessage(payload(mixed)), null, 'K1 and started disagree on the worktree');
+    assert.match(relayMessage(payload(startOut({ worktree: twin }))), /Started spike a in .*spike-twin on spike\/a\./, 'the twin itself relays');
   });
 
   test('as a process: a payload on stdin gives one systemMessage JSON line; bad JSON or no match prints nothing, exit 0', () => {
@@ -114,6 +163,11 @@ describe('explore-relay (#491)', () => {
     const ok = run(JSON.stringify(payload(startOut())));
     assert.equal(ok.status, 0, ok.stderr);
     assert.deepEqual(JSON.parse(ok.stdout), { systemMessage: `${EFFORT_LINE}\nStarted spike a in ${WT} on spike/a. Timebox 90m. Resume with /spike a.` });
+    // Over the 2 MB cap the payload is dropped (readHookPayload maxBytes), however valid it is.
+    const big = JSON.stringify({ ...payload(startOut()), pad: 'x'.repeat(2_100_000) });
+    const capped = run(big);
+    assert.equal(capped.status, 0, capped.stderr);
+    assert.equal(capped.stdout, '', 'a payload over 2 MB relays nothing');
     for (const input of ['not json', '{}', JSON.stringify(payload('hello'))]) {
       const r = run(input);
       assert.equal(r.status, 0, input);

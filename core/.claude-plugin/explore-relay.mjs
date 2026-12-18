@@ -19,8 +19,18 @@
 // date), and the block printed is rebuilt from those fields. In a headless rerun of W6 step 11 the session went into
 // /spec with no P1, as in the walkthrough.
 //
-// Zero dependencies beyond node: and core/lib/is-main.mjs.
+// Only a real invocation counts (#508 security re-review): `node <path>/explore-start.mjs ...` or
+// `node <path>/promote-report.mjs ...`, optionally after one `cd <dir> &&`, with no later `;`, `&&`, `|`, `#`, backtick,
+// `$(` or newline except one trailing `; echo "exit=$?"`. A command that only mentions the name (a comment, a git log
+// path, `--help; cat notes.txt`) relays nothing. Then the facts are checked on disk: the spec file the block names
+// exists (not a symlink) in the worktree or `--repo-root`, and its frontmatter names the same branch (and, for P1, the
+// same final_sha). A matched command cannot vouch for a spike or prototype that does not exist.
+//
+// Imports: node:fs, node:path, core/lib/is-main.mjs and core/lib/harness-io.mjs (readHookPayload).
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { readHookPayload } from '../lib/harness-io.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
 
 const SLUG = '[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?';
@@ -56,9 +66,42 @@ function fieldsOf(line) {
   return f;
 }
 
-/** True when `command` runs explore-start.mjs (a path ending in scripts/explore-start.mjs, as a word). */
+/**
+ * The parts of a real invocation of `<name>.mjs`: { cd, args } (`cd` the optional leading directory, `args` the
+ * argument text after the script), or null. See the header for what counts.
+ */
+export function invocation(command, name) {
+  const c = String(command ?? '');
+  if (c.length > 4000 || /[\n\r`]|\$\(/.test(c)) return null;
+  const m = new RegExp(`^\\s*(?:cd\\s+("?)([^\\s";&|#]+)\\1\\s*&&\\s*)?node\\s+("?)[^\\s"]*\\/${name}\\.mjs\\3(?=\\s|$)(.*)$`).exec(c);
+  if (!m) return null;
+  const args = m[4].replace(/\s*;\s*echo\s+"?exit=\$\?"?\s*$/, '');
+  if (/[;|#]|&&/.test(args)) return null;
+  return { cd: m[2] ?? null, args };
+}
+
+/** True when `command` is a real invocation of explore-start.mjs. */
 export function runsExploreStart(command) {
-  return /(^|[\s"'\/])explore-start\.mjs(?=$|[\s"';&|])/.test(String(command ?? ''));
+  return invocation(command, 'explore-start') !== null;
+}
+
+/** The frontmatter `key: value` of a regular (not symlinked) spec file, or null; reads at most 256 KB. */
+function specFrontmatter(file) {
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > 262144) return null;
+    const text = fs.readFileSync(file, 'utf8');
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
+    if (!fm) return null;
+    const out = {};
+    for (const line of fm[1].split(/\r?\n/)) {
+      const kv = /^([a-z_]+):\s*(.*?)\s*$/.exec(line);
+      if (kv && !(kv[1] in out)) out[kv[1]] = kv[2];
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -87,6 +130,8 @@ export function relayMessage(input) {
     && branch.endsWith(`/${slug}`) && WORKTREE_RE.test(worktree) && !worktree.split('/').includes('..') && TIMEBOX_RE.test(timebox)
     && f.kind === kind && f.slug === slug && f.branch === branch && f.worktree === worktree && (f.timebox === undefined || f.timebox === timebox);
   if (!ok) return null;
+  // The facts on disk: the worktree holds the spec, and it names this branch.
+  if (specFrontmatter(path.join(worktree, 'docs', 'specs', `${slug}.md`))?.branch !== branch) return null;
   const out = [];
   if (kind === 'spike' && lines[at - 2] === EFFORT_LINE) out.push(EFFORT_LINE);
   out.push(k1(kind, slug, worktree, branch, timebox));
@@ -106,14 +151,15 @@ export function formatP1(r) {
   return [`Promoted ${r.slug}.`, '| Tripwire | Status |', '| --- | --- |', ...rows, verdict, code, next].join('\n');
 }
 
-/** True when `command` runs promote-report.mjs as a word. */
+/** True when `command` is a real invocation of promote-report.mjs. */
 export function runsPromoteReport(command) {
-  return /(^|[\s"'\/])promote-report\.mjs(?=$|[\s"';&|])/.test(String(command ?? ''));
+  return invocation(command, 'promote-report') !== null;
 }
 
 /** The P1 or P1b block rebuilt from promote-report.mjs's stdout, or null unless every line parses and agrees. */
 export function promoteMessage(input) {
-  if (input?.tool_name !== 'Bash' || !runsPromoteReport(input?.tool_input?.command)) return null;
+  const call = input?.tool_name === 'Bash' ? invocation(input?.tool_input?.command, 'promote-report') : null;
+  if (!call) return null;
   const resp = input.tool_response;
   const stdout = typeof resp === 'string' ? resp : resp?.stdout;
   if (typeof stdout !== 'string' || stdout.length > 20000) return null;
@@ -140,17 +186,20 @@ export function promoteMessage(input) {
   const [, pr, branch, sha, deletable = null] = m;
   if (!BRANCH_RE.test(branch) || !branch.endsWith(`/${slug}`) || !branch.startsWith(p1b ? 'spike/' : 'proto/')) return null;
   const rebuilt = formatP1({ slug, fired, path: route, pr, branch, sha, deletable });
-  return rebuilt === lines.join('\n') ? rebuilt : null;
+  if (rebuilt !== lines.join('\n')) return null;
+  // The facts on disk: --repo-root (against the `cd` directory and the session's cwd) holds the concluded spec, with
+  // this branch and a final_sha this block's sha begins.
+  const root = /(?:^|\s)--repo-root(?:\s+|=)("?)([^\s"]+)\1(?=\s|$)/.exec(call.args)?.[2];
+  if (!root) return null;
+  const base = path.resolve(typeof input.cwd === 'string' ? input.cwd : process.cwd(), call.cd ?? '.');
+  const fm = specFrontmatter(path.join(path.resolve(base, root), 'docs', 'specs', `${slug}.md`));
+  if (!fm || fm.branch !== branch || fm.status !== 'concluded' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(fm.final_sha ?? '') || !fm.final_sha.startsWith(sha)) return null;
+  return rebuilt;
 }
 
 async function main() {
-  let raw = '';
-  for await (const c of process.stdin) {
-    raw += c;
-    if (raw.length > 2_000_000) return;
-  }
-  let input;
-  try { input = JSON.parse(raw); } catch { return; }
+  const input = await readHookPayload(process.stdin, { timeoutMs: 3000, maxBytes: 2_000_000 });
+  if (!input) return;
   const message = relayMessage(input) ?? promoteMessage(input);
   if (message) process.stdout.write(`${JSON.stringify({ systemMessage: message })}\n`);
 }
