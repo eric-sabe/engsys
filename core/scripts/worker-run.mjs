@@ -1177,12 +1177,23 @@ const runMs = Date.now() - runStarted;
 const runFailed = !run || run.ok !== true || run.status !== 0 || Boolean(run.signal);
 const timedOut = contained.timedOut === true || (runFailed && runMs >= timeoutSec * 1000);
 
-// Token usage by billing class (engsys#450), when the adapter reports it. Only the six known fields are kept, each a
-// finite number or null, so an adapter's result cannot put other keys or large values into the log row.
-const USAGE_KEYS = ['input', 'cache_write', 'cache_read', 'output', 'cost_usd', 'turns'];
+// Token usage by billing class (engsys#450), when the adapter reports it. Only the six known fields are kept, so an
+// adapter's result cannot put other keys or large values into the log row: token counts and turns as non-negative
+// integers, cost_usd as a non-negative number, anything else null. cost_usd is the claude CLI's price for the model
+// from Anthropic's API price table: on a subscription (OAuth) login it is the equivalent API price, not a charge, and
+// for a provider that remaps the CLI to another vendor's model (deepseek) it prices the wrong model. So it is kept for
+// the anthropic provider only, and logged as null for every other.
+const USAGE_COUNTS = ['input', 'cache_write', 'cache_read', 'output', 'turns'];
+const PRICES_OWN_MODEL = new Set(['anthropic']);
 const usage =
 	run && typeof run.usage === 'object' && run.usage !== null
-		? Object.fromEntries(USAGE_KEYS.map((k) => [k, typeof run.usage[k] === 'number' && Number.isFinite(run.usage[k]) ? run.usage[k] : null]))
+		? {
+				...Object.fromEntries(USAGE_COUNTS.map((k) => [k, Number.isSafeInteger(run.usage[k]) && run.usage[k] >= 0 ? run.usage[k] : null])),
+				cost_usd:
+					PRICES_OWN_MODEL.has(provider) && typeof run.usage.cost_usd === 'number' && Number.isFinite(run.usage.cost_usd) && run.usage.cost_usd >= 0
+						? run.usage.cost_usd
+						: null,
+			}
 		: null;
 
 function logRun(exit, extra = {}) {
