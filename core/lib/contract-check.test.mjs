@@ -1473,7 +1473,7 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     }
   });
 
-  it('#496: a bug on the spec route needs its number in the cited spec\'s issues: list; with no number it is unchecked, and says so', () => {
+  it('CT-IG-79 (#496): a bug on the spec route needs its number in the cited spec\'s issues: list; with no number it is unchecked, and says so', () => {
     const sb = sandbox();
     try {
       // feat.md at the base has no issues: list.

@@ -133,6 +133,8 @@ const OWNERS = {
   G5: 'core/scripts/start-gate.mjs',
   // G6 with its bugs-phase clause (` If it is a bug, run /file-issue #<n>.`), which start-gate.mjs prints from P6 on.
   G6: 'core/scripts/start-gate.mjs',
+  // #496: contract-check decides G7 (bug_spec_not_cited); start-gate relays its words.
+  G7: 'core/lib/contract-check.mjs',
   R1: 'core/workflows/spec-workflow.md',
   F1: 'core/commands/file-issue.md',
   F2: 'core/commands/file-issue.md',
@@ -544,6 +546,11 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.doesNotMatch(src, /verifyContract\(\{[^}]*issueBodies/s, 'no body-only call');
     assert.match(src, /start-gate\.mjs \$\{n\} --repo/);
     assert.match(src, /issue_json_missing/, 'an absent file has its own status (review G#8), not issue_json_required');
+    // #496 (CT-IG-79): the issue numbers go to the check, so a cited spec's issues: is checked, and warnings are shown.
+    assert.match(src, /verifyContract\(\{[^}]*issueContracts,\s*issueNumbers,/s);
+    assert.match(src, /issueNumbers\.push\(n\)/);
+    assert.match(src, /contract-check warnings: \$\{cc\.warnings\.join/);
+    assert.match(read('core/scripts/spec-gate-report.mjs'), /verifyContract\(\{[^}]*issueContracts: contracts, issueNumbers: numbers,/s);
   });
 
   it('CT-IG-29: /implement-issue runs start-gate.mjs before the first worktree step and stops on any non-zero exit', () => {
@@ -862,12 +869,13 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     const t = slashSpec();
     assert.match(t, /or as Tier M when it is a bug \(`track: bug` in the trusted meta\), the route `G5` and `F2` name/);
     // #514 review: the exact steps, so no board, no issue filing and no Jody pass come with the route.
-    assert.match(t, /A bug that sizes M runs only these Tier M steps on this issue: Phase 3 with `spec-mini\.md\.tmpl`, `issues: \[<n>\]` and the files the fix may touch in `## Change`; Phase 4B and 4C, plus Otto on `TW-5` or Aaron on `TW-6`; Phase 6 without the board and issue checks \(no 4A, 4D to 4G or Phase 5, and no issue filed\); `land-spec\.mjs` once; then steps 4 and 5, whose comment keeps `track: bug`/);
+    assert.match(t, /A bug that sizes M runs only these Tier M steps on this issue: Phase 3 with `spec-mini\.md\.tmpl`, `issues: \[<n>\]` and the files the fix may touch in `## Change`; Phase 4B and 4C, plus Otto on `TW-5` or Aaron on `TW-6`, then 4E for their findings \(fold the required changes into the spec, and do not go on while a security-required change is unresolved\); Phase 6 without the board and issue checks \(no 4A, 4D, 4F, 4G or Phase 5, and no issue filed\); `land-spec\.mjs` once; then steps 4 and 5, whose comment keeps `track: bug`/);
     assert.match(t, /The start gate accepts the bug once that spec merges and lists `<n>` in `issues:`/);
     assert.match(t, /\(`track`, `depends_on`, `risk`, `needs_judgment`; with `meta: none`, `track: feature`/);
     assert.match(t, /`touches` are its Change section's files/);
     assert.match(t, /Then print `R1` \(with `Tier M` for a bug's Tier M spec\)/);
-    assert.match(t, /leaves `G4` \(`G5` for a bug\); re-running `\/spec #<n>` is safe: when a spec whose `issues:` lists `<n>` is already on the default branch or in an open spec PR, it writes nothing and only shows and posts the comment/);
+    // #514 re-review: an open spec PR is reused only when an operator or the fleet identity opened it.
+    assert.match(t, /leaves `G4` \(`G5` for a bug\); re-running `\/spec #<n>` is safe: when a spec whose `issues:` lists `<n>` is already on the default branch, or in an open spec PR whose author \(`gh pr view <p> -R <owner\/name> --json author`\) is an operator or the fleet identity as the start gate decides trust, it writes nothing and only shows and posts the comment\. A spec PR by anyone else is not reused: the steps run as usual\./);
     // The mini-spec carries the file list the comment's touches come from.
     assert.deepEqual(headingsOf(read('core/templates/spec-mini.md.tmpl')).slice(0, 2), ['Goal & Scope', 'Change']);
     const cmd = read(SPEC_CMD).split('\n').find((l) => l.startsWith('4. **`/spec #<n>'));

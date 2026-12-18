@@ -1501,7 +1501,7 @@ export function verifyContract({
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
       for (const r of refs) {
         strictRefs.add(r);
-        if (meta.track === 'bug') bugRefOwners.set(r, [...(bugRefOwners.get(r) ?? []), { label, num: m.num ?? null }]);
+        if (meta.track === 'bug') bugRefOwners.set(r, [...(bugRefOwners.get(r) ?? []), { num: m.num ?? null }]);
         try {
           const sp = lexicalSpecPath(parseSpecRef(r).specPath);
           if (!implicitTouches.includes(sp)) implicitTouches.push(sp);
@@ -1614,13 +1614,13 @@ export function verifyContract({
       const text = readSpec(start || strictRefs.has(ref) ? source : head, specPath);
       // #496: a bug on the spec route builds only from a spec written for it, so the cited spec's `issues:` (read at the
       // base) must list the bug's number. A caller that passes no number cannot be checked, and says so.
-      for (const { label, num } of bugRefOwners.get(ref) ?? []) {
+      for (const { num } of bugRefOwners.get(ref) ?? []) {
         const listed = parseSpecFrontmatter(text).frontmatter.issues;
         if (num === null) {
           if (!warnings.includes('spec_issues_unchecked')) warnings.push('spec_issues_unchecked');
         } else if (!(Array.isArray(listed) && listed.some((x) => String(x).trim() === String(num)))) {
           bugSpecNotCited = true;
-          fail('bug_spec_not_cited', `#${num} is a bug citing ${specPath}, whose issues: list does not name #${num}; a bug builds only from a spec written for it (${label}). Run /spec #${num}.`);
+          fail('bug_spec_not_cited', `#${num} is a bug citing ${specPath}, whose issues: list does not name #${num}; a bug builds only from a spec written for it. Run /spec #${num}.`);
         }
       }
       if (start) continue; // presence only

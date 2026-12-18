@@ -370,12 +370,13 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `G4` | Start gate exit 7 | `#<n> has no spec. Run /spec #<n>.` |
 | `G5` | Start gate exit 8 | `#<n> touches <path>: a bug spec cannot cover it. Run /spec #<n> to write a Tier M spec on this issue.` |
 | `G6` | Start gate exit 9 | `#<n> has no trusted engsys meta. Run /spec #<n>.` The bugs phase appends ` If it is a bug, run /file-issue #<n>.` |
+| `G7` | Start gate exit 1, `bug_spec_not_cited` | `#<n> is a bug citing <path>, whose issues: list does not name #<n>; a bug builds only from a spec written for it. Run /spec #<n>.` |
 | `M1` | Preflight bounce, contained head | `This PR can never merge (NA-IG-2): land the spec with land-spec, or /promote.` |
 
 **Who prints what.** Scripts print the messages they can decide, so they are tested: `explore-start.mjs`
 prints `C1` to `C3` and `K5`; `spec-slice.mjs` prints `T1` to `T4` and `S1`; `start-gate.mjs` prints `G1`
-to `G6`; `mm-preflight.sh` carries `M1`. The command prose prints the rest (`A1`, `K0` to `K4`, `P1` to
-`P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
+to `G6`, and relays `G7` from `contract-check.mjs`; `mm-preflight.sh` carries `M1`. The command prose
+prints the rest (`A1`, `K0` to `K4`, `P1` to `P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
 `spec/<slug>` (or `spec/<fleet>/<slug>`), with the slug taken from the issue's `spec_refs` path.
 
 ### 10. Acceptance criteria (operator's view)
@@ -621,6 +622,7 @@ function requiredSpec(meta): Requirement {
 | :--- | :--- | :--- | :--- |
 | 0 | ok (may carry a `legacy_meta` warning) | both | |
 | 1 | any existing failure (`undeclared_touches`, `malformed_issue_meta`, ...), plus `spec_not_shipped`, `regression_test_missing`, `invalid_spec_path` | pr | |
+| 1 | `bug_spec_not_cited` | start, pr | A bug on the spec route cites a spec whose `issues:`, read at the base, does not list it (#496) |
 | 5 | `spec_not_on_base` | start, pr | A cited spec is absent at the base ref |
 | 6 | `bug_spec_missing` | start, pr | `track: bug`, no `spec_refs`, no trusted bug spec |
 | 7 | `spec_missing` | start, pr | `schema: 2`, not a bug, empty `spec_refs` |
@@ -1182,6 +1184,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-76` | P11 | `/prototype` and `/promote` artifacts and release (AC 1) | `prototype.md`, `promote.md`, `explore-workflow.md`, `nyx.md`, `docs/specs/engsys-sdd-upgrade.md`, `package.json` and plugin manifests, the CT-IG-11 map, selftest | Both descriptions are exactly as in Product § 1 (`/promote` included); no `model:`; ≤ 40 lines; `## Prototype` and `## Promote` once each; `nyx.md` writes `tmp/nyx-promote-<slug>.md` with `NYX-VERDICT: PASS \| FINDINGS` and `### Security review at promote (Nyx)`; `NA-SDD-3` amendment verbatim; version `2.4.0` (`build-plugins --check`); the catalog map is complete; selftest finds `prototype` and `promote` | Auto · `tests/intent-gradient.test.mjs`, `lib/selftest.js` |
 | `CT-IG-77` | P11 | Harden-in-place lands no contained commit (NA-IG-3) | `proto/x` with 3 commits and one marker; a product branch cut from the default branch that takes the files with `git --literal-pathspecs checkout <final_sha> -- <paths>`; a deletion of `src/[id].ts` beside `src/i.ts` and `src/d.ts` with `git --literal-pathspecs rm -- <paths>`, and with a plain `git rm` as the control; the guard and the preflight ancestry check run on it before and after the marker is removed | No commit of the `proto/x` range is an ancestor of the head; ancestry passes; the guard fails while the marker remains and passes once it is removed; the literal removal deletes only `src/[id].ts`, the plain one all three | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 6b, `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
 | `CT-IG-78` | P11 | Prototype, promote and spike `go` end to end (AC 7, 9 to 12, 16) | Sandbox: `/prototype` with a marker added and later removed; timebox `T3`, extend, `T4`; `/promote` with nothing to promote; two unclear verdicts; `/promote` on a `no-go` spike; keep with a dirty worktree; kill with a dirty worktree; keep where the brief lists a TW-3 obligation and the diff changes only a lockfile; a `go` spike, then `/promote`; prune `--apply` | Ledger has both rows; `T3` then `T4`; `P5` and `P6` with no writes; `P7`; `P8`; kill concludes in one question; keep shows the tripwire table and rebuild before `/spec`, Nyx is dispatched, harden is not offered; `K2`'s `Next:` works; the branch is kept until the brief is on the default branch | Manual W6 · `tests/fixtures/intent-gradient-walkthroughs.md` |
+| `CT-IG-79` | #496 | A bug on the spec route builds only from a spec written for it | `schema: 2`, `track: bug`, `spec_refs` to a spec at the base whose `issues:` is `[99]`, at the start and pr phases; the branch adding 12 to that list; a feature citing the same spec; a caller with no issue number | exit 1 `bug_spec_not_cited` with `G7` at both phases, still 1 after the branch edit (the list is read at the base); 0; 0 with the warning `spec_issues_unchecked` | Auto · `core/scripts/start-gate.test.mjs`, `core/lib/contract-check.test.mjs` |
 
 ### Anchor coverage
 
