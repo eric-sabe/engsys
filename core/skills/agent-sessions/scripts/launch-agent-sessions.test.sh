@@ -183,7 +183,76 @@ for m in claude-opus-4-8 claude-opus-4.8 'CLAUDE-OPUS-4-8[1m]' security; do
   if [ "$trc" -ne 0 ] && [ -z "$out" ]; then ok "agy translate: --model $m fails, nothing mapped"; else no "agy translate: --model $m" "rc=$trc out=$out"; fi
 done
 set +e; out="$(translate_antigravity_flags "--model opus" 2>/dev/null)"; trc=$?; set -e
-[ "$trc" -eq 0 ] && [ "$out" = "--model gemini-4-argon" ] && ok "agy translate: opus → gemini-4-argon (positive control)" || no "agy translate opus" "rc=$trc out=$out"
+[ "$trc" -eq 0 ] && [ "$out" = "--model gemini-4-neon-high" ] && ok "agy translate: opus to gemini-4-neon-high (positive control)" || no "agy translate opus" "rc=$trc out=$out"
+
+echo "the Antigravity adapter maps tiers from antigravity-models.conf and writes --effort into the id (engsys#486)"
+# agy ids end in their effort level, and agy refuses an id beside a different --effort (agy 1.6.0).
+agy_tr() { # agy_tr <label> <flags> <expected output>
+  local got rc
+  set +e; got="$(translate_antigravity_flags "$2" 2>/dev/null)"; rc=$?; set -e
+  if [ "$rc" -eq 0 ] && [ "$got" = "$3" ]; then ok "agy translate: $1"; else no "agy translate: $1" "rc=$rc out=$got want=$3"; fi
+}
+agy_warn() { # agy_warn <label> <flags> <expected output> <text the stderr warning must hold>
+  local got err rc
+  set +e; got="$(translate_antigravity_flags "$2" 2>"$T/agy-warn.err")"; rc=$?; set -e
+  err="$(cat "$T/agy-warn.err")"
+  if [ "$rc" -eq 0 ] && [ "$got" = "$3" ] && [ "${err#*"$4"}" != "$err" ] && [ "$(printf '%s\n' "$err" | grep -c .)" -eq 1 ]; then
+    ok "agy translate: $1"
+  else no "agy translate: $1" "rc=$rc out=$got want=$3 err=$err"; fi
+}
+agy_tr "pro to the judgement id" "--model pro" "--model gemini-4-neon-high"
+agy_tr "sonnet to the execution id" "--model sonnet" "--model gemini-4-neon-medium"
+agy_tr "fable to the escalation id" "--model fable" "--model gemini-4-neon-xhigh"
+agy_tr "haiku to the fast id" "--model haiku" "--model gemini-helium-low"
+agy_tr "flash to the fast id" "--model flash" "--model gemini-helium-low"
+agy_tr "claude-sonnet-* to the execution id" "--model claude-sonnet-5-5" "--model gemini-4-neon-medium"
+agy_tr "claude-haiku-* to the fast id" "--model claude-haiku-5-5" "--model gemini-helium-low"
+agy_tr "claude-fable-* to the escalation id" "--model claude-fable-5-2" "--model gemini-4-neon-xhigh"
+agy_tr "claude-opus-* to the judgement id" "--model claude-opus-5-5" "--model gemini-4-neon-high"
+agy_tr "an agy Claude id (with a level) passes as written" "--model claude-sonnet-5-5-medium" "--model claude-sonnet-5-5-medium"
+agy_tr "…and takes a level its family lists" "--model claude-sonnet-5-5-medium --effort high" "--model claude-sonnet-5-5-high"
+agy_tr "--effort replaces the id's level and is not passed on" "--model opus --effort medium" "--model gemini-4-neon-medium"
+agy_tr "…also when --effort comes first" "--effort low --model opus" "--model gemini-4-neon-low"
+agy_tr "--effort max becomes xhigh for a family that has xhigh" "--model opus --effort max" "--model gemini-4-neon-xhigh"
+agy_tr "a listed family's id takes a level it lists" "--model gemini-4-carbon-high --effort low" "--model gemini-4-carbon-low"
+agy_tr "a bare listed family takes the level" "--model gemini-4-neon --effort high --remote-control" "--model gemini-4-neon-high --remote-control"
+agy_warn "a level the family lacks leaves the id as written, with one warning" "--model gemini-4-carbon-high --effort max" "--model gemini-4-carbon-high" "no 'max' effort for gemini-4-carbon"
+agy_warn "…as does max for a family with no xhigh" "--model claude-opus-5-5-high --effort max" "--model claude-opus-5-5-high" "no 'max' effort for claude-opus-5-5"
+agy_warn "an unlisted id with a level keeps it and drops --effort, with one warning" "--model gemini-9-zinc-high --effort low" "--model gemini-9-zinc-high" "--effort low is dropped"
+agy_tr "…with no warning when the levels agree" "--model gemini-9-zinc-high --effort high" "--model gemini-9-zinc-high"
+agy_tr "an unlisted id with no level keeps --effort as given, max included" "--model gemini-9-zinc --effort max --remote-control" "--model gemini-9-zinc --remote-control --effort max"
+agy_tr "--effort with no --model is passed on" "--effort high" "--effort high"
+agy_tr "…max becomes xhigh, for agy's default family (the map's default line)" "--effort max --remote-control" "--remote-control --effort xhigh"
+agy_tr "--model inherit names no model" "--model inherit --effort high" "--effort high"
+agy_tr "…and takes the default family's levels too" "--model inherit --effort max" "--effort xhigh"
+# The adapter's reader and render.js's parser agree on every tier, through harness_translate_flags.
+agy_alias() { case "$1" in judgement) echo opus ;; execution) echo sonnet ;; escalation) echo fable ;; fast) echo haiku ;; esac; }
+agy_parity() { # agy_parity <label> <dir holding antigravity.sh and antigravity-models.conf>
+  local t got want
+  for t in judgement execution escalation fast; do
+    want="$(node -e 'const r=require(process.argv[1]);const fs=require("fs");process.stdout.write(r.parseAntigravityModels(fs.readFileSync(process.argv[2],"utf8"))[process.argv[3]])' "$HERE/../../../../lib/render.js" "$2/antigravity-models.conf" "$t")"
+    got="$( . "$2/antigravity.sh"; harness_translate_flags "--model $(agy_alias "$t")" 2>&1)" || got="failed: $got"
+    if [ -n "$want" ] && [ "$got" = "--model $want" ]; then ok "agy models ($1): the adapter and render.js agree on $t ($want)"; else no "agy models ($1): $t" "adapter=$got render=$want"; fi
+  done
+}
+agy_parity "shipped map" "$HERE/lib/harness"
+AGY_ODD="$T/agy-odd"; mkdir -p "$AGY_ODD"
+cp "$HERE/lib/harness/antigravity.sh" "$AGY_ODD/antigravity.sh"
+# CRLF line ends, comments after the ids, tabs, and no newline at the end
+printf 'judgement gemini-4-carbon-high # a comment\r\nexecution\tgemini-4-carbon-medium\r\n# only a comment\r\nescalation gemini-4-carbon-low\r\nlevels gemini-4-carbon low medium high\r\nfast gemini-4-hydrogen-low\r\nlevels gemini-4-hydrogen low high' >"$AGY_ODD/antigravity-models.conf"
+agy_parity "CRLF, inline comments, no final newline" "$AGY_ODD"
+set +e; out="$( . "$AGY_ODD/antigravity.sh"; harness_translate_flags "--model gemini-4-hydrogen --effort high" 2>&1)"; set -e
+if [ "$out" = "--model gemini-4-hydrogen-high" ]; then ok "agy translate: the map's last line, with no newline, is read (its levels apply)"; else no "agy translate: unterminated last line" "out=$out"; fi
+printf 'judgement gemini-4-neon-high;rm\nexecution gemini-4-neon-medium\nescalation gemini-4-neon-xhigh\nfast gemini-helium-low\nlevels gemini-4-neon low medium high xhigh\nlevels gemini-helium low\n' >"$AGY_ODD/antigravity-models.conf"
+set +e; out="$( . "$AGY_ODD/antigravity.sh"; harness_translate_flags "--model sonnet" 2>&1)"; trc=$?; set -e
+if [ "$trc" -ne 0 ] && [ "${out#*character outside}" != "$out" ]; then ok "agy translate: a map value with a character outside A-Z a-z 0-9 . _ - fails"; else no "agy translate: bad map value" "rc=$trc out=$out"; fi
+printf 'judgement x;y\nexecution gemini-4-neon-medium\nescalation gemini-4-neon-xhigh\nfast gemini-helium-low\nlevels gemini-4-neon low medium high xhigh\nlevels gemini-helium low\n' >"$AGY_ODD/antigravity-models.conf"
+set +e; out="$(node -e 'const r=require(process.argv[1]);try{r.parseAntigravityModels(require("fs").readFileSync(process.argv[2],"utf8"))}catch(e){console.log(e.message);process.exit(1)}' "$HERE/../../../../lib/render.js" "$AGY_ODD/antigravity-models.conf")"; trc=$?; set -e
+if [ "$trc" -ne 0 ] && [ "${out#*"'x;y' has a character outside"}" != "$out" ]; then ok "render.js: a map value with a character outside A-Z a-z 0-9 . _ - is refused, by the character check"; else no "render.js: bad map value" "rc=$trc out=$out"; fi
+AGY_NOMAP="$T/agy-nomap"; mkdir -p "$AGY_NOMAP"
+cp "$HERE/lib/harness/antigravity.sh" "$AGY_NOMAP/antigravity.sh"
+set +e; out="$( . "$AGY_NOMAP/antigravity.sh"; harness_translate_flags "--model opus" 2>&1)"; trc=$?; set -e
+if [ "$trc" -ne 0 ] && [ "${out#*model map not found}" != "$out" ]; then ok "agy translate: a missing model map fails, naming the file"; else no "agy translate: missing map" "rc=$trc out=$out"; fi
 
 echo "copilot flag translation (interactive line)"
 run copilot "$BUILD"
@@ -253,7 +322,8 @@ echo "antigravity flag translation and the remote-control daemon"
 run antigravity "$BUILD"
 [ "$rc" -eq 0 ] && ok "antigravity: interactive line launches" || no "antigravity: interactive line launches" "$err"
 lacks "antigravity: positional workdir is not passed to agy (#279)" "$acts" "agy $W"
-has "antigravity: --model opus → gemini-4-argon, --effort and --remote-control forwarded" "$acts" "--model gemini-4-argon --effort medium --remote-control"
+has "antigravity: --model opus at --effort medium runs gemini-4-neon-medium, --remote-control forwarded" "$acts" "--model gemini-4-neon-medium --remote-control"
+lacks "antigravity: --effort is not passed beside an id that carries it (#486)" "$acts" "--effort"
 has "antigravity: --remote-control-name sets session display name (#283)" "$acts" "--remote-control-name acme-build"
 lacks "antigravity: daemon is not started by default" "$acts" "agy-rc"
 run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=0
@@ -266,7 +336,7 @@ run antigravity "$BUILD" AGY_REMOTE_CONTROL_AUTOSTART=1 FAKE_AGY_RC_STATUS=runni
 lacks "antigravity: …nor does a running daemon whose status runs on for 20,000 lines (engsys#385)" "$acts" "agy-rc remote-control start"
 run antigravity "acme-build|$W||--model haiku" AGY_REMOTE_CONTROL_AUTOSTART=1
 lacks "antigravity: opt-in alone, with no --remote-control session, starts nothing" "$acts" "agy-rc remote-control start"
-has "antigravity: haiku → gemini-3.8-flash" "$acts" "--model gemini-3.8-flash"
+has "antigravity: haiku to gemini-helium-low" "$acts" "--model gemini-helium-low"
 lacks "antigravity: --remote-control-name is omitted when --remote-control is not active (#283)" "$acts" "--remote-control-name"
 run antigravity "acme-build|$W||--model haiku" AGY_REMOTE_CONTROL=1
 has "antigravity: AGY_REMOTE_CONTROL=1 enables --remote-control and --remote-control-name (#283)" "$acts" "--remote-control --remote-control-name acme-build"
