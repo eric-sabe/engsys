@@ -220,22 +220,52 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
     }
   });
 
-  test('CT-IG-60 (#491): K1 is printed only on a start that exits 0: not on a refusal, a K5 push failure or a resume', () => {
-    withSandbox((sb) => {
-      sb.write('docs/specs/a.md', spec({ extra: ['started_at: 2026-12-01T00:00:00Z'] }));
-      const refused = sb.start();
-      assert.notEqual(refused.code, 0);
-      assert.doesNotMatch(refused.stdout + refused.stderr, /^Started /m);
-      sb.write('docs/specs/a.md', spec());
-      sb.writable(false);
-      const k5run = sb.start();
-      assert.equal(k5run.code, 5, k5run.stderr);
-      assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |rarely needs high reasoning effort/m);
-      sb.writable(true);
-      const resumed = sb.resume('a');
-      assert.equal(resumed.code, 0, resumed.stderr);
-      assert.doesNotMatch(resumed.stdout, /^Started |rarely needs high reasoning effort/m);
-    });
+  test('CT-IG-60 (#491): the effort line is worded as the workflow relays it', () => {
+    assert.equal(EFFORT_LINE, 'A spike rarely needs high reasoning effort: you may lower it for this session now.');
+  });
+
+  test('CT-IG-60 (#491): K1 is printed on a start that exits 0 and on the --resume that finishes a K5 start; never on a refusal, a K5 failure or a resume of a pushed branch', () => {
+    for (const [tier, prefix, cmd, word, timebox] of [['X', 'spike', 'spike', 'spike', '90m'], ['P', 'proto', 'prototype', 'prototype', '1d']]) {
+      withSandbox((sb) => {
+        sb.write('docs/specs/a.md', spec({ tier, extra: ['started_at: 2026-12-01T00:00:00Z'] }));
+        const refused = sb.start();
+        assert.notEqual(refused.code, 0);
+        assert.doesNotMatch(refused.stdout + refused.stderr, /^Started |reasoning effort/m);
+        sb.write('docs/specs/a.md', spec({ tier }));
+        sb.writable(false);
+        const k5run = sb.start();
+        assert.equal(k5run.code, 5, k5run.stderr);
+        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort/m);
+        sb.writable(true);
+        // The resume that retries the K5 push finishes the start: effort line (a spike only), K1, then `resumed`.
+        const finished = sb.resume('a');
+        assert.equal(finished.code, 0, finished.stderr);
+        const lines = finished.stdout.trim().split('\n');
+        assert.match(lines.at(-1), new RegExp(`^resumed kind=${word} slug=a `));
+        assert.equal(lines.at(-2), `Started ${word} a in ${sb.wt(`${prefix}-a`)} on ${prefix}/a. Timebox ${timebox}. Resume with /${cmd} a.`);
+        assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0);
+        if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
+        // A resume of the pushed branch stays silent.
+        const again = sb.resume('a');
+        assert.equal(again.code, 0, again.stderr);
+        assert.doesNotMatch(again.stdout, /^Started |reasoning effort/m);
+      });
+    }
+  });
+
+  test('CT-IG-61 (#491 review): a spec with no timebox, or one that is not <n>m, <n>h or <n>d, is refused with nothing left behind', () => {
+    for (const bad of [null, 'soon', '90']) {
+      withSandbox((sb) => {
+        const text = spec().replace('timebox: 90m\n', bad === null ? '' : `timebox: ${bad}\n`);
+        assert.equal(text.includes('timebox: 90m'), false);
+        sb.write('docs/specs/a.md', text);
+        const r = sb.start();
+        assert.equal(r.code, 1, `${bad}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, /^invalid_timebox: timebox: .* must match/m);
+        assert.doesNotMatch(r.stdout, /Timebox undefined|^Started /m);
+        assertNothingLeft(sb);
+      });
+    }
   });
 
   test('CT-IG-60: tier P gives worktree proto-a on proto/a with `spec(a): open prototype spec`', () => {

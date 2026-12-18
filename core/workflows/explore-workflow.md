@@ -39,10 +39,10 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
    `branch: spike/<slug>`, `timebox: 90m` unless the operator named one. Never write `started_at` or
    `containment`. Quote external text only in a fenced `text` block headed `source: <url or #n>`, at most 20 lines.
 2. Start: run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md`. **No edit
-   other than the spec before it exits 0.** Exit 5 printed `K5`: stop; `/spike <slug>` retries the push once access
-   is fixed. Any other non-zero exit: relay it and stop. On exit 0, **your first reply text, before any other tool
-   call, relays the `C1`, `C2` and `C3` lines it printed, its effort line (spikes only) and `K1`** (`Started ...`,
-   the line before `started kind=...`), verbatim.
+   other than the spec before it exits 0.** Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop;
+   `/spike <slug>` retries the push once access is fixed. Any other non-zero exit: relay it and stop. **Once it exits
+   0, your next reply text, before any other tool call, relays the `C1` to `C3` lines it printed, its effort line
+   (spikes only) and `K1`** (`Started ...`, the line before `started kind=...`), verbatim.
 3. Explore in the worktree. Work only in `<worktree>`. **Checkpoint** at every change of approach, before every
    reply to the operator, and at least every 10 tool calls:
    1. append one line to `## Log`: `<UTC time> tried X -> result -> next` (the time from `date -u +%H:%MZ`);
@@ -98,7 +98,7 @@ exploring at once, relay that line, and wait. The operator replies:
 
 1. Run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> --resume <slug>`. It refuses, naming them,
    a branch that changed control paths (NA-IG-8) before anything is checked out; relay that and stop. If the first
-   push had failed (`K5`), it retries that push.
+   push had failed (`K5`), it retries that push, then prints `K1` (and a spike's effort line): relay them as in step 2.
 2. Re-read the spec in the worktree it names. `## Log` and `## Next step` are the resume point, never the chat or a
    summary. Carry on from `## Next step` with the checkpoint rule.
 
@@ -146,10 +146,10 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
    merge base and the `secret-scan.yml` run on the tip. Copy `tmp/nyx-promote-<slug>.md` (in the operator's checkout, never the worktree) into `## Outcome` as `### Security review at promote (Nyx)` with `reviewed_sha: <tip>`.
 4. Rebuild (any tripwire, or `FINDINGS`) is normal `/spec` work with the prototype as reference. Harden in place needs zero tripwires, a clean secret scan of the range, and no control path, credential file or floor suspect.
 5. Put the tripwire table and the path in `## Outcome`, set `status: concluded` and `outcome: promoted`, run `land-spec.mjs ... --from <branch>`.
-6. **Print `P1` as reply text before any `/spec` tool call (the Skill tool included), for a `go` spike too** (`#<p>` is then its spec PR):
-   `Promoted <slug>.` / the tripwire table / `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` /
-   `Brief PR #<p>. Code: <branch> @ <sha>, kept until the product spec ships.` / `Next: merge #<p>. Starting /spec...`
-7. Start `/spec` here, only after `P1`: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
+6. **Print `P1` as reply text before any `/spec` tool call (the Skill tool included)**: `Promoted <slug>.` / the tripwire table /
+   `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` / `Brief PR #<p>. Code: <branch> @ <sha>, kept until the product spec ships.` / `Next: merge #<p>. Starting /spec...`
+   A `go` spike's spec PR is merged already, so it prints `P1b` the same way: `P1` with `Spike spec #<p> is merged. Code: <branch> @ <sha>, deletable after <date>.` (`<date>` as for `K2`) / `Next: Starting /spec...` as its last two lines.
+7. Start `/spec` here, only after `P1` or `P1b`: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
 
 **Harden in place lands no contained commit (NA-IG-3).** Isabelle's `agent/<n>-<slug>`, cut from the default branch, takes files with
 `git --literal-pathspecs checkout <final_sha> -- <paths>` as new commits (`git --literal-pathspecs rm -- <paths>` for deleted ones), never a merge, rebase or cherry-pick of `<branch>`. Its PR fails the guard while any `PROTO(<slug>):` marker remains.
