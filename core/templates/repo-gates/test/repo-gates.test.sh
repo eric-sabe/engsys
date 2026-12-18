@@ -2088,9 +2088,9 @@ echo "7b. every history walk that turns off replace refs also turns off the comm
 # any value but true, yes or on, the empty value and a bare key included) must turn off the commit-graph in the same
 # statement: core.commitGraph=false (as -c, a GIT_CONFIG_* pair or a GIT_CONFIG_PARAMETERS entry) or
 # historyLockedEnv( on that line or the next three, comments removed, and nothing there that turns the graph back on:
-# any mention of core.commitGraph left once each setting to false, no, off or a zero is removed. That covers true and
-# every other value git reads as true (+1, 0x1, 1k), a bare key after -c or as an old-style GIT_CONFIG_PARAMETERS
-# entry, and any --config-env for the key. Both value tests accept a short list and reject the rest, because git reads
+# any mention of core.commitGraph left once each setting to false, no, off or a zero written as [-+]?0+ (so not 0x0)
+# is removed. That covers true and every other value git reads as true (+1, 0x1, 1k), a bare key after -c or as an
+# old-style GIT_CONFIG_PARAMETERS entry, and any --config-env for the key. Both value tests accept a short list and reject the rest, because git reads
 # integers in base 0 with a sign and a k, m or g suffix, and an empty value as false.
 # Every tracked text file of the repo is scanned, whatever its extension, except tests.
 # In JavaScript and TypeScript files only // starts a comment (a " #" there may sit inside a string). This is a
@@ -2107,7 +2107,9 @@ CG_SITE_RE="GIT_NO_REPLACE_OBJECTS[]\"']*[[:space:]]*[=:,)]|--no-replace-objects
 CG_OK_RE="core\\.commitgraph${CG_SEP}false|historylockedenv\\("
 # Back on: a core.commitGraph left once every setting to false, no, off or a zero ([-+]?0+) is removed. The separator
 # reads a GIT_CONFIG_KEY_<n> 'core.commitGraph' with its GIT_CONFIG_VALUE_<n>, in shell and in JavaScript alike.
-CG_OFF_RE="core\\.commitgraph${CG_SEP}(false|no|off|[-+]?0+)([^[:alnum:]]|\$)"
+# The value ends after any closing quotes, at a character that is not alphanumeric, a quote or a backslash: the shell
+# joins 0'1', 0"x1" and 0\1 into 01 and 0x1, which git reads as true.
+CG_OFF_RE="core\\.commitgraph${CG_SEP}(false|no|off|[-+]?0+)[\"']*([^[:alnum:]\"'\\]|\$)"
 CG_TRUE_RE="core\\.commitgraph([^[:alnum:]._-]|\$)"
 cg_exempt=" core/lib/git-env.mjs core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
 cg_uncomment() { # <rel>: stdin without its comments
@@ -2200,6 +2202,10 @@ for v in "" +0 0x0 0k; do
 done
 printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='core.commitGraph' GIT_CONFIG_VALUE_0=false git merge-base a b" >"$CGE/i463-key-ok.sh"
 printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='core.commitGraph' GIT_CONFIG_VALUE_0=true git merge-base a b" >"$CGE/i463-key-true.sh"
+# A zero the shell joins to more digits after a quote or a backslash: 0'1' and 0\1 are 01, 0"x1" is 0x1.
+printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=0'1' merge-base a b" >"$CGE/i463-q-squote.sh"
+printf '%s\n' 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=0"x1" merge-base a b' >"$CGE/i463-q-dquote.sh"
+printf '%s\n' 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=0\1 merge-base a b' >"$CGE/i463-q-backslash.sh"
 cge_out="$(cg_scan "$CGE")"
 for f in bin/install x.bash y.py z.yaml comment.sh comment.mjs true.sh both.sh pp-no-append-with-comment; do
   has "#442 review M2: the scan flags the evader $f" "BAD $f:" "$cge_out"
@@ -2230,6 +2236,9 @@ done
 has "#463 (the control): the shell form GIT_CONFIG_KEY_0='core.commitGraph' GIT_CONFIG_VALUE_0=false is a site" "SITE i463-key-ok.sh" "$cge_out"
 lacks "  …and passes it" "BAD i463-key-ok.sh:" "$cge_out"
 has "#463: the same form with GIT_CONFIG_VALUE_0=true is flagged" "BAD i463-key-true.sh:" "$cge_out"
+for f in i463-q-squote.sh i463-q-dquote.sh i463-q-backslash.sh; do
+  has "#463 review: a zero followed by a quote or a backslash and more digits is flagged ($f)" "BAD $f:" "$cge_out"
+done
 for f in "$GATES_DIR/husky/pre-push" "$PRUNE_C" "$CORE/agents/nyx.md" "$CORE/workflows/explore-workflow.md"; do
   check "#442: $(basename "$f") turns off the commit-graph" grep -qi 'core.commitGraph=false' "$f"
 done
