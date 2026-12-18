@@ -397,7 +397,8 @@ export function validateSpecFrontmatter(fm) {
   }
 
   // tier_l_mode: Tier L only, one of the mode names
-  if (present(fm, 'tier_l_mode')) {
+  // An empty value is rejected too: the key exists only to name a mode.
+  if (Object.prototype.hasOwnProperty.call(fm, 'tier_l_mode')) {
     if (tier && tier !== 'L') err('tier_l_mode', 'allowed only on Tier L');
     else if (!TIER_L_MODES.includes(scalar('tier_l_mode'))) err('tier_l_mode', `must be one of ${TIER_L_MODES.join(', ')}`);
   }

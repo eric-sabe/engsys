@@ -24,7 +24,7 @@ The author may start a panel persona as a subagent when an independent view is w
 ## Steps
 
 1. Write every section except `Testing Strategy`, using the guidance above.
-2. Run 4C: Nyx reviews the full draft as a separate subagent, as in `fixed` mode. Resolve its required changes in the draft, and keep unresolved disagreements in `Open Questions` with a recommended decision. Do not write the testing strategy while a security-required change is unresolved.
+2. Run 4C: Nyx reviews the full draft as a separate subagent, as in `fixed` mode. Resolve its required changes in the draft, and keep unresolved disagreements in `Open Questions` with a recommended decision. Do not write the testing strategy while a security-required change is unresolved, or, if the author started a Gary subagent, while one of its severity 3-4 findings is unresolved (the 4E rule).
 3. Write `Testing Strategy` with `marcelo.md`.
 4. Run 4G: Jody plans the phases, creates the board and files the issues, as in `fixed` mode.
 5. Continue with Phase 5 of spec-workflow.md. The Phase 6 sanity check runs with a fresh subagent, as in `fixed` mode.
