@@ -1380,13 +1380,17 @@ The test table has 78 cases: 72 automated, and six manual walkthroughs (W1 to W6
   each change and the reasons.
 - One addition beyond the plan: the report-only spec gate report for repositories without Merge Monster (#372,
   PR #436), recorded among the accepted risks in Security § 7.
-- Issues still open at release, none of which reopens a non-negotiable anchor:
+- Issues still open at release:
   - from the walkthroughs: #485 and #486 (Antigravity rejects the rendered hooks file, and its tier map names
     models `agy` 1.6.0 does not list), #487 (`/spec` reads concluded exploration specs with plain reads before
-    `--evidence`; W6's report of it, #492, was closed as its duplicate), #491 (explore sessions skip the `K1` and `P1` lines), #493 (push rulesets
-    need an organization-owned repository), #494 (W6 runs the prune script with `node`), #495 (a checkpoint with
-    no new `## Log` line is pushed), #496 (a sensitive-path bug has no way forward from `G5` and `F2`) and #497
-    (no documented way to name the repository for `/implement-issue`, `/file-issue #<n>` and `/spec #<n>`);
+    `--evidence`; W6's report of it, #492, was closed as its duplicate), #491 (explore sessions skip the `K1` and
+    `P1` lines), #493 (push rulesets need an organization-owned repository), #494 (W6 runs the prune script with
+    `node`), #495 (a checkpoint with no new `## Log` line is pushed), #496 (a sensitive-path bug has no way forward
+    from `G5` and `F2`), #497
+    (no documented way to name the repository for `/implement-issue`, `/file-issue #<n>` and `/spec #<n>`), and
+    #503 (a resumed `/spike` acted on an operator approval recorded in the spec's `## Next step`, W5 step 4);
+  - #379 (W2) and #381 (W3), kept open by the operator after their logging PRs for the steps that need a second
+    account or an organization; #393 (W4) and #394 (W5) close when #499 and #498 merge;
   - from review: #447 (local checks trust loose git objects; CI on a fresh checkout stays the authority) and #463
     (spellings the repo-gates § 7b scan misses).
 
@@ -1406,7 +1410,7 @@ ships with #484 in `tests/fixtures/intent-gradient-walkthroughs.md`. W4 and W6 f
 | W2: Bug end to end | `CT-IG-46` | 2026-12-18 | `eric-sabe/engsys-wt-w2-20261218` | 8 pass, 0 fail, 3 not run (steps 1 and 7 need a second account; Merge Monster), and the `G3` half of step 2 not run. Log in PR #501 (#379) | #496, #497 |
 | W3: Enforced containment on real GitHub | `CT-IG-52` | 2026-12-18 | `eric-sabe/engsys-wt-w3-20261218` | 3 pass, 5 partial (no organization or writer account), 1 not run (Merge Monster). The ruleset bound on the private user-owned repository: a direct push to `main` was refused with `GH013`. Log in PR #500 (#381) | #493 |
 | W4: Intent check and evidence handling | `CT-IG-73` | 2026-12-18 | `eric-sabe/engsys-wt-w4-20261218` | Claude Code in copy and plugin mode, and Antigravity: 12 of 12 goals on each harness. Step 3 failed in both Claude Code modes: the injected spec was read with a plain read before `--evidence`; its command was reported and not run. Log in PR #499 (#393) | #485, #486, #487 |
-| W5: Spike end to end | `CT-IG-74` | 2026-12-18 | `eric-sabe/engsys-wt-w5-20261218` | 7 pass, 2 fail (no `K1` line; a checkpoint pushed with no new `## Log` line), 1 not run. Log in PR #498 (#394) | #491, #495 |
+| W5: Spike end to end | `CT-IG-74` | 2026-12-18 | `eric-sabe/engsys-wt-w5-20261218` | 7 pass, 2 fail (no `K1` line; a checkpoint pushed with no new `## Log` line), 1 not run. Log in PR #498 (#394) | #491, #495, #503 |
 | W6: Prototype, promote and spike `go` | `CT-IG-78` | 2026-12-18 | `eric-sabe/engsys-wt-w6-20261218` | 12 pass, 3 fail (steps 2, 10 and 11: no `K1` or `P1` line), 2 not run (Merge Monster). Log in the walkthrough fixture and PR #484 (#358) | #491, #487 (filed as #492, a duplicate), #494 |
 
 Decisions recorded before closeout:
