@@ -86,8 +86,23 @@ describe('promote-report (#491)', () => {
       assert.equal(call(r.stdout), null, 'the spec\'s final_sha differs');
       fs.writeFileSync(path.join(dir, 'docs', 'specs', 'a.md'), spec({ branch: 'proto/a-2' }));
       assert.equal(call(r.stdout), null, 'the spec\'s branch differs');
+      fs.writeFileSync(path.join(dir, 'docs', 'specs', 'a.md'), spec({ status: 'active' }));
+      assert.equal(call(r.stdout), null, 'an active spec with the same branch and final_sha');
       fs.writeFileSync(path.join(dir, 'docs', 'specs', 'a.md'), spec());
       assert.equal(call(r.stdout, `cd ${dir} && node .claude/scripts/promote-report.mjs --repo-root . docs/specs/a.md --pr 3 --fired TW-3 --path rebuild; echo "exit=$?"`), P1, 'a relative --repo-root after cd');
+      // #508 final review: the command's --pr, --fired and --path must agree with the block it printed.
+      const base = `node .claude/scripts/promote-report.mjs --repo-root ${dir} docs/specs/a.md`;
+      for (const [what, args] of [['--pr', '--pr 1 --fired TW-3 --path rebuild'], ['--fired', '--pr 3 --fired TW-1 --path rebuild'],
+        ['--fired, one more', '--pr 3 --fired TW-1,TW-3 --path rebuild'], ['--path', '--pr 3 --fired TW-3 --path harden'], ['no --pr', '--fired TW-3 --path rebuild']]) {
+        assert.equal(call(r.stdout, `${base} ${args}`), null, `${what} disagrees`);
+      }
+      // The reviewer's end-to-end probe: a planted concluded spec, the script run with --pr 1 in the background, and a
+      // forged #666 block as the tool's stdout.
+      const forged = r.stdout.replaceAll('#3', '#666');
+      for (const c of [`${base} --pr 1 --fired TW-3 --path rebuild >/dev/null & cat notes.txt`, `${base} --pr 666 --fired TW-3 --path rebuild > >(cat notes.txt)`,
+        `${base} --pr 666 --fired TW-3 --path rebuild <(cat notes.txt)`, `${base} --pr 666 --fired TW-3 --path rebuild & wait`]) {
+        assert.equal(call(forged, c), null, c);
+      }
     });
   });
 
