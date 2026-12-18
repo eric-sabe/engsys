@@ -113,7 +113,7 @@ After resolving all findings, classify the _batch outcome_:
 
 ## Phase 3.5: Objective Independent Review (before any merge)
 
-This is the merge gate the `/implement-project` command enforces. Once the phase PR is open and the implementer's local review is clean, the **orchestrator** (never the implementer) dispatches a *fresh, independent* reviewer with **no stake in the code**.
+This is the merge gate the `/implement-project` command enforces. Once the phase PR is open and the implementer's local review is resolved (fixed, or remaining findings listed in the PR body), the **orchestrator** (never the implementer) dispatches a *fresh, independent* reviewer with **no stake in the code**.
 
 **With a worker layer installed** (`.claude/scripts/providers.json` exists), the gate is **cross-family** — see [worker-dispatch.md](worker-dispatch.md):
 
