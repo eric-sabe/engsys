@@ -1,6 +1,6 @@
 # Worker time limit line: measurement
 
-Status: in progress since 2026-12-18 (UTC). The 900 s and 3,600 s runs are under way or done; the 300 s runs have not started. The keep or drop decision for the line waits on the results. The design was amended twice while the runs were under way; the amendments section below records what changed, when, and which results had been seen.
+Status: in progress since 2026-12-18 (UTC). The 900 s and 3,600 s runs are done, and the 300 s runs began at 04:55:47 UTC. The keep or drop decision for the line waits on the 300 s results and the judge. The design was amended three times while the runs were under way; the amendments section below records what changed, when, and which results had been seen.
 
 ## Question
 
@@ -27,13 +27,13 @@ The limit is enforced from outside: at the kill point the harness sends SIGTERM 
 
 ## Limits and run counts
 
-As a worker the model finishes these issues much faster than Sonnet did as an interactive C2 contestant (737, 896 and 1,025 s): the finished runs at 900 s and 3,600 s took 135 to 477 s. So 900 s and 3,600 s (the production default) do not bind, and those cells show whether the line makes a worker stop early when it has time. The 300 s cell is the one where the limit binds: the frame says "about 5 minutes", and the kill falls inside the range of finished run times.
+As a worker the model finishes these issues faster than Sonnet did as an interactive C2 contestant (737, 896 and 1,025 s). The finished 900 s runs took 175 to 477 s, and one 900 s run (#334, without the line) was killed at 960 s. The finished 3,600 s runs took 135 to 1,423 s; the two longest were the #334 runs (1,110 and 1,423 s). So 900 s binds rarely and 3,600 s (the production default) did not bind; those cells show whether the line makes a worker stop early when it has time. The 300 s cell is the one where the limit binds: the frame says "about 5 minutes", and the kill falls inside the range of finished run times.
 
 | `timeout_sec` | Kill point | Limit binds | Runs per issue per arm | Runs per arm | Total runs |
 | --- | --- | --- | --- | --- | --- |
 | 300 | 300 s | yes | 2 | 6 | 12 |
-| 900 | 960 s | no | 2 | 6 | 12 |
-| 3,600 | 3,660 s | no | 1 | 3 | 6 |
+| 900 | 960 s | rarely (1 of 12) | 2 | 6 | 12 |
+| 3,600 | 3,660 s | no (0 of 6) | 1 | 3 | 6 |
 | All | | | | 15 | 30 |
 
 ## Measures
@@ -41,38 +41,43 @@ As a worker the model finishes these issues much faster than Sonnet did as an in
 Each run records:
 
 - the outcome: `IMPLEMENTED`, `BLOCKED` or `REFUSED` from the final message's last line, `timed_out` when the harness killed it, or `no_footer` when the final message does not end with a STATUS line;
-- whether the gates pass: the round's verify command (`node scripts/run-tests.mjs land-spec repo-gates intent-gradient selftest plugin-mode-layout`) run in the worktree after the worker;
+- the gate command exit: the round's verify command (`node scripts/run-tests.mjs land-spec repo-gates intent-gradient selftest plugin-mode-layout`) run in the worktree after the worker. The command also exits 0 at each base commit with no change, so it shows that a run broke no tests, not that it solved the issue;
 - wall time;
 - cost (`total_cost_usd`), tokens by billing class and turns, from the CLI's result.
 
-Per arm and limit, the report gives the share of runs that time out, the share that end BLOCKED, the gate pass rate (runs that end IMPLEMENTED with passing gates, out of all runs), median wall time, and cost per completed task (the arm's total cost divided by its runs that end IMPLEMENTED with passing gates). `total_cost_usd` is the CLI's API-price estimate; a subscription run is not billed that amount, but the figure is comparable between arms. A killed run reports no cost, so the cost figures cover finished runs only.
+Per arm and limit, the report gives the share of runs that time out, the share that end BLOCKED, the completed-task rate (runs that end IMPLEMENTED with gate command exit 0, out of all runs), median wall time, and cost per completed task (the arm's total cost divided by its completed tasks). `total_cost_usd` is the CLI's API-price estimate; a subscription run is not billed that amount, but the figure is comparable between arms. A killed run reports no cost, so the cost figures cover finished runs only.
+
+Quality comes from a blind pairwise judge, since the gate command exits 0 whether or not the worker solved the issue. For each issue and limit, every with-arm diff is judged against every without-arm diff, twice with the order swapped, on a subscription CLI: `agy` with the gym's Gemini judge setup (`gemini-4-neon` at effort high, as `bin/run-judge.sh` calls it), never OpenRouter or an API key. The judge gets the issue text with its acceptance criteria and the two diffs, labelled only A and B, and answers which diff better solves the issue as written, or a tie. A run that timed out counts as no change, because worker-run discards a killed run's work; the judge sees "(no change)" for it. A pair counts for an arm when both orders pick that arm's diff, and as a tie otherwise. The pairs per issue are 4 at 300 s and 900 s and 1 at 3,600 s, so 27 pairs and 54 judge sessions in all.
 
 ## Decision rule
 
-The 300 s cell decides, since it is the only cell where the limit binds. The line stays only if both hold:
+The 300 s cell decides, since it is the only cell where the limit binds. The line stays only if all three hold:
 
-1. At 300 s, the with arm's gate pass rate is not lower than the without arm's (6 runs per arm).
-2. Pooled over all three limits, the with arm's gate pass rate is not lower than the without arm's (15 runs per arm).
+1. At 300 s, the with arm's completed-task rate is not lower than the without arm's (6 runs per arm).
+2. Pooled over all three limits, the with arm's completed-task rate is not lower than the without arm's (15 runs per arm).
+3. At 300 s, the judge does not prefer the without arm on balance: of the 12 pairs, the without arm does not win more than the with arm.
 
-The results report the pass counts per limit beside the pooled count. Timeout and BLOCKED shares inform the write-up but do not decide it.
+The results report all three, with the completed-task counts per limit beside the pooled count. Timeout and BLOCKED shares inform the write-up but do not decide it.
 
 ## Amendments
 
-Both amendments were made while the 900 s and 3,600 s runs were under way. The original rule was: keep the line when the with arm's gate pass count, pooled over 900 s and 3,600 s (9 runs per arm), is at least the without arm's; on a one-run shortfall, rerun the 900 s batch (12 more runs) and decide on 15 runs per arm; on a shortfall of two or more, drop the line.
+The first two amendments were made while the 900 s and 3,600 s runs were under way, the third just after the 300 s runs began. None of them can have been tuned to favour keeping the line: each one only tightened the rule, by adding a binding limit, moving its kill point to production's, making the binding cell decide, and adding a quality test the line must also pass. The original rule was: keep the line when the with arm's gate pass count, pooled over 900 s and 3,600 s (9 runs per arm), is at least the without arm's; on a one-run shortfall, rerun the 900 s batch (12 more runs) and decide on 15 runs per arm; on a shortfall of two or more, drop the line.
 
 First amendment, 2026-12-18 at about 04:16 UTC. The first four 900 s runs had finished in 259 to 364 s, so 900 s could not bind. A 300 s cell was added, killed at 360 s, and the rule became a pooled count over 15 runs per arm, rerunning the 300 s batch on a one-run shortfall. Results seen before this change, all at 900 s: `with` on #333 and #334, `without` on #333 and #335. All four ended `IMPLEMENTED` with the gates passing.
 
 Second amendment, 2026-12-18 at 04:42 UTC, after review. The 300 s cell is killed at 300 s, as production does: at 300 s an extra 60 s is 20% of the limit and falls inside the range of real run times, so it would change the result. The 300 s cell became the primary decision, with the two-part rule above. This rule was fixed before any 300 s run started. Results seen before this change (15 runs):
 
-| `timeout_sec` | Arm | Runs seen | Outcomes | Gates |
-| --- | --- | --- | --- | --- |
-| 900 | with | 6 (#333, #334, #335, two each) | 6 `IMPLEMENTED` | 6 pass |
-| 900 | without | 6 (#333, #334, #335, two each) | 5 `IMPLEMENTED`, 1 `timed_out` (#334) | 6 pass |
-| 3,600 | with | 1 (#333) | 1 `IMPLEMENTED` | 1 pass |
-| 3,600 | without | 2 (#333, #335) | 2 `IMPLEMENTED` | 2 pass |
+| `timeout_sec` | Arm | Runs seen | Outcomes | Gate command exit 0 | Completed tasks |
+| --- | --- | --- | --- | --- | --- |
+| 900 | with | 6 (#333, #334, #335, two each) | 6 `IMPLEMENTED` | 6 | 6 |
+| 900 | without | 6 (#333, #334, #335, two each) | 5 `IMPLEMENTED`, 1 `timed_out` (#334) | 6 | 5 |
+| 3,600 | with | 1 (#333) | 1 `IMPLEMENTED` | 1 | 1 |
+| 3,600 | without | 2 (#333, #335) | 2 `IMPLEMENTED` | 2 | 2 |
 
-The gates also pass at each base commit with no change, so a passing gate on a run that did not end `IMPLEMENTED` (the timed-out #334 run) does not count as a completed task.
+The gate command also exits 0 at each base commit with no change, so its exit 0 on a run that did not end `IMPLEMENTED` (the timed-out #334 run) is not a completed task.
+
+Third amendment, 2026-12-18 at 04:56 UTC, after review. The gate command exits 0 with no change at all, so a rate built on it cannot tell a worker that stops early and writes `IMPLEMENTED` from one that solves the issue. The rule gained the blind pairwise judge (Measures) and its third condition, and "gate pass rate" became the completed-task rate. When this amendment was made, three 300 s runs had started (the first at 04:55:47 UTC) and none had finished; no 300 s result had been read. The 3,600 s cell had finished: the two #334 runs, the last ones, ended `IMPLEMENTED` with gate command exit 0 in 1,110 s (with) and 1,423 s (without).
 
 ## Results
 
-Pending: the results will be added when the 300 s cell and the remaining 3,600 s runs are done.
+Pending: the results will be added when the 300 s cell and the judge sessions are done. The harness log (`gym/worker-time-limit/logs/batch5.log`) records the first 300 s start at 2026-12-18T04:55:47Z, after the second amendment (04:42 UTC) that fixed the 300 s rule.
