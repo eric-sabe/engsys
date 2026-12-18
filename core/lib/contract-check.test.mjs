@@ -2391,6 +2391,72 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     }
   });
 
+  // #447: git does not re-hash a loose object it reads. A forged object is planted the way #445's round-2 review did:
+  // the victim's loose file is replaced by the loose file of another object, so the victim's id names that content.
+  const looseFile = (repo, id) => path.join(repo, '.git', 'objects', id.slice(0, 2), id.slice(2));
+  const forgeLoose = (repo, victim, source) => {
+    assert.ok(fs.existsSync(looseFile(repo, victim)) && fs.existsSync(looseFile(repo, source)), 'both objects are loose');
+    fs.rmSync(looseFile(repo, victim), { force: true });
+    fs.copyFileSync(looseFile(repo, source), looseFile(repo, victim));
+  };
+  const check447 = (repo) => verifyContract({ repoRoot: repo, issueBodies: [ISSUE], baseRef: 'refs/remotes/origin/trunk', checkTestIds: false });
+
+  it('#447: a forged loose tree at the default tip\'s root tree cannot hide an undeclared file', () => {
+    const sb = sandbox();
+    try {
+      const base = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n', 'core/lib/a.mjs': 'export const a = 1;\n' });
+      assert.deepEqual(check447(sb.repo).undeclaredTouches, ['evil/x.sh'], 'control: before the forgery');
+      const root = gitC(sb.repo, ['rev-parse', `${base}^{tree}`]).trim();
+      forgeLoose(sb.repo, root, gitC(sb.repo, ['rev-parse', 'HEAD^{tree}']).trim());
+      assert.equal(gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']), '', 'control: plain git now lists no change at all');
+      const r = check447(sb.repo);
+      assert.deepEqual([r.ok, r.status, r.undeclaredTouches], [false, 'contract_error', []]);
+      assert.match(r.errors.join('\n'), new RegExp(`objects_unverified: the object ${root} does not hash to its id`));
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#447: a forged ancestor commit on the default branch cannot move the merge base past an undeclared file', () => {
+    const sb = sandbox();
+    try {
+      const c0 = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n' });
+      const evil = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      commitOnBranch(sb.repo, { 'core/lib/a.mjs': 'export const a = 1;\n' });
+      // The default branch moves on by two commits; the first is then forged to name evil as a second parent.
+      const b1 = gitC(sb.repo, ['commit-tree', `${c0}^{tree}`, '-p', c0, '-m', 'b1']).trim();
+      const b2 = gitC(sb.repo, ['commit-tree', `${c0}^{tree}`, '-p', b1, '-m', 'b2']).trim();
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', b2]);
+      assert.deepEqual(check447(sb.repo).undeclaredTouches, ['evil/x.sh'], 'control: before the forgery');
+      const text = gitC(sb.repo, ['cat-file', 'commit', b1]).replace(`parent ${c0}\n`, `parent ${c0}\nparent ${evil}\n`);
+      forgeLoose(sb.repo, b1, hermeticGit(sb.repo, ['hash-object', '-w', '-t', 'commit', '--stdin'], { ...G, input: text }).trim());
+      assert.equal(gitC(sb.repo, ['merge-base', 'refs/remotes/origin/trunk', 'HEAD']).trim(), evil, 'control: plain git takes evil as the merge base');
+      assert.ok(!gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']).includes('evil/x.sh'), 'control: so its diff leaves evil/x.sh out');
+      const r = check447(sb.repo);
+      assert.deepEqual([r.ok, r.status, r.undeclaredTouches], [false, 'contract_error', []]);
+      assert.match(r.errors.join('\n'), new RegExp(`objects_unverified: the object ${b1} does not hash to its id`));
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#447: a packed store re-hashes clean, and the undeclared-touch check runs as before', () => {
+    const sb = sandbox();
+    try {
+      commitOnBase(sb.repo, { 'core/lib/b.mjs': 'export const b = 1;\n'.repeat(50) });
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n', 'core/lib/b.mjs': `${'export const b = 1;\n'.repeat(50)}export const c = 2;\n` });
+      gitC(sb.repo, ['gc', '-q']);
+      assert.equal(fs.existsSync(looseFile(sb.repo, gitC(sb.repo, ['rev-parse', 'HEAD^{tree}']).trim())), false, 'control: the trees are packed now');
+      const r = check447(sb.repo);
+      assert.deepEqual([r.status, r.undeclaredTouches], ['undeclared_touches', ['evil/x.sh']]);
+      assert.ok(!r.errors.some((e) => e.startsWith('objects_unverified')), r.errors.join('\n'));
+    } finally {
+      sb.done();
+    }
+  });
+
   it('M2 (#407): each unnamed file\'s error gives the exact path to write, and says when the body used a short name or a sibling', () => {
     const files = ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'core/lib2/issue-contract.mjs', 'docs/x.md'];
     const r = check('### Co-commit justification\n\n- `SKILL.md` and `merge-monster/SKILL.md`: the docs.\n- `core/lib2/issue-contract.mjs` and its test: the fix.\n', files);
