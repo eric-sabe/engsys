@@ -161,7 +161,7 @@ file_has "fleet.conf: azure sets AZURE_SP_ENV" "$CONF" "AZURE_SP_ENV=~/.config/a
 file_has "fleet.conf: worktrees default beside the pin checkout" "$CONF" "WORKTREES_DIR=$HOME/git/worktrees"
 file_has "fleet.conf: model defaults (opus)" "$CONF" "OPUS_MODEL=claude-opus-5-5"
 file_has "fleet.conf: model defaults (sonnet)" "$CONF" "SONNET_MODEL=claude-sonnet-5-5"
-file_has "fleet.conf: model defaults (fable)" "$CONF" "FABLE_MODEL=claude-fable-5-1"
+file_has "fleet.conf: model defaults (fable)" "$CONF" "FABLE_MODEL=claude-fable-5-2"
 file_has "fleet.conf: model defaults (haiku)" "$CONF" "HAIKU_MODEL=claude-haiku-5-5"
 file_has "fleet.conf: security model" "$CONF" "SECURITY_MODEL=claude-opus-4-8"
 file_has "fleet.conf: interactive permission mode" "$CONF" "INTERACTIVE_PERMISSION_MODE=auto"
@@ -451,7 +451,7 @@ S="$(cat "$STATE/env/session.env")"
 X="$(cat "$STATE/env/security.env")"
 has "session env: alias pins rendered (opus)" "$S" 'ANTHROPIC_DEFAULT_OPUS_MODEL="claude-opus-5-5"'
 has "…sonnet" "$S" 'ANTHROPIC_DEFAULT_SONNET_MODEL="claude-sonnet-5-5"'
-has "…fable" "$S" 'ANTHROPIC_DEFAULT_FABLE_MODEL="claude-fable-5-1"'
+has "…fable" "$S" 'ANTHROPIC_DEFAULT_FABLE_MODEL="claude-fable-5-2"'
 has "…haiku" "$S" 'ANTHROPIC_DEFAULT_HAIKU_MODEL="claude-haiku-5-5"'
 has "session env: azure env sourced" "$S" ". \"$HOME/.config/acme/azure-sp.env\""
 # behavioral: source the rendered env the way the launcher does and check what a session actually gets

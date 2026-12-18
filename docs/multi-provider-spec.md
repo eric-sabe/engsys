@@ -437,12 +437,12 @@ providers:
 | High-volume mechanical / tests / boilerplate | DeepSeek Flash (`deepseek-flash`) | Codex (`gpt-6.1-sol`) or Anthropic |
 | Capable low-cost overflow | DeepSeek Pro (`deepseek-v4-pro`) | Codex or Anthropic |
 | UX / copy / error surfaces / product judgment | Anthropic (Isabelle/Leith) | Grok or Codex (`gpt-6.1-sol`) |
-| Architecture / security hard calls | Anthropic Opus 5.5 / 4.8 → Fable 5.1 escalation | Codex (`gpt-6-astra`) or Grok, mandatory |
+| Architecture / security hard calls | Anthropic Opus 5.5 / 4.8 → Fable 5.2 escalation | Codex (`gpt-6-astra`) or Grok, mandatory |
 | Adversarial correctness review | Codex (`gpt-6-astra`) and/or Grok (`grok-4.7`) | ≠ author |
 | Stuck-loop rescue / alternate plan | Grok investigate (`grok-4.7`) | Anthropic synthesizes |
 
 Escalation *within* a family stays the existing three-tier policy (Sonnet 5.5 →
-Opus 5.5 → Fable 5.1, with Opus 4.8 pinned for security); this table only decides *which family* holds the pen and which
+Opus 5.5 → Fable 5.2, with Opus 4.8 pinned for security); this table only decides *which family* holds the pen and which
 holds the red one. Astra is reached the same way Fable is: Sol failed once, the
 issue spans many modules, or the review needs mutation-hunting depth.
 

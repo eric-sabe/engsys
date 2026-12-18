@@ -12,6 +12,8 @@ import {
   parseAgentsTsv,
   claudeConfigItem,
   inspectSddAndContracts,
+  inspectModelsAndSessions,
+  DEFAULT_CLAUDE_TIERS,
 } from './xray.mjs';
 import { hookTelemetryPath, recordHookTelemetry } from '../../lib/harness-io.mjs';
 
@@ -150,7 +152,7 @@ test('runXray deep-dives into sessions, parses transcripts/agents.tsv/federation
         'OPUS_MODEL=claude-opus-5-5',
         'SONNET_MODEL=claude-sonnet-5-5',
         'HAIKU_MODEL=claude-haiku-5-5',
-        'FABLE_MODEL=claude-fable-5-1',
+        'FABLE_MODEL=claude-fable-5-2',
         'SECURITY_MODEL=claude-opus-4-8',
       ].join('\n'),
     );
@@ -450,4 +452,19 @@ test('CT-IG-09: xray requiredModules lists exactly the intent-gradient libs pres
     const present = fs.existsSync(path.join(ENGSYS_DIR, 'core', 'lib', file));
     assert.equal(listed.has(file), present, `${phase} ${file}: ${present ? 'present but not in requiredModules' : 'in requiredModules but absent'}`);
   }
+});
+
+test('#455: the default fable tier is claude-fable-5-2, in xray and in the scaffold fleet.conf', () => {
+  assert.equal(DEFAULT_CLAUDE_TIERS.fable, 'claude-fable-5-2');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-xray-fable-'));
+  try {
+    const env = hermeticEnv(tmpDir);
+    const { items } = inspectModelsAndSessions({ fleetConf: {}, fleetState: null, env, home: env.HOME, rosterSessions: [] });
+    const routing = items.find((i) => i.name === 'v2.0.0 Model Routing Matrix');
+    assert.equal(routing.meta.fable, 'claude-fable-5-2', 'an unset FABLE_MODEL resolves to the default fable tier');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  const conf = fs.readFileSync(path.join(ENGSYS_DIR, 'core', 'fleet', 'scaffold', 'fleet', 'fleet.conf'), 'utf8');
+  assert.match(conf, /^FABLE_MODEL=claude-fable-5-2$/m, 'the scaffold fleet.conf pins the same fable tier');
 });
