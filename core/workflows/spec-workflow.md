@@ -67,7 +67,7 @@ Evaluate which tripwires fire based on the explored files:
 
 - **Tier S (Spec + Issue, `<engsys-root>/templates/spec-small.md.tmpl`)**: `0` tripwires fire and blast radius is `<= 3` files in a single PR → follow `## Tier S and /spec #<n>` below. Every tier writes a spec.
 - **Tier M (Mini-Spec, `<engsys-root>/templates/spec-mini.md.tmpl`)**: `1–2` tripwires fire (`1–2` PRs) → write `docs/specs/<slug>.md` (`tier: M`), run the 2-persona loop (`Melvin + Nyx`, plus `Otto` if `TW-5` or `Aaron` if `TW-6`), and file ordered issues with `<!-- engsys:issue-meta -->`; `land-spec.mjs` lands the spec after the design loop (§ Phase 6).
-- **Tier L (Full Spec + Board, `<engsys-root>/templates/spec-full.md.tmpl`)**: `>= 3` tripwires fire or `TW-4` multi-phase epic → run the full multi-persona design loop and create a phased tracker board.
+- **Tier L (Full Spec + Board, `<engsys-root>/templates/spec-full.md.tmpl`)**: `>= 3` tripwires fire or `TW-4` multi-phase epic → run the full multi-persona design loop in its Tier L mode (§ Phase 4, Tier L mode) and create a phased tracker board.
 
 Do not over-explore. Stop when questions are specific and answerable.
 
@@ -92,11 +92,12 @@ Open the Phase 2 reply with this block, filled from Phase 1 evidence, before the
 - **Blast radius**: `<N> files across <modules>; <N> PR phases`
 - **Tripwires**: `[ ] TW-1 Data Model / Schema / State Migration` · `[ ] TW-2 Public API / CLI / Wire Protocol` · `[ ] TW-3 Auth / Trust Boundary / Security` · `[ ] TW-4 Multi-PR / Cross-Subsystem Scope` · `[ ] TW-5 AI / LLM / Agentic Pipeline` · `[ ] TW-6 Infra / CI / Deploy Topology`
 - **Recommended Tier**: **Tier <S|M|L>** (<1-line rationale>)
+- **Tier L mode** (Tier L only): `<fixed|on-demand>` (the project default from `spec.tier_l_mode`)
 - **Intent check**: `<none | /spike | /prototype>` (<1-line reason>)
-*(Reply `tier S`, `tier M`, or `tier L` with your answers below to override; otherwise I will proceed with Tier <X>.)*
+*(Reply `tier S`, `tier M`, or `tier L` with your answers below to override, and `tier L fixed` or `tier L on-demand` to pick the Tier L mode; otherwise I will proceed with Tier <X>.)*
 ```
 
-If the operator replies with a tier, route to it and carry on with their answers; do not ask again.
+If the operator replies with a tier, route to it and carry on with their answers; do not ask again. A Tier L reply that names a mode sets the mode for this spec only.
 
 **Intent check** (Product § 3): the default is `/spec`; the line only recommends and never adds a turn. Recommend `/spike` or `/prototype` only when **both** hold: (a) the operator signals the outcome is uncertain or the idea unproven ("not sure it's possible", "want to see if", "throwaway", "proof of concept", "demo for"); (b) nothing in the goal needs real users, real data or a merge to the default branch. **Never** recommend one when `/spec` got an issue number, the input carries `promoted_from`, the goal is a bug or regression, or the operator said ship, release or fix: the line then reads `none`. If the operator switches, carry on into `<engsys-root>/workflows/explore-workflow.md` with what you already read. Worked examples:
 
@@ -188,6 +189,7 @@ Create `docs/specs/<feature-slug>.md` (using `<engsys-root>/templates/spec-full.
 spec_id: SPEC-<YEAR>-<SLUG>
 status: draft
 tier: L
+tier_l_mode: fixed
 owners: [leith, melvin, nyx, gary, marcelo, jody]
 supercedes: []
 non_negotiable_anchors:
@@ -197,7 +199,7 @@ non_negotiable_anchors:
 # <Feature / Project Name>
 ```
 
-The body headings come from the template, ending in `## Outcome`. Testing Strategy case ids are `CT-<SLUG>-NN`, unique to this spec: contract-check matches ids by substring, so a bare `CT-01` anywhere would satisfy every spec. Frame the goal and context before launching subagents so each receives the same baseline.
+`tier_l_mode` is Tier L only (§ Phase 4, Tier L mode); a Tier M spec leaves it out. The body headings come from the template, ending in `## Outcome`. Testing Strategy case ids are `CT-<SLUG>-NN`, unique to this spec: contract-check matches ids by substring, so a bare `CT-01` anywhere would satisfy every spec. Frame the goal and context before launching subagents so each receives the same baseline.
 
 ---
 
@@ -206,6 +208,16 @@ The body headings come from the template, ending in `## Outcome`. Testing Strate
 Launch Leith and Melvin in parallel when possible, then Nyx and Gary in parallel on the merged draft, then reconcile, then Marcelo, then Jody. Pass each subagent the goal, answered clarifications, an attachments summary, the spec path, and the exact requested output. Subagents do not automatically know parent context: include enough detail in every prompt for autonomous work.
 
 **Spawn-prompt MUSTs** (learned more than once): every design-loop agent returns a *long* artifact (a full spec section), and long inline replies often arrive truncated — as a bare idle notification instead of the content — costing a re-request round-trip. So instruct each agent to **`Write` its section to `tmp/<agent>-<topic>.md` and reply with just the path + a short summary**, then `Read` the file to merge. Also explicitly forbid long-running commands (review CLIs, the full precheck, builds): a full-tool agent will otherwise invoke them on its own, and a review CLI stuck connecting can hang until its timeout and make the agent look dead. A concluded spike or prototype spec reaches a spawn prompt only as the output of `spec-slice.mjs --evidence <path>`, pasted as given, never as a path for the agent to Read.
+
+### Tier L mode
+
+Tier L runs its design loop in one of two modes. Modes: `fixed`, `on-demand`. Panel: `Leith`, `Melvin`, `Nyx`, `Gary`, `Marcelo`, `Jody`; `Otto` on `TW-5`, `Aaron` on `TW-6`.
+
+The project default is `spec.tier_l_mode` in `engsys.config.yaml`, and `fixed` when that key is absent. The operator overrides it for one spec in the Phase 2 reply (`tier L on-demand` or `tier L fixed`). Record the mode in the spec's frontmatter as `tier_l_mode:` beside `tier: L`; the spec contract check accepts the field only on Tier L and only with one of the two mode names.
+
+`fixed` runs 4A to 4G below as written, each panel persona as its own subagent. `on-demand` runs the on-demand loop after 4G in place of 4A, 4B, 4D, 4E and 4F: one author writes the whole draft and reads each persona's guidance when it reaches that persona's part. In both modes Nyx reviews the draft as a separate subagent (4C), Jody's planning and issue filing (4G) is its own step, and the Phase 6 sanity check runs.
+
+`Otto` joins when `TW-5` fires and `Aaron` when `TW-6` fires, in both modes and as in Tier M; neither joins otherwise. In `fixed` mode they run as subagents beside Leith and Melvin and write the `AI / LLM / Agentic Pipeline Specification` and `Infrastructure and Rollout Specification` sections.
 
 ### 4A: Leith — Product/UX
 
@@ -258,6 +270,26 @@ no_external: false
 - `no_external`: `true` pins the issue to anthropic/openai lanes (sensitive content).
 
 Jody's output must be concrete enough that Isabelle can implement each phase using [agent-implementation-workflow.md](agent-implementation-workflow.md), and each issue's meta block must parse — the Phase 6 sanity check fails on a missing or malformed block.
+
+### On-demand loop (Tier L `on-demand`)
+
+One spec author writes the whole draft: the session running `/spec`, on Opus 5.5. It keeps the draft in one context instead of passing it through a chain of subagents, and reads a persona's guidance file in `<engsys-root>/agents/` when it reaches that part of the spec:
+
+| Part of the spec | Guidance |
+| :--- | :--- |
+| Scope, `Non-Goals`, `Product and UX Specification` | `leith.md` (4A) |
+| `Architecture Specification` | `melvin.md` (4B) |
+| UX walkthrough, user-facing acceptance criteria | `gary.md` (4D) |
+| `Testing Strategy` | `marcelo.md` (4F) |
+| `AI / LLM / Agentic Pipeline Specification`, when `TW-5` fires | `otto.md` |
+| `Infrastructure and Rollout Specification`, when `TW-6` fires | `aaron.md` |
+
+Each section meets the bar its `fixed` step sets. The author may start a panel persona as a subagent when an independent view is worth the cost: a design choice the author cannot check itself, such as a trade-off it proposed and would otherwise grade on its own. Work the author can check from the draft it holds stays with the author. A persona subagent gets the spawn-prompt MUSTs above, and the Phase 8 report names it and what it changed.
+
+1. Write every section except `Testing Strategy`, using the guidance above.
+2. Run 4C: Nyx reviews the draft as a separate subagent. Resolve its required changes in the draft, and keep unresolved disagreements in `Open Questions` with a recommended decision. Do not write the testing strategy while a security-required change is unresolved.
+3. Write `Testing Strategy` with `marcelo.md`.
+4. Run 4G: Jody plans the phases and files the board and issues, as in `fixed` mode.
 
 ---
 
@@ -325,7 +357,8 @@ Final response to the operator must include: spec path; tracker project link/num
 
 ```text
 [ ] Goal and context grounded in repo/docs/attachments; clarifying questions asked once and answered
-[ ] Draft spec in docs/specs/; Leith, Melvin, Nyx, Marcelo enriched it; Leith/Melvin revised after Nyx
+[ ] Draft spec in docs/specs/; fixed: Leith, Melvin, Nyx, Marcelo enriched it and Leith/Melvin revised after Nyx;
+    on-demand: one author wrote it and resolved Nyx's review; tier_l_mode recorded (Tier L)
 [ ] Jody created the phased plan; board (create-board) and issues (create-issue, tmp/ bodies) added by phase
 [ ] Phase / Priority / Owner fields created (5.1, 5.2); every item has a non-null Phase (5.3), re-queried
 [ ] Fresh sanity-check subagent reviewed spec/project/issues; spec updated after it

@@ -107,11 +107,13 @@ export const SPEC_STATUSES = Object.freeze(['draft', 'active', 'shipped', 'concl
 export const SPEC_TIERS = Object.freeze(['X', 'P', 'S', 'M', 'L']);
 export const SPEC_OUTCOMES = Object.freeze(['go', 'no-go', 'inconclusive', 'promoted', 'killed']);
 export const SPEC_CONTAINMENT = Object.freeze(['enforced', 'advisory', 'convention']);
+/** Tier L design-loop modes (spec-workflow.md § Phase 4, Tier L mode). */
+export const TIER_L_MODES = Object.freeze(['fixed', 'on-demand']);
 
 const KNOWN_KEYS = new Set([
   'spec_id', 'status', 'tier', 'owners', 'generated', 'issues', 'supercedes', 'supersedes', 'amends',
   'promoted_from', 'non_negotiable_anchors', 'branch', 'timebox', 'started_at', 'containment',
-  'outcome', 'concluded_on', 'final_sha',
+  'outcome', 'concluded_on', 'final_sha', 'tier_l_mode',
 ]);
 // Keys that would reach Object.prototype machinery if assigned on a plain object.
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -392,6 +394,12 @@ export function validateSpecFrontmatter(fm) {
   if (present(fm, 'promoted_from')) {
     if (tier && !['S', 'M', 'L'].includes(tier)) err('promoted_from', 'allowed only on Tier S, M or L');
     else if (!SPEC_ID_RE.test(scalar('promoted_from') ?? '')) err('promoted_from', `must be a spec_id matching ${SPEC_ID_RE.source}`);
+  }
+
+  // tier_l_mode: Tier L only, one of the mode names
+  if (present(fm, 'tier_l_mode')) {
+    if (tier && tier !== 'L') err('tier_l_mode', 'allowed only on Tier L');
+    else if (!TIER_L_MODES.includes(scalar('tier_l_mode'))) err('tier_l_mode', `must be one of ${TIER_L_MODES.join(', ')}`);
   }
 
   // X/P-only keys
