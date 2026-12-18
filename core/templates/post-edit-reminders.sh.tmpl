@@ -4,9 +4,10 @@
 # Keep this list short and high-signal: invariants accrete as the codebase grows.
 #
 # Each distinct reminder line prints once per session. The payload's session_id names a marker
-# directory, $TMPDIR/engsys-reminders/<session_id>/, holding one file per reminder already shown.
-# A payload without a usable session_id (missing, or not 1-128 of A-Z a-z 0-9 _ -) prints every
-# matching reminder every time, as does a marker directory that cannot be made or is not ours.
+# directory, $TMPDIR/engsys-reminders-<uid>/<session_id>/, holding one file per reminder already
+# shown. A payload without a usable session_id (missing, or not 1-128 of A-Z a-z 0-9 _ -) prints
+# every matching reminder every time and writes nothing. So does a marker root or session directory
+# that is a symlink, is not a directory, is not owned by this user, or cannot be made.
 #
 # Two sources of reminders:
 #   1. Project cases (below) — rendered from naturalize.hook_patterns in engsys.config.yaml.
@@ -56,10 +57,25 @@ case "$session_id" in
 esac
 [ "${#session_id}" -gt 128 ] && session_id=''
 
+# A directory this user owns and that is not a symlink. [ -d ] and [ -O ] follow a symlink, so
+# [ ! -L ] comes first: a link planted at either level would send markers elsewhere.
+own_dir() { [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ]; }
+
+uid="$(id -u 2>/dev/null || true)"
+case "$uid" in
+  ''|*[!0-9]*) session_id='' ;;
+esac
+
 if [ -n "$session_id" ]; then
   tmp_root="${TMPDIR:-/tmp}"
-  marker_dir="${tmp_root%/}/engsys-reminders/$session_id"
-  if mkdir -p "$marker_dir" 2>/dev/null && [ -O "$marker_dir" ] && chmod 700 "$marker_dir" 2>/dev/null; then
+  # One root per user, so users of a shared /tmp do not share a root. A root or session directory
+  # planted by another user fails own_dir, and the hook prints every time. Each level is made with a
+  # plain mkdir (no -p through a planted path) and checked before the next one is made.
+  marker_root="${tmp_root%/}/engsys-reminders-$uid"
+  marker_dir="$marker_root/$session_id"
+  mkdir -m 700 "$marker_root" 2>/dev/null || true
+  if own_dir "$marker_root"; then mkdir -m 700 "$marker_dir" 2>/dev/null || true; fi
+  if own_dir "$marker_root" && own_dir "$marker_dir"; then
     nl=$'\n'
     fresh=''
     while IFS= read -r line || [ -n "$line" ]; do
@@ -70,7 +86,7 @@ if [ -n "$session_id" ]; then
       if ( set -C; : > "$marker" ) 2>/dev/null; then
         fresh="${fresh}${fresh:+$nl}${line}"
       elif [ ! -e "$marker" ]; then
-        # The marker could not be written: show the reminder rather than lose it.
+        # The marker could not be written (a read-only directory, a full disk): show the reminder.
         fresh="${fresh}${fresh:+$nl}${line}"
       fi
     done <<EOF
