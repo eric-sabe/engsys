@@ -136,8 +136,44 @@ function resolvesTracked(rel, index) {
   return false;
 }
 
+// A line with each inline code span's content blanked to spaces (CommonMark: a run of n backticks closes at the next
+// run of exactly n; an opener with no closer is literal text), so link syntax inside a code span, such as the regex
+// `[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})` quoted in a prompt, is not read as a Markdown link (#507).
+function blankCodeSpans(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      const j = line.indexOf('`', i);
+      const end = j === -1 ? line.length : j;
+      out += line.slice(i, end);
+      i = end;
+      continue;
+    }
+    let n = 0;
+    while (line[i + n] === '`') n++;
+    const run = '`'.repeat(n);
+    let k = i + n;
+    let close = -1;
+    while ((k = line.indexOf(run, k)) !== -1) {
+      let m = 0;
+      while (line[k + m] === '`') m++;
+      if (m === n) { close = k; break; }
+      k += m;
+    }
+    if (close === -1) {
+      out += run;
+      i += n;
+      continue;
+    }
+    out += run + ' '.repeat(close - i - n) + run;
+    i = close + n;
+  }
+  return out;
+}
+
 // Every dead link in `text` (tracked at repo-relative `file`): [{ file, line, target }].
-// Rules: Markdown inline links and `[ref]: target` definitions outside code fences, and every
+// Rules: Markdown inline links and `[ref]: target` definitions outside code fences and inline code spans, and every
 // `<engsys-root>/<path>` anywhere (it is an instruction to read or run that path). URLs and pure
 // `#anchor`s are skipped, `#anchor` is stripped, `<engsys-root>/` maps to `core/`, a target
 // containing `<` is a placeholder and skipped, a brace group needs every alternative, and a target
@@ -168,8 +204,9 @@ function deadLinks(file, text, index, exemptions = LINK_EXEMPTIONS) {
       if (!ok) dead.push({ file, line: i + 1, target: raw });
     };
     if (!inFence) {
-      const links = [...line.matchAll(/\]\(([^()\s]+)/g)].map((m) => m[1]);
-      const def = line.match(/^\s{0,3}\[[^\[\]\n]+\]:\s+(\S+)/);
+      const prose = blankCodeSpans(line);
+      const links = [...prose.matchAll(/\]\(([^()\s]+)/g)].map((m) => m[1]);
+      const def = prose.match(/^\s{0,3}\[[^\[\]\n]+\]:\s+(\S+)/);
       if (def) links.push(def[1]);
       for (const raw of links) {
         if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('#')) continue;
@@ -533,6 +570,16 @@ describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15
       ['[x](../../README.md#anchor)', false],
       ['```\n[x](./inside-a-fence.md)\n```', false],
       ['[x](./not-tracked.md)', true],
+      // #507: link syntax inside an inline code span is not a link; the same text outside one still is.
+      ['`[x](./not-tracked.md)`', false],
+      ['`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\\/[A-Za-z0-9._-]{1,100}$`', false],
+      ['``a ` [x](./not-tracked.md) ``', false],
+      ['`code` then [x](./not-tracked.md)', true],
+      ['[x](./not-tracked.md) then `code`', true],
+      ['`unclosed [x](./not-tracked.md)', true],
+      ['``a` [x](./not-tracked.md)', true],
+      ['`x`\n[ref]: ./not-tracked.md', true],
+      ['`[ref]: ./not-tracked.md`', false],
     ];
     for (const [text, isDead] of cases) {
       assert.equal(deadLinks('tests/fixtures/x.md', text, index).length > 0, isDead, text);
@@ -541,7 +588,7 @@ describe('SPEC-2026-INTENT-GRADIENT links and prompt budgets (CT-IG-14, CT-IG-15
 
   test('CT-IG-14 control: a 200k-character line is scanned in linear time', () => {
     // A quadratic pattern takes tens of seconds here; the linear scan takes milliseconds.
-    for (const filler of [',', '.', '[', '](', '<engsys-root>/', '{a,b}']) {
+    for (const filler of [',', '.', '[', '](', '<engsys-root>/', '{a,b}', '`', '`[x](y)', '``a`']) {
       const line = `<engsys-root>/${filler.repeat(200000 / filler.length)}a`;
       const started = process.hrtime.bigint();
       deadLinks('tests/fixtures/x.md', line, index);
