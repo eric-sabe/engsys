@@ -3,6 +3,11 @@
 # Wired in .claude/settings.json under hooks.PostToolUse (Edit|Write|MultiEdit).
 # Keep this list short and high-signal: invariants accrete as the codebase grows.
 #
+# Each distinct reminder line prints once per session. The payload's session_id names a marker
+# directory, $TMPDIR/engsys-reminders/<session_id>/, holding one file per reminder already shown.
+# A payload without a usable session_id (missing, or not 1-128 of A-Z a-z 0-9 _ -) prints every
+# matching reminder every time, as does a marker directory that cannot be made or is not ours.
+#
 # Two sources of reminders:
 #   1. Project cases (below) — rendered from naturalize.hook_patterns in engsys.config.yaml.
 #   2. Stack-pack reminders — each selected pack may ship
@@ -43,6 +48,38 @@ esac
 reminders="$(all_reminders)"
 
 [ -z "$reminders" ] && exit 0
+
+# The session id becomes a path component, so anything but a plain id is dropped, never encoded.
+session_id="$(printf '%s' "$payload" | grep -oE '"session_id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true)"
+case "$session_id" in
+  ''|*[!A-Za-z0-9_-]*) session_id='' ;;
+esac
+[ "${#session_id}" -gt 128 ] && session_id=''
+
+if [ -n "$session_id" ]; then
+  tmp_root="${TMPDIR:-/tmp}"
+  marker_dir="${tmp_root%/}/engsys-reminders/$session_id"
+  if mkdir -p "$marker_dir" 2>/dev/null && [ -O "$marker_dir" ] && chmod 700 "$marker_dir" 2>/dev/null; then
+    nl=$'\n'
+    fresh=''
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -z "$line" ] && continue
+      # cksum (CRC and byte count) is in every POSIX userland. A collision would hide one
+      # reminder for the rest of one session, and a project has a handful of reminders.
+      marker="$marker_dir/$(printf '%s' "$line" | cksum | tr -c '0-9\n' '-' | tr -d '\n')"
+      if ( set -C; : > "$marker" ) 2>/dev/null; then
+        fresh="${fresh}${fresh:+$nl}${line}"
+      elif [ ! -e "$marker" ]; then
+        # The marker could not be written: show the reminder rather than lose it.
+        fresh="${fresh}${fresh:+$nl}${line}"
+      fi
+    done <<EOF
+$reminders
+EOF
+    reminders="$fresh"
+    [ -z "$reminders" ] && exit 0
+  fi
+fi
 
 json_escape() {
   local s=$1
