@@ -1,0 +1,89 @@
+name: Spec Gate Report
+
+# The report-only spec gate and issue contract, for repos where Merge Monster does not run (SPEC-2026-INTENT-GRADIENT
+# Architecture § 8, Security § 7). Merge Monster's preflight is the merge gate where it runs; here
+# nothing mechanical holds a PR, so this check reports what preflight would hold, and the operator's own merge is
+# the approval. It never blocks: do not make it a required status check.
+#
+# On every pull request it posts two check runs on the PR's head commit:
+#   - "spec gate: operator approval needed" (neutral) when the PR changes only specs and closes nothing, adds a
+#     spec, or edits an existing spec beyond a cited spec's closeout; "spec gate" (success) when it does not.
+#     A changed spec whose frontmatter does not validate at the head, or inputs that cannot be read, conclude
+#     failure.
+#   - "issue contract": contract-check for every closing issue with a trusted engsys meta (schema 1 included);
+#     failure names each path outside the issue's `touches`. The operator source is only a committed
+#     .claude/merge-monster.yml or .claude/engsys-operators.yml on the default branch; with neither, or with an
+#     operators_team (GITHUB_TOKEN cannot read org teams), it concludes neutral and fetches no issue.
+#
+# Trust model. pull_request_target runs the base branch's copy of this file, the job runs only for pull requests
+# into the default branch, and it checks out that commit only (github.sha), so a PR cannot change the check that
+# judges it: an edit of this file or of the script is judged by the default branch's copies. It never checks out, installs or runs anything from the PR head: the head is
+# read through the API (file list, spec blobs at the head SHA). The token is the default GITHUB_TOKEN, no secret,
+# with read access plus checks: write, which posting a neutral check run on the head needs. Event fields arrive
+# only through env:, the fleet and host variables are unset, and the script's output is printed between
+# ::stop-commands:: markers with a random token.
+#
+# Adopt: copy this file unchanged into .github/workflows/. It runs spec-gate-report.mjs from the first of
+# core/scripts/, .claude/scripts/ or .agents/scripts/ that holds it, so the repo must commit an engsys copy-mode
+# install (plugin-mode installs commit no scripts and are not covered). The repo-gates README has the details.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions: {}
+
+# A newer run for the same PR cancels this one; the script also re-reads the head before posting and posts nothing if
+# it moved, so a verdict is never posted for a head it did not judge.
+concurrency:
+  group: spec-gate-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  spec-gate-report:
+    name: spec-gate-report
+    # Only pull requests into the default branch: there the base branch's copy of this file and of the script is
+    # the default branch's own. A PR into another branch would be judged by that branch's copies.
+    if: github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: write
+
+    steps:
+      - name: Checkout the base branch's commit (never the PR head)
+        # Verify this pin and keep it current (Dependabot can bump it).
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Report the spec gate and the issue contract
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          unset ENGSYS_MM_CONFIG CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR ENGSYS_CONFIG_DIR_SESSIONS FEDERATION_FILE
+          unset FLEET_GH GH_APP_ENV_FILE FLEET_ID FLEET_STATE ENGSYS_DIR NODE_OPTIONS
+          case "${PR_NUMBER:-}" in ''|*[!0-9]*) echo "::error title=spec-gate-report::no pull request number"; exit 1 ;; esac
+          script=""
+          for d in core/scripts .claude/scripts .agents/scripts; do
+            if [ -f "$d/spec-gate-report.mjs" ] && [ ! -L "$d/spec-gate-report.mjs" ]; then script="$d/spec-gate-report.mjs"; break; fi
+          done
+          if [ -z "$script" ]; then
+            echo "::error title=spec-gate-report::spec-gate-report.mjs is not committed in core/scripts, .claude/scripts or .agents/scripts (a plugin-mode install commits no scripts)"
+            exit 1
+          fi
+          token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          case "$token" in *[!0-9a-f]*|'') echo "::error title=spec-gate-report::no stop-commands token"; exit 1 ;; esac
+          echo "::stop-commands::$token"
+          rc=0
+          node "$script" --repo "$REPO" --pr "$PR_NUMBER" || rc=$?
+          echo "::$token::"
+          exit "$rc"

@@ -1004,8 +1004,12 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 - A session that can rewrite its own command line (pass a different `--repo`) is outside what an
   in-session check can stop; Merge Monster's preflight, which takes the repository from the pull request
   itself, is the authority.
-- Without Merge Monster, whoever merges is the authority for the spec gate too: nothing mechanical holds a
-  spec PR or a spec edit.
+- Without Merge Monster, whoever merges is the authority for the spec gate too. The report-only
+  `spec-gate-report.yml` check (#372), where a repo adopts it, reports them: a neutral "spec gate: operator
+  approval needed" check run on a spec-only PR, an added spec or a spec edit, and an "issue contract" check
+  run for every closing issue with a trusted meta, schema 1 included, when the default branch commits an
+  operator list. It runs the default branch's copy under `pull_request_target`, executes nothing from the
+  PR, and still holds nothing: the operator's own merge is the approval.
 
 ## AI / LLM / Agentic Pipeline Specification
 

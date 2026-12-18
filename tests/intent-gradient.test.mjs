@@ -2000,3 +2000,66 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     assert.match(st, /for \(const cmd of \['spike', 'prototype', 'promote'\]\)/);
   });
 });
+
+// #372: the report-only spec gate workflow. Its behaviour is run in core/scripts/spec-gate-report.test.mjs; here the
+// workflow's trust contract is pinned: the trigger, the permissions, the base-only checkout, no secret, the copies.
+describe('#372 spec-gate-report.yml: report-only, base-only, least privilege', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const TEMPLATE = 'core/templates/repo-gates/github/workflows/spec-gate-report.yml';
+  const COPY = '.github/workflows/spec-gate-report.yml';
+  const wf = () => parseYaml(read(TEMPLATE));
+  const job = () => wf().jobs['spec-gate-report'];
+
+  it('the template and engsys\'s copy are byte-identical', () => {
+    assert.ok(fs.readFileSync(path.join(ROOT, COPY)).equals(fs.readFileSync(path.join(ROOT, TEMPLATE))), `${COPY} differs from ${TEMPLATE}`);
+  });
+
+  it('pull_request_target only, with the five types, and only for pull requests into the default branch', () => {
+    assert.deepEqual(Object.keys(wf().on), ['pull_request_target']);
+    assert.deepEqual(wf().on.pull_request_target, { types: ['opened', 'synchronize', 'reopened', 'edited', 'ready_for_review'] });
+    assert.deepEqual(Object.keys(wf().jobs), ['spec-gate-report']);
+    assert.equal(job().if, 'github.event.pull_request.base.ref == github.event.repository.default_branch');
+  });
+
+  it('permissions: {} at the top, and on the job exactly contents, pull-requests and issues read plus checks write', () => {
+    assert.deepEqual(wf().permissions, {});
+    assert.deepEqual(job().permissions, { contents: 'read', 'pull-requests': 'read', issues: 'read', checks: 'write' });
+  });
+
+  it('one action, pinned by full SHA, checking out the base commit (github.sha) without persisted credentials; never the head', () => {
+    const uses = job().steps.filter((s) => s.uses);
+    assert.equal(uses.length, 1);
+    assert.match(uses[0].uses, /^actions\/checkout@[0-9a-f]{40}$/);
+    assert.deepEqual(uses[0].with, { ref: '${{ github.sha }}', 'persist-credentials': false });
+    const text = read(TEMPLATE);
+    assert.doesNotMatch(text.replace(/^\s*#.*$/gm, ''), /head\.(sha|ref)|head_ref|\.head\b/, 'nothing names the PR head outside comments');
+    assert.doesNotMatch(text, /secrets\./, 'no secret');
+    assert.doesNotMatch(text, /npm |yarn |pnpm |npx /, 'nothing is installed');
+  });
+
+  it('event fields reach the script only through env:, the host and fleet variables are unset, output runs between stop-commands', () => {
+    const [, step] = job().steps;
+    assert.deepEqual(step.env, { GH_TOKEN: '${{ github.token }}', REPO: '${{ github.repository }}', PR_NUMBER: '${{ github.event.pull_request.number }}' });
+    assert.doesNotMatch(step.run, /\$\{\{/, 'no expression inside the script');
+    for (const v of ['ENGSYS_MM_CONFIG', 'CLAUDE_CONFIG_DIR', 'FLEET_CLAUDE_CONFIG_DIR', 'ENGSYS_CONFIG_DIR_SESSIONS', 'FEDERATION_FILE', 'FLEET_GH', 'GH_APP_ENV_FILE', 'NODE_OPTIONS']) {
+      assert.match(step.run, new RegExp(`^unset .*\\b${v}\\b`, 'm'), v);
+    }
+    assert.match(step.run, /for d in core\/scripts \.claude\/scripts \.agents\/scripts; do/);
+    assert.match(step.run, /echo "::stop-commands::\$token"[\s\S]*node "\$script" --repo "\$REPO" --pr "\$PR_NUMBER"[\s\S]*echo "::\$token::"/);
+  });
+
+  it('the script ships in copy mode, and the README says how to adopt it and that plugin mode is not covered', () => {
+    assert.match(read('lib/manifest.js'), /'spec-gate-report\.mjs'/);
+    const readme = read('core/templates/repo-gates/README.md');
+    assert.ok(readme.includes('cp "$G"/github/workflows/spec-gate-report.yml .github/workflows/'));
+    assert.ok(readme.includes('**Plugin-mode installs commit no scripts and are not covered**'));
+    assert.ok(readme.includes('do not make its checks required'));
+  });
+
+  it('Security § 7: the accepted risk says the check reports spec PRs and spec edits, and still holds nothing', () => {
+    const sec = read(SPEC);
+    assert.match(sec, /spec-gate-report\.yml/);
+    assert.doesNotMatch(sec, /nothing mechanical holds a spec PR or a spec edit\./);
+    assert.match(sec, /`spec-gate-report\.yml` check \(#372\)[^]*?reports them:[^]*?and still holds nothing/);
+  });
+});
