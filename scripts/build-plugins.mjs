@@ -10,7 +10,8 @@
 // `.mcp.json` where the pack declares MCP servers) — paths the copy-mode installer never
 // copies — so plugin mode cannot change a copy-mode install. Components (agents/, commands/, skills/) are auto-discovered from each plugin root; this script only adds
 // manifests, hook wiring, and small generated hook scripts derived from each pack's own sources
-// (claude.fragment.md, settings.fragment.json mcpServers, hooks/post-edit-reminders.*.sh).
+// (claude.fragment.md, settings.fragment.json mcpServers, hooks/post-edit-reminders.*.sh), plus
+// the once-per-session marker block of core/templates/post-edit-reminders.sh.tmpl.
 //
 // Usage: node scripts/build-plugins.mjs          # (re)generate
 //        node scripts/build-plugins.mjs --check  # exit 1 if generated files are stale (CI)
@@ -44,23 +45,52 @@ node -e 'const fs=require("fs");const c=fs.readFileSync(process.argv[1],"utf8");
 exit 0
 `;
 
+// The once-per-session marker block of the copy-mode post-edit hook (#454), lifted from the template
+// at build time so plugin mode runs the same lines (#467). A pack plugin is its own root and cannot
+// read core/templates at run time. The block runs from the session-id comment to the first `fi` in
+// column 0; it reads $payload and filters $reminders, and may exit 0 when every line was shown.
+// --check reports the pack hooks stale whenever the template's block changes.
+const REMINDER_TEMPLATE = 'core/templates/post-edit-reminders.sh.tmpl';
+function reminderMarkerBlock() {
+  const lines = fs.readFileSync(path.join(REPO, REMINDER_TEMPLATE), 'utf8').split('\n');
+  const start = lines.findIndex((l) => l.startsWith('# The session id becomes a path component'));
+  const end = start < 0 ? -1 : lines.findIndex((l, i) => i > start && l === 'fi');
+  const block = end < 0 ? '' : lines.slice(start, end + 1).join('\n');
+  for (const needle of ['"$payload"', 'own_dir() {', 'reminders="$fresh"', '<<EOF\n$reminders\nEOF']) {
+    if (!block.includes(needle)) throw new Error(`build-plugins: the marker block in ${REMINDER_TEMPLATE} no longer contains ${JSON.stringify(needle)}; update reminderMarkerBlock()`);
+  }
+  return block;
+}
+
 const packPostEditSh = `#!/usr/bin/env bash
 ${GEN}
 # PostToolUse Edit|Write|MultiEdit (plugin mode): run this pack's hooks/post-edit-reminders.*.sh
 # with the edited path and return any reminder as additionalContext (plain PostToolUse stdout
 # never reaches the model). Fail-open.
+#
+# Each distinct reminder line is returned once per session, as in copy mode: the marker block below
+# is copied from ${REMINDER_TEMPLATE}, so edit it there. Markers live under
+# $TMPDIR/engsys-reminders-<uid>/<session_id>/, shared with copy mode and with other packs. A payload
+# without a usable session_id, or a marker directory that is a symlink, is not a directory, is not
+# owned by this user or cannot be made, returns every reminder every time and writes nothing.
 root="\${CLAUDE_PLUGIN_ROOT:-\${COPILOT_PLUGIN_ROOT:-\${AGY_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
-file="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
+payload="$(cat || true)"
+file="$(printf '%s' "$payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s)||{};let a=j.tool_input||j.toolArgs||(j.toolCall&&j.toolCall.arguments)||{};if(typeof a==="string"){try{a=JSON.parse(a)}catch{a={}}}process.stdout.write(a.file_path||a.path||a.TargetFile||"")}catch{}})' 2>/dev/null)"
 [ -n "$file" ] || exit 0
-msg=""
+reminders=""
 for h in "$root"/hooks/post-edit-reminders.*.sh; do
   [ -f "$h" ] || continue
   r="$(bash "$h" "$file" 2>/dev/null || true)"
-  [ -n "$r" ] && msg="\${msg:+$msg
+  [ -n "$r" ] && reminders="\${reminders:+$reminders
 }$r"
 done
-[ -n "$msg" ] || exit 0
-node -e 'const m=process.argv[1];process.stdout.write(JSON.stringify({additionalContext:m,hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:m}}))' "$msg" 2>/dev/null || printf '%s\\n' "$msg"
+[ -n "$reminders" ] || exit 0
+
+# BEGIN marker block from ${REMINDER_TEMPLATE}
+${reminderMarkerBlock()}
+# END marker block
+
+node -e 'const m=process.argv[1];process.stdout.write(JSON.stringify({additionalContext:m,hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:m}}))' "$reminders" 2>/dev/null || printf '%s\\n' "$reminders"
 exit 0
 `;
 
