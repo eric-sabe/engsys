@@ -43,9 +43,12 @@
 #
 # USAGE
 #   launch-agent-sessions.sh [--roster FILE] [--verdict-key-file PATH] [--memory-key-file PATH]
-#                            [--memory-config PATH] [--launch-dir DIR] [session-name]
+#                            [--security-app-env PATH] [--memory-config PATH] [--launch-dir DIR] [session-name]
 #     no args          start every session in the roster
 #     session-name     start just that one
+#     --security-app-env  the security lane's own GitHub App env file (engsys#220), an absolute path: a security-env
+#                      line is told it (ENGSYS_SECURITY_APP_ENV_FILE) and posts its verdicts as that App; no other line
+#                      is (lib/session-env.sh)
 #     --memory-config  the operator's memory.yml (an absolute path to an existing file), exported as
 #                      ENGSYS_MEMORY_CONFIG on every line of a harness with a Claude config dir; an env
 #                      file's value never is (engsys#280)
@@ -81,6 +84,9 @@ unset ENGSYS_SECURITY_VERDICT_KEY_FILE
 # F5: the memory signing key PATH arrives the same way (--memory-key-file) and reaches only merge/maintain lines.
 MEMORY_KEY_FILE=""
 unset ENGSYS_MEMORY_SIGNING_KEY_FILE
+# engsys#220: the security App's env file PATH arrives the same way (--security-app-env) and reaches only security-env lines.
+SECURITY_APP_ENV=""
+unset ENGSYS_SECURITY_APP_ENV_FILE
 unset ENGSYS_MM_CONFIG   # engsys#229: set per merge-role line (lib/session-env.sh), never inherited (nor seen by the tmux server)
 unset ENGSYS_MEMORY_CONFIG   # engsys#262: set for a line on its own per-session login dir (lib/session-env.sh), never inherited
 # engsys#280: the operator's memory.yml PATH arrives only as --memory-config, never from the environment or an env file
@@ -92,12 +98,17 @@ LAUNCHER_FLEET_CFG="${FLEET_CLAUDE_CONFIG_DIR:-}"
 # and the per-session dirs' parent (the fleet kit passes it; core/lib/mm-config.mjs searches it inside a session)
 # shellcheck disable=SC2034  # read by lib/session-env.sh
 LAUNCHER_CFG_SESSIONS="${ENGSYS_CONFIG_DIR_SESSIONS:-}"
-# shellcheck disable=SC2034  # VERDICT_KEY_FILE, MEMORY_KEY_FILE and MEMORY_CONFIG_FILE are read by lib/session-env.sh
+# shellcheck disable=SC2034  # VERDICT_KEY_FILE, MEMORY_KEY_FILE, SECURITY_APP_ENV and MEMORY_CONFIG_FILE are read by lib/session-env.sh
 while [ $# -gt 0 ]; do
   case "$1" in
     --roster) ROSTER="$2"; shift 2 ;;
     --verdict-key-file) VERDICT_KEY_FILE="$2"; shift 2 ;;
     --memory-key-file) MEMORY_KEY_FILE="$2"; shift 2 ;;
+    --security-app-env)
+      [ $# -ge 2 ] || { echo "error: --security-app-env needs a path" >&2; exit 1; }
+      case "$2" in /*) [ -f "$2" ] || { echo "error: --security-app-env: not an existing regular file: $2" >&2; exit 1; } ;;
+        *) echo "error: --security-app-env needs an absolute path, got: '$2'" >&2; exit 1 ;; esac
+      SECURITY_APP_ENV="$2"; shift 2 ;;
     --memory-config)
       [ $# -ge 2 ] || { echo "error: --memory-config needs a path" >&2; exit 1; }
       MEMORY_CONFIG_FILE="$2" MEMORY_CONFIG_GIVEN=1; shift 2 ;;
@@ -175,7 +186,7 @@ fi
 # - After the load (adapter_ran): no function added or changed outside harness_* (fn_snapshot; this also catches a
 #   function shadowing a command or builtin), no frozen name assigned or unset, PATH, IFS and every shell option
 #   unchanged, no alias and no trap left, and the command hash table flushed (`hash -p` would retarget a command).
-readonly HARNESS_KNOWN_CAPS VERDICT_KEY_FILE MEMORY_KEY_FILE MEMORY_CONFIG_FILE LAUNCHER_FLEET_CFG LAUNCHER_CFG_SESSIONS \
+readonly HARNESS_KNOWN_CAPS VERDICT_KEY_FILE MEMORY_KEY_FILE SECURITY_APP_ENV MEMORY_CONFIG_FILE LAUNCHER_FLEET_CFG LAUNCHER_CFG_SESSIONS \
   CLAUDE_CONFIG_DIR ENGSYS_CONFIG_DIR_SESSIONS FLEET_CLAUDE_CONFIG_DIR_INTERACTIVE ENGSYS_SUPERVISED_SESSIONS
 readonly CORE_PATH="$PATH"
 # The adapter's stderr while it runs here goes to ADAPTER_ERR and is replayed: by adapter_ran, or by the EXIT trap when

@@ -121,7 +121,7 @@ chmod 600 ~/.config/acme-fleet/gh-app.env
 | `FLEET_ORG` | no | Names the cache directory: `~/.cache/<FLEET_ORG>/`. Default `engsys-fleet` |
 | `GH_APP_REQUIRED_PERMS` | no | What `--check` requires: a comma list of `perm:level`. Default: the repo-level set in section 1 (contents, pull_requests, issues, actions, workflows = write; checks, statuses, metadata = read). Setting it **replaces** the default, so include the defaults you still want |
 | `GH_APP_INSTALLATIONS` | no | More installations of the same App, as a comma list of `owner=installation-id`. Each owner's repos get a token from its own installation; every other owner gets `GH_APP_INSTALLATION_ID`. See section 7 |
-| `GH_APP_CACHE` | no | Full path of the token cache file. Overrides the default `~/.cache/<FLEET_ORG or engsys-fleet>/gh-app-token-<installation id>.json`. Installations from `GH_APP_INSTALLATIONS` get their id before the extension (`token-<id>.json`) |
+| `GH_APP_CACHE` | no | Full path of the token cache file, or `none` for no cache at all (every call mints; section 8). Overrides the default `~/.cache/<FLEET_ORG or engsys-fleet>/gh-app-token-<installation id>.json`. Installations from `GH_APP_INSTALLATIONS` get their id before the extension (`token-<id>.json`) |
 
 Values already in the process environment win over the file. The token cache is written `0600` in a
 `0700` directory (the directory mode is enforced only for the default location); a token is never
@@ -237,3 +237,39 @@ the FeedFrwd installation); `-R`/`--repo`; a `gh api repos/<owner>/...` path; a
 `https://github.com/<owner>/...` argument; otherwise the current repo's `origin`. Commits are authored
 by the bot (`GH_BOT_AUTHOR_*`) in every repo, so its PRs can be approved by the repo owner.
 
+
+## 8. A separate App for the security lane
+
+A fleet that gates merges on a `nyx-review` verdict can give the security lane its own App, so GitHub records which
+identity posted each verdict (eric-sabe/engsys#220). Without it, every session posts with the fleet App, and the
+verdict's only proof of origin is an HMAC whose key every process of the fleet user can read. The fleet guide
+(`docs/fleet-guide.md` § 6.1) describes what the launcher and merge-monster do with this App and the residual risk.
+
+1. Create a second App as in section 1, for example `Acme Security` (slug `acme-security`, bot `acme-security[bot]`).
+   It only posts verdict comments, so give it the smallest set:
+
+   | Permission | Level | Used for |
+   |---|---|---|
+   | Pull requests | Read and write | read the PR head, comment on the PR |
+   | Issues | Read and write | the comment itself (a PR comment is an issue comment) |
+   | Metadata | Read-only | mandatory |
+
+2. Install it on the same repositories as the fleet App, and record its App ID and installation id (section 2).
+   Generate its private key. Do not reuse the fleet App or its key: `fleet launch` refuses an env file that names the
+   fleet App's id.
+3. Write its env file, mode 0600, with `GH_APP_ID`, `GH_APP_INSTALLATION_ID` and `GH_APP_PEM`, plus
+   `GH_APP_REQUIRED_PERMS=pull_requests:write,issues:write,metadata:read` so `--check` judges it against this set.
+   `GH_BOT_AUTHOR_*` are not needed: the security lane's git commits stay the fleet App's.
+4. Check it: `GH_APP_ENV_FILE=<that file> GH_APP_CACHE=none node core/fleet/identity/gh-app-token.mjs --check`.
+5. Point the fleet at it in `fleet.local.conf`: `GH_SECURITY_APP_ENV=<that file>`, and run `fleet launch`. Its log
+   names the App's id, or says why it is not used.
+6. After the security lane has posted a verdict as `acme-security[bot]`, require that author in the repos' merge
+   config: `ready_requirements.security_verdict_app: acme-security` (and `security_verdict_app_id: <App ID>`).
+
+`GH_APP_CACHE=none` turns the token cache off: every call mints a token, and the token is written to no file. The
+verdict post always uses it for this App, so the shared cache under `~/.cache/` never holds a security token.
+
+Where `GH_APP_PEM` lives is the operator's decision, and it decides who besides the security lane can mint this App's
+token. The fleet guide describes the two options, a separate macOS user or a Keychain item restricted to the launcher;
+engsys implements neither, and its tools and tests never call the Keychain. A key in a plain file of the fleet user
+separates the identities on GitHub but not on the host: any process of that user can read it.

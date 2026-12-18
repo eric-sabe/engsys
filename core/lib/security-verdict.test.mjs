@@ -10,6 +10,8 @@ import {
   checkVerdictBody,
   evaluateSecurityVerdicts,
   claimsNyxReview,
+  securityApp,
+  authorMismatch,
   main,
 } from './security-verdict.mjs';
 
@@ -190,6 +192,72 @@ describe('signed nyx-review verdicts (engsys#197 option B)', () => {
   });
 });
 
+// engsys#220: REST comments as GitHub returns them (GET /repos/{o}/{r}/issues/{n}/comments), with the author fields the
+// API sets. The fleet App is the shared identity every session posts with; the security App is the security lane's own.
+const SEC_APP = { slug: 'acme-security', id: 3001 };
+const FLEET_APP = { slug: 'acme-fleet', id: 2002 };
+const restComment = (body, by = SEC_APP, over = {}) => ({
+  body, created_at: '2026-10-19T11:00:00Z',
+  user: { login: `${by.slug}[bot]`, type: 'Bot', id: 90000 + by.id },
+  performed_via_github_app: { id: by.id, slug: by.slug, name: by.slug },
+  ...over,
+});
+const evalRest = (comments, over = {}) =>
+  evaluateSecurityVerdicts({ key, repo: REPO, pr: PR, headSha: SHA, comments, now, app: securityApp(SEC_APP.slug, SEC_APP.id), ...over });
+
+describe('verdict author check (engsys#220 option A)', () => {
+  it('positive control: a signed PASS posted by the security App bot is verified', () => {
+    const r = evalRest([restComment(sign())]);
+    assert.equal(r.state, 'verified');
+    assert.equal(r.exit, 0);
+    assert.equal(r.counts.wrongAuthor, 0);
+  });
+  it('negative: the same validly signed PASS posted with the shared fleet App token is rejected', () => {
+    const r = evalRest([restComment(sign(), FLEET_APP)]);
+    assert.deepEqual({ ok: r.ok, state: r.state, reason: r.reason, exit: r.exit }, { ok: false, state: 'invalid', reason: 'verdict_not_from_security_app', exit: 1 });
+    assert.equal(r.counts.wrongAuthor, 1);
+    const req = evalRest([restComment(sign(), FLEET_APP)], { require: true });
+    assert.deepEqual({ state: req.state, reason: req.reason }, { state: 'missing', reason: 'no_valid_verdict' });
+  });
+  it('negative: a FINDINGS from the fleet App does not block, and does not count as authentic next to a security-App PASS', () => {
+    const later = sign({ verdict: 'FINDINGS', now: () => NOW + 60e3 });
+    const r = evalRest([restComment(sign()), restComment(later, FLEET_APP)]);
+    assert.equal(r.state, 'verified');
+    assert.equal(r.counts.wrongAuthor, 1);
+  });
+  it('the HMAC stays a second layer: an unsigned or wrong-key verdict from the security App bot is still rejected', () => {
+    const unsigned = '<!-- nyx-review -->\nNYX-VERDICT: PASS\n\nfine';
+    assert.equal(evalRest([restComment(unsigned)]).reason, 'forged_or_unsigned');
+    assert.equal(evalRest([restComment(sign({ key: otherKey }))]).reason, 'forged_or_unsigned');
+  });
+  it('only the API author fields count: a body that names the security App, a human with the bot login, a user-to-server post, a different App id', () => {
+    const body = sign();
+    const app = securityApp(SEC_APP.slug, SEC_APP.id);
+    // the text claims the App; GitHub says the fleet bot posted it
+    assert.equal(authorMismatch(restComment(`${body}\nposted by acme-security[bot]`, FLEET_APP), app), 'author_not_security_app');
+    // gh's GraphQL comment shape has no user / App: fails closed
+    assert.equal(authorMismatch({ body, author: { login: 'acme-security' } }, app), 'no_rest_author');
+    assert.equal(authorMismatch(restComment(body, SEC_APP, { user: { login: 'acme-security[bot]', type: 'User' } }), app), 'author_not_a_bot');
+    // a user acting through the App (user-to-server token): the App is right, the author is a person
+    assert.equal(authorMismatch(restComment(body, SEC_APP, { user: { login: 'mallory', type: 'User' } }), app), 'author_not_a_bot');
+    assert.equal(authorMismatch(restComment(body, SEC_APP, { performed_via_github_app: null }), app), 'app_not_security_app');
+    assert.equal(authorMismatch(restComment(body, SEC_APP, { performed_via_github_app: { id: SEC_APP.id, slug: 'acme-fleet' } }), app), 'app_not_security_app');
+    assert.equal(authorMismatch(restComment(body, SEC_APP, { performed_via_github_app: { id: 7, slug: SEC_APP.slug } }), app), 'app_id_differs');
+    // without a configured id, the slug alone decides; logins compare without case
+    assert.equal(authorMismatch(restComment(body, SEC_APP, { performed_via_github_app: { id: 7, slug: 'Acme-Security' } }), securityApp('acme-security')), '');
+    assert.equal(authorMismatch(restComment(body), app), '');
+  });
+  it('a malformed App slug or id is refused, never turned into a check', () => {
+    for (const bad of ['', 'acme-security[bot]', '-x', 'a b', null]) assert.throws(() => securityApp(bad), /not an App slug/);
+    for (const bad of ['0', '-1', 'x', '1.5']) assert.throws(() => securityApp('acme-security', bad), /not a positive integer/);
+  });
+  it('without an App the result is unchanged, key for key (no wrongAuthor count)', () => {
+    const r = evaluateSecurityVerdicts({ key, repo: REPO, pr: PR, headSha: SHA, comments: [restComment(sign(), FLEET_APP)], now });
+    assert.equal(r.state, 'verified');
+    assert.deepEqual(Object.keys(r.counts), ['claimed', 'valid', 'stale', 'invalid', 'duplicate']);
+  });
+});
+
 describe('key file handling', () => {
   let dir;
   before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secverdict-')); });
@@ -259,6 +327,50 @@ describe('CLI', () => {
     // An unreadable key is exit 3: never act.
     const bad = await capture(['verify', '--repo', REPO, '--pr', String(PR), '--sha', SHA, '--key-file', path.join(dir, 'nope.key')], { readStdin: () => '[]', now });
     assert.equal(bad.code, 3);
+  });
+
+  it('engsys#220: verify --app-slug/--app-id reject a fleet-App verdict and accept the security App one; bad flags are usage errors', async () => {
+    const body = signVerdict({ key: readKeyFile(keyFile), repo: REPO, pr: PR, sha: SHA, verdict: 'PASS', reviewText: REVIEW, now });
+    const args = ['verify', '--repo', REPO, '--pr', String(PR), '--sha', SHA, '--key-file', keyFile, '--app-slug', SEC_APP.slug, '--app-id', String(SEC_APP.id)];
+    const fleet = await capture(args, { readStdin: () => JSON.stringify([restComment(body, FLEET_APP)]), now });
+    assert.equal(fleet.code, 1);
+    assert.equal(JSON.parse(fleet.out).reason, 'verdict_not_from_security_app');
+    const sec = await capture(args, { readStdin: () => JSON.stringify([restComment(body)]), now });
+    assert.equal(sec.code, 0);
+    assert.equal(JSON.parse(sec.out).state, 'verified');
+    const exits = [];
+    const origExit = process.exit; const origErr = process.stderr.write.bind(process.stderr);
+    process.exit = (c) => { exits.push(c); throw new Error('exit'); };
+    process.stderr.write = () => true;
+    try {
+      for (const extra of [['--app-id', '5'], ['--app-slug', 'x[bot]'], ['--app-slug', 'ok', '--app-id', 'no']]) {
+        await assert.rejects(capture(['verify', '--repo', REPO, '--pr', String(PR), '--sha', SHA, '--key-file', keyFile, ...extra], { readStdin: () => '[]', now }));
+      }
+    } finally { process.exit = origExit; process.stderr.write = origErr; }
+    assert.deepEqual(exits, [2, 2, 2]);
+  });
+
+  it('engsys#220: post runs both gh calls as the security App when the launcher named it, uncached; unset, gh gets no env override', async () => {
+    const seen = [];
+    const exec = (cmd, args, opts) => {
+      seen.push({ sub: args[1], env: opts.env });
+      if (args[1] === 'view') return `${SHA}\n`;
+      return '';
+    };
+    const bodyFile = path.join(dir, 'review220.md');
+    fs.writeFileSync(bodyFile, REVIEW);
+    const argv = ['post', '--repo', REPO, '--pr', String(PR), '--sha', SHA, '--verdict', 'PASS', '--body-file', bodyFile];
+    const env = { ENGSYS_SECURITY_VERDICT_KEY_FILE: keyFile, ENGSYS_SECURITY_APP_ENV_FILE: '/sec/app.env', GH_APP_ENV_FILE: '/fleet/app.env', GH_APP_CACHE: '/fleet/cache.json', KEEP: '1' };
+    assert.equal((await capture(argv, { exec, env, now })).code, 0);
+    assert.deepEqual(seen.map((c) => c.sub), ['view', 'comment']);
+    for (const c of seen) {
+      assert.equal(c.env.GH_APP_ENV_FILE, '/sec/app.env');
+      assert.equal(c.env.GH_APP_CACHE, 'none');
+      assert.equal(c.env.KEEP, '1');
+    }
+    seen.length = 0;
+    assert.equal((await capture(argv, { exec, env: { ENGSYS_SECURITY_VERDICT_KEY_FILE: keyFile }, now })).code, 0);
+    assert.deepEqual(seen.map((c) => c.env), [undefined, undefined]);
   });
 
   it('engsys#231: post reads the review text from stdin with --body-file - (the baton guard hands it over that way)', async () => {

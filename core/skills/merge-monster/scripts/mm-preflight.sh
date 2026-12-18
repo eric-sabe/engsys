@@ -58,6 +58,16 @@
 # strictest wins). A prompt injection only partially: a session runs as the same OS user, so it can still run this script with
 # a different environment or reach the key file; the boundary is a separate GitHub identity for the security lane (#220).
 #
+# The security App (engsys#220, option A): ready_requirements.security_verdict_app (an App slug, without [bot]) and,
+# optionally, security_verdict_app_id name the security lane's own GitHub App. Set, they turn the verdict check on as
+# signed_security_verdict does, and the comments are read over REST (issues/N/comments, paginated) instead of the view:
+# a `nyx-review` claim counts only when GitHub reports its author as `<slug>[bot]` (user.type Bot) and
+# performed_via_github_app is that App, on top of the HMAC above. A verdict posted with the shared fleet App token is
+# then rejected (verdictReason verdict_not_from_security_app, or no_valid_verdict when a verdict is required). They are
+# read from the sources that may name the key file (the cwd's .claude/merge-monster.yml only when it is --config), and every
+# source that sets them must agree. Unset everywhere = the check above, unchanged. An unreadable comment list fails closed
+# (security_verdict_comments_unreadable).
+#
 # Ruleset review gates (engsys#271): `rulesetGate` says whether a branch ruleset's path-based required_reviewers rule
 # covers this PR's changed files (core/lib/ruleset-gates.mjs: the base branch's rules read once per tick, cached), as
 # {gated: true, rules: [{rulesetId, reviewer: {type, id}, minimumApprovals, files}]} or {gated: false}. A gated PR is
@@ -403,6 +413,34 @@ if (v === undefined || v === null || v === "") process.exit(0);
 if (typeof v !== "string") process.exit(3);
 process.stdout.write(v);
 '
+# APP_JS <yaml parser> <config> (engsys#220): prints "<slug> <id>" (id empty when unset) for ready_requirements.security_verdict_app
+# and security_verdict_app_id, or nothing when the slug is unset. Exit 3: a value of the wrong shape (the reason on stderr). Exit 1:
+# the parser or the file could not be read.
+APP_JS='
+let slug, id;
+try {
+  const fs = require("fs");
+  const { parseYaml } = require(process.argv[1]);
+  const cfg = parseYaml(fs.readFileSync(process.argv[2], "utf8")) || {};
+  const rr = cfg.ready_requirements;
+  slug = rr && typeof rr === "object" ? rr.security_verdict_app : undefined;
+  id = rr && typeof rr === "object" ? rr.security_verdict_app_id : undefined;
+} catch (e) {
+  process.stderr.write(String(e?.message ?? e).split("\n")[0] + "\n");
+  process.exit(1);
+}
+const unset = (x) => x === undefined || x === null || x === "";
+if (unset(slug)) {
+  if (!unset(id)) { process.stderr.write("security_verdict_app_id is set without security_verdict_app\n"); process.exit(3); }
+  process.exit(0);
+}
+if (typeof slug !== "string" || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?$/.test(slug)) {
+  process.stderr.write("security_verdict_app is not an App slug (give it without [bot])\n"); process.exit(3);
+}
+if (!unset(id) && !/^[1-9][0-9]{0,15}$/.test(String(id))) { process.stderr.write("security_verdict_app_id is not a positive integer\n"); process.exit(3); }
+process.stdout.write(`${slug.toLowerCase()} ${unset(id) ? "" : String(id)}`);
+'
+CFG_APP="" CFG_APP_ID="" CFG_APP_FROM=""
 if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
   command -v node >/dev/null && [ -f "$SS_SCRIPT" ] || sec_fail "security_config_unreadable: node or security-sensitive.mjs not found"
   SS_LIST=("${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"}"); [ "${#SS_LIST[@]}" -gt 0 ] || SS_LIST=("")
@@ -423,6 +461,16 @@ if [ "${#SS_CONFIGS[@]}" -gt 0 ] || [ "$SEC_VERDICT" -eq 1 ]; then
         if [ -z "$CFG_KEY_FROM" ]; then CFG_KEY_FILE="$KF" CFG_KEY_FROM="$c"
         elif [ "$KF" != "$CFG_KEY_FILE" ]; then
           sec_fail "security_config_unreadable: security_verdict_key_file is '$CFG_KEY_FILE' in $CFG_KEY_FROM but '$KF' in $c"
+        fi
+      fi
+      # engsys#220: the security App a verdict must come from, from the same sources as the key, all of which must agree
+      AP="$(node -e "$APP_JS" "$YAML_JS" "$c" 2>"$CC_WORK/app.err")" \
+        || sec_fail "security_config_unreadable: ready_requirements.security_verdict_app in $c: $(head -n 1 "$CC_WORK/app.err" | head -c 300)"
+      if [ -n "$AP" ]; then
+        SEC_VERDICT=1
+        if [ -z "$CFG_APP_FROM" ]; then CFG_APP="${AP%% *}" CFG_APP_ID="${AP#* }" CFG_APP_FROM="$c"
+        elif [ "$AP" != "$CFG_APP $CFG_APP_ID" ]; then
+          sec_fail "security_config_unreadable: the security App is '$CFG_APP $CFG_APP_ID' in $CFG_APP_FROM but '$AP' in $c (security_verdict_app, security_verdict_app_id)"
         fi
       fi
     fi
@@ -479,8 +527,21 @@ if [ "$SEC_VERDICT" -eq 1 ]; then
   fi
   SV_ARGS=(verify --repo "$REPO" --pr "$PR" --sha "$HEAD_SHA" --key-file "$SEC_KEY_FILE")
   [ "$SEC_REQUIRE" -eq 1 ] && SV_ARGS+=(--require)
-  SV_RC=0
-  SECURITY_JSON=$(jq -c '.comments // []' <<<"$VIEW" | node "$SV_SCRIPT" "${SV_ARGS[@]}") || SV_RC=$?
+  # engsys#220: with a security App configured, the comments come from REST, where GitHub states each author and the App it
+  # posted through (the view's GraphQL comments carry neither), projected to what verify reads
+  if [ -n "$CFG_APP" ]; then
+    SV_ARGS+=(--app-slug "$CFG_APP")
+    [ -z "$CFG_APP_ID" ] || SV_ARGS+=(--app-id "$CFG_APP_ID")
+    "$FLEET_GH" api "repos/$REPO/issues/$PR/comments?per_page=100" --paginate 2>"$CC_WORK/comments.err" \
+      | jq -s -c 'add // [] | map({body, createdAt: .created_at, user: (.user | if . then {login, type} else null end),
+          performed_via_github_app: (.performed_via_github_app | if . then {id, slug} else null end)})' >"$CC_WORK/comments.json" 2>>"$CC_WORK/comments.err" \
+      || sec_fail "security_verdict_comments_unreadable: $(head -n 1 "$CC_WORK/comments.err" | head -c 300)"
+    SV_RC=0
+    SECURITY_JSON=$(node "$SV_SCRIPT" "${SV_ARGS[@]}" <"$CC_WORK/comments.json") || SV_RC=$?
+  else
+    SV_RC=0
+    SECURITY_JSON=$(jq -c '.comments // []' <<<"$VIEW" | node "$SV_SCRIPT" "${SV_ARGS[@]}") || SV_RC=$?
+  fi
   # verdict required, none valid: its own outcome (exit 3 below), never a plain failure (engsys#231). So is a signed
   # FINDINGS on an EARLIER head with nothing signed for this one (signed_findings_on_earlier_head_unresolved): it stays
   # sticky, but only a fresh signed verdict for this head clears it, and asking for that review is the only way to get

@@ -44,6 +44,14 @@ ready_requirements:
                              # readable by any process of the fleet's OS user); the boundary is a separate
                              # GitHub identity for the security lane (eric-sabe/engsys#220).
   security_verdict_key_file: ""  # absolute path to the verdict key; empty = $FLEET_STATE/security-verdict.key
+  # The security lane's own GitHub App (eric-sabe/engsys#220). Set, it turns the verdict check on, and a
+  # `nyx-review` comment counts only when GitHub reports its author as <slug>[bot] posting through that App
+  # (user.login, user.type, performed_via_github_app; read over REST), with the HMAC above still required. A verdict
+  # posted with the fleet App token is then rejected. The slug is given without [bot]; the id is optional and,
+  # when set, must match too. Read only from the fleet's merge configs and --config, never from the working
+  # directory's own copy. Pair it with GH_SECURITY_APP_ENV in the fleet conf (core/fleet/identity/README.md § 8).
+  # security_verdict_app: acme-security
+  # security_verdict_app_id: 123456
   sdd_contract: false        # true: preflight runs the issue contract check (contract-check.mjs) on
                              # every PR, so a PR with no trusted `<!-- engsys:issue-meta -->` contract
                              # fails missing_issue_meta. Off by default. It needs no flag: preflight

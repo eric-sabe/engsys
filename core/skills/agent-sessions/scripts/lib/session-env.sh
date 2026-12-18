@@ -7,17 +7,17 @@
 # (lib/harness/<harness>.sh, has_capability); it never compares harness names.
 #
 # Globals it reads (set by the launcher): HARNESS (for messages only), HARNESS_CAPS, VERDICT_KEY_FILE,
-# MEMORY_KEY_FILE, MEMORY_CONFIG_FILE, LAUNCHER_FLEET_CFG, LAUNCHER_CFG_SESSIONS, CLAUDE_CONFIG_DIR, ENGSYS_CONFIG_DIR_SESSIONS,
+# SECURITY_APP_ENV, MEMORY_KEY_FILE, MEMORY_CONFIG_FILE, LAUNCHER_FLEET_CFG, LAUNCHER_CFG_SESSIONS, CLAUDE_CONFIG_DIR, ENGSYS_CONFIG_DIR_SESSIONS,
 # FLEET_CLAUDE_CONFIG_DIR_INTERACTIVE, ENGSYS_SUPERVISED_SESSIONS.
 #
 # TRUST CORE RULES (each is pinned by the golden launch lines, launch-golden.test.sh):
 #   The trust variables: identity ENGSYS_SESSION, ENGSYS_SESSION_RUN, ENGSYS_SESSION_ROOT, ENGSYS_SINGLETON_ROLE;
-#   keys ENGSYS_SECURITY_VERDICT_KEY_FILE, ENGSYS_MEMORY_SIGNING_KEY_FILE; config ENGSYS_MEMORY_CONFIG,
+#   keys ENGSYS_SECURITY_VERDICT_KEY_FILE, ENGSYS_SECURITY_APP_ENV_FILE, ENGSYS_MEMORY_SIGNING_KEY_FILE; config ENGSYS_MEMORY_CONFIG,
 #   ENGSYS_MM_CONFIG, CLAUDE_CONFIG_DIR, FLEET_CLAUDE_CONFIG_DIR, FLEET_CLAUDE_CONFIG_DIR_SCOPE,
 #   ENGSYS_CONFIG_DIR_SESSIONS.
 #   1. Before the env file, the line sets its identity and clears ENGSYS_MEMORY_SIGNING_KEY_FILE,
-#      ENGSYS_MEMORY_CONFIG and ENGSYS_MM_CONFIG; ENGSYS_SECURITY_VERDICT_KEY_FILE is exported if the line is granted
-#      it (rule 4) and cleared otherwise.
+#      ENGSYS_MEMORY_CONFIG and ENGSYS_MM_CONFIG; ENGSYS_SECURITY_VERDICT_KEY_FILE and ENGSYS_SECURITY_APP_ENV_FILE are
+#      exported if the line is granted them (rule 4) and cleared otherwise.
 #   2. The env file is sourced (set -a), if the line has one.
 #   3. After it, every trust variable is decided again, from launcher state only: the identity is set again, and
 #      each other variable is exported when this line is granted it and unset otherwise. None is ever left over
@@ -26,6 +26,9 @@
 #      `claude` shell function is dropped before the harness runs. The whole line is one fail-closed && chain.
 #   4. A trust variable is granted only when the adapter declares the capability:
 #        ENGSYS_SECURITY_VERDICT_KEY_FILE   security_lane; a security-ENV line only, never a merge line
+#        ENGSYS_SECURITY_APP_ENV_FILE       security_lane; the same lines (engsys#220, given --security-app-env).
+#                                           With that flag, a GH_APP_ENV_FILE naming the same file is unset on every
+#                                           line after the env file.
 #        ENGSYS_MEMORY_SIGNING_KEY_FILE     memory_signing; merge and maintain lines only
 #        ENGSYS_MM_CONFIG                   mm_config; merge lines only
 #        CLAUDE_CONFIG_DIR, ENGSYS_MEMORY_CONFIG   claude_config_dir
@@ -216,6 +219,20 @@ assemble_trust_env() {
   else
     cmd+="unset ENGSYS_SECURITY_VERDICT_KEY_FILE && "
   fi
+  # engsys#220 (option A): the security lane's own GitHub App. With --security-app-env (core/fleet/launch.sh passes it from
+  # GH_SECURITY_APP_ENV), the lines the verdict key goes to (same test, key or not) are told the PATH of that App's env file
+  # (ENGSYS_SECURITY_APP_ENV_FILE), and `security-verdict.mjs post` runs its gh calls with it: the verdict is then posted
+  # by the security App's bot, which merge-monster can require (ready_requirements.security_verdict_app). Every other
+  # line has it unset. Only the path: the token is minted per call and never cached (GH_APP_CACHE=none in post).
+  local grant_app=0
+  if [ -n "$SECURITY_APP_ENV" ] && has_capability security_lane && [ "$role" != merge ] && is_security_env "$session_env"; then
+    grant_app=1
+  fi
+  if [ "$grant_app" = 1 ]; then
+    cmd+="export ENGSYS_SECURITY_APP_ENV_FILE=$(printf %q "$SECURITY_APP_ENV") && "
+  else
+    cmd+="unset ENGSYS_SECURITY_APP_ENV_FILE && "
+  fi
   cmd+="unset ENGSYS_MEMORY_CONFIG && "   # engsys#262: cleared here, set again below for a line on a per-session login dir
   cmd+="unset ENGSYS_MM_CONFIG && "   # engsys#229: cleared here, set again below for a merge-role line once its config dir is known
   cmd+="cd $(printf %q "$workdir") && "
@@ -236,6 +253,20 @@ assemble_trust_env() {
     else
       cmd+="unset ENGSYS_SECURITY_VERDICT_KEY_FILE && "
     fi
+  fi
+  # engsys#220: the security App's env file PATH, decided after the env file as the verdict key is (grant_app, above); and
+  # with a security App configured, a GH_APP_ENV_FILE that names its env file is dropped on every line, so no session's
+  # own gh runs as the security App by way of a copied env file (its gh then fails closed). Every other gh and git call
+  # keeps the fleet App.
+  if [ -n "$session_env" ]; then
+    if [ "$grant_app" = 1 ]; then
+      cmd+="export ENGSYS_SECURITY_APP_ENV_FILE=$(printf %q "$SECURITY_APP_ENV") && "
+    else
+      cmd+="unset ENGSYS_SECURITY_APP_ENV_FILE && "
+    fi
+  fi
+  if [ -n "$SECURITY_APP_ENV" ]; then
+    cmd+="{ { [ \"\${GH_APP_ENV_FILE:-}\" != $(printf %q "$SECURITY_APP_ENV") ] && [ ! \"\${GH_APP_ENV_FILE:-/}\" -ef $(printf %q "$SECURITY_APP_ENV") ]; } || unset GH_APP_ENV_FILE; } && "
   fi
   # F5: a merge or maintain line on a memory_signing harness gets the PATH of the fleet's memory signing key
   # (memory-sync signs what it writes to refs/engsys/memory/* with it); no other line does. Decided after the env

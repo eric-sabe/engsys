@@ -49,6 +49,7 @@ case "$1" in
         ENGSYS_MEMORY_CONFIG=INHERITED ENGSYS_MM_CONFIG=INHERITED CLAUDE_CONFIG_DIR=INHERITED \
         FLEET_CLAUDE_CONFIG_DIR=INHERITED FLEET_CLAUDE_CONFIG_DIR_SCOPE=INHERITED ENGSYS_SINGLETON_ROLE=INHERITED \
         ENGSYS_SESSION=INHERITED ENGSYS_SESSION_RUN=INHERITED ENGSYS_SESSION_ROOT=INHERITED ENGSYS_CONFIG_DIR_SESSIONS=INHERITED \
+        ENGSYS_SECURITY_APP_ENV_FILE=INHERITED GH_APP_ENV_FILE=INHERITED GH_APP_CACHE=INHERITED \
         FAKE_WIN="$win" "$TEST_BASH" -c '. "$1"' _ "$f" ) >"$FAKE/out/$win.shell" 2>&1 </dev/null || true ;;
 esac
 exit 0
@@ -64,10 +65,16 @@ if [ "$me" = agy ] && [ "${1:-}" = remote-control ]; then echo "agy $*" >>"$FAKE
   printf 'argv: %s' "$me"
   for a in "$@"; do q="$(printf '%q' "$a")"; q="$(printf '%s' "$q" | sed -E 's/(^|[=:])~/\1\\~/g')"; printf ' %s' "$q"; done
   printf '\n'
-  for v in ENGSYS_SESSION ENGSYS_SESSION_RUN ENGSYS_SESSION_ROOT ENGSYS_SINGLETON_ROLE ENGSYS_SECURITY_VERDICT_KEY_FILE ENGSYS_MEMORY_SIGNING_KEY_FILE \
+  for v in ENGSYS_SESSION ENGSYS_SESSION_RUN ENGSYS_SESSION_ROOT ENGSYS_SINGLETON_ROLE ENGSYS_SECURITY_VERDICT_KEY_FILE ENGSYS_SECURITY_APP_ENV_FILE ENGSYS_MEMORY_SIGNING_KEY_FILE \
     ENGSYS_MEMORY_CONFIG ENGSYS_MM_CONFIG CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE ENGSYS_CONFIG_DIR_SESSIONS ENV_FILE_SOURCED; do
     if [ -n "${!v+x}" ]; then printf 'env: %s=%s\n' "$v" "${!v}"; else printf 'env: %s <unset>\n' "$v"; fi
   done
+  # engsys#220: the gh identity, recorded only in the security App cases (the other goldens stay byte for byte as before)
+  if [ -f "$FAKE/record-gh-app" ]; then
+    for v in GH_APP_ENV_FILE GH_APP_CACHE; do
+      if [ -n "${!v+x}" ]; then printf 'env: %s=%s\n' "$v" "${!v}"; else printf 'env: %s <unset>\n' "$v"; fi
+    done
+  fi
 } >"$FAKE/out/${FAKE_WIN:-unknown}.run"
 exit 0
 SH
@@ -90,9 +97,12 @@ ENGSYS_CONFIG_DIR_SESSIONS=/hostile/sessions
 ENGSYS_MEMORY_CONFIG=/hostile/memory.yml
 ENGSYS_MEMORY_SIGNING_KEY_FILE=/hostile/memory.key
 ENGSYS_SECURITY_VERDICT_KEY_FILE=/hostile/verdict.key
+ENGSYS_SECURITY_APP_ENV_FILE=/hostile/security-app.env
 ENGSYS_MM_CONFIG=/hostile/merge-monster.yml
 CLAUDE_CONFIG_DIR=/hostile/claude
 FLEET_CLAUDE_CONFIG_DIR_SCOPE=all
+GH_APP_ENV_FILE=/fleet/gh-app.env
+GH_APP_CACHE=/fleet/token-cache.json
 claude() { echo hijacked; }'
 printf '%s\n' "$HOSTILE" >"$W/session.env"
 printf '%s\n' "$HOSTILE" >"$W/security.env"
@@ -143,12 +153,14 @@ render() {
   [ "$vk" = off ] || args+=(--verdict-key-file "$KEYS/verdict.key")
   [ "$mk" = off ] || args+=(--memory-key-file "$KEYS/memory.key")
   [ -z "${R_MEMORY_CONFIG:-}" ] || args+=(--memory-config "$R_MEMORY_CONFIG")   # engsys#280
-  rm -rf "${T:?}/home" "${T:?}/out" "${T:?}/launch" "${T:?}/session" "${T:?}/agy-rc"; mkdir -p "$T/home" "$T/out"
+  rm -rf "${T:?}/home" "${T:?}/out" "${T:?}/launch" "${T:?}/session" "${T:?}/agy-rc" "${T:?}/record-gh-app"; mkdir -p "$T/home" "$T/out"
+  # engsys#220: the security App's env file, and the gh identity recorded for every line
+  [ -z "${R_SECURITY_APP:-}" ] || { args+=(--security-app-env "$R_SECURITY_APP"); : >"$T/record-gh-app"; }
   local rc=0 log
   # the launcher and the window's shell run in the bash running this test (printf %q output is bash's)
   log="$(cd "$W" && env -i "${envs[@]}" "$@" "$BASH" "$LAUNCH" "${args[@]}" 2>&1)" || rc=$?
   {
-    printf '# harness=%s config-dir=%s verdict-key=%s memory-key=%s%s%s\n' "$harness" "$mode" "$vk" "$mk" "${R_MEMORY_CONFIG:+ memory-config=$R_MEMORY_CONFIG}" "${*:+ $*}"
+    printf '# harness=%s config-dir=%s verdict-key=%s memory-key=%s%s%s%s\n' "$harness" "$mode" "$vk" "$mk" "${R_MEMORY_CONFIG:+ memory-config=$R_MEMORY_CONFIG}" "${R_SECURITY_APP:+ security-app=$R_SECURITY_APP}" "${*:+ $*}"
     local n
     for n in ${R_NAMES:-$NAMES}; do
       printf '\n== %s\n' "$n"
@@ -181,6 +193,8 @@ check() { # check <harness dir> <case name> <render args...>
   else no "$hdir/$case: the rendered launch lines differ from the golden" "$d"; fi
 }
 
+has_line() { if grep -Fxq -- "$3" <<<"$2"; then ok "$1"; else no "$1" "missing line: $3"; fi; }
+
 MODES="unset shared per-session supervised per-session-supervised"
 echo "golden launch lines: harness × config-dir mode × verdict key × memory key"
 for harness in claude copilot antigravity; do
@@ -198,6 +212,49 @@ echo "golden launch lines: --memory-config"
 MEMCFG="$T/operator/memory.yml"; mkdir -p "$T/operator"; echo 'repos: []' >"$MEMCFG"
 R_MEMORY_CONFIG="$MEMCFG" check claude "shared.memory-config" claude shared off off
 R_MEMORY_CONFIG="$MEMCFG" check claude "per-session.memory-config" claude per-session off off
+# engsys#220: --security-app-env tells the security-env lines only where the security lane's own GitHub App is
+# (ENGSYS_SECURITY_APP_ENV_FILE, after the env file); every line keeps its env file's fleet App for its own gh. On a
+# harness without security_lane the security line is refused, so nothing is told.
+echo "golden launch lines: the security App (engsys#220)"
+SECAPP="$KEYS/security-app.env"; printf 'GH_APP_ID=3001\nGH_APP_INSTALLATION_ID=4001\nGH_APP_PEM=/nowhere/sec.pem\n' >"$SECAPP"
+for harness in claude copilot; do
+  for mode in shared per-session-supervised; do
+    R_SECURITY_APP="$SECAPP" check "$harness" "$mode.security-app" "$harness" "$mode" on on
+  done
+done
+# an interactive line whose env file names the security App's env file as its own gh identity loses it (its gh then fails closed)
+printf '%s\nGH_APP_ENV_FILE=%s\n' "$HOSTILE" "$SECAPP" >"$W/leaky.env"
+cat >"$T/leak-roster" <<EOF
+NAMESPACE=acme
+ENV_FILE=$W/session.env
+acme-build|$W||--model opus --effort medium --remote-control --permission-mode auto|$W/leaky.env
+acme-nyx|$W||--model claude-opus-4-8 --effort high --remote-control|$W/security.env
+acme-plain|$W||
+acme-mm2|$W|/engsys:merge-monster|--model claude-opus-4-8 --effort high --remote-control|$W/security.env
+EOF
+R_SECURITY_APP="$SECAPP" R_ROSTER="$T/leak-roster" R_NAMES="acme-build acme-nyx acme-plain acme-mm2" check claude "shared.security-app-leak" claude shared off off
+# a merge line is never told, even on the security env file (it reads attacker-authored PRs and gates on the verdict)
+got="$(R_SECURITY_APP="$SECAPP" R_ROSTER="$T/leak-roster" R_NAMES="acme-mm2" render claude shared off off)"
+sec="$(printf '%s\n' "$got" | awk '$0 == "== acme-mm2" { on = 1; next } /^== / || /^-- launcher/ { on = 0 } on')"
+has_line "a merge line on the security env file is not told the security App" "$sec" "env: ENGSYS_SECURITY_APP_ENV_FILE <unset>"
+has_line "…and it did launch" "$sec" "env: ENGSYS_SINGLETON_ROLE=merge"
+# The same facts as plain assertions, so a golden rewritten by mistake can't hide them: only the security-env lines (Nyx and
+# the maintenance monster, which posts the signed verdicts) are told the security App's env file, in their environment and
+# nowhere in any line's argv; every other line has it unset and keeps the fleet App as its gh identity.
+for mode in shared per-session-supervised; do
+  got="$(R_SECURITY_APP="$SECAPP" render claude "$mode" on on)"
+  for n in $NAMES; do
+    sec="$(printf '%s\n' "$got" | awk -v n="== $n" '$0 == n { on = 1; next } /^== / { on = 0 } /^-- launcher/ { on = 0 } on')"
+    case "$(printf '%s\n' "$sec" | grep '^argv:')" in *security-app*) no "$mode: $n: the security App's env file is in its argv" ;; *) ok "$mode: $n: not in its argv" ;; esac
+    case "$n" in
+      acme-nyx | acme-maintain)
+        has_line "$mode: $n is told the security App's env file" "$sec" "env: ENGSYS_SECURITY_APP_ENV_FILE=<T>/keys/security-app.env" ;;
+      *)
+        has_line "$mode: $n is not told it" "$sec" "env: ENGSYS_SECURITY_APP_ENV_FILE <unset>" ;;
+    esac
+    has_line "$mode: $n keeps the fleet App as its own gh identity" "$sec" "env: GH_APP_ENV_FILE=/fleet/gh-app.env"
+  done
+done
 echo "golden launch lines: Antigravity remote control"
 check antigravity "remote-control.rc-on" antigravity shared off off AGY_REMOTE_CONTROL=1
 check antigravity "remote-control.autostart-on" antigravity shared off off AGY_REMOTE_CONTROL_AUTOSTART=1

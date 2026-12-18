@@ -174,6 +174,44 @@ if [ "${FLEET_MEMORY_SIGNING_KEY:-off}" = on ]; then
   fi
 fi
 
+# The security lane's own GitHub App (engsys#220, option A; GH_SECURITY_APP_ENV in the conf files, never exported). The
+# launcher gets its env file's PATH as a flag and tells only the security-env lines; `security-verdict.mjs post` mints
+# that App's token per call (GH_APP_CACHE=none), so it is never written to a shared file or a log. A configured App that
+# fails these checks refuses the security-lane sessions (SKIPPED, or the named launch dies) and launches the rest: a
+# security lane on the wrong identity would post verdicts the merge gate rejects, or worse, accepts from the fleet App.
+# Unset: nothing changes but the one line saying so.
+# env_key <file> <KEY> prints the last KEY=value in an env file, read as text (never sourced), one layer of quotes dropped
+env_key() {
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$2=//p" "$1" 2>/dev/null | tail -n 1 \
+    | sed -E -e 's/[[:space:]]+$//' -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\1/"
+}
+security_app_problem() { # prints why GH_SECURITY_APP_ENV can't be used, and returns 0; returns 1 when it can
+  local f="$GH_SECURITY_APP_ENV" k
+  [ -n "${GH_APP_ENV:-}" ] || { echo "GH_SECURITY_APP_ENV needs GH_APP_ENV (the fleet's own App puts the gh shim on the sessions' PATH)"; return 0; }
+  case "$f" in /*) ;; *) echo "GH_SECURITY_APP_ENV must be an absolute path, got '$f'"; return 0 ;; esac
+  [ -f "$f" ] && [ -r "$f" ] || { echo "GH_SECURITY_APP_ENV is not a readable file: $f"; return 0; }
+  [ ! "$f" -ef "$GH_APP_ENV" ] || { echo "GH_SECURITY_APP_ENV is the fleet App's own env file ($GH_APP_ENV)"; return 0; }
+  for k in GH_APP_ID GH_APP_INSTALLATION_ID GH_APP_PEM; do
+    [ -n "$(env_key "$f" "$k")" ] || { echo "$f does not set $k"; return 0; }
+  done
+  [ "$(env_key "$f" GH_APP_ID)" != "$(env_key "$GH_APP_ENV" GH_APP_ID)" ] \
+    || { echo "$f names the fleet's own App (GH_APP_ID $(env_key "$f" GH_APP_ID)); the security lane needs a separate App"; return 0; }
+  return 1
+}
+SEC_APP_BAD=""
+if [ -n "${GH_SECURITY_APP_ENV:-}" ]; then
+  if SEC_APP_BAD="$(security_app_problem)"; then
+    echo "fleet: security App: NOT USED, security-lane sessions are refused: $SEC_APP_BAD" >&2
+  else
+    SEC_APP_BAD=""
+    VERDICT_KEY_ARGS+=(--security-app-env "$GH_SECURITY_APP_ENV")
+    echo "fleet: security App: GitHub App $(env_key "$GH_SECURITY_APP_ENV" GH_APP_ID) posts the security lane's verdicts (GH_SECURITY_APP_ENV)" >&2
+  fi
+else
+  echo "fleet: security App: not configured (GH_SECURITY_APP_ENV unset); the security lane posts its verdicts with the fleet App, as before" >&2
+fi
+security_app_refused() { [ -n "$SEC_APP_BAD" ] && is_security_session "$1"; }
+
 mkdir -p "$ENV_DIR" && chmod 700 "$ENV_DIR"
 shopt -s nullglob
 for tmpl in "$FLEET_REPO"/fleet/env/*.env.tmpl; do
@@ -326,6 +364,7 @@ cd "$PIN_DIR"
 if [ -n "$name" ]; then
   grep -q "^$name|" "$FLEET_STATE/roster" || fleet_die "no session named '$name' in the roster"
   harness_refused "$name" && fleet_die "not launching $name on HARNESS=$launch_harness: merge, maintain, broker and security sessions run on Claude only"
+  security_app_refused "$name" && fleet_die "not launching $name: it is a security-lane session and its security App is misconfigured: $SEC_APP_BAD"
   if why_dir="$(session_dir_problem "$name")"; then fleet_die "not launching $name: $why_dir"; fi
   deferred_dir_synced "$name" || fleet_die "not launching $name: fleet sync left its config dir behind while it ran, and syncing it now failed (above). Retry: fleet sync --session $name"
   if is_singleton "$name" && [ "$skip_verify" = 1 ]; then
@@ -361,6 +400,12 @@ while IFS= read -r line; do
       if harness_refused "$n"; then
         echo "SKIPPED: $n (a Claude-only session, and HARNESS=$launch_harness)" >&2
         printf '# claude-only: %s (HARNESS=%s)\n' "$n" "$launch_harness" >>"$host_roster"
+        refused=$((refused + 1))
+        continue
+      fi
+      if security_app_refused "$n"; then
+        echo "SKIPPED: $n (a security-lane session, and the security App is misconfigured: $SEC_APP_BAD)" >&2
+        printf '# security App misconfigured: %s\n' "$n" >>"$host_roster"
         refused=$((refused + 1))
         continue
       fi
