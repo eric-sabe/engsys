@@ -57,29 +57,45 @@ function normalizeHarnessName(raw) {
 }
 
 /**
- * Detect active harness ('claude' | 'copilot' | 'antigravity') from environment or hook stdin payload.
+ * The harness a hook payload's shape proves, or null when the shape proves none: Antigravity's camelCase
+ * fields (`toolCall`, `conversationId`, `workspacePaths`) or Claude Code's snake_case `hook_event_name` /
+ * `tool_name`.
+ */
+function decisivePayloadHarness(o) {
+  if (!o || typeof o !== 'object') return null;
+  const tName = o.tool_name ?? o.toolName ?? (o.toolCall && o.toolCall.name);
+  if (
+    AGY_TOOLS.has(tName) ||
+    (o.toolCall && typeof o.toolCall === 'object') ||
+    'conversationId' in o ||
+    Array.isArray(o.workspacePaths) ||
+    (o.tool_input && ('CommandLine' in o.tool_input || 'TargetFile' in o.tool_input))
+  ) {
+    return 'antigravity';
+  }
+  if ('hook_event_name' in o || 'tool_name' in o) return 'claude';
+  return null;
+}
+
+/**
+ * Detect active harness ('claude' | 'copilot' | 'antigravity') from a hook's stdin payload or the environment.
+ *
+ * A payload whose shape proves its harness (decisivePayloadHarness) wins over every environment variable:
+ * the harness that ran the hook sent it. The environment decides only when there is no payload or its shape
+ * proves nothing. engsys#518 review: HARNESS, FLEET_HARNESS and the like can be stale (fleet-env.sh exports
+ * HARNESS into the tmux server, so a HARNESS_FALLBACK relaunch on another harness inherits the old value), and
+ * a stale value would make a hook answer in a shape its harness drops.
  */
 export function detectHarness(env = process.env, rawStdinObj = null) {
+  const proven = decisivePayloadHarness(rawStdinObj);
+  if (proven) return proven;
+
   const explicit = normalizeHarnessName(
     env?.ENGSYS_HARNESS || env?.FLEET_ACTIVE_HARNESS || env?.FLEET_HARNESS || env?.HARNESS,
   );
   if (explicit) return explicit;
 
   if (rawStdinObj && typeof rawStdinObj === 'object') {
-    const tName =
-      rawStdinObj.tool_name ??
-      rawStdinObj.toolName ??
-      (rawStdinObj.toolCall && rawStdinObj.toolCall.name);
-    if (
-      AGY_TOOLS.has(tName) ||
-      (rawStdinObj.toolCall && typeof rawStdinObj.toolCall === 'object') ||
-      'conversationId' in rawStdinObj ||
-      Array.isArray(rawStdinObj.workspacePaths) ||
-      (rawStdinObj.tool_input && ('CommandLine' in rawStdinObj.tool_input || 'TargetFile' in rawStdinObj.tool_input))
-    ) {
-      return 'antigravity';
-    }
-
     if (
       'toolArgs' in rawStdinObj ||
       'sessionId' in rawStdinObj ||
@@ -91,10 +107,6 @@ export function detectHarness(env = process.env, rawStdinObj = null) {
       COPILOT_TOOLS.has(rawStdinObj.toolName)
     ) {
       return 'copilot';
-    }
-
-    if ('hook_event_name' in rawStdinObj || 'tool_name' in rawStdinObj) {
-      return 'claude';
     }
   }
 

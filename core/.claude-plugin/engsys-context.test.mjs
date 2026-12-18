@@ -273,6 +273,22 @@ test('#472: a Claude Code payload keeps the split when Copilot or Antigravity va
   assert.ok(context({}, ['--part', '1'], COPILOT_PAYLOAD).length > PART_BUDGET);
 });
 
+// engsys#518 review: the payload beats a stale harness variable both ways (a fleet relaunch on another harness
+// inherits HARNESS from the tmux server).
+const AGY_PAYLOAD = JSON.stringify({ conversationId: 'c', workspacePaths: ['/w'], hookEventName: 'SessionStart' });
+test('#518: a Claude Code payload under HARNESS=antigravity gets Claude Code output', () => {
+  const raw = execFileSync(process.execPath, [HOOK, '--part', '1'], { env: { ...base, HARNESS: 'antigravity' }, encoding: 'utf8', input: CLAUDE_PAYLOAD });
+  const obj = JSON.parse(raw);
+  assert.equal(obj.injectSteps, undefined);
+  assert.match(obj.hookSpecificOutput.additionalContext, PART_LABEL_RE);
+  assert.match(obj.hookSpecificOutput.additionalContext, /Co-Authored-By: Claude <noreply@anthropic\.com>/);
+});
+test('#518: an Antigravity payload under HARNESS=claude gets injectSteps', () => {
+  const obj = JSON.parse(execFileSync(process.execPath, [HOOK, '--part', '1'], { env: { ...base, HARNESS: 'claude' }, encoding: 'utf8', input: AGY_PAYLOAD }));
+  assert.deepEqual(Object.keys(obj), ['injectSteps']);
+  assert.match(obj.injectSteps[0].systemMessage.systemMessage, /Co-Authored-By: Google Antigravity/);
+});
+
 // A stdin that stays open with nothing written must not hold the hook. The child runs in its own
 // process group, and only that group is signalled if the hook overruns.
 test('#472: a hook whose stdin stays open still prints its part and exits 0', async () => {
