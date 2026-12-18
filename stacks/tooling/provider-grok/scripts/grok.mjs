@@ -118,18 +118,21 @@ function runCli({ frame, worktree, model, effort, timeoutSec, transcriptPath, la
 		{ cwd: worktree, encoding: 'utf8', timeout: timeoutSec * 1000, killSignal: 'SIGKILL', maxBuffer: 128 * 1024 * 1024 },
 	);
 	writeFileSync(transcriptPath, `${run.stdout || ''}${run.stderr || ''}`);
+	// A timeout is told from a failure by the kill itself (engsys#458): spawnSync reports ETIMEDOUT when it killed the CLI
+	// at timeoutSec. worker-run logs such a run as outcome "timed_out".
+	const timedOut = run.error?.code === 'ETIMEDOUT';
 	if (run.error) {
-		return { ok: false, status: run.status, signal: run.signal, detail: `\`${grokBinary()}\` could not run: ${run.error.message}` };
+		return { ok: false, status: run.status, signal: run.signal, timedOut, detail: `\`${grokBinary()}\` could not run: ${run.error.message}` };
 	}
 	const message = (run.stdout || '').trim();
 	if (!message) {
-		return { ok: false, status: run.status, signal: run.signal, detail: 'grok CLI produced no output — the final message cannot be empty.' };
+		return { ok: false, status: run.status, signal: run.signal, timedOut, detail: 'grok CLI produced no output — the final message cannot be empty.' };
 	}
 	// Plain output ends with the model's final message; worker-run's last-line
 	// parsing tolerates any narration above it and refuses anything that does
 	// not CONCLUDE with the footer.
 	writeFileSync(lastMessagePath, message);
-	return { ok: true, status: run.status, signal: run.signal, tokens: null };
+	return { ok: true, status: run.status, signal: run.signal, timedOut, tokens: null };
 }
 
 async function runApi({ frame, worktree, packageDir, model, timeoutSec, transcriptPath, lastMessagePath }) {
@@ -180,7 +183,8 @@ async function runApi({ frame, worktree, packageDir, model, timeoutSec, transcri
 		});
 		body = await res.text();
 	} catch (e) {
-		return { ok: false, status: null, detail: `xAI API call failed: ${e?.message || e}` };
+		// AbortSignal.timeout rejects with a TimeoutError when the call outlived timeoutSec (engsys#458).
+		return { ok: false, status: null, timedOut: e?.name === 'TimeoutError', detail: `xAI API call failed: ${e?.message || e}` };
 	}
 	writeFileSync(transcriptPath, body);
 	if (!res.ok) return { ok: false, status: null, detail: `xAI API answered HTTP ${res.status} — transcript has the body.` };
@@ -207,7 +211,8 @@ async function runApi({ frame, worktree, packageDir, model, timeoutSec, transcri
 
 export async function run(opts) {
 	const r = await resolveRoute(opts.providerConfig || {});
-	if (!r.route || !r.status.ready) return { ok: false, status: null, detail: r.status.detail };
+	if (!r.route || !r.status.ready) return { ok: false, status: null, timedOut: false, detail: r.status.detail };
 	console.log(`worker-run: grok route=${r.route} (${r.route === 'cli' ? 'subscription' : 'metered API'})`);
-	return r.route === 'cli' ? runCli(opts) : runApi(opts);
+	// Every result says whether the limit killed it (engsys#458); a path that returns before the timer starts did not time out.
+	return { timedOut: false, ...(await (r.route === 'cli' ? runCli(opts) : runApi(opts))) };
 }
