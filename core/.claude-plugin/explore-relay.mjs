@@ -73,11 +73,13 @@ function fieldsOf(line) {
  */
 export function invocation(command, name) {
   const c = String(command ?? '');
-  if (c.length > 4000 || /[\n\r`]|\$\(/.test(c)) return null;
+  // No substitution of any kind: `$(`, `<(`, `>(` and subshells all need a `(`.
+  if (c.length > 4000 || /[\n\r`(]/.test(c)) return null;
   const m = new RegExp(`^\\s*(?:cd\\s+("?)([^\\s";&|#]+)\\1\\s*(?:&&|;)\\s*)?node\\s+("?)[^\\s"]*\\/${name}\\.mjs\\3(?=\\s|$)(.*)$`).exec(c);
   if (!m) return null;
   const args = m[4].replace(/\s*;\s*echo\s+"?exit=\$\?"?\s*$/, '');
-  if (/[;|#]|&&/.test(args)) return null;
+  // `&` only inside a redirection (`2>&1`, `>&2`): a lone `&` backgrounds the script and runs what follows.
+  if (/[;|#&]/.test(args.replace(/\d*>&\d+/g, ''))) return null;
   return { cd: m[2] ?? null, args };
 }
 
@@ -88,10 +90,13 @@ export function runsExploreStart(command) {
 
 /** The frontmatter `key: value` of a regular (not symlinked) spec file, or null; reads at most 256 KB. */
 function specFrontmatter(file) {
+  let fd;
   try {
-    const st = fs.lstatSync(file);
+    // O_NOFOLLOW refuses a symlink, O_NONBLOCK keeps a FIFO swapped in from hanging the open, fstat checks what was opened.
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > 262144) return null;
-    const text = fs.readFileSync(file, 'utf8');
+    const text = fs.readFileSync(fd, 'utf8');
     const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
     if (!fm) return null;
     const out = {};
@@ -102,6 +107,8 @@ function specFrontmatter(file) {
     return out;
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ }
   }
 }
 
@@ -188,6 +195,10 @@ export function promoteMessage(input) {
   if (!BRANCH_RE.test(branch) || !branch.endsWith(`/${slug}`) || !branch.startsWith(p1b ? 'spike/' : 'proto/')) return null;
   const rebuilt = formatP1({ slug, fired, path: route, pr, branch, sha, deletable });
   if (rebuilt !== lines.join('\n')) return null;
+  // The command's own arguments must say what the block says: a block printed by something else cannot match them.
+  const arg = (flag) => new RegExp(`(?:^|\\s)--${flag}(?:\\s+|=)(\\S+)(?=\\s|$)`).exec(call.args)?.[1];
+  const argFired = arg('fired') === 'none' ? [] : String(arg('fired') ?? '').split(',');
+  if (arg('pr') !== pr || arg('path') !== route || [...argFired].sort().join(',') !== [...fired].sort().join(',')) return null;
   // The facts on disk: --repo-root (against the `cd` directory and the session's cwd) holds the concluded spec, with
   // this branch and a final_sha this block's sha begins.
   const root = /(?:^|\s)--repo-root(?:\s+|=)("?)([^\s"]+)\1(?=\s|$)/.exec(call.args)?.[2];
