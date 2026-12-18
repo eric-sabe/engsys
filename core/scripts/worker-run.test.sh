@@ -70,6 +70,10 @@ export function run({ worktree, packageDir, transcriptPath, lastMessagePath }) {
     writeFileSync(process.env.WORKER_TEST_HOLD, String(c.pid));
     execFileSync('sleep', ['8']);
   }
+  if (process.env.WORKER_TEST_SLEEP) {
+    // A slow worker (engsys#458): it runs this many seconds before it returns.
+    execFileSync('sleep', [process.env.WORKER_TEST_SLEEP]);
+  }
   if (process.env.WORKER_TEST_SH) {
     // Any shell step the test needs the worker to take in its worktree (engsys#367 probes).
     execFileSync('/bin/sh', ['-c', process.env.WORKER_TEST_SH], { cwd: worktree, stdio: 'ignore' });
@@ -150,7 +154,7 @@ const fh = {}; for (const [r, c] of Object.entries(files)) fh[r] = sha(c);
 const manifest = { run_id: 'test-run', role, provider: 'test', family: 'test', model: 'test-1',
   effort: 'high', repo: 'acme/widget', worktree, base: 'HEAD~1', head, issues: [1],
   fix_round: fixRound === '1', force: { binding: ['contract/', 'verify.md'], priors: ['brief.md'], hypothesis: [] },
-  files: fh, timeout_sec: 60, created_at: new Date().toISOString(),
+  files: fh, timeout_sec: Number(process.env.MKPKG_TIMEOUT_SEC || 60), created_at: new Date().toISOString(),
   ...(blockedContract === '1' ? { issue_contract: { 1: { status: 'ok', metaSource: null, ignored: [{ where: 'body', reason: 'untrusted_author' }] } } } : {}),
   ...(blockedContract === 'no_external' ? { issue_contract: { 1: { status: 'ok', metaSource: 'body', ignored: [], no_external: { required: true, because: ['body: a meta block sets no_external'] } } } } : {}) };
 const packageHash = packageHashOf(manifest);
@@ -199,7 +203,7 @@ run_case() { # $1=expected-exit $2=name … prints ok/FAIL; extra args pass thro
   rm -f "$T/repo/worker-out.txt"
 }
 msg() { printf '%s\n' "$@" > "$T/msg.txt"; export WORKER_TEST_MSG="$T/msg.txt"; }
-clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD WORKER_TEST_USAGE 2>/dev/null || true; }
+clear_env() { unset WORKER_TEST_SH WORKER_TEST_MSG WORKER_TEST_MUTATE WORKER_TEST_TOUCH_TRACKED WORKER_TEST_STATUS WORKER_TEST_DETIER WORKER_TEST_FORGE WORKER_TEST_REPACK WORKER_TEST_OTHER_GATE WORKER_TEST_LEAVE_CHILD WORKER_TEST_CHILD_LINGER WORKER_TEST_HOLD WORKER_TEST_USAGE WORKER_TEST_SLEEP MKPKG_TIMEOUT_SEC 2>/dev/null || true; }
 
 echo "worker-run contract:"
 
@@ -644,6 +648,8 @@ if (act === 'edit') {
 }
 // STUB_STATUS replaces the STATUS line (an empty value drops it); STUB_USAGE is the usage part of claude's JSON result.
 const status = process.env.STUB_STATUS ?? 'STATUS: IMPLEMENTED';
+// STUB_SLEEP: seconds the CLI runs before it answers, in this process (no child is left behind when it is killed).
+if (process.env.STUB_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.STUB_SLEEP) * 1000);
 const final = `stub done\nRECEIPT: package=${r[1]} issues=${r[2]}${status ? `\n${status}` : ''}`;
 if (me === 'claude') {
   const model = process.env.ANTHROPIC_MODEL || args[args.indexOf('--model') + 1];
@@ -742,6 +748,33 @@ check "  …the row keeps the six known fields, a non-number becomes null, and t
   'assert.deepEqual(row.usage, { input: 1, cache_write: null, cache_read: null, output: 4, cost_usd: 0.5, turns: null });'
 clear_env
 
+# engsys#458: a run killed at its time limit is logged as outcome "timed_out", and the frame states the limit in
+# minutes. Every adapter kills its CLI at timeout_sec, so a run that failed after the limit had passed timed out.
+clear_env; export MKPKG_TIMEOUT_SEC=1; mkpkg c458a implement 0 0
+export WORKER_TEST_MUTATE=1 WORKER_TEST_SLEEP=2 WORKER_TEST_STATUS=137
+run_case 2 "a worker killed after its 1 s time limit (exit 137 after 2 s) did not run" --package "$PKG"
+check "  …its log row says outcome timed_out, with the limit" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.exit, 2); assert.equal(row.outcome, "timed_out"); assert.equal(row.timeout_sec, 1);'
+check "  …and the refusal names the time limit" has_out "the worker ran past its time limit (1s) and was killed"
+clear_env; mkpkg c458b implement 0 0
+export WORKER_TEST_MUTATE=1 WORKER_TEST_STATUS=9
+run_case 2 "a worker that exits 9 well inside its 60 s limit did not run" --package "$PKG"
+check "  …and its log row is no timeout" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.exit, 2); assert.ok(!("outcome" in row));'
+clear_env; export MKPKG_TIMEOUT_SEC=1; mkpkg c458c implement 0 0
+export WORKER_TEST_MUTATE=1 WORKER_TEST_SLEEP=2
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+run_case 0 "a worker that took longer than its limit but finished (an adapter that did not kill it) still counts" --package "$PKG"
+check "  …and its log row is IMPLEMENTED, not timed_out" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.outcome, "IMPLEMENTED");'
+check "  …its frame states the limit in minutes, with BLOCKED" grep -qF "Time limit: about 1 minute. At that point the run is killed and nothing you did counts. If the work will not fit, stop before then with the BLOCKED status and say what remains." "$PKG/frame.txt"
+clear_env; export MKPKG_TIMEOUT_SEC=600; mkpkg c458d review 0 0
+msg "Reviewed." "RECEIPT: package=$H8 issues=#1" "VERDICT: CLEAN"
+run_case 0 "a review worker with a 600 s limit" --package "$PKG"
+check "  …its frame states the limit in minutes, with the VERDICT" grep -qF "Time limit: about 10 minutes. At that point the run is killed and nothing you did counts. If the review will not fit, stop before then with VERDICT: FINDINGS and say what remains unreviewed." "$PKG/frame.txt"
+clear_env; mkpkg c458e implement 0 0
+msg "Issue #1: nothing." "RECEIPT: package=$H8 issues=#1" "STATUS: BLOCKED"
+run_case 1 "an implement worker with the default 60 s limit" --package "$PKG"
+check "  …its frame says about 1 minute" grep -qF "Time limit: about 1 minute." "$PKG/frame.txt"
+clear_env
+
 clear_env
 if [ "$(uname)" = Darwin ]; then SBX=1; else SBX=0; echo "  skip: the wrapped rows run on macOS (sandbox-exec), where CI runs; bwrap is covered by its argument test below"; fi
 [ "$SBX" = 1 ] && for prov in anthropic deepseek copilot agy antigravity; do
@@ -827,6 +860,15 @@ if [ "$SBX" = 1 ]; then
     'STUB_USAGE={"usage":{"input_tokens":5,"output_tokens":9},"total_cost_usd":0.25,"num_turns":3}'
   check "  …and the refusal row records what the run cost" row_ok "$LOG450" \
     'assert.equal(row.exit, 2); assert.ok(row.reason); assert.deepEqual(row.usage, { input: 5, cache_write: null, cache_read: null, output: 9, cost_usd: 0.25, turns: 3 });'
+  wt_reset
+
+  # engsys#458: the claude adapter kills the CLI at timeout_sec. A stub claude that sleeps past a 2 s limit is logged as
+  # outcome "timed_out", and the worker it ran was shown the limit.
+  export MKPKG_TIMEOUT_SEC=2
+  run_wt 2 "anthropic: a stub claude that sleeps past its 2 s limit is killed, and the run did not count" anthropic STUB_ACTION=edit STUB_SLEEP=6
+  unset MKPKG_TIMEOUT_SEC
+  check "  …its log row says outcome timed_out, with the limit" row_ok "$LOG450" 'assert.equal(row.exit, 2); assert.equal(row.outcome, "timed_out"); assert.equal(row.timeout_sec, 2);'
+  check "  …and the refusal names the time limit" has_out "the worker ran past its time limit (2s) and was killed"
   wt_reset
 
   # The Keychain (operator decision) is closed by the profile: the Keychain and authorization services and the

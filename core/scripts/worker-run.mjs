@@ -755,6 +755,15 @@ const footer =
 			? 'STATUS: IMPLEMENTED   (or: STATUS: REFUSED / STATUS: BLOCKED)'
 			: 'STATUS: COMPLETE   (or: STATUS: REFUSED / STATUS: BLOCKED)';
 
+// The time limit, shown to the worker (engsys#458): the adapter kills the run at timeoutSec, and a killed run leaves
+// nothing the conductor can use. A worker that sees the limit can stop early with what remains.
+const limitMinutes = Math.max(1, Math.floor(timeoutSec / 60));
+const timeLimitLine =
+	`Time limit: about ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'}. At that point the run is killed and nothing you did counts. ` +
+	(role === 'review'
+		? 'If the review will not fit, stop before then with VERDICT: FINDINGS and say what remains unreviewed.'
+		: 'If the work will not fit, stop before then with the BLOCKED status and say what remains.');
+
 const frame = [
 	`You are the ${role} worker (${provider}/${model}) under the engsys worker contract.`,
 	'',
@@ -780,6 +789,8 @@ const frame = [
 		: `Worktree: \`${worktree}\` at \`${head.slice(0, 7)}\`. Implement the issues in the order listed — later ones may depend on earlier ones.`,
 	'',
 	roleRules[role],
+	'',
+	timeLimitLine,
 	'',
 	'Your final message MUST end with exactly these lines (nothing after them):',
 	...(manifest.fix_round
@@ -895,7 +906,7 @@ const GRACE_MS = Math.max(0, Math.min(600, Number(process.env.ENGSYS_WORKER_GRAC
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function runContained(args) {
-	if (process.platform === 'win32') return { result: await adapter.run(args), leftover: false };
+	if (process.platform === 'win32') return { result: await adapter.run(args), leftover: false, timedOut: false };
 	// Under a wrapper the adapter host itself starts inside it, so the CLI and every process it starts are confined.
 	const hostCmd = [process.execPath, '--input-type=module', '-e', ADAPTER_HOST, pathToFileURL(adapterPath).href];
 	let cmd = hostCmd;
@@ -1003,7 +1014,7 @@ async function runContained(args) {
 	} catch {
 		result = { ok: false, detail: timedOut ? `the worker did not finish within ${timeoutSec + 60}s and was killed` : `the adapter host gave no result (exit ${code ?? signal})` };
 	}
-	return { result, leftover, stuck: groupAlive(child.pid) };
+	return { result, leftover, stuck: groupAlive(child.pid), timedOut };
 }
 
 // The git layout before the run (engsys#367): `<worktree>/.git` (its type, inode, mode and content) and where git
@@ -1140,6 +1151,7 @@ function removePrivateTmp() {
 process.on('exit', removePrivateTmp);
 
 let contained;
+const runStarted = Date.now();
 try {
 	contained = await runContained({
 		frame,
@@ -1157,6 +1169,13 @@ try {
 	removePrivateTmp();
 }
 const run = contained.result;
+const runMs = Date.now() - runStarted;
+
+// A timeout is its own outcome in the dispatch log (engsys#458), so timeouts can be counted. Every adapter kills its
+// CLI at timeoutSec, and worker-run kills the adapter host 60 s later: a run that failed (no result, a non-zero exit or
+// a signal) after the limit had passed was killed by it. A run that succeeded is never a timeout, however long it took.
+const runFailed = !run || run.ok !== true || run.status !== 0 || Boolean(run.signal);
+const timedOut = contained.timedOut === true || (runFailed && runMs >= timeoutSec * 1000);
 
 // Token usage by billing class (engsys#450), when the adapter reports it. Only the six known fields are kept, each a
 // finite number or null, so an adapter's result cannot put other keys or large values into the log row.
@@ -1168,7 +1187,18 @@ const usage =
 
 function logRun(exit, extra = {}) {
 	try {
-		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra, ...(usage ? { usage } : {}) };
+		const row = {
+			ts: new Date().toISOString(),
+			run_id: manifest.run_id,
+			provider,
+			role,
+			model,
+			sandbox: runSandbox,
+			exit,
+			...(timedOut ? { outcome: 'timed_out', timeout_sec: timeoutSec } : {}),
+			...extra,
+			...(usage ? { usage } : {}),
+		};
 		const fd = openLog(fsc.O_WRONLY | fsc.O_APPEND | fsc.O_CREAT);
 		if (fd === null) {
 			console.error(`worker-run: the dispatch log ${logPath} is not a regular file with one link (or tmp/ is not a directory); this run's row was not written.`);
@@ -1388,6 +1418,12 @@ if (contained.leftover || contained.stuck) {
 	}
 }
 
+if (timedOut) {
+	unavailableLogged(
+		`the worker ran past its time limit (${timeoutSec}s) and was killed${run?.detail ? `: ${run.detail}` : ''}.`,
+		`Read ${transcriptPath}, then split the work, raise timeout_sec, or fall back.`,
+	);
+}
 if (!run.ok) {
 	unavailableLogged(`adapter failed: ${run.detail || '(no detail)'}`, `Read the transcript at ${transcriptPath}, then re-run or fall back.`);
 }
