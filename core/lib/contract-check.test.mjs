@@ -2418,6 +2418,23 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     }
   });
 
+  it('#447 review: a forged loose tree below the root cannot hide an undeclared file in it', () => {
+    const sb = sandbox();
+    try {
+      commitOnBase(sb.repo, { 'deep/a/b/f': 'a\n' });
+      commitOnBranch(sb.repo, { 'deep/a/b/evil.sh': 'echo\n', 'core/lib/a.mjs': 'export const a = 1;\n' });
+      assert.deepEqual(check447(sb.repo).undeclaredTouches, ['deep/a/b/evil.sh'], 'control: before the forgery');
+      const sub = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk:deep/a/b']).trim();
+      forgeLoose(sb.repo, sub, gitC(sb.repo, ['rev-parse', 'HEAD:deep/a/b']).trim());
+      assert.ok(!gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']).includes('deep/a/b/evil.sh'), 'control: plain git now leaves deep/a/b/evil.sh out');
+      const r = check447(sb.repo);
+      assert.deepEqual([r.ok, r.status, r.undeclaredTouches], [false, 'contract_error', []]);
+      assert.match(r.errors.join('\n'), new RegExp(`objects_unverified: the object ${sub} does not hash to its id`));
+    } finally {
+      sb.done();
+    }
+  });
+
   it('#447: a forged ancestor commit on the default branch cannot move the merge base past an undeclared file', () => {
     const sb = sandbox();
     try {

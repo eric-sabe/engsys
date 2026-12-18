@@ -1352,6 +1352,24 @@ forge_loose() { # <repo> <victim id> <source id>
   if [ ! -f "$o/${2:0:2}/${2:2}" ] || [ ! -f "$o/${3:0:2}/${3:2}" ]; then bad "forge_loose: $2 or $3 is not a loose object in $1"; return 1; fi
   rm -f "$o/${2:0:2}/${2:2}"; cp "$o/${3:0:2}/${3:2}" "$o/${2:0:2}/${2:2}"
 }
+forge_in() { # <objects dir> <victim id> <source id>: as forge_loose, in that object directory
+  if [ ! -f "$1/${3:0:2}/${3:2}" ]; then bad "forge_in: $3 is not a loose object in $1"; return 1; fi
+  mkdir -p "$1/${2:0:2}"; rm -f "$1/${2:0:2}/${2:2}"; cp "$1/${3:0:2}/${3:2}" "$1/${2:0:2}/${2:2}"
+}
+forge_idx() { # <one-object idx> <dest idx> <its id> <new id>: the same pack index, listing the object under <new id>
+  node -e '
+    const fs = require("fs"), crypto = require("crypto");
+    const [src, dst, oldId, newId] = process.argv.slice(1);
+    const d = fs.readFileSync(src);
+    if (d.readUInt32BE(0) !== 0xff744f63 || d.readUInt32BE(4) !== 2 || d.readUInt32BE(8 + 255 * 4) !== 1) throw new Error("not a one-object v2 index");
+    const at = 8 + 256 * 4;
+    if (d.subarray(at, at + 20).toString("hex") !== oldId) throw new Error("the index does not list " + oldId);
+    Buffer.from(newId, "hex").copy(d, at);
+    for (let b = 0; b < 256; b++) d.writeUInt32BE(b >= parseInt(newId.slice(0, 2), 16) ? 1 : 0, 8 + b * 4);
+    crypto.createHash("sha1").update(d.subarray(0, d.length - 20)).digest().copy(d, d.length - 20);
+    fs.writeFileSync(dst, d);
+  ' -- "$@"
+}
 t_hooks_forged() { # <runner> <tag>
   local H="$1" tag="$2-fo" tip trunk_sha root evil b1 b2 fake
   hook_repo "$tag"
@@ -1393,6 +1411,46 @@ t_hooks_forged() { # <runner> <tag>
   h_passed "#447 [$tag] (the control): with a packed store, a contained push that changes no control path passes"
   run_hook "$H" "$(sha_of origin/trunk~1) $(sha_of origin/trunk~1) refs/heads/feat-q $ZERO${NL}"
   h_passed "#447 [$tag] (the control): the raw SHA of trunk~1 -> feat-q passes (trunk has it, and its history re-hashes)"
+
+  # #447 review: a forged tree below the root. git descends into x/y/z because the two ids differ, then finds the same
+  # entries in both, so the CLAUDE.md the spike adds there drops out of the diff. Only the subtree is forged.
+  tag="$2-dp"; hook_repo "$tag"
+  git -C "$HR" checkout -q trunk; mkdir -p "$HR/x/y/z"; echo a >"$HR/x/y/z/f"; commit "$HR" deep
+  git -C "$HR" push -q origin trunk; git -C "$HR" fetch -q origin
+  h_branch spike/dp trunk; echo evil >"$HR/x/y/z/CLAUDE.md"; commit "$HR" evil; tip="$(sha_of HEAD)"
+  root="$(git -C "$HR" rev-parse origin/trunk:x/y/z)"
+  forge_loose "$HR" "$root" "$(git -C "$HR" rev-parse "$tip:x/y/z")"
+  eq "  #447 review [$tag] (the setup): with trunk's x/y/z tree forged, plain git's diff lists nothing" "" "$(git -C "$HR" diff --name-only origin/trunk "$tip" 2>/dev/null)"
+  run_hook "$H" "refs/heads/spike/dp $tip refs/heads/spike/dp $ZERO${NL}"
+  h_refused "#447 review [$tag]: spike/dp adding x/y/z/CLAUDE.md is refused with a forged subtree below the root" "NA-IG-8: cannot trust the objects the control-path check of spike/dp reads: the object $root does not hash to its id"
+
+  # #447 review: the forged root tree sits in an alternate object store, not in the clone's own.
+  tag="$2-al"; hook_repo "$tag"
+  h_branch spike/al; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  tip="$(sha_of HEAD)"; root="$(git -C "$HR" rev-parse "origin/trunk^{tree}")"
+  mkdir -p "$HR.alt"; cp -R "$HR/.git/objects/." "$HR.alt/"
+  find "$HR/.git/objects" -type f -path '*/[0-9a-f][0-9a-f]/*' -delete
+  echo "$HR.alt" >"$HR/.git/objects/info/alternates"
+  forge_in "$HR.alt" "$root" "$(git -C "$HR" rev-parse "$tip^{tree}")"
+  eq "  #447 review [$tag] (the setup): with the forged root tree in the alternate, plain git's diff lists nothing" "" "$(git -C "$HR" diff --name-only origin/trunk "$tip" 2>/dev/null)"
+  run_hook "$H" "refs/heads/spike/al $tip refs/heads/spike/al $ZERO${NL}"
+  h_refused "#447 review [$tag]: the push is refused when the forged object is in an alternate store" "NA-IG-8: cannot trust the objects the control-path check of spike/al reads: the object $root does not hash to its id"
+
+  # #447 review: a planted pack. Trunk's root tree is taken out of the clone's packs, and a one-object pack holding the
+  # spike's root tree is planted with an index that lists it under trunk's root tree id.
+  tag="$2-pp"; hook_repo "$tag"
+  h_branch spike/pp; mkdir -p "$HR/.github/workflows"; echo 'on: push' >"$HR/.github/workflows/evil.yml"; commit "$HR" evil
+  tip="$(sha_of HEAD)"; root="$(git -C "$HR" rev-parse "origin/trunk^{tree}")"; fake="$(git -C "$HR" rev-parse "$tip^{tree}")"
+  git -C "$HR" repack -qad
+  echo "$fake" | git -C "$HR" pack-objects -q "$HR.one" >/dev/null
+  git -C "$HR" rev-list --objects --all | cut -d' ' -f1 | grep -v "^$root\$" | git -C "$HR" pack-objects -q "$HR/.git/objects/pack/rest" >/dev/null
+  rm -f "$HR"/.git/objects/pack/pack-*
+  cp "$HR".one-*.pack "$HR/.git/objects/pack/pack-forged.pack"
+  forge_idx "$(ls "$HR".one-*.idx)" "$HR/.git/objects/pack/pack-forged.idx" "$fake" "$root"
+  eq "  #447 review [$tag] (the setup): no loose objects are left" "" "$(cd "$HR/.git/objects" && find . -path './[0-9a-f][0-9a-f]/*' -type f | head -n 1)"
+  eq "  #447 review [$tag] (the setup): with the planted pack, plain git's diff lists nothing" "" "$(git -C "$HR" diff --name-only origin/trunk "$tip" 2>/dev/null)"
+  run_hook "$H" "refs/heads/spike/pp $tip refs/heads/spike/pp $ZERO${NL}"
+  h_refused "#447 review [$tag]: the push is refused when the forged object is in a planted pack" "NA-IG-8: cannot trust the objects the control-path check of spike/pp reads: the object $root does not hash to its id"
 }
 for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   HTAG="$(printf '%s' "$H" | tr -c 'A-Za-z0-9' '_')"
