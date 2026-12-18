@@ -333,16 +333,18 @@ the check. Neither of the settings below is available on every plan:
   document how this rule treats a check run created through the API, so confirm it in a sandbox before you
   rely on it. GitHub also warns against adding this rule to a ruleset that targets all branches, because it
   blocks direct pushes to them: target the default branch.
-- a **push ruleset** on all branches with a `file_path_restriction` rule for `.github/workflows/**` and for
-  every directory that holds a local action, the operators team its only bypass. It stops a branch from
-  adding or changing a workflow or local action. GitHub offers push rulesets only for private and internal
-  repositories, so a public repository cannot use them on any plan. Even where the plan and
-  the repository's visibility allow them, a push ruleset closes the gap only together with two conditions:
-  no job that runs pull request or branch code holds `checks: write` or `statuses: write`, and every such
-  job checks out with `persist-credentials: false`.
+- a **push ruleset** with a `file_path_restriction` rule for `.github/workflows/**/*` and for every
+  directory that holds a local action, the operators team its only bypass (its JSON follows the branch
+  ruleset's below). It stops a push on any branch from adding or changing a workflow or local action.
+  GitHub offers push rulesets only for private and internal repositories owned by an organization: a
+  public repository cannot use them on any plan, and for a repository owned by a user account GitHub
+  refuses the ruleset with 422 "Source only org-owned repos can have push rules". Even where the plan, the
+  owner and the repository's visibility allow them, a push ruleset closes the gap only together with two
+  conditions: no job that runs pull request or branch code holds `checks: write` or `statuses: write`, and
+  every such job checks out with `persist-credentials: false`.
 
-A repository owned by a user account cannot have an organization ruleset, and a public one cannot have a
-push ruleset. engsys is both, so neither setting applies to it.
+A repository owned by a user account can have neither an organization ruleset nor a push ruleset, and a
+public one cannot have a push ruleset. engsys is both, so neither setting applies to it.
 
 ```json
 {
@@ -394,6 +396,38 @@ Save it as `ruleset.json`, replace `OPERATORS_TEAM_ID` with the operators team's
 - On a user-owned repository there are no teams, so the `.github/**` review cannot be set, and GitHub Free
   does not enforce rulesets on a private repository. Containment there stays `advisory`: the check still
   goes red, and whoever merges is the authority.
+
+The push ruleset, for a private or internal repository owned by an organization:
+
+```json
+{
+  "name": "all pushes: workflows and local actions",
+  "target": "push",
+  "enforcement": "active",
+  "bypass_actors": [
+    { "actor_id": OPERATORS_TEAM_ID, "actor_type": "Team", "bypass_mode": "always" }
+  ],
+  "rules": [
+    {
+      "type": "file_path_restriction",
+      "parameters": {
+        "restricted_file_paths": [".github/workflows/**/*", ".github/actions/**/*"]
+      }
+    }
+  ]
+}
+```
+
+Save it as `push-ruleset.json`, replace `OPERATORS_TEAM_ID` as above, and create it with
+`gh api -X POST repos/<owner>/<repo>/rulesets --input push-ruleset.json`.
+
+- `restricted_file_paths` takes `fnmatch` patterns, written as in GitHub's own example (`test/demo/**/*`
+  for everything under `test/demo/`). List one `<dir>/**/*` entry for each directory that a `uses: ./<dir>`
+  step names; `.github/actions/**/*` stands for the usual place, so drop it if nothing lives there.
+- A push ruleset has no `conditions`: it checks every push to the repository and its fork network, on any
+  branch.
+- The operators team is the only bypass, with `bypass_mode` `always`; GitHub accepts `pull_request` only on
+  branch rulesets. So only a member of the operators team can push a change to a workflow or local action.
 
 ### Hardening
 
