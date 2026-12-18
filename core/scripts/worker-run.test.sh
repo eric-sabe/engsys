@@ -293,11 +293,11 @@ N=$((N+1)); if grep -q "missing_issue_meta: issue #1's contract could not be tru
 
 # 13d. CT-IG-24, worker path: the contract check takes the start gate's tmp/issue-<n>.json (never a bare
 #      body, never a silent fetch), so spec_not_shipped runs here and an absent file fails closed.
-issue_doc() { # $1=schema $2=touches-json $3=spec_refs-json [$4=repo] [$5=number] → the document on stdout
-  node -e 'const [schema, touches, refs, repo, number] = process.argv.slice(1);
-    const meta = { schema, track: "feature", touches: JSON.parse(touches), spec_refs: JSON.parse(refs) };
+issue_doc() { # $1=schema $2=touches-json $3=spec_refs-json [$4=repo] [$5=number] [$6=track] → the document on stdout
+  node -e 'const [schema, touches, refs, repo, number, track] = process.argv.slice(1);
+    const meta = { schema, track: track || "feature", touches: JSON.parse(touches), spec_refs: JSON.parse(refs) };
     process.stdout.write(JSON.stringify({ repo, number: Number(number), contract: { meta, metaSource: "body", bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] } }, warnings: [] }))' \
-    "$1" "$2" "$3" "${4:-acme/widget}" "${5:-1}"
+    "$1" "$2" "$3" "${4:-acme/widget}" "${5:-1}" "${6:-}"
 }
 issue_json() { # same arguments → tmp/issue-1.json in the main checkout, as start-gate.mjs would write it
   mkdir -p "$T/repo/tmp"
@@ -333,6 +333,16 @@ export WORKER_TEST_MUTATE=1
 msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
 ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 0 "schema 1 issue with its JSON passes under enforcement" --package "$PKG" --expect-package-hash "$PH"
 N=$((N+1)); if grep -q "contract-check OK" <<<"$OUT"; then PASS=$((PASS+1)); echo "  ok  the contract check ran and passed"; else FAIL=$((FAIL+1)); echo "  FAIL contract check did not run"; echo "$OUT" | sed 's/^/       /' | head -8; fi
+expect "worker-run: contract-check warnings: legacy_meta" "a passing check still shows its warnings (#496)"
+# 13d-4b. #496 (CT-IG-79): a bug contract on the spec route is checked with its issue number, so the cited spec's
+#         issues: is read (tier-s.md lists 1) and no spec_issues_unchecked warning is shown; the unshipped Tier S
+#         spec still fails the run, which shows the check ran.
+clear_env; mkpkg c13d4b implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt"]' '["docs/specs/tier-s.md#Goal"]' acme/widget 1 bug)"
+export WORKER_TEST_MUTATE=1
+msg "Issue #1: changed worker-out.txt." "RECEIPT: package=$H8 issues=#1" "STATUS: IMPLEMENTED"
+ENGSYS_ENFORCE_CONTRACT_CHECK=1 run_case 2 "a bug contract on the spec route is checked with its number" --package "$PKG" --expect-package-hash "$PH"
+expect "spec_not_shipped: docs/specs/tier-s.md" "the check ran on the bug's contract"
+N=$((N+1)); if grep -q "spec_issues_unchecked\|bug_spec_not_cited" <<<"$OUT"; then FAIL=$((FAIL+1)); echo "  FAIL the bug's number did not reach the check"; echo "$OUT" | sed 's/^/       /' | head -8; else PASS=$((PASS+1)); echo "  ok  the bug's number reached the check: no spec_issues_unchecked"; fi
 # 13d-5. Review G#1/F3: the worker rewrites the cited spec's tier (S -> M) in its tree. The base side is the
 #        package's head commit, read from git, so the rewrite does not dodge spec_not_shipped.
 clear_env; mkpkg c13d5 implement 0 0 0 tier-s "$(issue_doc 2 '["worker-out.txt", "*.md"]' '["docs/specs/tier-s.md#Goal"]')"
