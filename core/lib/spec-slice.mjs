@@ -863,7 +863,7 @@ function runEvidence(spec, { repoRoot, out, ref }) {
     ({ text, rel } = readSpecAtRef(spec, ref, repoRoot));
   }
   const { frontmatter: fm } = parseSpecFrontmatter(text);
-  const ambiguous = ambiguousTier(fm);
+  const ambiguous = ambiguousTier(fm, text);
   if (ambiguous) {
     // #510 review: it may be an exploration spec whatever its last tier line says, so it is loaded as one.
     out.write(`${wrapUntrusted(text, { header: `${evidenceHeader('spike or prototype', rel)}; its tier is ambiguous: ${ambiguous}` })}\n`);
@@ -1090,9 +1090,21 @@ const shellWord = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 /**
  * #510 review: frontmatter that could be an exploration spec dressed as a product spec. A duplicate `tier` or `status`
  * key (the parser keeps the last one, so `tier: X` then `tier: S` reads as S), or keys only a tier X or P spec carries
- * on a tier S, M or L spec. Returns the reason, or null. Such a file is loaded only as evidence.
+ * on a tier S, M or L spec, or, given the text, a frontmatter closer that is not an exact `---` line. Returns the reason,
+ * or null. Such a file is loaded only as evidence.
  */
-export function ambiguousTier(fm) {
+export function ambiguousTier(fm, text = null) {
+  // #510 re-review: the parser closes the frontmatter at the first line that starts with `---` (`---x` included), so
+  // a `tier: X` written after such a line is not read. The parser stays as it is (contract-check compares through it);
+  // a closer that is not the first exact `---` line makes the tier ambiguous instead.
+  if (text !== null) {
+    const lines = String(text).split(/\r?\n/);
+    const m = String(text).match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+    if (lines[0] === '---' && m) {
+      const closer = m[1].split(/\r?\n/).length + 1;
+      if (lines[closer] !== '---' || lines.indexOf('---', 1) !== closer) return 'a frontmatter closer that is not an exact --- line';
+    }
+  }
   const dups = (Array.isArray(fm?.[DUPLICATE_KEYS]) ? fm[DUPLICATE_KEYS] : []).filter((k) => k === 'tier' || k === 'status');
   if (dups.length) return `a duplicate ${[...new Set(dups)].join(' and ')} key`;
   if (['S', 'M', 'L'].includes(fm?.tier)) {
@@ -1148,7 +1160,7 @@ function runIndex({ repoRoot, out, err }) {
       continue;
     }
     const { frontmatter: fm } = parseSpecFrontmatter(text);
-    const ambiguous = ambiguousTier(fm);
+    const ambiguous = ambiguousTier(fm, text);
     const tier = ambiguous ? 'ambiguous' : SPEC_TIERS.includes(fm.tier) ? fm.tier : 'invalid';
     const status = SPEC_STATUSES.includes(fm.status) ? fm.status : 'invalid';
     const head = `${rel}  tier ${tier}  status ${status}`;
