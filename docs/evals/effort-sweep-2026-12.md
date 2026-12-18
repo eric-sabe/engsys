@@ -35,6 +35,8 @@ The harness reads what worker-run would run from #464's code at run time, so it 
   time limit: 3600 s for implement, 2700 s for review, enforced with SIGKILL on the CLI's own process.
 - The verdict comes from worker-run's footer regex and receipt rule.
 
+The runs used #464 at `7cdcf6e`. Its later commit `b2de4bb` changes only what the dispatch log keeps.
+
 The package (manifest, `contract/`, `brief.md`, `verify.md`) has worker-package's layout but is built from the gym's
 C2 inputs; worker-package and the live-issue fetch took no part. For implement runs, the harness then made the
 conductor's single commit, so the gym's gates apply unchanged.
