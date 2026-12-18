@@ -118,6 +118,7 @@ describe('explore-relay (#491)', () => {
       'node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md; echo "exit=$?"',
       'cd /r && node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md 2>&1; echo "exit=$?"',
       'node "/p/scripts/explore-start.mjs" --repo a/b --resume x',
+      'node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md >&2', 'cd /r && node .claude/scripts/explore-start.mjs x 1>&2',
       // As two recorded headless starts wrote it.
       'cd /r/repo; node .claude/scripts/explore-start.mjs --repo a/b docs/specs/x.md; echo "exit=$?"',
     ]) assert.ok(runsExploreStart(c), c);
@@ -128,7 +129,11 @@ describe('explore-relay (#491)', () => {
       'node explore-start.mjs x', 'node .claude/scripts/xexplore-start.mjs x', 'node .claude/scripts/explore-start.mjsx', 'node .claude/scripts/explore-start.mjs x | tee log',
       'node .claude/scripts/explore-start.mjs x && cat notes.txt', 'node .claude/scripts/explore-start.mjs $(cat x)', 'node .claude/scripts/explore-start.mjs `cat x`',
       'node .claude/scripts/explore-start.mjs x\ncat notes.txt', 'echo hi && node .claude/scripts/explore-start.mjs x', 'cd /r; cd /s; node .claude/scripts/explore-start.mjs x',
-      'cd /r; git ls-remote origin; node .claude/scripts/explore-start.mjs x; echo "exit=$?"', undefined,
+      'cd /r; git ls-remote origin; node .claude/scripts/explore-start.mjs x; echo "exit=$?"',
+      // #508 final review: a lone `&` backgrounds the script and the tool's stdout is the other command's; process
+      // substitution runs another command inside the arguments.
+      'node .claude/scripts/explore-start.mjs --help >/dev/null & cat notes.txt', 'node .claude/scripts/explore-start.mjs x & wait',
+      'node .claude/scripts/explore-start.mjs x > >(cat notes.txt)', 'node .claude/scripts/explore-start.mjs x <(cat notes.txt)', undefined,
     ]) assert.equal(runsExploreStart(c), false, String(c));
     assert.ok(runsPromoteReport('cd /r && node .claude/scripts/promote-report.mjs --repo-root /r docs/specs/a.md --pr 2 --fired none --path harden; echo "exit=$?"'));
     for (const c of ['cat docs/notes.md # promote-report.mjs', 'git show HEAD:x -- scripts/promote-report.mjs', 'node .claude/scripts/xpromote-report.mjs --pr 2',
@@ -154,6 +159,13 @@ describe('explore-relay (#491)', () => {
     fs.mkdirSync(path.join(linked, 'docs', 'specs'), { recursive: true });
     fs.symlinkSync(path.join(WT, 'docs', 'specs', 'a.md'), path.join(linked, 'docs', 'specs', 'a.md'));
     assert.equal(relayMessage(payload(startOut({ worktree: linked }))), null, 'a linked spec');
+    // A FIFO swapped in for the spec: the hook opens it non-blocking, sees it is not a regular file, and relays nothing.
+    const fifo = path.join(TMP, 'worktrees', 'spike-fifo');
+    fs.mkdirSync(path.join(fifo, 'docs', 'specs'), { recursive: true });
+    assert.equal(spawnSync('mkfifo', [path.join(fifo, 'docs', 'specs', 'a.md')]).status, 0, 'mkfifo');
+    const t0 = Date.now();
+    assert.equal(relayMessage(payload(startOut({ worktree: fifo }))), null, 'a FIFO spec');
+    assert.ok(Date.now() - t0 < 2000, 'the FIFO did not block the hook');
     // Both worktrees exist and hold spike/a's spec; K1 names one, the started line the other.
     const twin = worktree('spike-twin', 'spike/a');
     const mixed = startOut().replace(`Started spike a in ${WT} `, `Started spike a in ${twin} `);
