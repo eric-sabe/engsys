@@ -228,7 +228,7 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
 
   test('CT-IG-60 (#491): the effort line is worded as the workflow relays it', () => {
     assert.equal(EFFORT_LINE, 'A spike rarely needs high reasoning effort: you may lower it for this session now.');
-    assert.equal(RELAY_LINE, 'Reply to the operator with the lines from here to the started line, verbatim, before your next tool call:');
+    assert.equal(RELAY_LINE, 'Open your next reply to the operator with the lines from here to the started line, verbatim, as text before any other tool call or else atop the reply that ends your turn:');
   });
 
   test('CT-IG-60 (#491): K1 is printed on a start that exits 0 and on the --resume that finishes a K5 start; never on a refusal, a K5 failure or a resume of a pushed branch', () => {
@@ -242,7 +242,7 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         sb.writable(false);
         const k5run = sb.start();
         assert.equal(k5run.code, 5, k5run.stderr);
-        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort|^Reply to the operator/m);
+        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort|^Open your next reply/m);
         assert.match(k5run.stdout, /^containment: /m, 'a K5 exit still prints the C lines, for the session to relay with K5');
         sb.writable(true);
         // The resume that retries the K5 push finishes the start: effort line (a spike only), K1, then `resumed`.
@@ -258,7 +258,7 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         // A resume of the pushed branch stays silent.
         const again = sb.resume('a');
         assert.equal(again.code, 0, again.stderr);
-        assert.doesNotMatch(again.stdout, /^Started |reasoning effort|^Reply to the operator/m);
+        assert.doesNotMatch(again.stdout, /^Started |reasoning effort|^Open your next reply/m);
       });
     }
   });
