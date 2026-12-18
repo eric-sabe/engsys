@@ -164,10 +164,27 @@ engsys verify --into .
 
 - **Pass criteria:** Outputs `verify: OK — <N> managed files match`.
 - **You are done with Stage 1.** Day-to-day commands you can use immediately (prefix with `/engsys:` in Claude Code plugin mode):
-  - `/spec` — Adaptive Spec-Driven Development, sized by 6 escalation tripwires: `Tier S` one issue with an `engsys:issue-meta` contract, `Tier M` mini-spec in `docs/specs/<slug>.md`, `Tier L` full spec with architecture/security review and a dependency-ordered issue board. `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
+  - `/spec`: Adaptive Spec-Driven Development for work headed to real users, sized by 6 escalation tripwires: `Tier S` a one-screen spec plus one issue with an `engsys:issue-meta` contract, `Tier M` mini-spec in `docs/specs/<slug>.md`, `Tier L` full spec with architecture/security review and a dependency-ordered issue board. Every tier lands its spec by a docs-only PR first. `/design-change` and `/generate-project` are deprecated aliases of `/spec`, removed in v2.5.0.
+  - `/spike <question>`: answer one feasibility question in a timeboxed worktree on a `spike/<slug>` branch. Only the spec lands on the default branch.
+  - `/prototype <idea>`: build a demoable throwaway on a `proto/<slug>` branch to test whether the idea is worth building. Only the brief lands on the default branch.
+  - `/promote <slug> [keep|kill|iterate]`: decide what happens to a prototype (keep it, kill it, or iterate and leave it open), or take a `go` spike forward. Keep starts `/spec` with the brief as evidence; spike and prototype code reaches the default branch only that way.
   - `/implement-issue <N>` or `/implement-project` — Isolated worktree implementation with automatic subagent memory injection.
   - `/pre-push` — Run stack-specific verification and contract checks before pushing.
   - `/project-closeout` — Verify everything merged, clean up worktrees, and harvest lessons.
+
+### Upgrade notes (v2.4.0): four design commands and the containment guard
+
+Version 2.4.0 adds `/spike`, `/prototype` and `/promote` beside `/spec`. They are three independent entry points, not a ladder: start at `/spec` unless the idea is unproven, and use `/promote` only to leave a prototype or a `go` spike. A spike or prototype works in its own worktree and branch, and only its spec reaches the default branch, through a docs-only PR.
+
+Commands, workflows and scripts arrive with the plugin update or reinstall. The repo gates you copied from `core/templates/repo-gates/` do not: they belong to your project once copied. Follow "Upgrading for SPEC-2026-INTENT-GRADIENT" in [`core/templates/repo-gates/README.md`](core/templates/repo-gates/README.md#upgrading-for-spec-2026-intent-gradient):
+
+1. Copy `contained-branch-guard.yml` unchanged.
+2. Re-diff `secret-scan.yml`, `auto-draft-pr.yml`, `precheck.sh.tmpl`, `husky/pre-push` and `worktree-bootstrap.sh.tmpl` against your copies.
+3. Let the guard report on every open PR before you require it.
+4. If your required checks are path-filtered, add the skip companion for spec PRs.
+5. Add the ruleset that requires the `contained-branch-guard` context.
+
+A repo that does not upgrade keeps working: its old `precheck.sh` runs the full gate selection on a `proto/` branch, which is slower but never weaker. `/design-change` and `/generate-project` still work in 2.4.0 as deprecated aliases of `/spec` and are removed in v2.5.0.
 
 ---
 

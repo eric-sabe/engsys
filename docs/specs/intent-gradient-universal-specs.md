@@ -1,6 +1,6 @@
 ---
 spec_id: SPEC-2026-INTENT-GRADIENT
-status: active
+status: shipped
 tier: L
 owners: [leith, melvin, nyx, gary, aaron, otto, marcelo, jody]
 generated: 2026-12-04
@@ -1338,7 +1338,83 @@ set on every item. One phase is one PR; each issue is one commit, in issue order
 
 ## Outcome
 
-Not yet shipped.
+Shipped as engsys 2.4.0 by #358 (PR #484). Every W1 to W6 walkthrough has run; the summary is below, and the
+issues still open at release are listed under the deviations.
+
+### What shipped
+
+engsys 2.4.0 ships the four design commands and the gates that keep their promises: every path writes a spec
+before any implementation edit, and contained code reaches the default branch only through `/promote` and
+`/spec`. Phases P0 to P11 merged as thirteen PRs between 2026-12-04 and 2026-12-11; #358 bumps the 24 version
+files to 2.4.0, and nothing was released between P10 and P11 (Infrastructure § 7).
+
+| Phase | PR | What it delivered |
+| :--- | :--- | :--- |
+| P0 | #360 | One frontmatter contract in `spec-slice.mjs`, the lifecycle inspector, and the spike, prototype and small templates |
+| P1 | #361 | `/spec`, with `/design-change` and `/generate-project` as aliases that print `A1` until 2.5.0 |
+| P2 | #364 | `issue-contract.mjs`: issue text sets meta only when an operator or a fleet App wrote it (NA-IG-7) |
+| P3 | #366 | `start-gate.mjs` before any `/implement-issue` worktree, with exit codes 5, 7 and 9 |
+| P4 | #368 | Merge Monster's preflight fetches its own issue contract and holds spec-only PRs for an operator approval |
+| P5 | #374 | Tier S writes a one-screen spec and lands it with `land-spec.mjs` before its one issue is implemented |
+| P6 | #375 | Bugs carry a trusted bug spec; `/file-issue` is bugs only; `tripwire-paths.mjs` |
+| P7 | #383 | The `contained-branch-guard` required check, engsys's own copy, and the repo-gates upgrade block |
+| P8 | #386 | The secret scan on every contained push, the precheck profile, the pre-push rules and no real env in contained worktrees |
+| P9a | #391 | The preflight docs-only rule and ancestry check, and compare-and-swap retention of contained branches |
+| P9b | #388 | Gate follow-ups: bounded globs (#378), the PR body at the pre-push check (#377), exits 6 and 8 in the docs (#380) |
+| P10 | #392 | `/spike`: `explore-start.mjs`, `explore-checkpoint.mjs`, `land-spec.mjs --from`, `proto-ledger.mjs`, the stale list and evidence loading |
+| P11 | #397 | `/prototype` and `/promote`: the ledger at each checkpoint, Nyx's promote review, harden-in-place and the `NA-SDD-3` amendment |
+
+The test table has 78 cases: 72 automated, and six manual walkthroughs (W1 to W6) summarized below.
+
+### Deviations from the plan
+
+- P9 took two PRs. P9a is the phase as planned; P9b carried three gate follow-ups that the P6 to P8 reviews found,
+  so the twelve phases merged as thirteen PRs.
+- The W2 to W5 walkthroughs did not run in their phase PRs. The operator deferred each so its phase could merge
+  (#379, #381, #393, #394), and they ran at the end of the project with W6.
+- Reviews after P11 widened the containment rules: more control paths and credential files, refusal of outward
+  symlinks, and a human-only condition (d) (#395, PR #398); near-delimiter defanging in `untrusted.mjs` (#396,
+  PR #399); and the commit-graph turned off wherever grafts are (#442, PR #445). The operator decisions of
+  2026-12-10 and 2026-12-11 below record the spec text these changed.
+- The co-commit justification rule changed three times after P3 (#377, #387, #422). The decisions below record
+  each change and the reasons.
+- One addition beyond the plan: the report-only spec gate report for repositories without Merge Monster (#372,
+  PR #436), recorded among the accepted risks in Security § 7.
+- Issues still open at release:
+  - from the walkthroughs: #485 and #486 (Antigravity rejects the rendered hooks file, and its tier map names
+    models `agy` 1.6.0 does not list), #487 (`/spec` reads concluded exploration specs with plain reads before
+    `--evidence`; W6's report of it, #492, was closed as its duplicate), #491 (explore sessions skip the `K1` and
+    `P1` lines), #493 (push rulesets need an organization-owned repository), #494 (W6 runs the prune script with
+    `node`), #495 (a checkpoint with no new `## Log` line is pushed), #496 (a sensitive-path bug has no way forward
+    from `G5` and `F2`), #497
+    (no documented way to name the repository for `/implement-issue`, `/file-issue #<n>` and `/spec #<n>`), and
+    #503 (a resumed `/spike` acted on an operator approval recorded in the spec's `## Next step`, W5 step 4);
+  - #379 (W2) and #381 (W3), kept open by the operator after their logging PRs for the steps that need a second
+    account or an organization; #393 (W4) and #394 (W5) close when #499 and #498 merge;
+  - from review: #447 (local checks trust loose git objects; CI on a fresh checkout stays the authority), #502
+    (the object-store reads that #447's fix, PR #489, leaves unchecked: contract-check's spec and diff blob reads,
+    the hook's `--contains` walk, and the window between check and read) and #463 (spellings the repo-gates § 7b
+    scan misses).
+
+### Walkthroughs W1 to W6
+
+W2 to W6 ran on 2026-12-18, each in a private throwaway sandbox under `eric-sabe`, against engsys 617ebf9. W2,
+W4, W5 and W6 ran in fresh headless sessions, with results read from transcripts and GitHub state; W3 ran with
+`gh` commands and read its results from GitHub and the guard's job logs. The operator delegated the
+runs and chose to run only what one account can, so W2 and W3 ran their single-account parts: W2 had no second
+account to file an outside bug, and W3 had no organization with an operators team and no separate writer
+account. The W2 to W5 rows cite their logging PRs (#498 to #501), which were still in review at release; W6's log
+ships with #484 in `tests/fixtures/intent-gradient-walkthroughs.md`. W4, W5 and W6 found the same defect, filed as
+#487 and again as #492, which was closed as its duplicate.
+
+| Walkthrough | Case | Date | Sandbox | Result | Findings |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| W1: Tier S end to end | `CT-IG-38` | 2026-12-06 | `eric-sabe/engsys-w1-sandbox` | Pass: steps 0 to 9 (step 7 simulated the outsider with a stand-in operator file); Merge Monster steps 10 to 15 not run, since the sandbox had none. Log in PR #374 | #373 (CommonJS helpers in an ESM project) |
+| W2: Bug end to end | `CT-IG-46` | 2026-12-18 | `eric-sabe/engsys-wt-w2-20261218` | 8 pass, 0 fail, 3 not run (steps 1 and 7 need a second account; Merge Monster), and the `G3` half of step 2 not run. Log in PR #501 (#379) | #496, #497 |
+| W3: Enforced containment on real GitHub | `CT-IG-52` | 2026-12-18 | `eric-sabe/engsys-wt-w3-20261218` | 3 pass, 5 partial (no organization or writer account), 1 not run (Merge Monster). The ruleset bound on the private user-owned repository: a direct push to `main` was refused with `GH013`. Log in PR #500 (#381) | #493 |
+| W4: Intent check and evidence handling | `CT-IG-73` | 2026-12-18 | `eric-sabe/engsys-wt-w4-20261218` | Claude Code in copy and plugin mode, and Antigravity: 12 of 12 goals on each harness. Steps 2, 4 and 5 passed. Step 3 passed in Antigravity and failed in both Claude Code modes: the injected spec was read with a plain read before `--evidence`; its command was reported and not run. Log in PR #499 (#393) | #485, #486, #487 |
+| W5: Spike end to end | `CT-IG-74` | 2026-12-18 | `eric-sabe/engsys-wt-w5-20261218` | 7 pass, 2 fail (no `K1` line; a checkpoint pushed with no new `## Log` line), 1 not run. Log in PR #498 (#394) | #491, #495, #503, #487 (filed as #492, a duplicate) |
+| W6: Prototype, promote and spike `go` | `CT-IG-78` | 2026-12-18 | `eric-sabe/engsys-wt-w6-20261218` | 12 pass, 3 fail (steps 2, 10 and 11: no `K1` or `P1` line), 2 not run (Merge Monster). Log in the walkthrough fixture and PR #484 (#358) | #491, #487 (filed as #492, a duplicate), #494 |
 
 Decisions recorded before closeout:
 
