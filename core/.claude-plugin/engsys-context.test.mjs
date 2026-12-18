@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -119,9 +119,22 @@ test('#453: with no stdin, or a payload with another source, the clear|resume ho
 
 // Review of #469, I1: with fd 0 closed, the pipe $( ) makes takes fd 0, and a cat in it would read
 // its own output forever. The hook must skip the read and print the clear text at once.
-test('#453: with stdin closed, the clear|resume hook prints the clear text and exits 0', () => {
-  const out = execFileSync('bash', ['-c', 'exec <&-; exec bash "$1"', 'reground', CLEAR_HOOK],
-    { env: { ...base, ...ET }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
+// The hook runs in its own process group (detached), so a hang is cleaned up by killing that group
+// only: a plain timeout would kill the outer bash and leave the $( ) subshell and its cat behind.
+test('#453: with stdin closed, the clear|resume hook prints the clear text and exits 0', async () => {
+  const child = spawn('bash', ['-c', 'exec <&-; exec bash "$1"', 'reground', CLEAR_HOOK],
+    { env: { ...base, ...ET }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
+  const result = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is already gone */ }
+      resolve({ timedOut: true });
+    }, 10000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code }); });
+  });
+  assert.ok(!result.timedOut, `the hook returned within 10 s (process group ${child.pid} was killed)`);
+  assert.equal(result.code, 0);
   assert.ok(JSON.parse(out).additionalContext.startsWith(`${CLEAR_OPENING}\n\n1. ROLE SKILL`));
 });
 
