@@ -367,13 +367,15 @@ monster_context_tokens() {
 #   Default (when CONFIGURED is unset): MONSTER_ROTATE_DEFAULT (200000) whatever the model, or 70% of
 #   CLAUDE_CODE_AUTO_COMPACT_WINDOW when that is smaller (e.g. 250000 -> 175000). 0 = off. When a configured
 #   value is >= CLAUDE_CODE_AUTO_COMPACT_WINDOW, emits a warning and clamps to window * 7 / 10 so rotation fires
-#   before auto-compaction.
+#   before auto-compaction. A window or configured value longer than 12 digits (which would overflow the shell's
+#   arithmetic) is ignored: no window, or the default with a warning.
 MONSTER_ROTATE_DEFAULT=200000
 monster_rotate_tokens() {
   local cfg="${1:-}" win="${2-${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}}" def="$MONSTER_ROTATE_DEFAULT" warn="" v=""
   case "$win" in
     '' | *[!0-9]*) win="" ;;
-    *) win="${win#"${win%%[!0]*}"}" ;;
+    *) win="${win#"${win%%[!0]*}"}"
+       [ "${#win}" -le 12 ] || win="" ;;
   esac
   if [ -n "$win" ] && [ $((win * 7 / 10)) -lt "$def" ]; then
     def=$((win * 7 / 10))
@@ -387,9 +389,12 @@ monster_rotate_tokens() {
       v="${cfg#"${cfg%%[!0]*}"}"
       if [ -z "$v" ]; then
         v=0
-      elif [ -n "$win" ] && [ "$v" -ge "$win" ]; then
-        warn="rotate_context_tokens $cfg >= CLAUDE_CODE_AUTO_COMPACT_WINDOW $win (the session compacts before reaching it); clamped to $def"
+      elif [ "${#v}" -gt 12 ]; then
+        warn="rotate_context_tokens '$cfg' is longer than 12 digits; using the default ($def)"
         v="$def"
+      elif [ -n "$win" ] && [ "$v" -ge "$win" ]; then
+        v=$((win * 7 / 10))
+        warn="rotate_context_tokens $cfg >= CLAUDE_CODE_AUTO_COMPACT_WINDOW $win (the session compacts before reaching it); clamped to $v"
       fi ;;
   esac
   printf '%s\t%s\n' "$v" "$warn"

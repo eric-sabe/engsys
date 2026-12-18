@@ -1000,6 +1000,11 @@ done
 [ "$(rt 450000 1000000)" = 450000 ] && [ -z "$(rw 450000 1000000)" ] && ok "  …and is kept under a larger compaction window" || bad "configured under 1M window" "$(monster_rotate_tokens 450000 1000000)"
 [ "$(rt abc "")" = 200000 ] && case "$(rw abc "")" in *"using the default (200000)"*) true ;; *) false ;; esac \
   && ok "a non-integer value warns and uses 200000" || bad "non-integer" "$(monster_rotate_tokens abc "")"
+[ "$(rt 1200000 1000000)" = 700000 ] && case "$(rw 1200000 1000000)" in *"clamped to 700000"*) true ;; *) false ;; esac \
+  && ok "configured 1200000 with a 1M window: warning + clamped to 70% of the window (700000), not to the default" || bad "1.2M/1M clamp" "$(monster_rotate_tokens 1200000 1000000)"
+[ "$(rt 99999999999999999999 "")" = 200000 ] && case "$(rw 99999999999999999999 "")" in *"longer than 12 digits"*) true ;; *) false ;; esac \
+  && [ "$(rt "" 99999999999999999999)" = 200000 ] && [ "$(rt 300000 99999999999999999999)" = 300000 ] \
+  && ok "a value or window longer than 12 digits never reaches shell arithmetic: the default, or no window" || bad "20-digit values" "$(monster_rotate_tokens 99999999999999999999 99999999999999999999)"
 TR250="$T/transcript-250k.jsonl"
 usage_line 1000 2000 247000 >"$TR250"
 rm -rf "$SD/.watch"

@@ -416,7 +416,7 @@ poll_interval: 30            # seconds, watch-script cadence
 heartbeat_minutes: 10        # ScheduleWakeup fallback tick (mm-tick.sh); each tick renews the baton
 pulse_max: 22m               # optional; keepalive idle bound, default 2.25 x heartbeat_minutes, clamped (§ 5)
 stale_lock_minutes: 45       # baton freshness contract
-rotate_context_tokens: 300000 # heartbeat asks for rotation past this context size with nothing active (0 = off)
+# rotate_context_tokens: 200000 # heartbeat asks for rotation past this context size with nothing active (0 = off); default 200000
 merge_method:
   multi_commit: merge        # preserve per-issue commits in batches
   single_commit: squash

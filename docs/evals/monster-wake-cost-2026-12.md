@@ -1,6 +1,6 @@
 # Monster wake cost by context size (engsys#456)
 
-An idle merge or maintenance monster wakes every `heartbeat_minutes` (default 10) and resends its whole context. A 10-minute wake reads that context from the prompt cache. On Claude Opus 4.8 it costs $0.50 per million context tokens: $0.025 at 50k tokens and $0.35 at 700k. Cost per wake is linear in context size, and a 4-minute wake, inside the 5-minute cache lifetime, costs the same as a 10-minute one. Claude Code writes its cache entries with the 1-hour lifetime, so a 10-minute gap never expires them. The rotation threshold therefore trades the per-wake read cost against the cache write a relaunch pays, and that trade puts the cheapest threshold near 200000 tokens.
+An idle merge or maintenance monster wakes every `heartbeat_minutes` (default 10) and resends its whole context. A 10-minute wake reads that context from the prompt cache. On Claude Opus 4.8 it costs $0.50 per million context tokens: $0.025 at 50k tokens and $0.35 at 700k. Cost per wake is linear in context size, and a 4-minute wake, inside the 5-minute cache lifetime, costs the same as a 10-minute one. In these runs (`claude -p` on a subscription login, Claude Code 2.1.348, Opus 4.8) Claude Code wrote its cache entries with the 1-hour lifetime, so a 10-minute gap did not expire them. The threshold rests on that observation: the rotation trades the per-wake read cost against the cache write a relaunch pays, and that trade puts the cheapest threshold near 200000 tokens. Under 5-minute caching every 10-minute wake would re-write the whole context at 12.5 times the read price, and the threshold would need to be much lower.
 
 ## The data is synthetic
 
@@ -52,6 +52,8 @@ Neither B nor g was measured, because the fleet's transcripts are on another hos
 Of the thresholds from 150k to 350k in 25k steps, 200k has the smallest worst case on this grid: at most 30% above the cheapest threshold, and at most 7% in four of the six cases. The cost curve is flat near its minimum, so the choice matters less than avoiding the extremes. The old window-based default of 700k for `[1m]` models costs 30% to 260% more per wake than the cheapest threshold.
 
 For Claude Opus 5.5 the same table gives input $4, 1-hour write $8 and cache read $0.20 per million tokens, a ratio of 40 and c of about 50. The cheapest T moves up (120k to 416k across the grid), and 200k stays within 17% of it except where B is 100k and g is 10k (56%).
+
+That matters because `fleet.conf` plans to move `MERGE_MODEL` to Opus 5.5 after a week of clean journals. On Opus 5.5 prices the threshold with the smallest worst case on this grid is 225k or 250k, each at most 35% above the cheapest, against 56% for 200k. If the merge monster moves to Opus 5.5, raising its `rotate_context_tokens` to 250000 in its config is the matching change; the default stays at 200000 while both monsters run on Opus 4.8.
 
 ## Limitations
 
