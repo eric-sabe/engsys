@@ -647,7 +647,9 @@ const status = process.env.STUB_STATUS ?? 'STATUS: IMPLEMENTED';
 const final = `stub done\nRECEIPT: package=${r[1]} issues=${r[2]}${status ? `\n${status}` : ''}`;
 if (me === 'claude') {
   const model = process.env.ANTHROPIC_MODEL || args[args.indexOf('--model') + 1];
-  const usage = process.env.STUB_USAGE ? JSON.parse(process.env.STUB_USAGE) : { usage: { output_tokens: 1 } };
+  // deepseek's adapter passes the CLI an allowlisted environment, so the usage can also come from a file under HOME
+  const usageText = process.env.STUB_USAGE || (() => { try { return fs.readFileSync(path.join(home, '.stub-usage'), 'utf8'); } catch { return ''; } })();
+  const usage = usageText ? JSON.parse(usageText) : { usage: { output_tokens: 1 } };
   console.log(JSON.stringify({ result: final, modelUsage: { [model]: {} }, ...usage }));
 } else console.log(final);
 EOF
@@ -736,10 +738,10 @@ run_case 0 "an adapter that reports no usage: the run is unchanged" --package "$
 check "  …and its log row has tokens but no usage key" row_ok "$T/last-run.log.jsonl" 'assert.equal(row.outcome, "CLEAN"); assert.ok("tokens" in row); assert.ok(!("usage" in row));'
 clear_env; mkpkg c450b review 0 0
 msg "Reviewed." "RECEIPT: package=$H8 issues=#1" "VERDICT: CLEAN"
-export WORKER_TEST_USAGE='{"input":1,"cache_write":"2","cache_read":null,"output":4,"cost_usd":0.5,"extra":"not logged"}'
-run_case 0 "an adapter's usage with a string field and an unknown key: the run is unchanged" --package "$PKG"
-check "  …the row keeps the six known fields, a non-number becomes null, and the unknown key is dropped" row_ok "$T/last-run.log.jsonl" \
-  'assert.deepEqual(row.usage, { input: 1, cache_write: null, cache_read: null, output: 4, cost_usd: 0.5, turns: null });'
+export WORKER_TEST_USAGE='{"input":1,"cache_write":"2","cache_read":-3,"output":4.5,"cost_usd":0.5,"turns":7,"extra":"not logged"}'
+run_case 0 "an adapter's usage with a string, a negative and a fractional count, a cost, and an unknown key: the run is unchanged" --package "$PKG"
+check "  …the row keeps the six known fields, a count that is not a non-negative integer becomes null, the unknown key is dropped, and a provider other than anthropic logs no cost" \
+  row_ok "$T/last-run.log.jsonl" 'assert.deepEqual(row.usage, { input: 1, cache_write: null, cache_read: null, output: null, turns: 7, cost_usd: null });'
 clear_env
 
 clear_env
@@ -827,6 +829,14 @@ if [ "$SBX" = 1 ]; then
     'STUB_USAGE={"usage":{"input_tokens":5,"output_tokens":9},"total_cost_usd":0.25,"num_turns":3}'
   check "  …and the refusal row records what the run cost" row_ok "$LOG450" \
     'assert.equal(row.exit, 2); assert.ok(row.reason); assert.deepEqual(row.usage, { input: 5, cache_write: null, cache_read: null, output: 9, cost_usd: 0.25, turns: 3 });'
+  wt_reset
+  # deepseek runs the same claude CLI remapped to DeepSeek's endpoint, so the CLI's cost is Anthropic's price for a model
+  # that did not run: the row logs cost_usd null and keeps the token counts.
+  printf '%s' '{"usage":{"input_tokens":11,"cache_creation_input_tokens":22,"cache_read_input_tokens":33,"output_tokens":44},"total_cost_usd":0.5625,"num_turns":6}' > "$SB_HOME/.stub-usage"
+  run_wt 0 "deepseek: a stub claude that reports a full usage object, the run passes as before" deepseek STUB_ACTION=edit
+  rm -f "$SB_HOME/.stub-usage"
+  check "  …the row keeps the token counts and turns, and logs cost_usd as null" row_ok "$LOG450" \
+    'assert.equal(row.provider, "deepseek"); assert.equal(row.tokens, 44); assert.deepEqual(row.usage, { input: 11, cache_write: 22, cache_read: 33, output: 44, turns: 6, cost_usd: null });'
   wt_reset
 
   # The Keychain (operator decision) is closed by the profile: the Keychain and authorization services and the
