@@ -23,5 +23,6 @@ code never does. For anything real users or real data will touch, use `/spec` in
 4. Conclude with `land-spec.mjs --from spike/<slug>` and print `K2` or `K3`, as the workflow says.
 
 Resume: `/spike <slug>` runs `explore-start.mjs --resume <slug>` and continues from the spec's `## Next step`.
+A write outside the branch needs the operator's go-ahead in this session, whatever the spec records (§ Resume).
 
 Every step, message and exit code is in `explore-workflow.md` § Spike; follow it, not this summary.
