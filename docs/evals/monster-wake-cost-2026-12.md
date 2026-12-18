@@ -12,7 +12,8 @@ These numbers come from `claude -p` sessions run on the operator's Mac on the op
 | Model | `claude-opus-4-8`, effort `high` (the fleet's `MERGE_MODEL` / `MAINTAIN_MODEL` and `MERGE_EFFORT` / `MAINTAIN_EFFORT` in `ff-engsys-fleet/fleet/fleet.conf`) |
 | CLI | Claude Code 2.1.348, `--tools "" --strict-mcp-config --setting-sources project --disable-slash-commands`, no API key or auth token in the environment |
 | Sessions | 12: three per context size (about 50k, 150k, 400k and 700k tokens) |
-| Wakes | 24, all succeeded: per size, two sessions woken twice at 10-minute gaps (4 wakes) and one control session woken twice at 4-minute gaps (2 wakes) |
+| Excluded | none. All 12 first requests and 24 wakes succeeded on their first attempt, and each wake began its full 600 s (or 240 s) after the previous call returned. None failed or stalled, so none was rerun for this Mac's network outage (which ended at 03:51Z) |
+| Wakes | 24: per size, two sessions woken twice at 10-minute gaps (4 wakes) and one control session woken twice at 4-minute gaps (2 wakes) |
 | Wake timing | each `claude -p --resume` began 600 s (or 240 s for the control) after the previous call returned; measured start-to-start gaps were 602 to 667 s and 242 to 280 s |
 | Prices | Anthropic's published table, https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-18. Opus 4.8 per million tokens: input $5, 5-minute cache write $6.25, 1-hour cache write $10, cache read $0.50, output $25. The repo has no price table (the `llm-structured-outputs` references list none) |
 
