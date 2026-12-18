@@ -121,7 +121,9 @@ const coreHooksManifest = {
       { hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/handback-guard.mjs" stop' }] },
     ],
     SessionStart: [
-      { hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs"' }] },
+      // The engsys conventions, split into three parts: Claude Code cuts one hook output over 10,000
+      // characters to a file notice (#472). engsys-context.mjs CONTEXT_PARTS must match this count.
+      ...[1, 2, 3].map((k) => ({ hooks: [{ type: 'command', command: `node "\${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs" --part ${k}` }] })),
       // Fleet gh shim first on PATH for every Bash call, past a login shell that re-prepends Homebrew (#90).
       { hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/fleet-gh-path.mjs"' }] },
       // Cross-fleet inbox (engsys#77): a fleet session sees the messages the relay recorded for it. The

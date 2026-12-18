@@ -111,7 +111,23 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs\""
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs\" --part 1"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs\" --part 2"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs\" --part 3"
           }
         ]
       },

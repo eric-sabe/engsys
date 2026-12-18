@@ -1,5 +1,6 @@
 // engsys-context.test.mjs — the SessionStart context hook: the operator time line is present only
 // when the fleet sets a time format, and the compaction/clear re-ground hooks carry the same line.
+// #472: under Claude Code the conventions go out in parts, each within the 10,000-character cap.
 // Run: node --test core/.claude-plugin/engsys-context.test.mjs (part of `npm test`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,13 +9,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { HOOK_CONTEXT_CHAR_LIMIT, splitAtHeadings } from '../lib/harness-io.mjs';
+import { CONTEXT_PARTS, LABEL_RESERVE, PART_BUDGET, PART_LABEL_RE, conventionParts, partLabel, renderConventions } from './engsys-context.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(ROOT, '.claude-plugin', 'engsys-context.mjs');
 const base = { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: ROOT };
 
-const context = (env) => {
-  const out = execFileSync(process.execPath, [HOOK], { env: { ...base, ...env }, encoding: 'utf8' });
+const context = (env, args = []) => {
+  const out = execFileSync(process.execPath, [HOOK, ...args], { env: { ...base, ...env }, encoding: 'utf8' });
+  if (out === '') return null;
   return out.trimStart().startsWith('{') ? JSON.parse(out).hookSpecificOutput.additionalContext : out;
 };
 const reground = (tmpl, env) => execFileSync('bash', [path.join(ROOT, 'templates', tmpl)], { env: { ...base, ...env }, encoding: 'utf8' });
@@ -141,4 +145,95 @@ test('#453: with stdin closed, the clear|resume hook prints the clear text and e
 test('#453: the plugin conventions say a resume restores the conversation', () => {
   const c = context({});
   assert.match(c, /after `\/clear`, which drops any loaded skill, or after `--continue` or `--resume`, which restore the conversation/);
+});
+
+// #472: Claude Code 2.1.348 replaces a hook output over 10,000 characters with a file notice and a
+// 2 KB preview. The hook splits the conventions at `## ` headings into CONTEXT_PARTS parts.
+
+// A plugin root with a long path (a deep plugin cache): the root path is part of the rendered text.
+const withLongRoot = (fn) => {
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-472-'));
+  let root = top;
+  for (let i = 0; root.length < 300; i++) root = path.join(root, `plugin-cache-segment-${i}-abcdefghijklmnopqrstuvwxyz`);
+  fs.mkdirSync(root, { recursive: true });
+  for (const d of ['templates', 'commands', 'lib']) fs.symlinkSync(path.join(ROOT, d), path.join(root, d));
+  try { return fn(root); } finally { fs.rmSync(top, { recursive: true, force: true }); }
+};
+const stripLabel = (part) => part.replace(PART_LABEL_RE, '');
+
+test('#472: every part is within the measured cap, labelled k of n, and the parts join back to the full text', () => {
+  assert.equal(HOOK_CONTEXT_CHAR_LIMIT, 10_000);
+  assert.ok(PART_BUDGET <= HOOK_CONTEXT_CHAR_LIMIT);
+  withLongRoot((root) => {
+    const env = { ...ET, CLAUDE_PLUGIN_ROOT: root };
+    const full = context(env);
+    assert.ok(full.includes(root), 'the long root is in the text');
+    const parts = [];
+    for (let k = 1; k <= CONTEXT_PARTS; k++) {
+      const p = context(env, ['--part', String(k)]);
+      if (p !== null) parts.push(p);
+    }
+    assert.ok(parts.length >= 1);
+    parts.forEach((p, i) => {
+      assert.ok(p.length <= PART_BUDGET, `part ${i + 1} is ${p.length} characters, over the ${PART_BUDGET} budget`);
+      assert.ok(p.length <= HOOK_CONTEXT_CHAR_LIMIT, `part ${i + 1} is ${p.length} characters, over Claude Code's cap`);
+      const m = p.match(PART_LABEL_RE);
+      assert.ok(m, `part ${i + 1} opens with its label`);
+      assert.deepEqual([Number(m[1]), Number(m[2])], [i + 1, parts.length]);
+    });
+    assert.equal(parts.map(stripLabel).join(''), full, 'the parts, labels removed, are the full text in order');
+    assert.match(parts.at(-1), /Show dates and times to the operator/, 'the tail lines close the last part');
+    assert.equal(context(env, ['--part', String(CONTEXT_PARTS + 1)]), null);
+  });
+});
+
+test('#472: the render fits the wired parts, and no one section exceeds the part budget', async () => {
+  await withLongRoot(async (root) => {
+    const full = await renderConventions({ ...base, ...ET, CLAUDE_PLUGIN_ROOT: root });
+    const room = PART_BUDGET - LABEL_RESERVE;
+    for (const section of splitAtHeadings(full, 0)) {
+      assert.ok(section.length <= room, `section "${section.split('\n')[0]}" is ${section.length} characters, over ${room}`);
+    }
+    const needed = splitAtHeadings(full, room).length;
+    assert.ok(needed <= CONTEXT_PARTS, `the conventions need ${needed} parts but hooks.json wires ${CONTEXT_PARTS}`);
+    assert.ok(partLabel(CONTEXT_PARTS, CONTEXT_PARTS).length <= LABEL_RESERVE, 'the label fits its reserve');
+    assert.match(partLabel(2, 3), PART_LABEL_RE);
+  });
+});
+
+test('#472: a render that needs more parts than are wired puts the rest in the last part, over budget', () => {
+  const section = (i) => `## Section ${i}\n\n${'x'.repeat(PART_BUDGET - LABEL_RESERVE - 100)}\n`;
+  const text = [1, 2, 3, 4].map(section).join('');
+  const parts = conventionParts(text);
+  assert.equal(parts.length, CONTEXT_PARTS);
+  assert.ok(parts.at(-1).length > PART_BUDGET, 'the overflow shows in the part length, which the test above checks');
+  assert.equal(parts.map(stripLabel).join(''), text);
+});
+
+test('#472: both hooks.json files run each part once, on every SessionStart source', () => {
+  for (const file of [path.join(ROOT, '.claude-plugin', 'hooks.json'), path.join(ROOT, 'hooks.json')]) {
+    const entries = JSON.parse(fs.readFileSync(file, 'utf8')).hooks.SessionStart
+      .filter((e) => e.hooks.some((h) => h.command.includes('engsys-context.mjs')));
+    const commands = entries.flatMap((e) => e.hooks.map((h) => h.command));
+    assert.deepEqual(commands, Array.from({ length: CONTEXT_PARTS }, (_, i) => `node "\${CLAUDE_PLUGIN_ROOT}/.claude-plugin/engsys-context.mjs" --part ${i + 1}`), file);
+    assert.ok(entries.every((e) => e.matcher === undefined), `${file}: no matcher, so startup, clear, compact and resume all inject`);
+  }
+});
+
+test('#472: Copilot and Antigravity keep one output: part 1 is the whole text, parts 2 and 3 print nothing', () => {
+  for (const harness of ['copilot', 'antigravity']) {
+    const full = context({ HARNESS: harness });
+    assert.equal(context({ HARNESS: harness }, ['--part', '1']), full, harness);
+    for (let k = 2; k <= CONTEXT_PARTS; k++) assert.equal(context({ HARNESS: harness }, ['--part', String(k)]), null, `${harness} part ${k}`);
+  }
+});
+
+test('#472: fail-open: a bad --part value or a missing template prints nothing and exits 0', () => {
+  for (const args of [['--part'], ['--part', '0'], ['--part', '4'], ['--part', '12'], ['--part', 'x'], ['--part', '-1']]) {
+    assert.equal(context({}, args), null, JSON.stringify(args)); // execFileSync throws on a non-zero exit
+  }
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-472-empty-'));
+  try {
+    for (const args of [[], ['--part', '1']]) assert.equal(context({ CLAUDE_PLUGIN_ROOT: empty }, args), null, JSON.stringify(args));
+  } finally { fs.rmSync(empty, { recursive: true, force: true }); }
 });
