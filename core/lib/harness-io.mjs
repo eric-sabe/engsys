@@ -390,6 +390,15 @@ export function emitPostToolContext(harness, additionalContext) {
 }
 
 /**
+ * Antigravity's context output for SessionStart and PreInvocation hooks (agy 1.6.0,
+ * agy-customizations/docs/hooks.md): agy parses a hook's stdout strictly as JSON, so plain text or a
+ * Claude-shaped `additionalContext` fails to parse and is dropped. Text goes in as a system message.
+ */
+export function agyInjectSteps(text) {
+  return { injectSteps: [{ systemMessage: { systemMessage: String(text ?? '') } }] };
+}
+
+/**
  * CT-05, CT-07: SessionStart context output descriptor.
  */
 export function emitSessionStartContext(harness, additionalContext, { jsonMode = false } = {}) {
@@ -397,7 +406,7 @@ export function emitSessionStartContext(harness, additionalContext, { jsonMode =
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
     return {
-      stdout: ctx,
+      json: agyInjectSteps(ctx),
       exitCode: 0,
     };
   }
@@ -592,7 +601,7 @@ export function writeHookResult(result, { stdout = process.stdout, stderr = proc
       decision = 'deny';
     } else if (j?.decision === 'block') {
       decision = 'block';
-    } else if (j?.additionalContext || j?.hookSpecificOutput?.additionalContext) {
+    } else if (j?.additionalContext || j?.hookSpecificOutput?.additionalContext || j?.injectSteps?.length) {
       decision = 'context';
     }
   } else if (typeof result.stdout === 'string' && result.stdout.length > 0) {

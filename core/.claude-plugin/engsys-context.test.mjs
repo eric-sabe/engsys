@@ -19,7 +19,10 @@ const base = { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: ROOT };
 const context = (env, args = [], input = undefined) => {
   const out = execFileSync(process.execPath, [HOOK, ...args], { env: { ...base, ...env }, encoding: 'utf8', input });
   if (out === '') return null;
-  return out.trimStart().startsWith('{') ? JSON.parse(out).hookSpecificOutput.additionalContext : out;
+  if (!out.trimStart().startsWith('{')) return out;
+  const obj = JSON.parse(out);
+  // Antigravity takes context as injected system messages (engsys#485); Claude Code and Copilot CLI as additionalContext.
+  return obj.injectSteps ? obj.injectSteps[0].systemMessage.systemMessage : obj.hookSpecificOutput.additionalContext;
 };
 const reground = (tmpl, env) => execFileSync('bash', [path.join(ROOT, 'templates', tmpl)], { env: { ...base, ...env }, encoding: 'utf8' });
 
@@ -63,6 +66,14 @@ test('session start: Co-Authored-By trailer matches the active harness (claude, 
   assert.match(context({ HARNESS: 'claude' }), /Co-Authored-By: Claude <noreply@anthropic\.com>/);
   assert.match(context({ HARNESS: 'copilot' }), /Co-Authored-By: GitHub Copilot <noreply@github\.com>/);
   assert.match(context({ HARNESS: 'antigravity' }), /Co-Authored-By: Google Antigravity <noreply@google\.com>/);
+});
+
+test('session start under Antigravity: one injectSteps system message, the only key agy accepts (engsys#485)', () => {
+  const obj = JSON.parse(execFileSync(process.execPath, [HOOK], { env: { ...base, HARNESS: 'antigravity' }, encoding: 'utf8' }));
+  assert.deepEqual(Object.keys(obj), ['injectSteps']);
+  assert.equal(obj.injectSteps.length, 1);
+  assert.deepEqual(Object.keys(obj.injectSteps[0]), ['systemMessage']);
+  assert.match(obj.injectSteps[0].systemMessage.systemMessage, /Co-Authored-By: Google Antigravity/);
 });
 
 test('session start: includes host toolchain OS and userland context line', () => {

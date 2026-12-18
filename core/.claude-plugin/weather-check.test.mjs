@@ -198,6 +198,33 @@ describe('weather-check.mjs hook (#98)', () => {
     }
   });
 
+  test('the stdin payload picks the output shape: injectSteps for Antigravity, additionalContext for Claude Code (engsys#485)', () => {
+    const tmp = makeTmpDir();
+    try {
+      const now = new Date();
+      writeBoardCache(tmp, {
+        version: 1,
+        last_updated: now.toISOString(),
+        stale_minutes: 30,
+        services: { 'svc-a': { id: 'svc-a', state: 'down' } },
+      }, { fetchedAt: now.toISOString() });
+      const script = path.join(__dirname, 'weather-check.mjs');
+      const hook = (payload) => execFileSync(process.execPath, [script, 'session-start'], {
+        cwd: tmp,
+        env: { PATH: process.env.PATH, FLEET_STATE: tmp, ENGSYS_SESSION: 'dev-1' },
+        encoding: 'utf8',
+        input: JSON.stringify(payload),
+      });
+      const agy = JSON.parse(hook({ conversationId: 'c1', workspacePaths: [tmp], hookEventName: 'SessionStart', cwd: tmp }));
+      assert.deepEqual(Object.keys(agy), ['injectSteps']);
+      assert.match(agy.injectSteps[0].systemMessage.systemMessage, /svc-a is DOWN/);
+      const claude = JSON.parse(hook({ hook_event_name: 'SessionStart', session_id: 's1', cwd: tmp }));
+      assert.match(claude.hookSpecificOutput.additionalContext, /svc-a is DOWN/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   // --- Trust boundary (engsys v2.0.1) -------------------------------------------------------------
 
   const NOW = new Date('2026-10-15T18:00:00.000Z');
