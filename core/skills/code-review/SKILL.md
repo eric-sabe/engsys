@@ -8,8 +8,8 @@ metadata:
 # Local Code Review
 
 Review happens **locally, before `git push`**, so PRs open already-reviewed and CI minutes aren't
-spent on a post-push review loop. Go in clean — a clean local review means the first CI run is
-also the last.
+spent on a post-push review loop. Aim to go in clean: a clean local review means the first CI run
+is also the last.
 
 ## Reviewer roles
 
@@ -29,7 +29,8 @@ skip that half entirely.
    upstream commit you don't have instead of just your branch's diff.
 2. Run the **gate** reviewer against `origin/main`.
 3. Triage by severity — fix **Critical** + **Warning**; **Info** at discretion.
-4. Re-run to confirm clean; cap at ~2 passes — don't grind.
+4. Re-run once (two passes at most). List any Critical or Warning finding that remains in the PR body;
+   the independent review, not this one, runs until CLEAN.
 5. If configured, run the **advisory** reviewer on the same diff. Never treat its findings as
    must-fix, never grind on them, never block a push on it. If it can't run (missing credentials,
    no PR yet), it degrades to a warning.

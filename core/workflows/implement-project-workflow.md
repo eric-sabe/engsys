@@ -82,9 +82,9 @@ For the chosen phase, follow [agent-implementation-workflow.md](agent-implementa
 4. Set the board `Status` to `In Progress` on every item in this phase (skill `set-board-field`; on GitHub GraphQL `updateProjectV2ItemFieldValue`).
 5. Implement issues sequentially — **one commit per issue** with `(#<num>)` in the subject. Match the patterns of nearby code; do not refactor opportunistically.
 6. Run the project's pre-push gate / precheck (build, lint, unit tests, and path-gated checks for E2E, migrations, IaC, containers). See `/pre-push`, then, in the worktree, run the contract check for the whole phase in one command: `node <engsys-root>/scripts/start-gate.mjs <num> [<num2> ...] --repo <owner/name> --phase pr` (stop on any non-zero exit). It fetches each issue, decides its trust, resolves the default branch's commit and runs contract-check's pr phase there, in one process with no file in between, so each cited spec's tier and `CT-*` ids come from that commit, not from the branch's own edit. The exact form is Phase 3 of [agent-implementation-workflow.md](agent-implementation-workflow.md). If the phase must change a file outside its issues' `touches`, write the PR body first with a `### Co-commit justification` section and add `--pr-body-file tmp/pr-body-<phase-slug>.md` to that command, so the section is judged as the merge gate judges it; without the flag the undeclared files fail. When an issue cites a `tier: S` spec, that issue's commit also sets the spec `status: shipped` and fills `## Outcome`.
-7. **Run a local code review against `refs/remotes/origin/<default>` before push.** Fix Critical + Warning findings, re-run once to confirm clean, cap at ~2 passes.
+7. **Run a local code review against `refs/remotes/origin/<default>` before push.** This is the implementer's own pre-push check, capped at two passes: fix Critical and Warning findings, Info at discretion, and re-run once. If a Critical or Warning finding remains after the second pass, list it in the PR body and hand back. The objective independent review in Phase 3.5 is the gate, and its loop runs until it reports CLEAN.
 8. Push once, open one **draft** PR via `gh pr create --draft` (PR creation stays on GitHub), linking/closing each work item per the skill's `link-pr` operation (GitHub: `Closes #<num>` on its own line for every issue in the phase), then post the local review findings onto the work item via the skill's `comment-issue` operation (on GitHub, the marked PR comment).
-9. Once the local review is clean and the gate is green, mark **Ready for review** (`gh pr ready <n>`) to trigger any expensive ready-for-review CI matrix.
+9. Once the local review is resolved and the gate is green, mark **Ready for review** (`gh pr ready <n>`) to trigger any expensive ready-for-review CI matrix.
 
 > **After a calibration / operator-gate phase, reconcile downstream issue literals.** If an earlier phase ratified numeric parameters (weights, thresholds, caps) the spec had listed as "illustrative", the later phases' issue bodies were written before the gate and still cite the old numbers verbatim — including in worked-example boundary tests. The ratified decision is the source of truth, not the issue body: diff each remaining phase's literals against the ratification record and inject an explicit override into the dispatch ("issue says X; ratified value is Y; use Y"). An implementer ships whatever the issue says, and build/lint/test stay green on the wrong value.
 
@@ -113,7 +113,7 @@ After resolving all findings, classify the _batch outcome_:
 
 ## Phase 3.5: Objective Independent Review (before any merge)
 
-This is the merge gate the `/implement-project` command enforces. Once the phase PR is open and the implementer's local review is clean, the **orchestrator** (never the implementer) dispatches a *fresh, independent* reviewer with **no stake in the code**.
+This is the merge gate the `/implement-project` command enforces. Once the phase PR is open and the implementer's local review is resolved (fixed, or remaining findings listed in the PR body), the **orchestrator** (never the implementer) dispatches a *fresh, independent* reviewer with **no stake in the code**.
 
 **With a worker layer installed** (`.claude/scripts/providers.json` exists), the gate is **cross-family** — see [worker-dispatch.md](worker-dispatch.md):
 
@@ -154,6 +154,7 @@ Stop and report to the operator if any of these fire mid-loop:
 - The pre-push gate fails and the fix isn't obvious within ~15 min of work.
 - A material review finding requires product/architecture judgment.
 - Any destructive or non-routine action would be needed (force push beyond `--force-with-lease` on the agent branch, `git reset --hard`, removing unrelated files).
+- The local default branch is ahead of `refs/remotes/origin/<default>`: report its extra commits and stop.
 - Three consecutive autonomous phases complete without a manual operator check-in — courtesy pause.
 
 ---

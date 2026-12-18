@@ -93,11 +93,9 @@ git cat-file -e refs/remotes/origin/<default>:docs/specs/<slug>.md \
 # Ensure the default branch is current
 git checkout <default> && git pull --ff-only origin <default>
 
-# If pull --ff-only fails (the local <default> diverged from refs/remotes/origin/<default> due to squash merges),
-# reset the local <default> before creating the worktree:
-#   git reset --hard refs/remotes/origin/<default>
-# OR create the worktree directly from refs/remotes/origin/<default> (safest):
-#   git worktree add ../worktrees/<slug> -b agent/<slug> refs/remotes/origin/<default>
+# If pull --ff-only fails, the local <default> has commits that refs/remotes/origin/<default> lacks. Those commits are
+# the operator's: report them and stop. Do not cherry-pick them or reset the local <default>. The worktree below is
+# created from refs/remotes/origin/<default>, so it never needs the local <default>.
 
 # Create the worktree AND branch in one command (-b flag is CRITICAL)
 git worktree add ../worktrees/<phase-or-project-slug> -b agent/${FLEET_ID:+$FLEET_ID/}<phase-or-project-slug> refs/remotes/origin/<default>
@@ -141,7 +139,7 @@ git commit -F tmp/commit-msg-<issue-number>.txt
 
 ## Phase 3: Verify + Contract Gate + Review Before Push
 
-When all issue commits are complete, validate locally, **run the contract check** (the start gate, in its pr phase), and **run the local code review** before pushing or opening the PR. Go in clean: a clean local review means the first CI run is also the last.
+When all issue commits are complete, validate locally, **run the contract check** (the start gate, in its pr phase), and **run the local code review** before pushing or opening the PR. Aim to go in clean: a clean local review means the first CI run is also the last.
 
 ```bash
 git fetch origin                       # local main is often stale in a worktree
@@ -163,7 +161,7 @@ Run, in the worktree, **one command for the whole batch**: `node <engsys-root>/s
 
 If any gate fails, fix locally and re-run. The project's pre-push gate (and the local pre-push hook, if it has one) is the contract; see `/pre-push`.
 
-For the gate review: fix **Critical** and **Warning** findings, **Info** at discretion, then re-run once to confirm clean. Cap the loop at ~2 passes — don't grind. Keep the findings — you'll post them on the PR in Phase 4. An **advisory** reviewer (if the project runs one) is never must-fix: fix what's obviously real, note the rest, and never block on it or grind on it. Reviews are deliberate invocations, not part of the pre-push hook (a multi-minute review shouldn't block every push). Roles, markers, and commands: `<engsys-root>/skills/code-review/SKILL.md`.
+For the gate review: this is your own pre-push check, capped at two passes. Fix **Critical** and **Warning** findings, **Info** at discretion, and re-run once. If a Critical or Warning finding remains after the second pass, list it in the PR body and hand back. The independent review is the merge gate, and its loop runs until it reports CLEAN. Keep the findings, since you'll post them on the PR in Phase 4. An **advisory** reviewer (if the project runs one) is never must-fix: fix what's obviously real, note the rest, and never block on it or grind on it. Reviews are deliberate invocations, not part of the pre-push hook (a multi-minute review shouldn't block every push). Roles, markers, and commands: `<engsys-root>/skills/code-review/SKILL.md`.
 
 ---
 
@@ -350,7 +348,7 @@ git push --force-with-lease origin agent/<child-slug>
 | **Commit by issue**        | Each issue gets its own implementation commit with a `#issue` reference. **File-overlap exception** (Phase 2): co-commit issues that touch the same files, cite all issue numbers in the subject. The PR body's `Closes #` lines still auto-close every issue on merge. |
 | **Validate before PR**     | Run the project's pre-push gate / precheck (build, lint, tests, plus path-gated checks for E2E, migrations, IaC, containers). The local pre-push hook runs it automatically if the project has one. See `/pre-push`. |
 | **Draft-first PR**         | Always `gh pr create --draft`. Mark **Ready for review** (`gh pr ready`) only after the local review is resolved and the gate is green — that triggers any expensive ready-for-review CI matrix. |
-| **Local review**          | Run the gate reviewer **before push** (Phase 3); fix Critical + Warning, re-run clean (~2 passes max). An advisory reviewer, if configured, never blocks. After opening the PR, post gate findings onto the work item (skill `comment-issue`) as one marked comment for closeout to mine. |
+| **Local review**          | Run the gate reviewer **before push** (Phase 3); fix Critical + Warning and re-run once (two passes at most); list what remains in the PR body. The independent review, not this one, runs until CLEAN. An advisory reviewer, if configured, never blocks. After opening the PR, post gate findings onto the work item (skill `comment-issue`) as one marked comment for closeout to mine. |
 | **Reflect before handoff** | Update `docs/agent-lessons/`, the agent profile, and rules/instructions when the PR reveals a reusable lesson; PR generalizable lessons back to the engsys lessons-library.                      |
 | **tmp/ always**            | Commit messages, PR bodies, issue bodies — never HEREDOC or pipe                                                                                                                                |
 | **No commit pause**        | A start/implement command for this workflow authorizes routine commits, branch push, PR creation, and local-review fixes                                                                        |
@@ -366,7 +364,7 @@ git push --force-with-lease origin agent/<child-slug>
 [ ] Every issue assigned to the implementer
 [ ] Each issue has its own implementation commit referencing #N (or a single co-commit citing all overlapping issue numbers per the file-overlap exception)
 [ ] Pre-push gate passes (build, lint, tests, and path-gated gates)
-[ ] Local review run; Critical + Warning findings resolved, re-run clean
+[ ] Local review run (two passes at most); Critical + Warning fixed or listed in the PR body
 [ ] Branch pushed to origin
 [ ] PR created as DRAFT, work items linked/closed per link-pr (GitHub: one Closes line per issue)
 [ ] Review findings posted onto the work item via comment-issue, as a marked comment (or "0 findings")
