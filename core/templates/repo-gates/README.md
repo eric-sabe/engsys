@@ -72,7 +72,10 @@ After adopting:
 2. **Default branch.** The workflows and precheck assume `main` / `origin/main`. Change `branches:`,
    and `BASE_REF` in precheck, if yours differs.
 3. **Action pins.** The workflows pin third-party actions by commit SHA. Verify the pins and keep them
-   current (Dependabot can bump them).
+   current (Dependabot can bump them). Under the push ruleset in "The ruleset" below, GitHub refuses
+   Dependabot's pushes that change `.github/workflows/**`, so bump the pins by hand there. The other
+   choice is to add Dependabot as a second bypass actor, which leaves the branch ruleset's operators-team
+   review of `.github/**` gating the merge; the ruleset's JSON leaves it out.
 4. **Secret allowlist.** Put narrow path/regex allowlist entries in a repo-root `.gitleaks.toml`; both
    the hook and the CI job pick it up.
 5. **Required checks.** If your required checks are path-filtered, spec PRs (a `spec/` head branch that
@@ -424,10 +427,14 @@ Save it as `push-ruleset.json`, replace `OPERATORS_TEAM_ID` as above, and create
 - `restricted_file_paths` takes `fnmatch` patterns, written as in GitHub's own example (`test/demo/**/*`
   for everything under `test/demo/`). List one `<dir>/**/*` entry for each directory that a `uses: ./<dir>`
   step names; `.github/actions/**/*` stands for the usual place, so drop it if nothing lives there.
+  Whether `**/*` also matches a dot-named file such as `.github/workflows/.x.yml` is not confirmed; the
+  W3 rerun in an organization sandbox (#381) is where to check it.
 - A push ruleset has no `conditions`: it checks every push to the repository and its fork network, on any
   branch.
-- The operators team is the only bypass, with `bypass_mode` `always`; GitHub accepts `pull_request` only on
-  branch rulesets. So only a member of the operators team can push a change to a workflow or local action.
+- The operators team is the only bypass, with `bypass_mode` `always`; GitHub's REST description says
+  `pull_request` applies only to branch rulesets. So only a member of the operators team can push a change
+  to a workflow or local action.
+- Fleet sessions must not run as a member of the operators team, because that team bypasses this ruleset.
 
 ### Hardening
 

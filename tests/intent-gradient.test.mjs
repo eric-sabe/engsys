@@ -1341,8 +1341,14 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     assert.equal(push.enforcement, 'active');
     assert.equal(push.conditions, undefined, 'a push ruleset has no conditions');
     assert.deepEqual(push.bypass_actors, [{ actor_id: 1, actor_type: 'Team', bypass_mode: 'always' }]);
-    assert.deepEqual(push.rules.map((r) => r.type), ['file_path_restriction']);
-    assert.ok(push.rules[0].parameters.restricted_file_paths.includes('.github/workflows/**/*'), 'the push ruleset restricts the workflows directory');
+    assert.deepEqual(push.rules, [
+      { type: 'file_path_restriction', parameters: { restricted_file_paths: ['.github/workflows/**/*', '.github/actions/**/*'] } },
+    ], 'one file_path_restriction rule for the workflows and local actions, with no ignored paths');
+    for (const need of ['The push ruleset, for a private or internal repository owned by an organization:',
+      'A push ruleset has no `conditions`', '`pull_request` applies only to branch rulesets',
+      'Fleet sessions must not run as a member of the operators team']) {
+      assert.ok(block.includes(need), `the upgrade block is missing ${need}`);
+    }
     for (const need of ['default_workflow_permissions=read', 'can_approve_pull_request_reviews=false', 'deployment branch policy is the default branch', 'OIDC',
       ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch', 'required-check-skip.yml.example',
       'only that the GitHub Actions app reported the context', '`checks: write`', '`file_path_restriction`', 'Neither of the settings below is available on every plan',
