@@ -306,9 +306,12 @@ SKILL.md § The baton). Every other session has it unset.
 records the transcript path of every fleet-launched session (ENGSYS_SESSION set)
 under `$XDG_STATE_HOME/engsys/sessions/`. A monster's heartbeat reads its last
 context size from that transcript and, past `rotate_context_tokens` (default
-300000) with nothing in flight, writes `rotation requested — ctx <N>k` itself
-(sticky for that session), so the row above fires even when the model never
-decided to rotate.
+200000 for the merge and maintenance monsters, whatever the model; the resource
+broker's default is 300000) with nothing in flight, writes
+`rotation requested — ctx <N>k` itself (sticky for that session), so the row
+above fires even when the model never decided to rotate. The threshold bounds
+cost per wake, since every wake rereads the whole context from the prompt cache
+(`docs/evals/monster-wake-cost-2026-12.md`).
 
 **A Claude session can't exit itself.** A monster that honors a rotation
 request posts its digest + final `rotation requested` heartbeat, stops its

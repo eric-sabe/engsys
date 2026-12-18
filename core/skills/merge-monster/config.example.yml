@@ -18,8 +18,10 @@ heartbeat_minutes: 10        # ScheduleWakeup fallback tick (mm-tick.sh); each t
                              #   heartbeat_minutes + 2 < pulse_max <= stale_lock_minutes - 11 - 0.75 x heartbeat_minutes
                              # (needs stale_lock_minutes >= 1.75 x heartbeat_minutes + 13). Minutes, or 22m / 1350s / 1h.
 stale_lock_minutes: 45       # heartbeat older than this ⇒ baton is stale, manual merging allowed
-# rotate_context_tokens: 175000 # heartbeat asks for rotation past this context size with nothing active (0 = off).
-                             # Default: 70% of CLAUDE_CODE_AUTO_COMPACT_WINDOW when set (250k → 175k), else 140k (700k on [1m]);
+# rotate_context_tokens: 200000 # heartbeat asks for rotation past this context size with nothing active (0 = off).
+                             # It bounds cost per wake: each idle wake rereads the whole context from the prompt cache
+                             # (docs/evals/monster-wake-cost-2026-12.md). Default: 200000 whatever the model, or 70% of
+                             # CLAUDE_CODE_AUTO_COMPACT_WINDOW when that is smaller (175k for a 250k window);
                              # a value >= CLAUDE_CODE_AUTO_COMPACT_WINDOW is clamped to 70% with a CONFIG_WARNING.
 
 merge_method:

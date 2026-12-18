@@ -1275,9 +1275,10 @@ haven't written down:
   reads your last main-thread usage (input + cache creation + cache read)
   from the tail of your transcript (the SessionStart hook records its path
   for every fleet-launched session). Over `rotate_context_tokens` (default:
-  70% of `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when set, e.g. `175000` for a 250k
-  window, else `140000` for 200k / `700000` for `[1m]`; clamped with a
-  `CONFIG_WARNING` when configured `>= CLAUDE_CODE_AUTO_COMPACT_WINDOW`) with
+  `200000` whatever the model, or 70% of `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  when that is smaller, e.g. `175000` for a 250k window; clamped with a
+  `CONFIG_WARNING` when configured `>= CLAUDE_CODE_AUTO_COMPACT_WINDOW`; the
+  threshold bounds cost per wake, see SKILL.md § Context discipline) with
   nothing active (`<state_dir>/active` empty, no running
   subagent in `agents.tsv`), it writes **`rotation requested — ctx <N>k`**
   itself, and every later heartbeat of this session repeats it (sticky), so
