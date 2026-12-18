@@ -140,6 +140,18 @@ describe('core/lib/harness-io.mjs', () => {
     assert.equal(detectHarness({ AGY_PLUGIN_ROOT: '/p/agy' }), 'antigravity');
     assert.equal(detectHarness({}), 'claude');
 
+    // engsys#518 review: a payload whose shape proves its harness beats every harness variable, which can be
+    // stale after a fleet relaunch on another harness. A payload that proves nothing leaves it to the environment.
+    const agyPayload = { conversationId: 'c', workspacePaths: ['/w'], hookEventName: 'SessionStart' };
+    const claudePayload = { session_id: 's', hook_event_name: 'SessionStart' };
+    for (const k of ['HARNESS', 'FLEET_HARNESS', 'FLEET_ACTIVE_HARNESS', 'ENGSYS_HARNESS']) {
+      assert.equal(detectHarness({ [k]: 'claude' }, agyPayload), 'antigravity', `${k}=claude, agy payload`);
+      assert.equal(detectHarness({ [k]: 'antigravity' }, claudePayload), 'claude', `${k}=antigravity, Claude payload`);
+      assert.equal(detectHarness({ [k]: 'copilot' }, claudePayload), 'claude', `${k}=copilot, Claude payload`);
+      assert.equal(detectHarness({ [k]: 'antigravity' }, { sessionId: 's', hookEventName: 'sessionStart' }), 'antigravity', `${k}: a Copilot-like payload proves nothing`);
+      assert.equal(detectHarness({ [k]: 'copilot' }, {}), 'copilot', `${k}: an empty payload proves nothing`);
+    }
+
     assert.equal(resolvePluginRoot({ COPILOT_PLUGIN_ROOT: '/p/copilot' }), '/p/copilot');
     assert.equal(resolvePluginRoot({ AGY_PLUGIN_ROOT: '/p/agy' }), '/p/agy');
   });
