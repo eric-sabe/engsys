@@ -106,7 +106,7 @@ const response = await openai.responses.create({
 ## Google Gemini 4 Carbon & Helium
 
 **Model IDs:** `gemini-4-carbon` (strongest reasoning), `gemini-helium` (fast, efficient).
-**Context window:** 2M tokens input · 64K tokens output
+**Context window:** 1M tokens input · 64K tokens output (`gemini-4-carbon` and `gemini-helium`)
 **Structured outputs status:** GA with constrained decoding
 
 ```typescript

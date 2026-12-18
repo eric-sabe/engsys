@@ -12,15 +12,40 @@ harness_capabilities() { printf 'claude_config_dir remote_control inbox_hook'; }
 # Claude-style roster flags → shell-escaped agy flags. When a 2nd argument (<session-name>) is supplied and
 # --remote-control (or AGY_REMOTE_CONTROL=1) is active, appends `--remote-control-name <session-name>` unless
 # `--remote-control-name` was already passed explicitly (#283). Fails on the security model rather than map it.
-# Models (engsys#486): a tier alias (opus, sonnet, fable, haiku, and the claude-* ids) becomes that tier's agy id from
-# antigravity-models.conf, beside this file. agy ids end in their effort (gemini-4-neon-high) and agy refuses one
-# with a different --effort, so a --effort level replaces the id's last part and is not passed on; agy has no `max`
-# level, so max becomes xhigh. A --effort with no such id to go into (no --model, or an id with no level) is passed
-# on after the other flags.
+# Models (engsys#486), from antigravity-models.conf beside this file:
+# - A tier alias (opus, pro, sonnet, fable, haiku, flash, and a claude-* id with no effort level) becomes that tier's
+#   agy id. A claude-* id that ends in an effort level is an agy Claude id and passes as written.
+# - agy ids end in their effort (gemini-4-neon-high) and agy refuses one beside a different --effort. For an id of a
+#   family on a `levels` line, --effort replaces the level (max becomes xhigh where the family has xhigh) and is
+#   not passed on; a level the family lacks leaves the id as it was, with a warning. A bare family name takes the
+#   level the same way.
+# - Any other id that ends in a level is passed as written, its --effort dropped with a warning. An id with no
+#   level, or no --model at all, keeps --effort as given, after the other flags.
 harness_translate_flags() { # harness_translate_flags <claude-style flags> <session name>
   local raw="$1" session_name="${2:-}" out=() tok q=() has_rc=0 has_rc_name=0
-  local models_file effort="" effort_used=0 prev="" tier id key val
+  local models_file effort="" effort_used=0 prev="" tier id want fam lvls
+  local map_read=0 map_tiers="" map_levels="" m_line m_parts m_fam m_lv
   models_file="$(dirname "${BASH_SOURCE[0]}")/antigravity-models.conf"
+  if [ -f "$models_file" ]; then
+    map_read=1
+    while IFS= read -r m_line || [ -n "$m_line" ]; do
+      m_line="${m_line%%#*}"
+      m_line="${m_line//$'\r'/}"
+      case "$m_line" in *[!A-Za-z0-9._[:space:]-]*)
+        echo "error: $models_file: a name has a character outside A-Z a-z 0-9 . _ -: $m_line" >&2; return 1 ;;
+      esac
+      # shellcheck disable=SC2206 # the line holds only name characters and white space, so nothing globs
+      m_parts=($m_line)
+      [ "${#m_parts[@]}" -gt 0 ] || continue
+      if [ "${m_parts[0]}" = levels ]; then
+        [ "${#m_parts[@]}" -ge 3 ] || { echo "error: $models_file: bad levels line: $m_line" >&2; return 1; }
+        map_levels+="${m_parts[*]:1}"$'\n'
+      else
+        [ "${#m_parts[@]}" -eq 2 ] || { echo "error: $models_file: bad line: $m_line" >&2; return 1; }
+        map_tiers+="${m_parts[0]} ${m_parts[1]}"$'\n'
+      fi
+    done <"$models_file"
+  fi
   set -f
   # shellcheck disable=SC2086
   set -- $raw
@@ -29,7 +54,6 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
     [ "$prev" != --effort ] || effort="$tok"
     prev="$tok"
   done
-  [ "$effort" != max ] || effort=xhigh
   while [ $# -gt 0 ]; do
     tok="$1"; shift
     case "$tok" in
@@ -60,6 +84,7 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
             sonnet) tier=execution ;;
             fable) tier=escalation ;;
             haiku | flash) tier=fast ;;
+            claude-*-none | claude-*-low | claude-*-medium | claude-*-high | claude-*-xhigh | claude-*-max) id="$1" ;;
             claude-*sonnet*) tier=execution ;;
             claude-*fable*) tier=escalation ;;
             claude-*haiku*) tier=fast ;;
@@ -68,16 +93,38 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
             *) id="$1" ;;
           esac
           if [ -n "$tier" ]; then
-            [ -f "$models_file" ] || { echo "error: Antigravity model map not found: $models_file" >&2; return 1; }
-            while read -r key val; do
-              if [ "$key" = "$tier" ]; then id="$val"; break; fi
-            done <"$models_file"
+            [ "$map_read" = 1 ] || { echo "error: Antigravity model map not found: $models_file" >&2; return 1; }
+            while read -r m_fam m_lv; do
+              if [ "$m_fam" = "$tier" ]; then id="$m_lv"; break; fi
+            done <<<"$map_tiers"
             [ -n "$id" ] || { echo "error: $models_file names no model for the $tier tier" >&2; return 1; }
           fi
           if [ -n "$id" ] && [ -n "$effort" ]; then
-            case "$id" in
-              *-low | *-medium | *-high | *-xhigh) id="${id%-*}-$effort"; effort_used=1 ;;
-            esac
+            fam="" lvls=""
+            while read -r m_fam m_lv; do
+              [ -n "$m_fam" ] || continue
+              if [ "$id" = "$m_fam" ]; then fam="$m_fam" lvls="$m_lv"; break; fi
+              case "$id" in "$m_fam"-*)
+                case " $m_lv " in *" ${id#"$m_fam"-} "*) fam="$m_fam" lvls="$m_lv"; break ;; esac ;;
+              esac
+            done <<<"$map_levels"
+            if [ -n "$fam" ]; then
+              want="$effort"
+              if [ "$want" = max ]; then
+                case " $lvls " in *" max "*) ;; *" xhigh "*) want=xhigh ;; esac
+              fi
+              case " $lvls " in
+                *" $want "*) id="$fam-$want" ;;
+                *) echo "warning: agy lists no '$effort' effort for $fam (it has: $lvls); launching $id as written" >&2 ;;
+              esac
+              effort_used=1
+            else
+              case "$id" in *-none | *-low | *-medium | *-high | *-xhigh | *-max)
+                [ "${id##*-}" = "$effort" ] ||
+                  echo "warning: $id carries its own effort level; --effort $effort is dropped (agy refuses both)" >&2
+                effort_used=1 ;;
+              esac
+            fi
           fi
           [ -z "$id" ] || out+=(--model "$id")
           shift

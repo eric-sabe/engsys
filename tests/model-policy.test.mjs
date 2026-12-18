@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const render = require(path.join(ROOT, 'lib/render.js'));
-const { runInstall } = require(path.join(ROOT, 'lib/commands.js'));
+const { runInstall, runFleetInit } = require(path.join(ROOT, 'lib/commands.js'));
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const NYX = read('core/agents/nyx.md');
@@ -136,6 +136,35 @@ describe('H6: the security tier never renders to another model', () => {
     const out = render.renderAntigravityAgent(MELVIN, {});
     assert.equal(modelOf(out), render.ANTIGRAVITY_MODELS.judgement);
     assert.doesNotMatch(out, /unsupported: true/);
+  });
+
+  test('Antigravity: the effort line follows the id, including a models: override (engsys#486)', () => {
+    const effortOf = (md) => (/^effort:\s*(.+)$/m.exec(fmOf(md)) || [])[1];
+    assert.equal(effortOf(render.renderAntigravityAgent(MELVIN, {})), 'high');
+    const over = render.renderAntigravityAgent(MELVIN, { models: { judgement: 'gemini-4-carbon-medium' } });
+    assert.equal(modelOf(over), 'gemini-4-carbon-medium');
+    assert.equal(effortOf(over), 'medium');
+    assert.equal(effortOf(render.renderAntigravityAgent(MELVIN, { models: { judgement: 'gemini-4-carbon' } })), 'high', 'an id with no level keeps the tier effort');
+  });
+
+  test('Antigravity: fleet init writes each tier id into fleet.conf (engsys#486)', () => {
+    const into = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-486-fleet-'));
+    try {
+      runFleetInit({ engsysRoot: ROOT, into, org: 'acme', namespace: 'acme', pinRepo: 'acme/app', pinDir: '~/git/app', harness: 'antigravity', resourceBroker: true });
+      const conf = fs.readFileSync(path.join(into, 'fleet', 'fleet.conf'), 'utf8');
+      const value = (k) => (new RegExp(`^${k}=(.*)$`, 'm').exec(conf) || [])[1];
+      const t = render.ANTIGRAVITY_MODELS;
+      assert.equal(new Set(Object.values(t)).size, 4, 'four distinct tier ids, so a swapped variable shows');
+      assert.equal(value('HARNESS'), 'antigravity');
+      assert.equal(value('OPUS_MODEL'), t.judgement);
+      assert.equal(value('SONNET_MODEL'), t.execution);
+      assert.equal(value('FABLE_MODEL'), t.escalation);
+      assert.equal(value('HAIKU_MODEL'), t.fast);
+      assert.equal(value('BROKER_MODEL'), t.fast);
+      for (const k of ['BUILD_MODEL', 'INVESTIGATE_MODEL', 'DESIGN_MODEL']) assert.equal(value(k), t.judgement, k);
+    } finally {
+      fs.rmSync(into, { recursive: true, force: true });
+    }
   });
 
   test('Antigravity agent guide names the security tier unsupported, not a Gemini model', () => {
