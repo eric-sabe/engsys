@@ -1067,8 +1067,9 @@ const MAX_UNTRACKED_BYTES = 4 * 1024 * 1024;
 
 /**
  * The diff's added lines, for the regression-id rule. Returns { lines } or { error }. Never throws.
- *   - git base and HEAD (start-gate --phase pr, the CLI): `git diff -U0 <merge-base> HEAD` for each merge base, read
- *     from re-hashed objects only (`verifiedLines()`, from verifiedDiffs), an error when they do not re-hash;
+ *   - git base and HEAD (start-gate --phase pr, the CLI): `git diff -U0 <merge-base> HEAD` against each merge base,
+ *     read from re-hashed objects only (`verifiedLines()`, from verifiedDiffs), an error when they do not re-hash; a
+ *     line counts only if it is added against every merge base;
  *   - a git base and a working-tree head (worker-run: uncommitted edits on the frozen head): `git diff -U0 <ref>` for
  *     tracked files, and every line of each untracked regular file in `changedFiles` (inside the repo, no symlink,
  *     at most MAX_UNTRACKED_BYTES; a larger one adds nothing, which can only fail the rule). This diff reads the
@@ -1101,7 +1102,10 @@ function readAddedLines(repoRoot, { baseRef, source, head, changedFiles, verifie
       // could add a CT-* line.
       const d = verifiedLines();
       if (d.problem) return { error: `objects_unverified: ${d.problem}` };
-      return { lines: addedLinesOf(d.out) };
+      // A line counts only if it is added against every merge base (#502 review): with several merge bases (a
+      // criss-cross history), a line one of them already holds is not new in this branch.
+      const [first = [], ...rest] = d.perBase.map((t) => new Set(addedLinesOf(t)));
+      return { lines: [...first].filter((l) => rest.every((set) => set.has(l))) };
     }
   } catch (e) {
     return { error: String(e?.stderr || e?.message || e).trim().split('\n')[0].slice(0, 200) };
@@ -1200,25 +1204,37 @@ function runVerifyObjects(repoRoot, args, maxBuffer = MAX_DIFF_BUFFER, encoding 
 }
 
 /**
- * For each group of options, `git diff <options> <merge-base> <head> --` for each merge base of `baseRef` and `head`
- * (the union, where `<baseRef>...<head>` takes the first), all read from one set of re-hashed objects. `blobs`
- * re-hashes the changed files' blobs, for a reader of their content. Returns { outs } (one string per group) or
- * { problem }.
- * `baseRef` must already have passed baseRefProblem.
+ * For each group of options, `git diff <options> <merge-base> <head> --` against each merge base of `baseRef` and
+ * `head`, all read from one set of re-hashed objects (#447, #502). `blobs` re-hashes the changed files' blobs, for a
+ * reader of their content. Returns { outs }, where outs[g] holds group g's diff against each merge base in turn, or
+ * { problem }. `baseRef` must already have passed baseRefProblem.
  */
 export function verifiedDiffs(repoRoot, baseRef, head, groups, { blobs = false } = {}) {
-  const r = runVerifyObjects(repoRoot, ['diff', ...(blobs ? ['--blobs'] : []), baseRef, head, ...groups.flatMap((g) => ['--', ...g])], MAX_DIFF_BUFFER, 'buffer');
+  const r = runVerifyObjects(repoRoot, ['diff', ...(blobs ? ['--blobs'] : []), '--per-base', baseRef, head, ...groups.flatMap((g) => ['--', ...g])], MAX_DIFF_BUFFER, 'buffer');
   if (r.problem) return { problem: r.problem };
-  if (groups.length === 1) return { outs: [r.out.toString('utf8')] };
-  // Two groups or more: each output follows a line that gives its length in bytes.
-  const outs = [];
+  // --per-base: a line with the number of merge bases, then each group's diff against each of them, each after a line
+  // that gives its length in bytes.
+  const bad = { problem: 'git-verify-objects.sh printed a diff this check cannot read' };
   let at = 0;
-  for (let i = 0; i < groups.length; i++) {
+  const line = () => {
     const nl = r.out.indexOf(0x0a, at);
-    const len = Number(r.out.subarray(at, nl).toString('latin1'));
-    if (nl < 0 || !Number.isSafeInteger(len) || nl + 1 + len > r.out.length) return { problem: 'git-verify-objects.sh printed a diff this check cannot read' };
-    outs.push(r.out.subarray(nl + 1, nl + 1 + len).toString('utf8'));
-    at = nl + 1 + len;
+    if (nl < 0) return null;
+    const n = Number(r.out.subarray(at, nl).toString('latin1'));
+    at = nl + 1;
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const bases = line();
+  if (!bases) return bad;
+  const outs = [];
+  for (let g = 0; g < groups.length; g++) {
+    const each = [];
+    for (let i = 0; i < bases; i++) {
+      const len = line();
+      if (len === null || at + len > r.out.length) return bad;
+      each.push(r.out.subarray(at, at + len).toString('utf8'));
+      at += len;
+    }
+    outs.push(each);
   }
   return { outs };
 }
@@ -1560,7 +1576,10 @@ export function verifyContract({
       const d = verifiedDiffs(repoRoot, baseRef, 'HEAD', kinds.map((k) => groups[k]), { blobs: wantLines });
       branch = d.problem ? { problem: d.problem } : Object.fromEntries(kinds.map((k, i) => [k, d.outs[i]]));
     }
-    return branch.problem ? { problem: branch.problem } : { out: branch[which] };
+    // A file list is the union over the merge bases (a path changed against any of them is a change); the added lines
+    // are taken per merge base, for readAddedLines.
+    if (branch.problem) return { problem: branch.problem };
+    return which === 'lines' ? { perBase: branch.lines } : { out: branch[which].join('') };
   };
   if (!start) {
     files = changedFiles;

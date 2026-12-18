@@ -40,14 +40,17 @@
 #
 # Where the answer is read. The objects to re-hash are listed from the clone's store, and the store can change after
 # that listing (a process that swaps a loose object between two reads). So the temporary pack becomes an object
-# directory of its own, holding only the re-hashed objects, and every answer is read there (gvo_store_git): the walk to
-# each merge base, the diff and the spec's bytes. An object the clone's store changed after it was listed is then
-# missing from that directory, and the read fails instead of reading the swapped object. There, each merge base must
-# be a parent of a commit on the walk from each side, and the two walks must share no commit: a shared commit is a
-# common ancestor below none of the merge bases, which the real merge bases cannot leave. Those walks stop at the
-# commits the first listing found just below them (git reads them to end a walk, and nothing below them was
-# listed), so that the merge bases are the newest common ancestors rests on that listing; that each is a common
-# ancestor does not. The pre-push hook's `git for-each-ref --contains` walk is not re-hashed (see the hook's header).
+# directory of its own, holding only the re-hashed objects, and every answer is read there (gvo_store_git): the
+# history, the diff and the spec's bytes. An object the clone's store changed after it was listed is then missing
+# from that directory, and the read fails instead of reading the swapped object.
+#
+# The history is checked from the parents the re-hashed commits name (gvo_graph). The walks from <base> and <tip>
+# stop at the merge bases and at the commits just below them that git reads to end a walk (the boundary); each walk
+# must reach every merge base, the two must share no commit, and every boundary commit must be an ancestor of a merge
+# base, through commits listed for that (gvo_prove). Then every common ancestor of <base> and <tip> lies below a merge
+# base, so the merge bases git gave include the newest, whatever a forged commit below them told `git merge-base`:
+# that forged commit is on the path from a merge base to a boundary commit, so it is listed and re-hashed. The
+# pre-push hook's `git for-each-ref --contains` walk is not re-hashed (see the hook's header).
 #
 # The pre-push template (core/templates/repo-gates/husky/pre-push) carries a copy of the block between the BEGIN and
 # END lines, because that hook is copied into a repository alone; repo-gates.test.sh fails when the two differ.
@@ -88,39 +91,21 @@ gvo_commit() {
   fi
   printf '%s\n' "$c"
 }
-# gvo_walk <dir> <clone|store> <name> <from> <to>...: the commits on the walk from <from> down to the commits <to>,
-# read from the clone's store or from the re-hashed objects, in <dir>/walk.in; fail (1) unless each <to> other than
-# <from> is a parent of a commit on that walk. When those commits re-hash, each <to> is then a real ancestor of
-# <from>: the walk reaches a commit only through parents that the re-hashed commits name.
-# From the clone, the walk's boundary (the parents below it, which git reads to end the walk) goes to <dir>/bnd.<name>,
-# and the walk with its boundary to <dir>/walk.all, for the re-hash. From the re-hashed objects, that boundary is
-# given to the walk as more commits to stop at, so git parses no commit below it (the uninteresting side of a walk
-# reads commits past the boundary, which were never listed); the walk then holds only commits that re-hashed.
+# gvo_walk <dir> <from> <to>...: list from the clone's store the commits on the walk from <from> down to the commits
+# <to>, with the walk's boundary (the commits just below it, which git reads to end the walk). Every one of them goes
+# to <dir>/list and <dir>/commits, and the boundary also to <dir>/bnd. Fails (1) unless each <to> other than <from> is
+# on the boundary: an early answer, from the clone's store; the answer that counts is gvo_graph's.
 gvo_walk() {
-  local d="$1" in="$2" name="$3" from="$4" to rc
-  shift 4
-  {
-    printf '%s\n' "$from"
-    printf '^%s\n' "$@"
-    if [ "$in" = store ]; then sed 's/^/^/' "$d/bnd.$name"; fi
-  } >"$d/revs"
-  if [ "$in" = store ]; then
-    gvo_store_git "$d" rev-list --boundary --stdin <"$d/revs" >"$d/walk" 2>/dev/null; rc=$?
-  else
-    gvo_git rev-list --boundary --stdin <"$d/revs" >"$d/walk" 2>/dev/null; rc=$?
-  fi
-  if [ "$rc" != 0 ] && [ "$in" = store ]; then
-    printf 'the re-hashed objects do not hold the commits between %s and %s (the store changed while it was read)\n' "$from" "$*"
-    return 1
-  elif [ "$rc" != 0 ]; then
+  local d="$1" from="$2" to
+  shift 2
+  { printf '%s\n' "$from"; printf '^%s\n' "$@"; } >"$d/revs"
+  gvo_git rev-list --boundary --stdin <"$d/revs" >"$d/walk" 2>/dev/null || {
     printf 'cannot list the commits between %s and %s\n' "$from" "$*"
     return 2
-  fi
-  grep -v '^-' "$d/walk" >"$d/walk.in"
-  if [ "$in" != store ]; then
-    sed -n 's/^-//p' "$d/walk" >"$d/bnd.$name"
-    sed 's/^-//' "$d/walk" >"$d/walk.all"
-  fi
+  }
+  sed 's/^-//' "$d/walk" >>"$d/list"
+  sed 's/^-//' "$d/walk" >>"$d/commits"
+  sed -n 's/^-//p' "$d/walk" >>"$d/bnd"
   for to in "$@"; do
     [ "$to" = "$from" ] && continue
     grep -qx -- "-$to" "$d/walk" || {
@@ -129,6 +114,111 @@ gvo_walk() {
     }
   done
   return 0
+}
+# gvo_prove <dir> <merge base>...: list from the clone's store the commits that join each commit in <dir>/bnd to a
+# merge base, for gvo_graph to check. Each round walks down from the commits the last round reached (the merge bases
+# first) to the boundary commits not reached yet; a round that reaches none of them fails (1). In a real history
+# every boundary commit is below a merge base, so this lists only commits between the two.
+gvo_prove() {
+  local d="$1"
+  shift
+  LC_ALL=C sort -u "$d/bnd" >"$d/todo.all"
+  printf '%s\n' "$@" | LC_ALL=C sort -u >"$d/from"
+  LC_ALL=C comm -23 "$d/todo.all" "$d/from" >"$d/todo"
+  while [ -s "$d/todo" ]; do
+    { cat "$d/from"; sed 's/^/^/' "$d/todo"; } >"$d/revs"
+    gvo_git rev-list --boundary --stdin <"$d/revs" >"$d/walk" 2>/dev/null || {
+      echo 'cannot list the commits below the merge bases'
+      return 2
+    }
+    sed 's/^-//' "$d/walk" >>"$d/list"
+    sed 's/^-//' "$d/walk" >>"$d/commits"
+    sed -n 's/^-//p' "$d/walk" | LC_ALL=C sort -u | LC_ALL=C comm -12 - "$d/todo" >"$d/from"
+    if [ ! -s "$d/from" ]; then
+      printf 'the commit %s, where a walk to the merge bases stops, is not below any merge base\n' "$(head -n 1 "$d/todo")"
+      return 1
+    fi
+    if ! { LC_ALL=C comm -23 "$d/todo" "$d/from" >"$d/todo.next" && mv "$d/todo.next" "$d/todo"; }; then
+      echo 'cannot record the commits below the merge bases'
+      return 2
+    fi
+  done
+  return 0
+}
+# gvo_graph <dir> <side>... `--` <merge base>...: check the history from the parents that the re-hashed commits name,
+# and nothing else. The walk from each <side> must reach each merge base, and stops only at a merge base or a commit
+# in <dir>/bnd; a commit it needs that the re-hashed objects lack fails it (the clone's store changed after the
+# listing). With two sides, the walks must share no commit, and every commit in <dir>/bnd must be an ancestor of a
+# merge base. Then every common ancestor of the two sides is an ancestor of a merge base: one outside both walks lies
+# below a boundary commit or a merge base, and one inside a single walk is reached from the other side through a
+# boundary commit or a merge base. So the merge bases git gave are common ancestors and include the newest.
+gvo_graph() {
+  local d="$1" sides="" verdict
+  shift
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do sides="$sides $1"; shift; done
+  shift
+  LC_ALL=C sort -u "$d/commits" >"$d/commits.u"
+  LC_ALL=C sort -u "$d/bnd" >"$d/bnd.u"
+  gvo_store_git "$d" rev-list --no-walk=unsorted --parents --stdin <"$d/commits.u" >"$d/parents" 2>"$d/err" || {
+    printf 'the re-hashed objects do not hold the commits the walks read (the store changed while it was read): %s\n' "$(head -n 1 "$d/err")"
+    return 1
+  }
+  # <commit> <parent>... per line. walk(): breadth first from a side, stopping at merge bases and boundary commits.
+  verdict="$(awk -v sides="$sides" -v mbs="$*" -v bndfile="$d/bnd.u" '
+    function walk(s, k,   q, h, t, c, i, p) {
+      if (s in ismb) { reached[k, s] = 1; return "" }
+      h = 1; t = 1; q[1] = s; seen[k, s] = 1
+      while (h <= t) {
+        c = q[h++]
+        if (!(c in have)) return c
+        inside[k, c] = 1
+        for (i = 1; i <= np[c]; i++) {
+          p = par[c, i]
+          if (p in stop) { reached[k, p] = 1; continue }
+          if (!((k, p) in seen)) { seen[k, p] = 1; q[++t] = p }
+        }
+      }
+      return ""
+    }
+    BEGIN {
+      while ((getline l < bndfile) > 0) stop[l] = 1
+      nm = split(mbs, M, " "); for (i = 1; i <= nm; i++) { ismb[M[i]] = 1; stop[M[i]] = 1 }
+      ns = split(sides, S, " ")
+    }
+    { have[$1] = 1; np[$1] = NF - 1; for (i = 2; i <= NF; i++) par[$1, i - 1] = $i }
+    END {
+      for (k = 1; k <= ns; k++) {
+        miss = walk(S[k], k)
+        if (miss != "") { print "missing " miss " " S[k]; exit }
+        for (i = 1; i <= nm; i++) if (!((k, M[i]) in reached)) { print "unreached " S[k] " " M[i]; exit }
+      }
+      if (ns == 2) {
+        for (key in inside) {
+          split(key, kc, SUBSEP)
+          if (kc[1] == 1 && ((2, kc[2]) in inside)) { print "common " kc[2] " " S[1] " " S[2]; exit }
+        }
+        h = 1; t = 0
+        for (i = 1; i <= nm; i++) { q2[++t] = M[i]; below[M[i]] = 1 }
+        while (h <= t) {
+          c = q2[h++]
+          if (!(c in have)) continue
+          for (i = 1; i <= np[c]; i++) { p = par[c, i]; if (!(p in below)) { below[p] = 1; q2[++t] = p } }
+        }
+        for (b in stop) if (!(b in below)) { print "unproved " b; exit }
+      }
+      print "ok"
+    }' "$d/parents")" || { echo 'cannot check the re-hashed history'; return 2; }
+  # shellcheck disable=SC2086 # the verdict is space-separated words
+  set -- $verdict
+  case "${1:-}" in
+    ok) return 0 ;;
+    missing) printf 'the re-hashed objects do not hold the commit %s that the walk from %s reads (the store changed while it was read)\n' "$2" "$3" ;;
+    unreached) printf 'the history from %s does not reach %s through the commits it lists\n' "$2" "$3" ;;
+    common) printf 'the commit %s is a common ancestor of %s and %s below none of the merge bases git gave\n' "$2" "$3" "$4" ;;
+    unproved) printf 'the commit %s, where a walk to the merge bases stops, is not an ancestor of any merge base\n' "$2" ;;
+    *) echo 'cannot check the re-hashed history'; return 2 ;;
+  esac
+  return 1
 }
 # gvo_rehash <dir>: re-hash every object listed in <dir>/list (see the header), into the object directory
 # <dir>/objects that gvo_store_git reads.
@@ -153,10 +243,10 @@ gvo_rehash() {
   [ -s "$d/got" ] || { echo 'the re-hash listed no objects'; return 2; }
   return 0
 }
-# gvo_diff_in <dir> <blobs 0|1> <base> <tip>: re-hash the diff's objects into <dir>/objects, and leave the merge bases
-# in <dir>/mbs and the tip's id in <dir>/tip for a diff read from them.
+# gvo_diff_in <dir> <blobs 0|1> <base> <tip>: re-hash the diff's objects into <dir>/objects, check the history from
+# them (gvo_graph), and leave the merge bases in <dir>/mbs and the tip's id in <dir>/tip for a diff read from them.
 gvo_diff_in() {
-  local d="$1" blobs="$2" base tip mbs mb root common
+  local d="$1" blobs="$2" base tip mbs mb root
   base="$(gvo_commit "$3")" || { printf '%s\n' "$base"; return 2; }
   tip="$(gvo_commit "$4")" || { printf '%s\n' "$tip"; return 2; }
   mbs="$(gvo_git merge-base --all "$base" "$tip" 2>/dev/null)"
@@ -164,12 +254,13 @@ gvo_diff_in() {
   for mb in $mbs; do gvo_is_oid "$mb" || { echo 'git merge-base printed something other than a commit id'; return 2; }; done
   # shellcheck disable=SC2086 # one line per merge base
   printf '%s\n' "$base" "$tip" $mbs >"$d/list"
+  if ! { cp "$d/list" "$d/commits" && : >"$d/bnd"; }; then echo 'cannot write the object list'; return 2; fi
   # shellcheck disable=SC2086 # one argument per merge base
-  gvo_walk "$d" clone base "$base" $mbs || return $?
-  cat "$d/walk.all" >>"$d/list"
+  gvo_walk "$d" "$base" $mbs || return $?
   # shellcheck disable=SC2086
-  gvo_walk "$d" clone tip "$tip" $mbs || return $?
-  cat "$d/walk.all" >>"$d/list"
+  gvo_walk "$d" "$tip" $mbs || return $?
+  # shellcheck disable=SC2086
+  gvo_prove "$d" $mbs || return $?
   for mb in $mbs "$tip"; do
     root="$(gvo_git cat-file commit "$mb" 2>/dev/null | sed -n '1s/^tree //p')"
     gvo_is_oid "$root" || { printf 'cannot read the root tree of %s\n' "$mb"; return 2; }
@@ -190,16 +281,7 @@ gvo_diff_in() {
   gvo_rehash "$d" || return $?
   # From here on, every answer is read from the re-hashed objects alone.
   # shellcheck disable=SC2086
-  gvo_walk "$d" store base "$base" $mbs || return $?
-  LC_ALL=C sort "$d/walk.in" >"$d/walk.base"
-  # shellcheck disable=SC2086
-  gvo_walk "$d" store tip "$tip" $mbs || return $?
-  LC_ALL=C sort "$d/walk.in" >"$d/walk.tip"
-  common="$(LC_ALL=C comm -12 "$d/walk.base" "$d/walk.tip" | head -n 1)"
-  if [ -n "$common" ]; then
-    printf 'the commit %s is a common ancestor of %s and %s below none of the merge bases git gave\n' "$common" "$base" "$tip"
-    return 1
-  fi
+  gvo_graph "$d" "$base" "$tip" -- $mbs || return $?
   # shellcheck disable=SC2086
   printf '%s\n' $mbs >"$d/mbs"
   printf '%s\n' "$tip" >"$d/tip"
@@ -210,10 +292,10 @@ gvo_ancestor_in() { # <dir> <ancestor> <descendant>
   anc="$(gvo_commit "$2")" || { printf '%s\n' "$anc"; return 2; }
   desc="$(gvo_commit "$3")" || { printf '%s\n' "$desc"; return 2; }
   printf '%s\n' "$anc" "$desc" >"$d/list"
-  gvo_walk "$d" clone desc "$desc" "$anc" || return $?
-  cat "$d/walk.all" >>"$d/list"
+  if ! { cp "$d/list" "$d/commits" && : >"$d/bnd"; }; then echo 'cannot write the object list'; return 2; fi
+  gvo_walk "$d" "$desc" "$anc" || return $?
   gvo_rehash "$d" || return $?
-  gvo_walk "$d" store desc "$desc" "$anc"
+  gvo_graph "$d" "$desc" -- "$anc"
 }
 # verify_diff_objects [--blobs] <base> <tip>, verify_ancestor_objects <ancestor> <descendant>: see the header. Exit 0,
 # 1 or 2; on 1 or 2 the reason is printed on stdout (one line), for a caller that captures it.
@@ -232,19 +314,22 @@ verify_ancestor_objects() {
   rm -rf "$d"
   return $rc
 }
-# gvo_store_diff <dir> <out> [<git diff option>...]: append to the file <out> the output of
-# `git diff <option>... <merge base> <tip> --` for each merge base gvo_diff_in left in <dir>, read from the re-hashed
-# objects alone.
-gvo_store_diff() {
-  local d="$1" out="$2" tip mb
-  shift 2
+# gvo_store_diff_base <dir> <out> <merge base> [<git diff option>...]: append to the file <out> the output of
+# `git diff <option>... <merge base> <tip> --`, read from the re-hashed objects that gvo_diff_in left in <dir>.
+gvo_store_diff_base() {
+  local d="$1" out="$2" mb="$3" tip
+  shift 3
   tip="$(cat "$d/tip")"
-  while IFS= read -r mb; do
-    gvo_store_git "$d" diff "$@" "$mb" "$tip" -- >>"$out" 2>"$d/err" || {
-      printf 'cannot diff %s against %s from the re-hashed objects alone: %s\n' "$mb" "$tip" "$(head -n 1 "$d/err")"
-      return 1
-    }
-  done <"$d/mbs"
+  gvo_store_git "$d" diff "$@" "$mb" "$tip" -- </dev/null >>"$out" 2>"$d/err" || {
+    printf 'cannot diff %s against %s from the re-hashed objects alone: %s\n' "$mb" "$tip" "$(head -n 1 "$d/err")"
+    return 1
+  }
+}
+# gvo_store_diff <dir> <out> [<git diff option>...]: gvo_store_diff_base for each merge base, into the one file.
+gvo_store_diff() {
+  local d="$1" out="$2" mb
+  shift 2
+  while IFS= read -r mb; do gvo_store_diff_base "$d" "$out" "$mb" "$@" || return 1; done <"$d/mbs"
   return 0
 }
 # verified_diff <out> [--blobs] <base> <tip> [<git diff option>...]: as verify_diff_objects, then write to the file
@@ -306,62 +391,80 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -u
   # No inherited variable may point git at another repository, index or object store.
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
-  usage='usage: git-verify-objects.sh diff [--blobs] <base> <tip> [-- <git diff option>...]... | ancestor <ancestor> <descendant> | show <rev> <path>'
+  usage='usage: git-verify-objects.sh diff [--blobs] [--per-base] <base> <tip> [-- <git diff option>...]... | ancestor <ancestor> <descendant> | show <rev> <path>'
   mode="${1:-}"
   [ $# -gt 0 ] && shift
-  out=""
+  case "$mode" in diff | ancestor | show) ;; *) echo "$usage" >&2; exit 2 ;; esac
+  # One temporary directory for the run, removed on any exit, a signal included.
+  out="$(gvo_tmpdir)" || { echo 'git-verify-objects: cannot create a temporary directory' >&2; exit 2; }
+  trap 'rm -rf "$out"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 141' PIPE
+  trap 'exit 143' TERM
+  mkdir "$out/work" || { echo 'git-verify-objects: cannot create a temporary directory' >&2; exit 2; }
   case "$mode" in
     diff)
-      blobs=0
-      if [ "${1:-}" = --blobs ]; then blobs=1; shift; fi
+      blobs=0 perbase=0
+      while [ $# -gt 0 ]; do
+        case "$1" in --blobs) blobs=1 ;; --per-base) perbase=1 ;; *) break ;; esac
+        shift
+      done
       [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
       base="$1" tip="$2"
       shift 2
-      if [ $# -eq 0 ]; then
-        if [ "$blobs" = 1 ]; then why="$(verify_diff_objects --blobs "$base" "$tip")"; else why="$(verify_diff_objects "$base" "$tip")"; fi
-        rc=$?
-      elif [ "$1" = -- ]; then
-        # One diff per group of options after each `--`. With two groups or more, each output is printed after a
-        # line that gives its length in bytes.
-        out="$(gvo_tmpdir)" || { echo 'git-verify-objects: cannot create a temporary directory' >&2; exit 2; }
-        mkdir "$out/work" || { echo 'git-verify-objects: cannot create a temporary directory' >&2; rm -rf "$out"; exit 2; }
-        why="$(gvo_diff_in "$out/work" "$blobs" "$base" "$tip")"; rc=$?
-        n=0
-        while [ "$rc" = 0 ] && [ $# -gt 0 ]; do
-          shift   # the `--`
-          group=()
-          while [ $# -gt 0 ] && [ "$1" != -- ]; do group+=("$1"); shift; done
-          n=$((n + 1))
-          : >"$out/diff.$n"
-          why="$(gvo_store_diff "$out/work" "$out/diff.$n" ${group[@]+"${group[@]}"})" || rc=1
-        done
-        if [ "$rc" = 0 ] && [ "$n" = 1 ]; then
-          cat "$out/diff.1"
-        elif [ "$rc" = 0 ]; then
-          i=1
-          while [ "$i" -le "$n" ]; do
-            printf '%s\n' "$(wc -c <"$out/diff.$i" | tr -d ' ')"
-            cat "$out/diff.$i"
-            i=$((i + 1))
+      [ $# -eq 0 ] || [ "$1" = -- ] || { echo "$usage" >&2; exit 2; }
+      why="$(gvo_diff_in "$out/work" "$blobs" "$base" "$tip")"; rc=$?
+      # One diff per group of options after each `--`. With two groups or more, each output is printed after a line
+      # that gives its length in bytes. With --per-base, the first line gives the number of merge bases, and each
+      # group's diff against each merge base is printed that way, in the order of the merge bases.
+      n=0 k=0
+      while [ "$rc" = 0 ] && [ $# -gt 0 ]; do
+        shift   # the `--`
+        group=()
+        while [ $# -gt 0 ] && [ "$1" != -- ]; do group+=("$1"); shift; done
+        n=$((n + 1))
+        k=0
+        while [ "$rc" = 0 ] && IFS= read -r mb; do
+          k=$((k + 1))
+          if [ "$perbase" = 1 ]; then f="$out/diff.$n.$k"; else f="$out/diff.$n.1"; fi
+          [ -f "$f" ] || : >"$f"
+          why="$(gvo_store_diff_base "$out/work" "$f" "$mb" ${group[@]+"${group[@]}"})" || rc=1
+        done <"$out/work/mbs"
+      done
+      if [ "$rc" = 0 ] && [ "$perbase" = 1 ]; then
+        printf '%s\n' "$k"
+        i=1
+        while [ "$i" -le "$n" ]; do
+          j=1
+          while [ "$j" -le "$k" ]; do
+            printf '%s\n' "$(wc -c <"$out/diff.$i.$j" | tr -d ' ')"
+            cat "$out/diff.$i.$j"
+            j=$((j + 1))
           done
-        fi
-      else
-        echo "$usage" >&2; exit 2
+          i=$((i + 1))
+        done
+      elif [ "$rc" = 0 ] && [ "$n" = 1 ]; then
+        cat "$out/diff.1.1"
+      elif [ "$rc" = 0 ]; then
+        i=1
+        while [ "$i" -le "$n" ]; do
+          printf '%s\n' "$(wc -c <"$out/diff.$i.1" | tr -d ' ')"
+          cat "$out/diff.$i.1"
+          i=$((i + 1))
+        done
       fi
       ;;
     ancestor)
       [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
-      why="$(verify_ancestor_objects "$@")"; rc=$?
+      why="$(gvo_ancestor_in "$out/work" "$1" "$2")"; rc=$?
       ;;
     show)
       [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
-      out="$(gvo_tmpdir)" || { echo 'git-verify-objects: cannot create a temporary directory' >&2; exit 2; }
-      why="$(mkdir "$out/work" && gvo_show_in "$out/work" "$out/show" "$1" "$2")"; rc=$?
+      why="$(gvo_show_in "$out/work" "$out/show" "$1" "$2")"; rc=$?
       [ "$rc" = 0 ] && cat "$out/show"
       ;;
-    *) echo "$usage" >&2; exit 2 ;;
   esac
-  [ -n "$out" ] && rm -rf "$out"
   [ "$rc" = 0 ] || printf 'git-verify-objects: %s\n' "$why" >&2
   exit "$rc"
 fi

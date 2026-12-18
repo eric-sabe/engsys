@@ -1469,6 +1469,57 @@ git_shim() { # <dir> <argument> <shell command>: writes <dir>/git and prints <di
   printf '%s\n' "$1"
 }
 loose_path() { printf '%s/%s/%s' "$1/$(git -C "$1" rev-parse --git-path objects)" "${2:0:2}" "${2:2}"; } # <repo> <id>
+# #502 review: a criss-cross history. O; P on O; A on P; M on O adds .github/workflows/ci.yml; B1 and T1 each merge M
+# and A, and T1 deletes ci.yml. Its merge bases are M and A, and from M the deletion shows. tree_of builds a tree from
+# name=content pairs; cc_commit gives each commit a later date than the one before.
+tree_of() { # <repo> <name=content>...
+  local r="$1" idx kv b
+  shift
+  idx="$T/tree-index.$$"; rm -f "$idx"
+  for kv in "$@"; do
+    b="$(printf '%s\n' "${kv#*=}" | git -C "$r" hash-object -w --stdin)"
+    GIT_INDEX_FILE="$idx" git -C "$r" update-index --add --cacheinfo 100644 "$b" "${kv%%=*}"
+  done
+  GIT_INDEX_FILE="$idx" git -C "$r" write-tree; rm -f "$idx"
+}
+cc_commit() { # <repo> <tree> <message> [<parent>...]
+  local r="$1" t="$2" m="$3" a=() p
+  shift 3
+  for p in "$@"; do a+=(-p "$p"); done
+  CC_N=$((${CC_N:-0} + 1))
+  GIT_AUTHOR_DATE="$((1700000000 + CC_N * 100)) +0000" GIT_COMMITTER_DATE="$((1700000000 + CC_N * 100)) +0000" \
+    git -C "$r" commit-tree "$t" ${a[@]+"${a[@]}"} -m "$m"
+}
+crisscross() { # <repo>: sets CC_O CC_P CC_A CC_M CC_B1 CC_T1, every object loose
+  local r="$1"
+  CC_O="$(cc_commit "$r" "$(tree_of "$r" README=r)" O)"
+  CC_P="$(cc_commit "$r" "$(tree_of "$r" README=r)" P "$CC_O")"
+  CC_A="$(cc_commit "$r" "$(tree_of "$r" README=r a=1)" A "$CC_P")"
+  CC_M="$(cc_commit "$r" "$(tree_of "$r" README=r .github/workflows/ci.yml=ci)" M "$CC_O")"
+  CC_B1="$(cc_commit "$r" "$(tree_of "$r" README=r a=1 .github/workflows/ci.yml=ci b=1)" B1 "$CC_M" "$CC_A")"
+  CC_T1="$(cc_commit "$r" "$(tree_of "$r" README=r a=1 t=1)" T1 "$CC_M" "$CC_A")"
+}
+# forge_below <repo>: plant, under P's id, a commit that also names M as a parent. M is then an ancestor of A, so
+# merge-base --all gives A alone, and no walk from B1 or T1 to A reads P.
+forge_below() {
+  local fake
+  fake="$(git -C "$1" cat-file commit "$CC_P" | awk -v m="$CC_M" 'NR == 2 { print; print "parent " m; next } { print }' | git -C "$1" hash-object -w -t commit --stdin)"
+  forge_loose "$1" "$CC_P" "$fake"
+}
+t_hooks_below() { # <runner> <tag>: the #502 review's probe, a forged commit below the merge bases
+  local H="$1" tag="$2-bm"
+  hook_repo "$tag"
+  crisscross "$HR"
+  git -C "$HR" update-ref refs/heads/trunk "$CC_B1"; git -C "$HR" push -q -f origin trunk; git -C "$HR" fetch -q origin
+  git -C "$HR" update-ref refs/heads/spike/bm "$CC_T1"
+  run_hook "$H" "refs/heads/spike/bm $CC_T1 refs/heads/spike/bm $ZERO${NL}"
+  h_refused "#502 review [$tag] (the control): spike/bm deleting .github/workflows/ci.yml (seen from merge base M) is refused" "NA-IG-8: spike/bm changes the control path .github/workflows/ci.yml"
+  forge_below "$HR"
+  eq "  #502 review [$tag] (the setup): with P forged, merge-base --all gives A alone" "$CC_A" "$(git -C "$HR" merge-base --all "$CC_B1" "$CC_T1" 2>/dev/null)"
+  eq "  #502 review [$tag] (the setup): ...and plain git's diff from A leaves ci.yml out" "t" "$(git -C "$HR" diff --name-only "$CC_A" "$CC_T1" 2>/dev/null)"
+  run_hook "$H" "refs/heads/spike/bm $CC_T1 refs/heads/spike/bm $ZERO${NL}"
+  h_refused "#502 review [$tag]: a forged commit below the merge bases does not drop merge base M" "NA-IG-8: cannot trust the objects the control-path check of spike/bm reads: the object $CC_P does not hash to its id"
+}
 t_hooks_window() { # <runner> <tag>
   local H="$1" tag="$2-sw" tip root spike shim shim2 evil b1 b2 fake
   # A root tree swapped in after the re-hash (at the helper's show-index call): the diff still reads the real one.
@@ -1510,6 +1561,7 @@ for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   t_hooks_depth1 "$H" "$HTAG"
   t_hooks_forged "$H" "$HTAG"
   t_hooks_window "$H" "$HTAG"
+  t_hooks_below "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -1549,7 +1601,7 @@ t_verify_objects() { # <runner>
 # #502: diff with `--` prints the diff read from the re-hashed objects; show re-hashes a file's path and prints its
 # ls-tree record and bytes from them; and the answers hold when the clone's store changes between two reads.
 t_verify_objects_502() { # <runner> <scratch prefix>
-  local SH="$1" R="$2-502" base tip blob sub old m shim out rc TAB=$'\t'
+  local SH="$1" R="$2-502" base tip blob sub old m shim out rc pid i TAB=$'\t'
   git init -q "$R"; git -C "$R" checkout -q -b trunk
   mkdir -p "$R/docs/specs"; printf 'spec one\n' >"$R/docs/specs/a.md"; echo keep >"$R/k"; commit "$R" old; old="$(git -C "$R" rev-parse HEAD)"
   mkdir -p "$R/.github"; echo 'on: push' >"$R/.github/x.yml"; commit "$R" base; base="$(git -C "$R" rev-parse HEAD)"
@@ -1605,6 +1657,57 @@ t_verify_objects_502() { # <runner> <scratch prefix>
   check "  #502 [$SH] (the setup): the merge-base shim ran" test -f "$shim/done"
   eq "#502 [$SH]: a merge base below the newest common ancestor exits 1" 1 "$rc"
   has "  …and names the commit both walks share" "the commit $base is a common ancestor of $base and $tip below none of the merge bases git gave" "$out"
+  # #502 review: a forged commit below the merge bases. Planted before the check, it is re-hashed and refused; read
+  # only while the objects are listed and swapped back for the re-hash, the re-hashed history does not put the
+  # dropped merge base M below A, so the check refuses again.
+  R="$2-502c"; git init -q "$R"; crisscross "$R"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff --per-base "$CC_B1" "$CC_T1" -- --name-only --no-renames 2>&1)"; rc=$?
+  eq "#502 review [$SH]: --per-base on a criss-cross history gives each merge base's diff" "0:2 29 .github/workflows/ci.yml a t 2 t" "$rc:$(printf '%s' "$out" | tr '\n' ' ')"
+  cp "$(loose_path "$R" "$CC_P")" "$R.p-real"
+  forge_below "$R"
+  cp "$(loose_path "$R" "$CC_P")" "$R.p-forged"
+  out="$(cd "$R" && "$SH" "$VERIFY_OBJ" diff "$CC_B1" "$CC_T1" -- --name-only --no-renames 2>&1)"; rc=$?
+  eq "#502 review [$SH]: a commit forged below the merge bases exits 1" 1 "$rc"
+  has "  …naming the forged commit" "the object $CC_P does not hash to its id" "$out"
+  shim="$(git_shim "$m-502c" pack-objects "rm -f '$(loose_path "$R" "$CC_P")'; cp '$R.p-real' '$(loose_path "$R" "$CC_P")'")"
+  out="$(cd "$R" && PATH="$shim:$PATH" "$SH" "$VERIFY_OBJ" diff "$CC_B1" "$CC_T1" -- --name-only --no-renames 2>&1)"; rc=$?
+  check "  #502 review [$SH] (the setup): the swap ran" test -f "$shim/done"
+  eq "#502 review [$SH]: the same commit swapped back for the re-hash exits 1" 1 "$rc"
+  has "  …and says the dropped merge base is below no merge base" "the commit $CC_M, where a walk to the merge bases stops, is not an ancestor of any merge base" "$out"
+  # Commits forged while the objects are listed, and swapped back for the re-hash, that hide the newest merge base:
+  # O; M on O adds .github/x.yml; X and Y on M; B merges X and O, T merges Y and O and deletes .github/x.yml. The
+  # merge base is M. Forged, X and Y name O instead of M, so the listing gives O as the merge base and never lists M;
+  # from the re-hashed X and Y the walks need M, which the re-hashed objects lack, and the check refuses.
+  R="$2-502h"; git init -q "$R"
+  CC_O="$(cc_commit "$R" "$(tree_of "$R" README=r)" O)"
+  CC_M="$(cc_commit "$R" "$(tree_of "$R" README=r .github/x.yml=on)" M "$CC_O")"
+  base="$(cc_commit "$R" "$(tree_of "$R" README=r .github/x.yml=on a=1)" X "$CC_M")"
+  tip="$(cc_commit "$R" "$(tree_of "$R" README=r .github/x.yml=on b=1)" Y "$CC_M")"
+  CC_B1="$(cc_commit "$R" "$(tree_of "$R" README=r .github/x.yml=on a=1)" B "$base" "$CC_O")"
+  CC_T1="$(cc_commit "$R" "$(tree_of "$R" README=r b=1)" T "$tip" "$CC_O")"
+  for c in "$base" "$tip"; do
+    cp "$(loose_path "$R" "$c")" "$R.$c.real"
+    forge_loose "$R" "$c" "$(git -C "$R" cat-file commit "$c" | sed "s/^parent $CC_M\$/parent $CC_O/" | git -C "$R" hash-object -w -t commit --stdin)"
+  done
+  eq "  #502 review [$SH] (the setup): with X and Y forged, merge-base --all gives O" "$CC_O" "$(git -C "$R" merge-base --all "$CC_B1" "$CC_T1")"
+  shim="$(git_shim "$m-502h" pack-objects "for c in $base $tip; do rm -f \"$R/.git/objects/\${c:0:2}/\${c:2}\"; cp \"$R.\$c.real\" \"$R/.git/objects/\${c:0:2}/\${c:2}\"; done")"
+  out="$(cd "$R" && PATH="$shim:$PATH" "$SH" "$VERIFY_OBJ" diff "$CC_B1" "$CC_T1" -- --name-only --no-renames 2>&1)"; rc=$?
+  check "  #502 review [$SH] (the setup): the swap ran" test -f "$shim/done"
+  eq "  #502 review [$SH] (the setup): after it, plain git's merge base is M" "$CC_M" "$(git -C "$R" merge-base --all "$CC_B1" "$CC_T1")"
+  eq "#502 review [$SH]: commits that hid the newest merge base and were swapped back exit 1" 1 "$rc"
+  has "  …and name the merge base the re-hashed objects lack" "the re-hashed objects do not hold the commit $CC_M that the walk from $CC_B1 reads" "$out"
+  # The CLI removes its temporary directory when it is terminated (a git that sleeps while packing keeps it busy).
+  R="$2-502t"; git init -q "$R"; git -C "$R" checkout -q -b trunk; echo 1 >"$R/f"; commit "$R" one; echo 2 >"$R/f"; commit "$R" two
+  mkdir -p "$R.tmp"
+  shim="$(git_shim "$m-502t" pack-objects ": >'$R.tmp.started'; sleep 2")"
+  ( cd "$R" && PATH="$shim:$PATH" TMPDIR="$R.tmp" exec "$SH" "$VERIFY_OBJ" diff HEAD~1 HEAD -- --name-only ) >/dev/null 2>&1 &
+  pid=$!
+  i=0; while [ ! -f "$R.tmp.started" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  check "  #502 review [$SH] (the setup): the helper is packing" test -f "$R.tmp.started"
+  kill -TERM "$pid" 2>/dev/null
+  wait "$pid"; rc=$?
+  eq "#502 review [$SH]: terminated, the helper exits 143" 143 "$rc"
+  eq "  …and leaves no temporary directory behind" "" "$(find "$R.tmp" -mindepth 1 | head -n 1)"
 }
 for SH in ${SHELLS[@]+"${SHELLS[@]}"}; do t_verify_objects "$SH"; done
 

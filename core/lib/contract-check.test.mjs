@@ -2546,6 +2546,36 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     }
   });
 
+  it('#502 review: with two merge bases, a CT-* line one of them already holds is not an added line', () => {
+    const sb = sandbox();
+    try {
+      // A criss-cross: A adds the test line, M does not; the base (B1) and HEAD (T1) each merge M and A, so the merge
+      // bases are M and A. Against M the line looks added; against A it is not.
+      const o = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'side-a']);
+      commitOnBranch(sb.repo, { 'core/p.mjs': 'export const p = 1;\n' }, 'P');
+      commitOnBranch(sb.repo, { 'core/t.test.mjs': '// covers CT-FOO-01\n' }, 'A');
+      gitC(sb.repo, ['checkout', '-q', '-b', 'side-m', o]);
+      commitOnBranch(sb.repo, { 'core/m.mjs': 'export const m = 1;\n' }, 'M');
+      gitC(sb.repo, ['checkout', '-q', '-b', 'base-b1']);
+      gitC(sb.repo, ['merge', '-q', '--no-ff', '--no-edit', 'side-a']);
+      commitOnBranch(sb.repo, { 'core/b.mjs': 'export const b = 1;\n' }, 'B1');
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', 'HEAD']);
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work', 'side-m']);
+      gitC(sb.repo, ['merge', '-q', '--no-ff', '--no-edit', 'side-a']);
+      commitOnBranch(sb.repo, { 'core/fix.mjs': 'export const fix = 1;\n' }, 'T1');
+      assert.equal(gitC(sb.repo, ['merge-base', '--all', 'refs/remotes/origin/trunk', 'HEAD']).trim().split('\n').length, 2, 'control: two merge bases');
+      assert.match(gitC(sb.repo, ['diff', '-U0', gitC(sb.repo, ['rev-parse', 'side-m']).trim(), 'HEAD']), /^\+\/\/ covers CT-FOO-01$/m, 'control: against M the line is added');
+      const pr = () => run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [bugContract()]);
+      const r = pr();
+      assert.deepEqual([r.code, r.res.status, r.res.missingRegressionIds], [1, 'regression_test_missing', ['CT-FOO-01']], r.stderr);
+      commitOnBranch(sb.repo, { 'core/fix.test.mjs': '// covers CT-FOO-01 again\n' }, 'the test');
+      assert.deepEqual([pr().code, pr().res.status], [0, 'ok'], 'control: a line new against both merge bases counts');
+    } finally {
+      sb.done();
+    }
+  });
+
   it('#502: an object swapped into the store after the re-hash is not read (the undeclared-touch diff and the spec)', () => {
     const sb = sandbox();
     const saved = process.env.PATH;

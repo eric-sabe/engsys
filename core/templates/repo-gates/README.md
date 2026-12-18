@@ -443,16 +443,17 @@ Add it to your `npm test` line to run it in CI.
 - The hooks target husky v9+. For husky v8, add `. "$(dirname -- "$0")/_/husky.sh"` under each hook's
   header.
 - git does not re-hash a loose object it reads, so the pre-push hook re-hashes every commit and tree that
-  its control-path rule reads (with `git-verify-objects.sh` from engsys, copied into the hook) and reads
-  the diff from the re-hashed objects alone. A forged object refuses the push, and an object swapped into
-  the store during the check is not read. Two reads still trust the clone's store. For a push whose
-  source is not a local branch, `git for-each-ref --contains` names the branches that hold the pushed
-  commit, and a forged commit that drops a parent can hide a `spike/` or `proto/` branch from it.
+  its control-path rule reads (with `git-verify-objects.sh` from engsys, copied into the hook), and reads
+  the history and the diff from the re-hashed objects alone. It also re-hashes the commits that show every
+  common ancestor of the push and the default branch lies below a merge base. A forged object refuses the
+  push, a commit below the merge bases that would make `git merge-base` skip one included, and an object
+  swapped into the store during the check is not read. One read still trusts the clone's store. For a
+  push whose source is not a local branch, `git for-each-ref --contains` names the branches that hold the
+  pushed commit, and a forged commit that drops a parent can hide a `spike/` or `proto/` branch from it.
   Re-hashing that walk added 0.66 to 0.72 s on a repository of 50,000 commits and 200 refs, and a process
   that can write the clone's object store can delete the branch ref anyway, so the walk is not re-hashed.
-  The hook also proves each merge base is a common ancestor from the re-hashed commits, but takes "the
-  newest" from the history it listed before the re-hash, so a process that swaps commits while the hook
-  runs could make it diff from an older common ancestor. The contained-branch guard in CI reads a fresh
-  checkout, not this store.
+  The case left open is an object planted in an alternate object store (`objects/info/alternates`) by a
+  process that cannot touch this clone's refs. The contained-branch guard in CI reads a fresh checkout,
+  not this store.
 - `worktree-bootstrap.sh` copies env files that usually hold secrets, from the main checkout on the
   same machine into a sibling worktree. List only what a worktree needs.
