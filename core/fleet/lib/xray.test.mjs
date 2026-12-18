@@ -480,7 +480,7 @@ test('#455: the default fable tier is claude-fable-5-2, in xray and in the scaff
  * deep. Returns the context-pressure item, its diagnoses and the deep-dive of `deepSession` (default: the first
  * session), formatted.
  */
-function rotationFixture({ yml = null, brokerYml = null, roster = null, sessions, window = null, deepSession = null }) {
+function rotationFixture({ yml = null, brokerYml = null, roster = null, fleetConf = null, sessions, window = null, deepSession = null }) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-xray-rotate-'));
   try {
     const pinDir = path.join(tmpDir, 'pin');
@@ -492,6 +492,10 @@ function rotationFixture({ yml = null, brokerYml = null, roster = null, sessions
     fs.writeFileSync(path.join(pinDir, '.claude', 'merge-monster.yml'), `${cfg.join('\n')}\n`);
     if (brokerYml !== null) {
       fs.writeFileSync(path.join(pinDir, '.claude', 'resource-broker.yml'), `rotate_context_tokens: ${brokerYml}\n`);
+    }
+    if (fleetConf !== null) {
+      fs.mkdirSync(path.join(tmpDir, 'fleet'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'fleet', 'fleet.conf'), `${fleetConf.join('\n')}\n`);
     }
     if (roster !== null) {
       fs.mkdirSync(path.join(tmpDir, 'fleet'), { recursive: true });
@@ -641,17 +645,59 @@ test('#471: with no roster, the -mm and -broker suffixes still name the monster 
 test("#471: another fleet's sessions in the host-wide sessions directory get the default, not this pin's config", () => {
   const { item, diagnoses, deepLine } = rotationFixture({
     yml: '0',
-    roster: ACME_ROSTER,
-    sessions: [{ name: 'other-mm', tokens: 210_000 }, { name: 'acme-mm', tokens: 210_000 }],
+    brokerYml: '300000',
+    roster: [...ACME_ROSTER, 'custom-mm|__PIN_DIR__|/engsys:merge-monster|--model __MM_MODEL__'],
+    sessions: [
+      { name: 'other-mm', tokens: 210_000 },
+      { name: 'acme-mm', tokens: 210_000 },
+      { name: 'acme-staging-mm', tokens: 900_000 },
+      { name: 'acme-staging-broker', tokens: 250_000 },
+      { name: 'custom-mm', tokens: 900_000 },
+    ],
   });
   assert.match(item.detail, /other-mm@claude-opus-5-5\(210k\/200k tok\)/);
   assert.match(item.detail, /acme-mm@claude-opus-5-5\(210k tok\)/);
-  assert.deepEqual(diagnoses.map((d) => d.symptom), ["Session 'other-mm' context window is at 210k tokens (past the 200k rotation threshold)"]);
+  assert.match(item.detail, /acme-staging-mm@claude-opus-5-5\(900k\/200k tok\)/, 'a namespace acme-staging is another fleet, not acme');
+  assert.match(item.detail, /acme-staging-broker@claude-opus-5-5\(250k\/200k tok\)/);
+  assert.match(item.detail, /custom-mm@claude-opus-5-5\(900k tok\)/, 'the roster lists it, so it is this fleet\'s without the namespace prefix');
+  assert.deepEqual(diagnoses.map((d) => d.symptom).sort(), [
+    "Session 'acme-staging-broker' context window is at 250k tokens (past the 200k rotation threshold)",
+    "Session 'acme-staging-mm' context window is at 900k tokens (past the 200k rotation threshold)",
+    "Session 'other-mm' context window is at 210k tokens (past the 200k rotation threshold)",
+  ]);
   assert.match(deepLine, /210,000 \/ 200,000 tok/, '--session other-mm: the default as well');
 
+  const staging = rotationFixture({ yml: '0', roster: ACME_ROSTER, sessions: [{ name: 'acme-staging-mm', tokens: 900_000 }] });
+  assert.equal(staging.deep.rotateThreshold, 200_000, '--session acme-staging-mm: the default, not acme\'s 0');
+
   const byNamespace = rotationFixture({ yml: '0', roster: ['NAMESPACE=acme'], sessions: [{ name: 'acme-merge', tokens: 210_000 }, { name: 'other-merge', tokens: 210_000 }] });
-  assert.match(byNamespace.item.detail, /acme-merge@claude-opus-5-5\(210k tok\)/, 'the namespace prefix marks a session as this fleet\'s');
+  assert.match(byNamespace.item.detail, /acme-merge@claude-opus-5-5\(210k tok\)/, '<namespace>-<monster suffix> marks a session as this fleet\'s');
   assert.match(byNamespace.item.detail, /other-merge@claude-opus-5-5\(210k\/200k tok\)/);
+});
+
+test('#471: the first non-empty NAMESPACE= line counts, as the launcher reads it', () => {
+  const first = rotationFixture({ yml: '0', roster: ['NAMESPACE=acme', 'NAMESPACE=zeta'], sessions: [{ name: 'acme-mm', tokens: 210_000 }, { name: 'zeta-mm', tokens: 210_000 }] });
+  assert.match(first.item.detail, /acme-mm@claude-opus-5-5\(210k tok\)/);
+  assert.match(first.item.detail, /zeta-mm@claude-opus-5-5\(210k\/200k tok\)/, 'a later NAMESPACE= line is ignored');
+
+  const empty = rotationFixture({ yml: '0', roster: ['NAMESPACE=', 'NAMESPACE=acme'], sessions: [{ name: 'acme-mm', tokens: 210_000 }, { name: 'zeta-mm', tokens: 210_000 }] });
+  assert.match(empty.item.detail, /acme-mm@claude-opus-5-5\(210k tok\)/, 'an empty NAMESPACE= sets nothing');
+  assert.match(empty.item.detail, /zeta-mm@claude-opus-5-5\(210k\/200k tok\)/);
+
+  const conf = rotationFixture({ yml: '0', fleetConf: ['NAMESPACE=acme'], roster: ['NAMESPACE='], sessions: [{ name: 'acme-mm', tokens: 210_000 }, { name: 'zeta-mm', tokens: 210_000 }] });
+  assert.match(conf.item.detail, /acme-mm@claude-opus-5-5\(210k tok\)/, "an empty roster NAMESPACE= keeps fleet.conf's");
+  assert.match(conf.item.detail, /zeta-mm@claude-opus-5-5\(210k\/200k tok\)/);
+});
+
+test('#471: a roster prompt that only mentions a monster skill does not make the session that monster', () => {
+  const { item, diagnoses, deep } = rotationFixture({
+    yml: '0',
+    roster: ['NAMESPACE=acme', 'acme-docs|__PIN_DIR__|fix the merge-monster docs|--model __BUILD_MODEL__'],
+    sessions: [{ name: 'acme-docs', tokens: 210_000 }],
+  });
+  assert.match(item.detail, /acme-docs@claude-opus-5-5\(210k\/200k tok\)/);
+  assert.equal(diagnoses.length, 1);
+  assert.equal(deep.role, 'interactive');
 });
 
 test('#471: a session exactly at the threshold is not flagged, as the heartbeat rotates only past it', () => {

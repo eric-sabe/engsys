@@ -205,6 +205,10 @@ const MONSTER_ROLES = [
   { role: 'e2e', skill: 'resource-broker', suffixes: ['e2e', 'broker'] },
 ];
 
+// True when a roster prompt invokes the skill (`/engsys:merge-monster ...`, or `/merge-monster` with no plugin
+// prefix), not when it only mentions the name.
+const invokesSkill = (prompt, skill) => new RegExp(`^\\s*/(?:[\\w.-]+:)?${skill}(?:\\s|$)`).test(prompt || '');
+
 /**
  * The monster role a session runs: from its roster line's prompt when the roster lists it, else from its name
  * (`<ns>-mm`, `<ns>-merge`, `merge`, ...). Null for any other session.
@@ -213,7 +217,7 @@ function roleForSession(ctx, name) {
   if (!name) return null;
   const line = ctx.rosterSessions?.find((r) => r.name === name);
   if (line) {
-    const byPrompt = MONSTER_ROLES.find((m) => (line.prompt || '').includes(m.skill));
+    const byPrompt = MONSTER_ROLES.find((m) => invokesSkill(line.prompt, m.skill));
     if (byPrompt) return byPrompt.role;
   }
   const bySuffix = MONSTER_ROLES.find((m) => m.suffixes.some((x) => name === x || name.endsWith(`-${x}`)));
@@ -222,13 +226,15 @@ function roleForSession(ctx, name) {
 
 /**
  * Whether a session belongs to this fleet, whose pin's monster configs xray read: its roster lists it, or its
- * name carries the roster's namespace. The sessions directory is host-wide, so another fleet's sessions are
- * there too. With neither a roster nor a namespace to go by, every session counts as this fleet's.
+ * name is exactly `<namespace>-<monster suffix>` (`acme-mm`; another fleet's `acme-staging-mm` is not). The
+ * sessions directory is host-wide, so another fleet's sessions are there too. With neither a roster nor a
+ * namespace to go by, every session counts as this fleet's.
  */
 function sessionInFleet(ctx, name) {
   const roster = ctx.rosterSessions || [];
   if (roster.length === 0 && !ctx.namespace) return true;
-  return roster.some((r) => r.name === name) || Boolean(ctx.namespace && name?.startsWith(`${ctx.namespace}-`));
+  if (roster.some((r) => r.name === name)) return true;
+  return Boolean(ctx.namespace) && MONSTER_ROLES.some((m) => m.suffixes.some((x) => name === `${ctx.namespace}-${x}`));
 }
 
 /** The rotation threshold for a monster role: its configured value, else the default (also for no role). 0 = off. */
@@ -562,6 +568,7 @@ export function resolveContext(options = {}) {
   // Parse roster.tmpl & supervisor.conf.tmpl if present
   let tmuxSession = env.TMUX_SESSION || fleetConf.TMUX_SESSION || '';
   let namespace = fleetConf.NAMESPACE || '';
+  let rosterNamespace = '';
   const rosterSessions = [];
   const rosterPath = fleetRepo ? path.join(fleetRepo, 'fleet', 'roster.tmpl') : null;
   if (rosterPath && fs.existsSync(rosterPath)) {
@@ -571,8 +578,14 @@ export function resolveContext(options = {}) {
       if (line.startsWith('TMUX_SESSION=') && !tmuxSession) {
         tmuxSession = line.split('=')[1].replace(/#.*$/, '').trim();
       } else if (line.startsWith('NAMESPACE=')) {
-        namespace = line.split('=')[1].replace(/#.*$/, '').trim();
-        if (!tmuxSession) tmuxSession = namespace;
+        // The first NAMESPACE= line, as the launcher's fleet_roster_header reads it; an empty one keeps
+        // fleet.conf's NAMESPACE.
+        const ns = line.split('=')[1].replace(/#.*$/, '').trim();
+        if (ns && !rosterNamespace) {
+          rosterNamespace = ns;
+          namespace = ns;
+          if (!tmuxSession) tmuxSession = ns;
+        }
       } else if (/^[a-z0-9-]+\|/.test(line)) {
         const [name, workdir, prompt, flags, envFile] = line.split('|');
         rosterSessions.push({ name, workdir, prompt, flags, envFile: envFile || '' });
