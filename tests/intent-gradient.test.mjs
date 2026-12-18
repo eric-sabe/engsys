@@ -1724,9 +1724,10 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
   it('CT-IG-71 (#491): § Spike step 2 and § Prototype step 2 relay the script\'s C1-C3, effort and K1 lines as the first reply text; § Promote prints P1 before /spec, for a go spike too', () => {
     const text = read(EXPLORE);
     const spike = text.slice(text.indexOf('\n2. Start: run'), text.indexOf('\n3. Explore in the worktree'));
-    for (const need of ['**Once it exits\n   0, your next reply text, before any other tool call, relays the `C1` to `C3` lines it printed, its effort line\n   (spikes only) and `K1`**', 'the line before `started kind=...`', 'verbatim', 'Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop']) {
+    for (const need of ['**Once it exits\n   0, your next reply text, before any other tool call, relays the lines it printed under `Reply to the operator`**:\n   `C1` to `C3`, a spike\'s effort line and `K1`', 'the line before `started kind=...`', 'verbatim', 'Exit 5 printed `K5`: relay it and any `C1` to `C3` lines, then stop']) {
       assert.ok(spike.includes(need), `§ Spike step 2: ${need}`);
     }
+    assert.ok(exploreStart.RELAY_LINE.startsWith('Reply to the operator '), 'the workflow names the line explore-start prints');
     assert.ok(text.includes('2. Start as § Spike step 2, relaying its lines and `K1` first.'), '§ Prototype step 2');
     assert.ok(!/print `K1`/i.test(text), 'the session relays K1; it never composes it');
     const keep = text.slice(text.indexOf('**Keep.**'));

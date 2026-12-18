@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, EFFORT_LINE, GUARD_CONTEXT, GUARD_WORKFLOW, KINDS, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k1, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
+import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, EFFORT_LINE, GUARD_CONTEXT, RELAY_LINE, GUARD_WORKFLOW, KINDS, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k1, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-start.mjs');
@@ -216,12 +216,19 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0, 'the effort line, once, for a spike only');
         if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
         assert.equal(lines.filter((l) => l.startsWith('Started ')).length, 1, 'K1 once');
+        // The relay request heads the relayed block: after `pushed`, before the C lines (C2 here: a private repo, so no C2;
+        // the stubbed level is not enforced, so C1), the effort line and K1.
+        const relay = lines.indexOf(RELAY_LINE);
+        assert.ok(relay > 0 && lines[relay - 1].startsWith(`pushed ${prefix}/a `), `the relay line follows pushed: ${r.stdout}`);
+        assert.ok(lines.slice(relay + 1, -2).every((l) => /^(containment:|contained branches|env:)/.test(l) || l === EFFORT_LINE), `only C lines and the effort line sit between it and K1: ${r.stdout}`);
+        assert.ok(lines.slice(relay + 1).some((l) => l.startsWith('containment: ')), 'C1 is under the relay line');
       });
     }
   });
 
   test('CT-IG-60 (#491): the effort line is worded as the workflow relays it', () => {
     assert.equal(EFFORT_LINE, 'A spike rarely needs high reasoning effort: you may lower it for this session now.');
+    assert.equal(RELAY_LINE, 'Reply to the operator with the lines from here to the started line, verbatim, before your next tool call:');
   });
 
   test('CT-IG-60 (#491): K1 is printed on a start that exits 0 and on the --resume that finishes a K5 start; never on a refusal, a K5 failure or a resume of a pushed branch', () => {
@@ -235,7 +242,8 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         sb.writable(false);
         const k5run = sb.start();
         assert.equal(k5run.code, 5, k5run.stderr);
-        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort/m);
+        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort|^Reply to the operator/m);
+        assert.match(k5run.stdout, /^containment: /m, 'a K5 exit still prints the C lines, for the session to relay with K5');
         sb.writable(true);
         // The resume that retries the K5 push finishes the start: effort line (a spike only), K1, then `resumed`.
         const finished = sb.resume('a');
@@ -245,10 +253,12 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
         assert.equal(lines.at(-2), `Started ${word} a in ${sb.wt(`${prefix}-a`)} on ${prefix}/a. Timebox ${timebox}. Resume with /${cmd} a.`);
         assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0);
         if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
+        const relay = lines.indexOf(RELAY_LINE);
+        assert.ok(relay > 0 && /^pushed .*: the spec-first push that failed before$/.test(lines[relay - 1]), finished.stdout);
         // A resume of the pushed branch stays silent.
         const again = sb.resume('a');
         assert.equal(again.code, 0, again.stderr);
-        assert.doesNotMatch(again.stdout, /^Started |reasoning effort/m);
+        assert.doesNotMatch(again.stdout, /^Started |reasoning effort|^Reply to the operator/m);
       });
     }
   });

@@ -639,6 +639,13 @@ export function k1(kind, slug, worktree, branch, timebox) {
 /** Printed once per spike, at its start (AI section, "Model and effort"). */
 export const EFFORT_LINE = 'A spike rarely needs high reasoning effort: you may lower it for this session now.';
 
+/**
+ * Printed above the lines a session relays when a start finishes (C1 to C3, the effort line, K1). In the W5 and W6
+ * walkthroughs, and in a headless rerun with the workflow's relay rule alone, sessions went from the `started` line
+ * straight to their next tool call; the request sits in the output they read last.
+ */
+export const RELAY_LINE = 'Reply to the operator with the lines from here to the started line, verbatim, before your next tool call:';
+
 /** K5 (Product § 9). */
 export function k5(branch, gitError, cmd, slug) {
   return `Could not push ${branch}: ${oneLine(gitError, 400) || 'git push failed'}. The spec must be on the remote before exploring. Fix access and re-run /${cmd} ${slug}.`;
@@ -731,13 +738,15 @@ async function start(ctx, argvPath) {
   if (moved) ctx.out.write(`${moved}\n`);
   const push = await pushCreate(ctx, worktree, commit, branch);
   const fields = `kind=${kind.word} slug=${slug} branch=${branch} worktree=${worktree} commit=${commit} timebox=${fm0.timebox} containment=${containment.level}`;
-  for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
   if (!push.ok) {
+    for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
     ctx.err.write(`${k5(branch, pushError(push), kind.cmd, slug)}\n`);
     ctx.out.write(`not_pushed ${fields}\n`);
     return EXIT.PUSH_FAILED;
   }
   ctx.out.write(`pushed ${branch} (${commit.slice(0, 12)}) on ${tip.slice(0, 12)} of ${def}\n`);
+  ctx.out.write(`${RELAY_LINE}\n`);
+  for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
   if (kind === KINDS.X) ctx.out.write(`${EFFORT_LINE}\n`);
   ctx.out.write(`${k1(kind, slug, worktree, branch, fm0.timebox)}\n`);
   ctx.out.write(`started ${fields}\n`);
@@ -888,8 +897,9 @@ async function resume(ctx, slug) {
     ctx.out.write(`not_pushed ${fields}\n`);
     return EXIT.PUSH_FAILED;
   }
-  for (const l of containment.lines) ctx.out.write(`${l}\n`);
   ctx.out.write(`pushed ${branch} (${tip.slice(0, 12)}): the spec-first push that failed before\n`);
+  ctx.out.write(`${RELAY_LINE}\n`);
+  for (const l of containment.lines) ctx.out.write(`${l}\n`);
   // The start finishes here, so this run prints what a start that pushed would have (#491), from the committed spec.
   const blob = await runGit(['cat-file', 'blob', spec.sha], { cwd: ctx.top, env: ctx.env });
   const timebox = parseSpecFrontmatter(blob.code === 0 ? blob.stdout : '').frontmatter.timebox;
