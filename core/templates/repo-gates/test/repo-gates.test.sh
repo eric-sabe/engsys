@@ -2084,12 +2084,15 @@ if [ -z "$hits" ]; then ok "no product-specific names or issue numbers"; else ba
 
 echo "7b. every history walk that turns off replace refs also turns off the commit-graph (#442)"
 # Each site that turns off replace refs (GIT_NO_REPLACE_OBJECTS set in any language, as an assignment or as the first
-# argument of a call such as setenv("GIT_NO_REPLACE_OBJECTS", ...); --no-replace-objects; core.useReplaceRefs set to
-# false, no, off or 0) must turn off the commit-graph in the same statement: core.commitGraph=false (as -c, a
-# GIT_CONFIG_* pair or a GIT_CONFIG_PARAMETERS entry) or historyLockedEnv( on that line or the next three, comments
-# removed, and nothing there that turns the graph back on: core.commitGraph set to true, yes, on or a non-zero
-# integer, a bare key (after -c, or as an old-style GIT_CONFIG_PARAMETERS entry), which git reads as true, or any
-# --config-env for it. Every tracked text file of the repo is scanned, whatever its extension, except tests.
+# argument of a call such as setenv("GIT_NO_REPLACE_OBJECTS", ...); --no-replace-objects; core.useReplaceRefs given
+# any value but true, yes or on, the empty value and a bare key included) must turn off the commit-graph in the same
+# statement: core.commitGraph=false (as -c, a GIT_CONFIG_* pair or a GIT_CONFIG_PARAMETERS entry) or
+# historyLockedEnv( on that line or the next three, comments removed, and nothing there that turns the graph back on:
+# any mention of core.commitGraph left once each setting to false, no, off or a zero is removed. That covers true and
+# every other value git reads as true (+1, 0x1, 1k), a bare key after -c or as an old-style GIT_CONFIG_PARAMETERS
+# entry, and any --config-env for the key. Both value tests accept a short list and reject the rest, because git reads
+# integers in base 0 with a sign and a k, m or g suffix, and an empty value as false.
+# Every tracked text file of the repo is scanned, whatever its extension, except tests.
 # In JavaScript and TypeScript files only // starts a comment (a " #" there may sit inside a string). This is a
 # heuristic: a site built by indirection (a variable that holds the name, a concatenated name) is not seen, a lock in
 # a /* */ comment or in no-op text (a string, `: ...`) still counts, and the window is four lines.
@@ -2097,20 +2100,27 @@ echo "7b. every history walk that turns off replace refs also turns off the comm
 # one path at one commit (rev-parse <ref>:<path>, rev-parse HEAD^{commit}) and walk no history.
 # The separator never ends inside git_config_value_<n>, so GIT_CONFIG_VALUE_11 is not read as the value 1.
 CG_SEP='(["'"'"' =:,]|git_config_value_[0-9]+[^0-9])*'
-# git reads false, no, off and 0 as false, and true, yes, on and any other integer as true.
-CG_SITE_RE="GIT_NO_REPLACE_OBJECTS[]\"']*[[:space:]]*[=:,)]|--no-replace-objects|core\\.usereplacerefs${CG_SEP}(false|no|off|-?0+)([^[:alnum:]]|\$)"
+# A core.useReplaceRefs set to true, yes or on is removed before a line is read for a site; any mention of the key
+# left is one (a lowercased line). The key ends at anything that cannot be part of a key.
+CG_URR_ON_RE="core\\.usereplacerefs${CG_SEP}(true|yes|on)([^[:alnum:]]|\$)"
+CG_SITE_RE="GIT_NO_REPLACE_OBJECTS[]\"']*[[:space:]]*[=:,)]|--no-replace-objects|core\\.usereplacerefs([^[:alnum:]._-]|\$)"
 CG_OK_RE="core\\.commitgraph${CG_SEP}false|historylockedenv\\("
-# Back on: a true value; a bare key after -c, which ends at anything that cannot be part of a key (a quote, ], ));
-# an old-style bare GIT_CONFIG_PARAMETERS entry ('core.commitgraph' with no =value); any --config-env for the key.
-CG_TRUE_RE="core\\.commitgraph${CG_SEP}(true|yes|on|-?0*[1-9][0-9]*)([^[:alnum:]]|\$)"
-CG_TRUE_RE+="|-c[\"']?[[:space:],]+[\"']?core\\.commitgraph([^=[:alnum:]._-]|\$)"
-CG_TRUE_RE+="|'core\\.commitgraph'([[:space:]\"']|\$)|--config-env[=[:space:]\"',]+core\\.commitgraph"
+# Back on: a core.commitGraph left once every setting to false, no, off or a zero ([-+]?0+) is removed. The separator
+# reads a GIT_CONFIG_KEY_<n> 'core.commitGraph' with its GIT_CONFIG_VALUE_<n>, in shell and in JavaScript alike.
+CG_OFF_RE="core\\.commitgraph${CG_SEP}(false|no|off|[-+]?0+)([^[:alnum:]]|\$)"
+CG_TRUE_RE="core\\.commitgraph([^[:alnum:]._-]|\$)"
 cg_exempt=" core/lib/git-env.mjs core/fleet/lib/verify-wrappers.mjs core/fleet/lib/xray.mjs "
 cg_uncomment() { # <rel>: stdin without its comments
   case "$1" in
     *.js | *.mjs | *.cjs | *.jsx | *.ts | *.mts | *.cts | *.tsx) sed -E 's#(^|[[:space:]])//.*$##' ;;
     *) sed -E 's#(^|[[:space:]])//.*$##; s/(^|[[:space:]])#.*$//' ;;
   esac
+}
+cg_site() { # stdin: one line, comments removed; succeeds when it turns off replace refs
+  grep -qiE "$CG_SITE_RE" <<<"$(tr '[:upper:]' '[:lower:]' | sed -E "s#${CG_URR_ON_RE}#urr-on\\3#g")"
+}
+cg_true() { # stdin: a lowercased window; succeeds when something in it turns the commit-graph back on
+  grep -qE "$CG_TRUE_RE" <<<"$(sed -E "s#${CG_OFF_RE}#cg-off\\3#g")"
 }
 cg_scan() { # <root>: prints "SITE <rel>" for each file with a site and "BAD <rel>:<line>" for each site without the lock
   local root="$1" rel n win seen
@@ -2120,11 +2130,11 @@ cg_scan() { # <root>: prints "SITE <rel>" for each file with a site and "BAD <re
     seen=0
     while IFS=: read -r n _; do
       # A mention inside a comment is no site; a lock inside a comment is no lock.
-      grep -qiE "$CG_SITE_RE" <<<"$(sed -n "${n}p" "$root/$rel" | cg_uncomment "$rel")" || continue
+      sed -n "${n}p" "$root/$rel" | cg_uncomment "$rel" | cg_site || continue
       [ "$seen" = 1 ] || { echo "SITE $rel"; seen=1; }
       case "$cg_exempt" in *" $rel "*) continue ;; esac
       win="$(sed -n "${n},$((n + 3))p" "$root/$rel" | cg_uncomment "$rel" | tr '[:upper:]' '[:lower:]')"
-      if ! grep -qE "$CG_OK_RE" <<<"$win" || grep -qE "$CG_TRUE_RE" <<<"$win"; then echo "BAD $rel:$n"; fi
+      if ! grep -qE "$CG_OK_RE" <<<"$win" || cg_true <<<"$win"; then echo "BAD $rel:$n"; fi
     done < <(grep -niE "$CG_SITE_RE" "$root/$rel")
   done < <(if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git -C "$root" ls-files; else (cd "$root" && find . -type f | sed 's#^\./##'); fi)
 }
@@ -2180,6 +2190,16 @@ printf "const env = { GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_COUNT: '1', GIT_CO
 printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_PARAMETERS=\"'core.commitgraph'='false'\" git merge-base a b" >"$CGE/r3-gcp-ok.sh"
 printf 'git -c core.useReplaceRefs=true merge-base a b\n' >"$CGE/r3-urr-true.sh"
 printf 'GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=12 GIT_CONFIG_KEY_11=core.commitGraph GIT_CONFIG_VALUE_11=false git merge-base a b\n' >"$CGE/count11-ok.sh"
+# #463: true spellings git reads in base 0 with a sign or a suffix; false spellings of core.useReplaceRefs, the empty
+# value included; a GIT_CONFIG_KEY_<n> 'core.commitGraph' in shell, read with its value.
+for v in +1 0x1 1k; do
+  printf 'GIT_NO_REPLACE_OBJECTS=1 git -c core.commitGraph=false -c core.commitGraph=%s merge-base a b\n' "$v" >"$CGE/i463-cg$v.sh"
+done
+for v in "" +0 0x0 0k; do
+  printf 'git -c core.useReplaceRefs=%s merge-base a b\n' "$v" >"$CGE/i463-urr$v.sh"
+done
+printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='core.commitGraph' GIT_CONFIG_VALUE_0=false git merge-base a b" >"$CGE/i463-key-ok.sh"
+printf '%s\n' "GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='core.commitGraph' GIT_CONFIG_VALUE_0=true git merge-base a b" >"$CGE/i463-key-true.sh"
 cge_out="$(cg_scan "$CGE")"
 for f in bin/install x.bash y.py z.yaml comment.sh comment.mjs true.sh both.sh pp-no-append-with-comment; do
   has "#442 review M2: the scan flags the evader $f" "BAD $f:" "$cge_out"
@@ -2201,6 +2221,15 @@ for f in userepl-ok.sh count11-ok.sh; do
   has "#442 review round 2 (the control): the scan sees $f" "SITE $f" "$cge_out"
   lacks "  …and passes it" "BAD $f:" "$cge_out"
 done
+for v in +1 0x1 1k; do
+  has "#463: core.commitGraph=$v turns the commit-graph back on" "BAD i463-cg$v.sh:" "$cge_out"
+done
+for v in "" +0 0x0 0k; do
+  has "#463: core.useReplaceRefs=$v is a site, and without the lock it is flagged" "BAD i463-urr$v.sh:" "$cge_out"
+done
+has "#463 (the control): the shell form GIT_CONFIG_KEY_0='core.commitGraph' GIT_CONFIG_VALUE_0=false is a site" "SITE i463-key-ok.sh" "$cge_out"
+lacks "  …and passes it" "BAD i463-key-ok.sh:" "$cge_out"
+has "#463: the same form with GIT_CONFIG_VALUE_0=true is flagged" "BAD i463-key-true.sh:" "$cge_out"
 for f in "$GATES_DIR/husky/pre-push" "$PRUNE_C" "$CORE/agents/nyx.md" "$CORE/workflows/explore-workflow.md"; do
   check "#442: $(basename "$f") turns off the commit-graph" grep -qi 'core.commitGraph=false' "$f"
 done
