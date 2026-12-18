@@ -133,9 +133,10 @@ export function selectOutput(text, argv, harness) {
 
 if (isMainEntry(import.meta.url)) {
   try {
-    // The payload decides the harness (Claude Code sends snake_case `hook_event_name`, Copilot CLI
-    // camelCase), so a Copilot or Antigravity variable left in a Claude Code session's environment
-    // cannot turn the split off. With no payload, detectHarness falls back to the environment.
+    // A payload whose shape proves its harness decides it (Claude Code's snake_case `hook_event_name`,
+    // Antigravity's `conversationId`), even against HARNESS or another harness variable, which can be stale
+    // after a fleet relaunch on another harness (engsys#518 review). With no payload, or one whose shape
+    // proves nothing (Copilot CLI's camelCase), detectHarness falls back to the environment.
     const harness = detectHarness(process.env, await readHookPayload(process.stdin));
     const out = selectOutput(await renderConventions(process.env, harness), process.argv.slice(2), harness);
     if (out !== null) {

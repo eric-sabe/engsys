@@ -66,6 +66,8 @@ injects text only when there is something new. The rest have no Antigravity equi
 | `SubagentStop`, `Stop`: `handback-guard.mjs` | Not rendered: Antigravity has no `SubagentStop` event, and the `Stop` half acts only on hand-backs that half recorded. |
 | `SessionStart` `compact`, `clear\|resume`: the re-ground scripts | Not rendered: Antigravity's `SessionStart` carries no source to match, and it loads `GEMINI.md` and `AGENTS.md` as rules in every session. |
 
+So no engsys `PreToolUse` or `Stop` guard runs under Antigravity today. Antigravity sessions have no handback guard, no singleton write fence and no post-edit reminders. Wiring a guard for Antigravity also needs `core/lib/harness-io.mjs` to answer in Antigravity's blocking shape (#520).
+
 `lib/render.js` (`renderAntigravityHooksJson`) writes `.agents/hooks.json` in Antigravity's schema: one named hook per
 script (`engsys-fleet-inbox`, `engsys-weather-check`), flat handler lists for `SessionStart` and `PreInvocation`, and
 commands relative to `.agents/`, the directory Antigravity runs hooks in. Antigravity parses a hook's stdout strictly as
