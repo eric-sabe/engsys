@@ -5,7 +5,13 @@
 // and verifies `CT-*` Testing Strategy case IDs.
 // Design: docs/specs/engsys-sdd-upgrade.md (NA-SDD-4, CT-SDD-03..CT-SDD-07, #147).
 
-import { hermeticGit, historyLockedEnv } from './git-env.mjs';
+import { hermeticGit as hermeticGitRaw, historyLockedEnv } from './git-env.mjs';
+// Every git call here runs with fsmonitor and hooks off (engsys#367): worker-run calls this on a worktree a worker has
+// just written, and a core.fsmonitor or core.hooksPath it set must not run a command as the operator. Each call also
+// gets the history lock (NO_REPLACE below, #442): no replace refs, grafts, shallow file or commit-graph. A call's own
+// env is merged over it.
+const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+const hermeticGit = (cwd, args, opts = {}) => hermeticGitRaw(cwd, [...GIT_HARDEN, ...args], { ...opts, env: { ...NO_REPLACE(), ...(opts.env ?? {}) } });
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';

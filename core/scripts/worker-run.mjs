@@ -9,7 +9,7 @@
 //
 // Usage:
 //   node .claude/scripts/worker-run.mjs --package tmp/worker-package/<run-id> \
-//        [--provider <name>] [--model <id>] [--effort <level>] [--force-provider]
+//        [--provider <name>] [--model <id>] [--effort <level>] [--force-provider] [--allow-unsandboxed]
 //   node .claude/scripts/worker-run.mjs --check --provider <name>
 //
 // Exit contract — one grammar for every role (spec § 3.2):
@@ -26,9 +26,13 @@
 // this way, and deleting them invites re-learning each lesson at review cost.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import {
+	chmodSync, closeSync, constants as fsc, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
+	readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createHash, randomBytes } from 'node:crypto';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = import.meta.dirname;
@@ -81,6 +85,23 @@ try {
 } catch (e) {
 	unavailable(`could not load _env.mjs beside worker-run.mjs: ${e?.message || e}`, 'The installer ships it; re-run install.');
 }
+
+// The OS sandbox (workers/_sandbox.mjs) and the scrubbed git environment (lib/git-env.mjs), engsys#367. Both are
+// required: a run that cannot load them must not fall back to running the worker unwrapped or git unscrubbed.
+let sandboxLib;
+let scrubbedGitEnv;
+let isListedWorktree; // the worktree check (review of #433, M8): never by existence; see git-env.mjs
+let movedWorktrees;
+try {
+	sandboxLib = await import(pathToFileURL(join(SCRIPT_DIR, 'workers', '_sandbox.mjs')).href);
+	({ scrubbedGitEnv, isListedWorktree, movedWorktrees } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
+} catch (e) {
+	unavailable(`could not load workers/_sandbox.mjs or ../lib/git-env.mjs beside worker-run.mjs: ${e?.message || e}`, 'The installer ships both; re-run install.');
+}
+// Every git call of worker-run's own runs with these (see gitRaw below).
+const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+const gitEnv = scrubbedGitEnv(process.env);
+
 
 // ---------------------------------------------------------------------------
 // Adapter + config loading. Adapters live beside this script; providers.json
@@ -145,7 +166,7 @@ if (flag('check')) {
 // nothing downstream means anything.
 // ---------------------------------------------------------------------------
 
-const packageDir = resolve(arg('package') ?? unavailable('--package is required.', 'Build one with worker-package.mjs first.'));
+let packageDir = resolve(arg('package') ?? unavailable('--package is required.', 'Build one with worker-package.mjs first.'));
 const manifestPath = join(packageDir, 'manifest.json');
 if (!existsSync(manifestPath)) {
 	unavailable(`no manifest.json in ${packageDir}.`, 'Build the package with worker-package.mjs.');
@@ -162,7 +183,84 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 	unavailable(`manifest role "${role}" is not a known role.`, 'Rebuild the package with a valid --role.');
 }
 const provider = arg('provider', manifest.provider);
-const worktree = resolve(manifest.worktree);
+let worktree = resolve(manifest.worktree); // moved after a wrapped run (relocate())
+// A wrapped run moves the worktree to <worktree>.run-<random> and records where in the package's worktree.json
+// (relocate()). A later run of the same package follows that record whenever git lists its `to` as a worktree, whether
+// or not something exists at the old path (review of #433, round 4, M8). The profile now denies the worktree path
+// itself, so a process the worker left behind cannot recreate the old path; these checks are the second line. A `to` that is not a sibling of the old path is not one relocate() wrote. Without such a `to`, the old
+// path is used only if it is itself a worktree git lists (the operator recreated it there); otherwise the run is refused.
+{
+	const recordPath = join(packageDir, 'worktree.json');
+	let record = null;
+	try {
+		record = JSON.parse(readFileSync(recordPath, 'utf8'));
+	} catch {
+		/* no record: this package never ran in the sandbox */
+	}
+	const to = typeof record?.to === 'string' ? resolve(record.to) : null;
+	if (to && to.startsWith(`${worktree}.run-`) && isListedWorktree(to)) {
+		console.error(`worker-run: the package's worktree ${worktree} was moved by an earlier run; using ${to} (from ${recordPath}).`);
+		worktree = to;
+	} else {
+		// Not following a record: a path with a `<path>.run-*` sibling git lists is one worker-run moved away, so it is an
+		// old path by construction, whatever is at it now (review of #433, round 6). Then it must be a listed worktree.
+		const moved = movedWorktrees(worktree);
+		if (moved.length && isListedWorktree(worktree)) {
+			unavailable(
+				`the package's worktree ${worktree} is an old path: worker-run moved it after a sandboxed run to ${moved.join(', ')}, which git lists beside it, whatever is at ${worktree} now.`,
+				`Build a new package with --worktree ${moved[0]}. If you recreated ${worktree} on purpose, remove the moved worktree first (git worktree remove).`,
+			);
+		}
+		if (!isListedWorktree(worktree)) {
+			unavailable(
+				`the package's worktree ${worktree} is not a worktree git lists${existsSync(worktree) ? ' (something exists at that path, but git does not list it)' : ''}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}${record ? ` ${recordPath} names ${to ?? 'no path'}, which is not a worktree git lists beside it.` : ''}`,
+				moved.length ? 'Build a new package with --worktree set to the path on worker-run\'s "Next:" line.' : 'Check the package worktree.',
+			);
+		}
+	}
+}
+// A path under a worktree worker-run moved is inside the subpath rule of the profile of the run that moved it. Before
+// that profile denied the worktree path itself, a process the run left behind could recreate the old path and a package
+// in it (a verbatim copy passes --expect-package-hash), then rewrite whatever a later run wrote beside it (review of
+// #433, round 6, I9b). The root literal now stops that; as a second line, a package or --out under the manifest's
+// worktree when this run follows worktree.json, or under any path that has a `<path>.run-*` sibling git lists, is
+// refused, naming where it is now.
+const manifestWorktree = resolve(manifest.worktree);
+/** `p` with its nearest existing ancestor resolved by the OS (symlinks, and the case the volume stores), the rest kept. */
+function canon(p) {
+	const rest = [];
+	for (let cur = resolve(p); ; cur = dirname(cur)) {
+		try {
+			return join(realpathSync.native(cur), ...rest.reverse());
+		} catch {
+			if (dirname(cur) === cur) return resolve(p);
+			rest.push(basename(cur));
+		}
+	}
+}
+function underMovedPath(p) {
+	const within = (q, root) => q === root || q.startsWith(root + '/');
+	for (const abs of new Set([resolve(p), canon(p)])) {
+		for (const old of new Set([manifestWorktree, canon(manifestWorktree)])) {
+			if (worktree !== manifestWorktree && within(abs, old)) return { at: old, to: worktree, now: join(worktree, relative(old, abs)) };
+		}
+		for (let a = abs; ; a = dirname(a)) {
+			const moved = movedWorktrees(a);
+			if (moved.length) return { at: a, to: moved[0], now: join(moved[0], relative(a, abs)) };
+			if (dirname(a) === a) break;
+		}
+	}
+	return null;
+}
+{
+	const m = underMovedPath(packageDir);
+	if (m) {
+		unavailable(
+			`the package ${packageDir} is under ${m.at}, which worker-run moved after a sandboxed run (to ${m.to}). A process that run left behind can still write there, so the package may be its copy, and this run's outputs would land where it can reach them.`,
+			`Pass --package ${m.now} (the package moved with the worktree), or build a new package with --worktree ${m.to}.`,
+		);
+	}
+}
 const readOnly = role !== 'implement';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -306,16 +404,50 @@ const effort = arg('effort', manifest.effort || 'high');
 const timeoutSec = Number(manifest.timeout_sec || (providers.timeouts || {})[role] || 3600);
 
 // ---------------------------------------------------------------------------
+// The OS sandbox (engsys#367). anthropic, deepseek, copilot and agy/antigravity run a harness CLI with no sandbox of
+// its own (its tool deny-list is a prefix list, not a boundary), so worker-run wraps the adapter process in
+// sandbox-exec (macOS) or bwrap (Linux): writes only to the worktree, a private TMPDIR and the harness's own state
+// paths, and `<worktree>/.git`, the gitdir it names and the common dir read-only. codex and grok bring their own
+// sandbox and run as before. The marking comes from the built-in table for every provider it names, never from
+// config. A host with no wrapper refuses a worker that needs one, unless this run passes --allow-unsandboxed; such a
+// run is recorded as unsandboxed in the receipt and on stderr.
+// ---------------------------------------------------------------------------
+
+const sandboxKind = sandboxLib.sandboxOf(provider, pconf.sandbox);
+let wrapper = null;
+let runSandbox = 'provider';
+if (sandboxKind !== 'provider') {
+	wrapper = sandboxLib.detectWrapper();
+	if (wrapper) runSandbox = wrapper.kind;
+	else if (flag('allow-unsandboxed')) runSandbox = 'unsandboxed';
+	else {
+		const missing = process.platform === 'darwin'
+			? '/usr/bin/sandbox-exec'
+			: process.platform === 'linux'
+				? `accepted sandbox wrapper (${sandboxLib.bwrapNote('linux')})`
+				: `sandbox wrapper (there is none for ${process.platform})`;
+		unavailable(
+			`provider "${provider}" runs no sandbox of its own, and this host has no ${missing} to run it in.`,
+			'Route the run to codex or grok, or pass --allow-unsandboxed to run it without one; that run is recorded as unsandboxed.',
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Git guards — the diff must be attributable and the contract must match the
 // tree, or the run cannot mean what its verdict says.
 // ---------------------------------------------------------------------------
 
 const git = (...a) => gitRaw(...a).trim();
 /** `git` without the trim, for output whose leading whitespace means something (porcelain status). */
+// Every git call of worker-run's own runs with fsmonitor and hooks off and the scrubbed git environment (engsys#367): a
+// worker that sets core.fsmonitor or core.hooksPath in the repo config must get no command run by these calls, which
+// run as the operator, outside the worker's sandbox and its process group.
 function gitRaw(...a) {
 	try {
-		return execFileSync('git', ['-C', worktree, ...a], {
+		return execFileSync('git', [...GIT_HARDEN, '-C', worktree, ...a], {
 			encoding: 'utf8',
+			env: gitEnv,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 	} catch (err) {
@@ -435,7 +567,7 @@ function issueJsonHashes() {
 	}
 	return out;
 }
-const issueJsonBefore = issueJsonHashes();
+let issueJsonBefore = issueJsonHashes();
 
 const contractCheckPath = join(SCRIPT_DIR, '..', 'lib', 'contract-check.mjs');
 let checker = null;
@@ -503,9 +635,40 @@ if (checker) {
 // stop dispatching it — change who runs the step, not the volume.
 // ---------------------------------------------------------------------------
 
-const logPath = join(worktree, 'tmp', 'worker-dispatch.log.jsonl');
-if (!flag('force-provider') && existsSync(logPath)) {
-	const rows = readFileSync(logPath, 'utf8')
+// The dispatch log is in the worktree, where the worker writes, and worker-run reads and appends to it outside the
+// sandbox. A worker that replaces it (or tmp/) with a symlink, or hard-links it to a file of the operator's, must not
+// get worker-run to write a row there (a row holding `$(...)` appended to ~/.zshrc runs as the operator; review of
+// #433, I2). So tmp/ must be a real directory, and the log is opened with O_NOFOLLOW (and O_NONBLOCK, so a FIFO
+// there cannot hang worker-run) and used only when it is a regular file with one link. Anything else: the row is not
+// written and the log is not read.
+let logPath = join(worktree, 'tmp', 'worker-dispatch.log.jsonl');
+/** An fd for the dispatch log, or null when it is not safe to use. */
+function openLog(flags) {
+	try {
+		const dir = lstatSync(join(worktree, 'tmp'));
+		if (!dir.isDirectory()) return null;
+		const fd = openSync(logPath, flags | fsc.O_NOFOLLOW | fsc.O_NONBLOCK, 0o600);
+		const st = fstatSync(fd);
+		if (!st.isFile() || st.nlink !== 1) {
+			closeSync(fd);
+			return null;
+		}
+		return fd;
+	} catch {
+		return null;
+	}
+}
+function readLog() {
+	const fd = openLog(fsc.O_RDONLY);
+	if (fd === null) return '';
+	try {
+		return readFileSync(fd, 'utf8');
+	} finally {
+		closeSync(fd);
+	}
+}
+if (!flag('force-provider')) {
+	const rows = readLog()
 		.split('\n')
 		.filter(Boolean)
 		.map((l) => {
@@ -522,15 +685,41 @@ if (!flag('force-provider') && existsSync(logPath)) {
 }
 
 // ---------------------------------------------------------------------------
-// Invalidate output artifacts BEFORE anything else can fail. These paths are
-// deterministic per package, so a re-run that dies early (bad auth, no quota)
-// otherwise leaves the previous run's artifacts byte-for-byte intact — and
-// whoever posts "the transcript" posts a verdict about a run that did not happen.
+// Every run writes its transcript and final message into a directory of its own, <package>/run-<random>/, created
+// here with a name no earlier run used (review of #433, round 5, I9). A wrapped run's sandbox allows writes to its
+// two output files by path, so a process an earlier run left behind can still write the paths that run's profile
+// named. With fixed paths per package, a later run of the same package wrote its outputs to those same paths, and
+// such a process rewrote them before the later run read them. No run writes to a path an earlier run's profile named.
+// `--out <path>` gets a copy of the transcript once the run's outputs are out of the sandbox's reach (copyOut()); it
+// is never named in a profile. It is invalidated here, BEFORE anything else can fail: a re-run that dies early (bad
+// auth, no quota) must not leave an earlier run's transcript there, or whoever posts "the transcript" posts a verdict
+// about a run that did not happen.
 // ---------------------------------------------------------------------------
 
-const transcriptPath = resolve(arg('out', join(packageDir, 'transcript.txt')));
-const lastMessagePath = join(packageDir, 'last-message.txt');
-for (const p of [transcriptPath, lastMessagePath]) rmSync(p, { force: true });
+const outCopy = arg('out') === null ? null : resolve(arg('out'));
+if (outCopy) {
+	const real = sandboxLib.realish(outCopy);
+	const inside = (dir) => real === sandboxLib.realish(dir) || real.startsWith(sandboxLib.realish(dir) + '/');
+	if (inside(worktree) || inside(packageDir)) {
+		unavailable(
+			`--out ${outCopy} is inside the worktree or the package, which the worker (or a process an earlier run left behind) can write.`,
+			'Pass an --out path outside both, or leave --out off and read the transcript at the path worker-run prints.',
+		);
+	}
+	const m = underMovedPath(outCopy);
+	if (m) {
+		unavailable(
+			`--out ${outCopy} is under ${m.at}, which worker-run moved after a sandboxed run (to ${m.to}); a process that run left behind can still write there.`,
+			'Pass an --out path outside every worktree, or leave --out off and read the transcript at the path worker-run prints.',
+		);
+	}
+	rmSync(outCopy, { force: true });
+}
+let runDir = join(packageDir, `run-${randomBytes(8).toString('hex')}`);
+mkdirSync(runDir, { mode: 0o700 }); // fails if it exists: never an earlier run's directory
+let transcriptPath = join(runDir, 'transcript.txt');
+let lastMessagePath = join(runDir, 'last-message.txt');
+console.log(`worker-run: this run's outputs → ${runDir}/`);
 
 const adapter = await loadAdapter(provider);
 const probe = await adapter.check(pconf);
@@ -604,13 +793,23 @@ const frame = [
 
 console.log(`worker-run: role=${role} provider=${provider} model=${model} effort=${effort} package=${hash8}`);
 console.log(`worker-run: worktree=${worktree} head=${head.slice(0, 7)}${manifest.base ? ` base=${manifest.base}` : ''} issues=${issues.join(',')}`);
-writeFileSync(join(packageDir, 'frame.txt'), frame);
+console.log(`worker-run: sandbox=${runSandbox}`);
+if (runSandbox === 'unsandboxed') {
+	console.error(`worker-run: WARNING — provider "${provider}" runs UNSANDBOXED (--allow-unsandboxed, no wrapper on this host): the worker can write anything the operator can, its git dirs included.`);
+}
+// Written to a new file and renamed over frame.txt: a symlink or hard link a worker left there (an unwrapped worker can
+// reach the package directory) is replaced, never written through.
+{
+	const fresh = join(packageDir, `.frame.${process.pid}.${Date.now()}.tmp`);
+	writeFileSync(fresh, frame, { flag: 'wx' });
+	renameSync(fresh, join(packageDir, 'frame.txt'));
+}
 
 /**
  * Every file under this package and the worktree's other packages → Map(abs path → sha256), minus this run's own
  * outputs. A worker that rewrites a package (its own, for a retry, or another one) is tampering (review round 2, N2).
  */
-const packageAreaRoots = [...new Set([packageDir, join(worktree, 'tmp', 'worker-package')])];
+let packageAreaRoots = [...new Set([packageDir, join(worktree, 'tmp', 'worker-package')])];
 const runOutputs = new Set([transcriptPath, lastMessagePath, join(packageDir, 'frame.txt')]);
 function packageAreaHashes() {
 	const out = new Map();
@@ -636,7 +835,7 @@ function packageAreaHashes() {
 	for (const r of packageAreaRoots) walk(r);
 	return out;
 }
-const packageAreaBefore = packageAreaHashes();
+let packageAreaBefore = packageAreaHashes();
 
 // ---------------------------------------------------------------------------
 // Run the adapter.
@@ -644,9 +843,17 @@ const packageAreaBefore = packageAreaHashes();
 
 // Best-effort containment of the worker's processes (review round 3 N5 (c), round 4 F1, F2, N13). The adapter runs
 // in a child process that leads its own process group; what is contained is that group: the adapter, its CLI and
-// every process they start that stays in it. What is NOT contained: a process that leaves the group on purpose
-// (setsid, setpgid, a `detached` spawn, a double fork into a new session). Ending those is the provider sandbox's job
-// (worker-dispatch.md says so).
+// every process they start that stays in it. A process that leaves the group on purpose (setsid, setpgid, a
+// `detached` spawn, a double fork into a new session) is not in the group, and worker-run never signals a process it
+// cannot tie to itself for certain:
+//   - Under worker-run's own sandbox (the anthropic, deepseek, copilot and agy adapters), such a process stays in the
+//     sandbox, which lets it write only by path. After the run, before any check reads them, worker-run moves the
+//     worktree, the transcript and the final message to fresh paths the sandbox does not allow, and every later check
+//     and step uses the new paths (relocate(); review of #433, round 3, I6). It can still read, and use the network,
+//     until it exits.
+//   - codex and grok run in their own sandbox; such a process there is that sandbox's to end.
+//   - A run with --allow-unsandboxed has no sandbox, and nothing stops such a process.
+// (worker-dispatch.md says so.)
 //   - When the adapter host exits, the group gets a grace period (ENGSYS_WORKER_GRACE_SEC, default 5 s) to empty on
 //     its own, as an honest CLI's children do when it shuts them down. Only a process still alive after the grace
 //     period is "left behind": the group is then sent SIGTERM, then SIGKILL, and the run is refused (exit 2). An
@@ -689,8 +896,55 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function runContained(args) {
 	if (process.platform === 'win32') return { result: await adapter.run(args), leftover: false };
-	const child = spawn(process.execPath, ['--input-type=module', '-e', ADAPTER_HOST, pathToFileURL(adapterPath).href], {
+	// Under a wrapper the adapter host itself starts inside it, so the CLI and every process it starts are confined.
+	const hostCmd = [process.execPath, '--input-type=module', '-e', ADAPTER_HOST, pathToFileURL(adapterPath).href];
+	let cmd = hostCmd;
+	let env = process.env;
+	if (wrapper) {
+		privateTmp = mkdtempSync(join(sandboxLib.realish(tmpdir()), 'engsys-worker-'));
+		let plan;
+		try {
+			plan = sandboxLib.sandboxPlan({ worktree, gitDirs, tmpDir: privateTmp, outputs: [transcriptPath, lastMessagePath] });
+		} catch (e) {
+			removePrivateTmp();
+			unavailable(`the sandbox for provider "${provider}" could not be built: ${e?.message || e}`, 'Fix the path it names (neither the private TMPDIR nor an output file may overlap a git dir), then re-run.');
+		}
+		// bwrap binds files, so an output outside the worktree must exist before the run to be writable inside it.
+		if (wrapper.kind === 'bwrap') {
+			for (const o of [transcriptPath, lastMessagePath]) if (!existsSync(o)) writeFileSync(o, '');
+		}
+		// The harness gets a private config home inside privateTmp, seeded with credential files only, so the operator's
+		// live config is never writable from inside (review of #433, I1).
+		const homes = sandboxLib.privateHomes(provider, privateTmp, process.env);
+		for (const d of homes.dirs) mkdirSync(d, { recursive: true, mode: 0o700 });
+		for (const { from, to } of homes.seed) {
+			try {
+				if (lstatSync(from).isFile()) {
+					copyFileSync(from, to);
+					seeded.push(to);
+				}
+			} catch {
+				/* not there: the CLI logs in another way (the keychain, an env token) or not at all */
+			}
+		}
+		// The Keychain is closed inside the sandbox, so a wrapped CLI logs in only from the environment (or, for claude, a
+		// copied .credentials.json). Without one it cannot run: refuse before starting it (operator decisions on the review
+		// of #433). Only the variable names are printed, never a value; a blank value counts as missing.
+		const missingLogin = sandboxLib.credentialProblem(provider, process.env, seeded.length);
+		if (missingLogin) {
+			removePrivateTmp();
+			const names = missingLogin.vars.join(' or ');
+			unavailable(
+				`provider "${provider}" runs in the sandbox, where the Keychain is closed, and it has no login: ${names} is not set (or is blank)${missingLogin.fileCounts ? ', and no .credentials.json was found to copy' : ''}.`,
+				`Export ${names}${provider === 'anthropic' ? ' (`claude setup-token` makes an OAuth token)' : ''}, then re-run; or route the work to another provider.`,
+			);
+		}
+		cmd = sandboxLib.wrapCommand(wrapper, plan, hostCmd);
+		env = { ...process.env, TMPDIR: privateTmp, ...homes.env };
+	}
+	const child = spawn(cmd[0], cmd.slice(1), {
 		detached: true, // its own process group
+		env,
 		stdio: ['pipe', 'inherit', 'inherit', 'pipe'],
 	});
 	const watchdog = spawn(process.execPath, ['-e', WATCHDOG, String(child.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -752,24 +1006,171 @@ async function runContained(args) {
 	return { result, leftover, stuck: groupAlive(child.pid) };
 }
 
-const contained = await runContained({
-	frame,
-	worktree,
-	packageDir,
-	model,
-	effort,
-	role,
-	timeoutSec,
-	transcriptPath,
-	lastMessagePath,
-	providerConfig: pconf,
-});
+// The git layout before the run (engsys#367): `<worktree>/.git` (its type, inode, mode and content) and where git
+// says the gitdir and the common dir are. A worker that rewrites the `.git` file to point at a gitdir of its own (the
+// redirect probe) changes one of them, and the run is refused before worker-run runs any git again.
+let dotGit = join(worktree, '.git');
+function dotGitState() {
+	let st;
+	try {
+		st = lstatSync(dotGit);
+	} catch {
+		return 'missing';
+	}
+	const kind = st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
+	let content = '';
+	try {
+		content = kind === 'file' ? sha256(readFileSync(dotGit)) : kind === 'symlink' ? readlinkSync(dotGit) : '';
+	} catch {
+		content = '<unreadable>';
+	}
+	return JSON.stringify({ kind, dev: st.dev, ino: st.ino, mode: st.mode, content });
+}
+const gitDirsLine = () => git('rev-parse', '--git-dir', '--git-common-dir');
+// Ignored session config never shows in the diff, yet a session (or direnv) that later opens this worktree, or a
+// directory under it, would load it: a settings.local.json hook runs as the operator (review of #433). The patterns
+// match at any depth and in any letter case (macOS file systems ignore case, so `.CLAUDE/` is `.claude/`). A worker
+// that creates, changes or removes such a file is refused.
+// The project-level harness config engsys itself installs counts too (.agents hooks, copilot's and gemini's settings).
+const SESSION_CONFIG = [
+	'**/.claude/**', '**/.envrc', '**/CLAUDE.local.md', '**/.mcp.json',
+	'**/.agents/hooks.json', '**/.agents/hooks/**', '**/.github/copilot/settings.json', '**/.gemini/settings.json',
+].map((g) => `:(icase,glob)${g}`);
+function sessionConfigHashes() {
+	const out = new Map();
+	for (const rel of gitRaw('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...SESSION_CONFIG).split('\0').filter(Boolean)) {
+		const abs = join(worktree, rel);
+		try {
+			out.set(rel, lstatSync(abs).isSymbolicLink() ? `<symlink ${readlinkSync(abs)}>` : sha256(readFileSync(abs)));
+		} catch {
+			out.set(rel, '<unreadable>');
+		}
+	}
+	return out;
+}
+const dotGitBefore = dotGitState();
+// A wrapped run's worktree is moved after the run (relocate()), which `git worktree move` does for a linked worktree.
+// A main checkout cannot be moved without breaking every worktree linked to it.
+if (wrapper && JSON.parse(dotGitBefore === 'missing' ? '{}' : dotGitBefore).kind !== 'file') {
+	unavailable(
+		`provider "${provider}" runs in worker-run's sandbox, which moves the worktree after the run, and ${worktree} is not a linked worktree (its .git is not a file).`,
+		'Give the package a linked worktree (git worktree add), or route the work to codex or grok.',
+	);
+}
+const gitDirsBefore = gitDirsLine();
+const sessionConfigBefore = sessionConfigHashes();
+const gitDirs = gitDirsBefore.split('\n').map((d) => resolve(worktree, d.trim())).filter(Boolean);
+let privateTmp = null;
+let relocated = null; // where relocate() moved the worktree and the outputs
+const seeded = [];
+// Remove the private TMPDIR, copied credentials and all (review of #433, round 6, I10). A process the worker left behind
+// may still be running in the sandbox, which lets it rename anything inside the TMPDIR, so it can keep swapping a folder
+// there with a symlink to a folder outside (renamex_np RENAME_SWAP). Any cleanup by path inside the live TMPDIR, an rm
+// or a chmod, can then land on that outside folder: a stray that swapped its private config home with a symlink to
+// another home made worker-run delete that home's .credentials.json. So the TMPDIR is first renamed to a fresh name in
+// its parent, the system TMPDIR, which no profile allows. After that no path the stray can name reaches it, and an *at()
+// call on a descriptor it holds is checked against the new path and denied, so the tree is frozen. Only then is it
+// removed, whole, never a path inside it by name (a symlink frozen in place would still redirect such a path).
+// A worker can `chflags uchg` a file, `chmod` a directory or add a deny ACL so that a plain rm fails; those are undone
+// inside the renamed tree first, with nothing that follows a symlink. Anything left is named on stderr.
+function removePrivateTmp() {
+	if (!privateTmp) return;
+	const live = privateTmp;
+	privateTmp = null;
+	seeded.length = 0; // never removed by path: they go with the whole renamed tree
+	const darwin = process.platform === 'darwin';
+	const gone = join(dirname(live), `.${basename(live)}.gone-${randomBytes(6).toString('hex')}`);
+	const moveAway = () => {
+		try {
+			renameSync(live, gone);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	let away = moveAway();
+	if (!away && darwin) {
+		// The profile denies writes to the TMPDIR folder's own path (sandboxExecProfile), so no worker process can have put
+		// a flag or ACL on it, renamed or swapped it, or planted a symlink there; this is a second line only. Even so, both
+		// calls take -h, so they never act through a symlink.
+		spawnSync('/usr/bin/chflags', ['-h', 'nouchg,nouappnd', live], { stdio: 'ignore' });
+		spawnSync('/bin/chmod', ['-h', '-N', live], { stdio: 'ignore' });
+		away = moveAway();
+	}
+	if (!away) {
+		console.error(`worker-run: WARNING: could not move the private TMPDIR ${live} out of the sandbox's reach, so it was not removed (a copied credential may still be there). Remove it by hand once no process of the run is left.`);
+		return;
+	}
+	// Inside the renamed tree: flags and ACLs off every directory and regular file, whatever its link count (a hard-linked
+	// immutable credential copy must go too). Mode u+rwx only on directories and single-link files: a file the worker
+	// hard-linked in from the worktree shares its inode, and a mode change would carry over to the worktree's file.
+	// find never follows a symlink, -execdir runs each command beside its file, and chmod and chflags take -h, so nothing
+	// here follows one either. Directories are fixed as find reaches them, before it reads them.
+	const run = (sel, cmd, end) => spawnSync('/usr/bin/find', [gone, ...sel, '-execdir', ...cmd, '{}', end], { stdio: 'ignore' });
+	const h = darwin ? ['-h'] : [];
+	const unlock = () => {
+		// Twice: a flag inside a directory the worker made unreadable is reached only once its mode is back.
+		for (let i = 0; i < 2; i++) {
+			if (darwin) {
+				run(['-type', 'd'], ['/usr/bin/chflags', '-h', 'nouchg,nouappnd'], ';');
+				run(['-type', 'd'], ['/bin/chmod', '-h', '-N'], ';');
+				run(['-type', 'f'], ['/usr/bin/chflags', '-h', 'nouchg,nouappnd'], '+');
+				run(['-type', 'f'], ['/bin/chmod', '-h', '-N'], '+');
+			}
+			run(['-type', 'd'], ['/bin/chmod', ...h, 'u+rwx'], ';');
+			run(['-type', 'f', '-links', '1'], ['/bin/chmod', ...h, 'u+rwx'], '+');
+		}
+	};
+	const rm = () => {
+		try {
+			rmSync(gone, { recursive: true, force: true });
+		} catch {
+			/* checked below */
+		}
+		return !existsSync(gone);
+	};
+	if (!rm()) {
+		unlock();
+		rm();
+	}
+	if (existsSync(gone)) {
+		console.error(`worker-run: WARNING: could not remove ${gone} (the private TMPDIR, moved out of the sandbox's reach; a copied credential may still be there). Remove it by hand.`);
+	}
+}
+process.on('exit', removePrivateTmp);
+
+let contained;
+try {
+	contained = await runContained({
+		frame,
+		worktree,
+		packageDir,
+		model,
+		effort,
+		role,
+		timeoutSec,
+		transcriptPath,
+		lastMessagePath,
+		providerConfig: pconf,
+	});
+} finally {
+	removePrivateTmp();
+}
 const run = contained.result;
 
 function logRun(exit, extra = {}) {
 	try {
-		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, exit, ...extra };
-		appendFileSync(logPath, JSON.stringify(row) + '\n');
+		const row = { ts: new Date().toISOString(), run_id: manifest.run_id, provider, role, model, sandbox: runSandbox, exit, ...extra };
+		const fd = openLog(fsc.O_WRONLY | fsc.O_APPEND | fsc.O_CREAT);
+		if (fd === null) {
+			console.error(`worker-run: the dispatch log ${logPath} is not a regular file with one link (or tmp/ is not a directory); this run's row was not written.`);
+			return;
+		}
+		try {
+			writeSync(fd, JSON.stringify(row) + '\n');
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
 		/* the log is advisory; never let it change the exit path */
 	}
@@ -778,7 +1179,181 @@ function logRun(exit, extra = {}) {
 // unavailable() that also records the attempt, for everything after spawn.
 function unavailableLogged(what, remedy) {
 	logRun(2, { reason: what.slice(0, 160) });
+	if (relocated) console.error(`\nNext: the worktree is now ${relocated.to} (moved out of the sandbox's reach); reset or remove it there. ${relocated.from} is not read again.`);
 	unavailable(what, remedy);
+}
+
+// ---------------------------------------------------------------------------
+// After a wrapped run: move what worker-run reads out of the sandbox's reach (review of #433, round 3, I6).
+// A process the worker left behind outside its process group is still in the sandbox, which allows writes by path
+// only. Moving the worktree (`git worktree move`, run against the common dir the worker cannot write, hardened) and
+// the transcript and final message to fresh paths with a random suffix, which the profile does not name, leaves it
+// nothing it can write that worker-run or the conductor reads: a write by path to the new place is denied, and one to
+// the old place lands in a path nothing reads. An inode it reached before the move (a descriptor or mmap it holds, a
+// hard link it made elsewhere) moves with the tree, so every regular file under the new paths is then replaced with
+// an APFS clone: each old inode is left reachable only through what the stray holds, which nothing reads (review of
+// #433, round 4, I7 and I8; no lsof, whose escaped names misled an earlier pass). Clones share blocks,
+// so this is cheap and a sparse file stays sparse (M6). Where cloning fails (not APFS), the run is refused. Afterwards
+// every file must have one link. No process is signalled. The process can still read, and use the network, until it
+// exits.
+// ---------------------------------------------------------------------------
+function relocate() {
+	const rand = randomBytes(8).toString('hex');
+	const oldWt = worktree;
+	const newWt = `${oldWt}.run-${rand}`;
+	const common = gitDirs[1] || gitDirs[0];
+	try {
+		execFileSync('git', [...GIT_HARDEN, '--git-dir', common, 'worktree', 'move', oldWt, newWt], { env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+	} catch (e) {
+		unavailableLogged(
+			`the worktree could not be moved out of the sandbox's reach after the run: ${String(e?.stderr || e?.message || e).trim().slice(0, 300)}`,
+			'A process the worker left behind could still write it. Remove the worktree (git worktree remove --force), recreate it, and re-run.',
+		);
+	}
+	relocated = { from: oldWt, to: newWt }; // so that a refusal from here on names where the worktree is now
+	const rebase = (p) => (p === oldWt || p.startsWith(oldWt + '/') ? newWt + p.slice(oldWt.length) : p);
+	const rebaseKeys = (m) => new Map([...m].map(([k, v]) => [rebase(k), v]));
+	worktree = newWt;
+	dotGit = rebase(dotGit);
+	logPath = rebase(logPath);
+	packageDir = rebase(packageDir);
+	packageAreaRoots = packageAreaRoots.map(rebase);
+	packageAreaBefore = rebaseKeys(packageAreaBefore);
+	issueJsonBefore = rebaseKeys(issueJsonBefore);
+	// The run's own output directory moves with the worktree when the package is inside it, else to a fresh name
+	// beside itself.
+	const outRoots = [];
+	if (rebase(runDir) !== runDir) runDir = rebase(runDir);
+	else {
+		const to = join(dirname(runDir), `run-${rand}`);
+		renameSync(runDir, to);
+		runDir = to;
+		outRoots.push(to);
+	}
+	transcriptPath = join(runDir, basename(transcriptPath));
+	lastMessagePath = join(runDir, basename(lastMessagePath));
+	for (const p of [transcriptPath, lastMessagePath]) runOutputs.add(p);
+	runOutputs.add(join(packageDir, 'frame.txt'));
+	// Each root is cloned whole beside itself with `cp -c -R -p` (clonefile per file; symlinks copied as symlinks, not
+	// followed; hard links inside the tree become separate files; sockets are not copied), then swapped in by two
+	// renames. `cp -c` falls back to a full copy, without a word, off APFS and for any file it cannot clone on APFS.
+	// A copy is a fresh inode too, so the swap holds either way; only the cost changes (a sparse file is copied in full).
+	// The volume is checked first, so a whole tree off APFS is refused rather than copied. Node's own clone flag does
+	// not clone on macOS.
+	const roots = [newWt, ...outRoots];
+	const notApfs = roots.filter((r) => sandboxLib.volumeType(r) !== 'apfs');
+	if (notApfs.length) {
+		unavailableLogged(
+			`the moved worktree is not on APFS (${notApfs.join(', ')}), so its files cannot be replaced with clones, and a process the worker left behind could still write one through an inode it reached before the move.`,
+			'Keep worktrees for wrapped runs on an APFS volume, recreate this one, and re-run.',
+		);
+	}
+	for (const r of roots) {
+		const clone = `${r}.clone-${rand}`;
+		const old = `${r}.old-${rand}`;
+		// User flags a worker set (uchg, uappnd) would be copied onto the clones; it owns nothing else here.
+		spawnSync('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', r], { stdio: 'ignore' });
+		const cp = spawnSync('/bin/cp', ['-c', '-R', '-p', r, clone], { encoding: 'utf8' });
+		if (cp.status !== 0) {
+			// The partial clone is worker-run's own; remove it, or name it.
+			spawnSync('/bin/chmod', ['-R', 'u+rwx', clone], { stdio: 'ignore' });
+			try {
+				rmSync(clone, { recursive: true, force: true });
+			} catch {
+				/* named below */
+			}
+			unavailableLogged(
+				`${r} could not be replaced with a clone (cp -c: ${String(cp.stderr || cp.error?.message || cp.status).trim().slice(0, 300)}); a process the worker left behind could still write a file there through an inode it reached before the move.${existsSync(clone) ? ` The partial clone ${clone} could not be removed; remove it by hand.` : ''}`,
+				'Remove the worktree, recreate it, and re-run.',
+			);
+		}
+		renameSync(r, old);
+		renameSync(clone, r);
+		spawnSync('/bin/chmod', ['-R', 'u+rwx', old], { stdio: 'ignore' });
+		try {
+			rmSync(old, { recursive: true, force: true });
+		} catch {
+			console.error(`worker-run: WARNING: could not remove ${old} (the tree as it was before the clone pass; nothing reads it). Remove it by hand.`);
+		}
+	}
+	const files = [];
+	const walk = (dir) => {
+		for (const e of readdirSync(dir, { withFileTypes: true })) {
+			const abs = join(dir, e.name);
+			if (e.isDirectory()) walk(abs);
+			else if (e.isFile()) files.push(abs);
+		}
+	};
+	for (const r of roots) walk(r);
+	const linked = files.filter((f) => {
+		try {
+			return lstatSync(f).nlink !== 1;
+		} catch {
+			return true;
+		}
+	});
+	if (linked.length) {
+		unavailableLogged(
+			`after the clone pass, ${linked.length} file(s) under the moved paths still have another link or are gone: ${linked.slice(0, 3).map((f) => JSON.stringify(f)).join(', ')}.`,
+			'Remove the worktree, recreate it, and re-run.',
+		);
+	}
+	relocated = { from: oldWt, to: newWt, transcript: transcriptPath, last_message: lastMessagePath, cloned: files.length };
+	console.log(`worker-run: moved out of the sandbox's reach: worktree → ${newWt}`);
+	console.log(`worker-run: moved out of the sandbox's reach: transcript → ${transcriptPath}`);
+	console.log(`worker-run: moved out of the sandbox's reach: final msg → ${lastMessagePath}`);
+	console.log(`worker-run: every file under the moved paths was replaced with a clone (${files.length} file(s)), so no inode reached before the move is read.`);
+	// The package points at the new place too: a later run of this package, and the conductor, read it.
+	writeFileSync(join(packageDir, 'worktree.json'), JSON.stringify(relocated, null, 2) + '\n');
+	runOutputs.add(join(packageDir, 'worktree.json'));
+	packageAreaBefore.delete(join(packageDir, 'worktree.json')); // an earlier run's record, now rewritten by this one
+}
+
+/**
+ * `--out`: a copy of the transcript, made once the run's outputs are out of the sandbox's reach (after relocate() for
+ * a wrapped run). Written to a fresh file and renamed into place, so a link or symlink left at the path is replaced,
+ * never written through.
+ */
+function copyOut() {
+	if (!outCopy) return;
+	try {
+		const fresh = `${outCopy}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+		writeFileSync(fresh, existsSync(transcriptPath) ? readFileSync(transcriptPath) : '', { flag: 'wx' });
+		renameSync(fresh, outCopy);
+		console.log(`worker-run: transcript copied to --out ${outCopy}`);
+	} catch (e) {
+		console.error(`worker-run: WARNING: could not copy the transcript to --out ${outCopy}: ${e?.message || e}. It is at ${transcriptPath}.`);
+	}
+}
+
+// First, before any other check runs git: is the git layout the one the run started with?
+{
+	const dotGitAfter = dotGitState();
+	if (dotGitAfter !== dotGitBefore) {
+		unavailableLogged(
+			`the ${role} worker changed ${dotGit} during the run (before: ${dotGitBefore}, after: ${dotGitAfter}).`,
+			'A worker never writes the git layout: a rewritten .git can point every later git call at a gitdir the worker built. Remove the worktree, recreate it from the package head, and route the work elsewhere.',
+		);
+	}
+	const gitDirsAfter = gitDirsLine();
+	if (gitDirsAfter !== gitDirsBefore) {
+		unavailableLogged(
+			`the ${role} worker changed where git finds the repository (git-dir and common dir were ${JSON.stringify(gitDirsBefore)}, now ${JSON.stringify(gitDirsAfter)}).`,
+			'Remove the worktree, recreate it from the package head, and route the work elsewhere.',
+		);
+	}
+	if (wrapper) relocate();
+	copyOut();
+	const sessionConfigAfter = sessionConfigHashes();
+	const touched = [...new Set([...sessionConfigBefore.keys(), ...sessionConfigAfter.keys()])]
+		.filter((r) => sessionConfigBefore.get(r) !== sessionConfigAfter.get(r))
+		.sort();
+	if (touched.length) {
+		unavailableLogged(
+			`the ${role} worker created, changed or removed ignored session config the diff does not show: ${touched.slice(0, 5).join(', ')}${touched.length > 5 ? ` and ${touched.length - 5} more` : ''}.`,
+			'A session or direnv opened in this worktree would load it. Delete it (or reset the worktree), and never open a worker\'s worktree as a session.',
+		);
+	}
 }
 
 if (contained.leftover || contained.stuck) {
@@ -1064,11 +1639,16 @@ const exit = positive ? 0 : 1;
 logRun(exit, { outcome, tokens });
 
 console.log(`\nworker-run: ${role === 'review' ? 'VERDICT' : 'STATUS'}: ${outcome}${tokens ? `  (tokens=${tokens})` : ''}`);
-console.log(`worker-run: receipt   → package=${hash8} issues=${wantIssues.map((n) => `#${n}`).join(',')}${fields.hypotheses ? ` hypotheses=${fields.hypotheses}` : ''}`);
+console.log(`worker-run: receipt   → package=${hash8} issues=${wantIssues.map((n) => `#${n}`).join(',')}${fields.hypotheses ? ` hypotheses=${fields.hypotheses}` : ''} sandbox=${runSandbox}`);
 console.log(`worker-run: final msg → ${lastMessagePath}`);
 console.log(`worker-run: transcript → ${transcriptPath}`);
 if (role === 'implement' && exit === 0) {
 	console.log('\nworker-run: NOT verified. Run verify.md yourself, commit per issue with a');
 	console.log(`worker-run: \`Worker: ${provider}/${model}\` trailer, then review on ANOTHER family.`);
+}
+if (relocated) {
+	console.log(
+		`\nNext: work in ${relocated.to} (the worktree moved out of the sandbox's reach; ${relocated.from} is not read again): verify and commit there, and build the next package with --worktree ${relocated.to}.`,
+	);
 }
 process.exit(exit);

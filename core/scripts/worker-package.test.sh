@@ -226,7 +226,8 @@ mkdir -p "$T/wt/tmp" "$T/elsewhere/tmp"
 rec() { printf '{"number":244,"repo":"acme/widget","base":{"default_branch":"%s","sha":"%s"}}' "$2" "$SHA40" > "$1/tmp/issue-244.json"; }
 rec "$T/wt" evil; rec "$T/elsewhere" evil
 wpmain() { local n="$1" wt="$2"; shift 2; IC_STUB="$T/fx/$n.json" node .claude/scripts/worker-package.mjs --worktree "$wt" --repo acme/widget --issues "$n" "$@"; }
-base_of() { node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('$1/tmp/worker-package/$2/manifest.json','utf8')).base)" 2>/dev/null; }
+# Empty when no package was built (a refused run): `got="$(base_of …)"` must not end the script under set -e.
+base_of() { node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('$1/tmp/worker-package/$2/manifest.json','utf8')).base)" 2>/dev/null || true; }
 set +e; OUT="$(wpmain 244 "$T/wt" --role implement --provider test --run-id wt1 2>&1)"; rc=$?; set -e
 if [ "$rc" -eq 2 ] && grep -q 'no --base, and no start-gate record' <<<"$OUT" && [ ! -f "$T/wt/tmp/worker-package/wt1/manifest.json" ]; then
   say ok "#371: a record only in the worktree's tmp/ is ignored: NOT BUILT"

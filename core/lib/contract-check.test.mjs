@@ -1790,6 +1790,33 @@ describe('CT-IG-41: the bug spec\'s regression id must be in an added line of th
     }
   });
 
+  it('engsys#367: a core.fsmonitor or core.hooksPath the worker set in the repo config runs no command in the check\'s git calls', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'core/existing.test.mjs': 'one\n' });
+      const head = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      const marker = path.join(sb.dir, 'ran');
+      const hooks = path.join(sb.dir, 'hooks');
+      fs.mkdirSync(hooks);
+      for (const h of ['post-index-change', 'reference-transaction']) {
+        fs.writeFileSync(path.join(hooks, h), `#!/bin/sh\necho hook >> '${marker}'\n`, { mode: 0o755 });
+      }
+      gitC(sb.repo, ['config', 'core.fsmonitor', `sh -c 'echo fsmonitor >> "${marker}"; exit 1' --`]);
+      gitC(sb.repo, ['config', 'core.hooksPath', hooks]);
+      fs.mkdirSync(path.join(sb.repo, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, 'core', 'fix.test.mjs'), '// CT-FOO-01\n');
+      fs.appendFileSync(path.join(sb.repo, 'core', 'existing.test.mjs'), 'two\n');
+      const r = verifyContract({
+        repoRoot: sb.repo, issueContracts: [bugContract().contract], changedFiles: ['core/fix.test.mjs', 'core/existing.test.mjs'], checkTestIds: false,
+        specSource: { kind: 'git', root: sb.repo, ref: head }, headSource: { kind: 'fs', root: sb.repo },
+      });
+      assert.equal(r.ok, true, JSON.stringify(r.errors));
+      assert.equal(fs.existsSync(marker), false, 'the git diff and ls-files of the check ran the worker\'s fsmonitor or hooks');
+    } finally {
+      sb.done();
+    }
+  });
+
   it('CT-IG-41: with no diff to read the rule fails closed; a caller that turned test-id checks off gets a warning instead', () => {
     const snap = { kind: 'snapshot', files: {} };
     const base = { issueContracts: [bugContract().contract], changedFiles: ['core/fix.test.mjs'], phase: 'pr', specSource: snap, headSource: snap };

@@ -68,6 +68,59 @@ if (!['implement', 'review', 'critique', 'investigate'].includes(role)) {
 }
 const provider = arg('provider') ?? fatal('--provider is required.', 'codex | deepseek | grok | anthropic');
 const worktree = resolve(arg('worktree', process.cwd()));
+// After a run in its sandbox, worker-run moves the worktree to <worktree>.run-<random> (engsys#367) and prints the new
+// path. A package built for the old path would be built for nothing: name where it went instead of guessing. The test
+// is whether git lists the path as a worktree, never whether the path exists (review of #433, round 4, M8): something
+// at the old path that is not the worktree would let git find whatever repository encloses it. The sandbox profile
+// also denies the worktree path itself, so a process the worker left behind cannot recreate it.
+let isListedWorktree;
+let movedWorktrees;
+let hermeticTop;
+let lockedGitEnv; // (base env) → the env for every git call here: location vars scrubbed, history locked (#442)
+// Every git call of worker-package's own runs with fsmonitor and hooks off (engsys#367) and the history lock: no replace
+// refs, grafts, shallow file or commit-graph (#442). The worktree is one a worker may have written.
+const GIT_HARDEN = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+try {
+	let scrubbedGitEnv;
+	let historyLockedEnv;
+	({ isListedWorktree, movedWorktrees, scrubbedGitEnv, historyLockedEnv } = await import(pathToFileURL(join(SCRIPT_DIR, '..', 'lib', 'git-env.mjs')).href));
+	lockedGitEnv = (base) => historyLockedEnv(scrubbedGitEnv(base));
+	hermeticTop = (p) => {
+		try {
+			return execFileSync('git', [...GIT_HARDEN, '-C', p, 'rev-parse', '--show-toplevel'], {
+				encoding: 'utf8',
+				env: lockedGitEnv(process.env),
+				stdio: ['ignore', 'pipe', 'pipe'],
+			}).trim();
+		} catch {
+			return null;
+		}
+	};
+} catch (e) {
+	fatal(`could not load ../lib/git-env.mjs beside worker-package.mjs: ${e?.message || e}`, 'The installer ships it; re-run install.');
+}
+// A path with a `<path>.run-*` sibling git lists is one worker-run moved away: an old path by construction, whatever
+// is at it now (review of #433, round 6).
+{
+	const moved = movedWorktrees(worktree);
+	if (moved.length && isListedWorktree(worktree)) {
+		fatal(
+			`--worktree ${worktree} is an old path: worker-run moved it after a sandboxed run to ${moved.join(', ')}, which git lists beside it, whatever is at ${worktree} now.`,
+			`Pass --worktree ${moved[0]}. If you recreated ${worktree} on purpose, remove the moved worktree first (git worktree remove).`,
+		);
+	}
+}
+if (!isListedWorktree(worktree)) {
+	const moved = movedWorktrees(worktree);
+	// A subfolder of a listed worktree (the conductor ran this from one, with no --worktree): name the top.
+	const top = !moved.length && existsSync(worktree) ? hermeticTop(worktree) : null;
+	const inside = top && top !== worktree && isListedWorktree(top) && (worktree.startsWith(top + '/') || realpathSync.native(worktree).startsWith(realpathSync.native(top) + '/'));
+	if (inside) fatal(`--worktree ${worktree} is inside the worktree ${top}, not its top.`, `Pass --worktree ${top}, or run from there.`);
+	fatal(
+		`--worktree ${worktree} ${existsSync(worktree) ? 'is not a worktree git lists (something exists at that path, but it is not the top of a listed worktree)' : 'does not exist'}.${moved.length ? ` worker-run moved it after a sandboxed run: ${moved.join(', ')}.` : ''}`,
+		moved.length ? 'Pass the path worker-run printed on its "Next:" line as --worktree.' : 'Check --worktree: pass the top of a git worktree.',
+	);
+}
 let base = arg('base');
 const issues = (arg('issues', '') || '').split(',').map((s) => s.trim()).filter(Boolean);
 if (!issues.length) fatal('--issues is required.', 'Pass the issue numbers: --issues 244,250');
@@ -89,7 +142,7 @@ const timeoutSec = Number((providers.timeouts || {})[role] || 3600);
 
 const git = (...a) => {
 	try {
-		return execFileSync('git', ['-C', worktree, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+		return execFileSync('git', [...GIT_HARDEN, '-C', worktree, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: lockedGitEnv(process.env) }).trim();
 	} catch (err) {
 		fatal(`\`git ${a.join(' ')}\` failed: ${(err.stderr || err.message || '').toString().trim()}`, 'Check --worktree.');
 	}
@@ -172,7 +225,7 @@ if (base === null) {
 	for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']) delete gitEnv[k];
 	const here = (...a) => {
 		try {
-			return execFileSync('git', ['-C', process.cwd(), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv }).trim();
+			return execFileSync('git', [...GIT_HARDEN, '-C', process.cwd(), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: lockedGitEnv(gitEnv) }).trim();
 		} catch {
 			return null;
 		}

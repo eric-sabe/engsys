@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GIT_LOCATION_VARS, appendGitConfig, scrubbedGitEnv, hermeticGit, historyLockedEnv } from './git-env.mjs';
+import { GIT_LOCATION_VARS, appendGitConfig, scrubbedGitEnv, hermeticGit, historyLockedEnv, isListedWorktree, movedWorktrees } from './git-env.mjs';
 
 const mkTmp = (prefix) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -161,6 +161,113 @@ test('isolateConfig drops environment-scoped git config (e.g. an injected bot id
   assert.equal(env.PATH, '/usr/bin');
 });
 
+// engsys#367, review of #433 (M8): worker-run moves a sandboxed run's worktree away, and a process the worker left
+// behind can still write the old path outside .git. isListedWorktree must never go by existence.
+describe('isListedWorktree and movedWorktrees (engsys#367)', () => {
+  let root;
+  let repo;
+  let wt;
+  const g = (cwd, ...args) => hermeticGit(cwd, args, { isolateConfig: true });
+
+  beforeEach(() => {
+    root = mkTmp('listed-wt-');
+    repo = path.join(root, 'repo');
+    wt = path.join(root, 'wt');
+    fs.mkdirSync(repo);
+    g(repo, 'init', '-q');
+    g(repo, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'seed');
+    g(repo, 'worktree', 'add', '-q', '--detach', wt);
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  test('the main checkout and a linked worktree are listed; a subfolder and a missing path are not', () => {
+    assert.equal(isListedWorktree(repo), true);
+    assert.equal(isListedWorktree(wt), true);
+    fs.mkdirSync(path.join(wt, 'sub'));
+    assert.equal(isListedWorktree(path.join(wt, 'sub')), false);
+    assert.equal(isListedWorktree(path.join(root, 'nothing-here')), false);
+  });
+
+  test('a symlink to a listed worktree is not listed (shape b)', () => {
+    fs.symlinkSync(wt, path.join(root, 'link'));
+    assert.equal(isListedWorktree(path.join(root, 'link')), false);
+  });
+
+  test('after a move, a recreated old path is not listed, and movedWorktrees names only the listed sibling', () => {
+    const moved = `${wt}.run-0123456789abcdef`;
+    g(repo, 'worktree', 'move', wt, moved);
+    fs.mkdirSync(wt);
+    fs.writeFileSync(path.join(wt, 'README.md'), 'recreated by a stray\n');
+    assert.equal(isListedWorktree(wt), false);
+    fs.mkdirSync(`${wt}.run-decoy`); // a plain directory
+    fs.symlinkSync(moved, `${wt}.run-link`); // a symlink to the real one
+    assert.deepEqual(movedWorktrees(wt), [moved]);
+    // The old path spelled in another case finds it too, on a volume that ignores case (review of #433, round 6).
+    if (fs.existsSync(path.join(root, 'WT'))) assert.deepEqual(movedWorktrees(path.join(root, 'WT')), [moved]);
+  });
+
+  test('the old path in another case finds the moved worktree under a parent with no ASCII letters', (t) => {
+    if (!fs.existsSync(path.join(root, 'WT'))) return t.skip('case-sensitive volume');
+    for (const parent of ['42', '名前', 'ÄÖÜ']) {
+      const dir = path.join(root, parent);
+      fs.mkdirSync(dir);
+      const moved = path.join(dir, 'wt.run-0123456789abcdef');
+      g(repo, 'worktree', 'add', '-q', '--detach', moved);
+      assert.deepEqual(movedWorktrees(path.join(dir, 'WT')), [moved], parent);
+      assert.deepEqual(movedWorktrees(path.join(dir, 'wt')), [moved], parent);
+    }
+  });
+
+  test('an entry spelled in another case counts only when it is the same entry (lstat device and inode)', () => {
+    const moved = `${wt}.run-0123456789abcdef`;
+    g(repo, 'worktree', 'move', wt, moved);
+    const upper = path.join(root, 'WT.run-0123456789abcdef');
+    // As on a volume that keeps case apart: the name spelled as asked is another entry (or a symlink, seen by lstat).
+    const apart = (q) => (q === upper ? { dev: 1, ino: 1 } : fs.lstatSync(q));
+    assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: apart }), []);
+    // As on a volume that keeps case apart, with a symlink of that name pointing to the moved worktree: stat would see
+    // the worktree's own device and inode through it, lstat sees a symlink. Never counted.
+    const real = fs.lstatSync(moved);
+    const asLink = (q) => (q === upper ? { dev: real.dev, ino: real.ino, isSymbolicLink: () => true } : fs.lstatSync(q));
+    assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: asLink }), []);
+    // As on a volume that folds case: the same entry.
+    const folded = (q) => fs.lstatSync(q === upper ? moved : q);
+    assert.deepEqual(movedWorktrees(path.join(root, 'WT'), { lstat: folded }), [moved]);
+    // The name spelled exactly needs no lookup.
+    assert.deepEqual(movedWorktrees(wt, { lstat: apart }), [moved]);
+  });
+
+  test('a bare-style repository a stray builds at the old path, with no .git, is not listed (shape a)', () => {
+    const moved = `${wt}.run-0123456789abcdef`;
+    g(repo, 'worktree', 'move', wt, moved);
+    const common = path.join(repo, '.git');
+    const head = g(repo, 'rev-parse', 'HEAD').trim();
+    fs.mkdirSync(path.join(wt, 'objects', 'info'), { recursive: true });
+    fs.mkdirSync(path.join(wt, 'refs', 'heads'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'objects', 'info', 'alternates'), path.join(common, 'objects') + '\n');
+    fs.writeFileSync(path.join(wt, 'HEAD'), head + '\n');
+    fs.writeFileSync(path.join(wt, 'config'), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ${wt}\n`);
+    // git does take the folder as its own git dir and as the top of its own worktree, so only the .git rule stops it.
+    assert.equal(g(wt, 'rev-parse', '--path-format=absolute', '--show-toplevel').trim(), fs.realpathSync.native(wt));
+    assert.equal(isListedWorktree(wt), false);
+  });
+
+  test('a path that differs only in case is listed on a case-insensitive volume', (t) => {
+    const upper = path.join(root, 'WT');
+    if (!fs.existsSync(upper)) return t.skip('case-sensitive volume');
+    assert.equal(isListedWorktree(upper), true);
+  });
+
+  test('a prunable entry, or a toplevel that is not the path, is not listed (git replaced through opts.run)', () => {
+    const real = fs.realpathSync.native(wt);
+    const run = (topOut, listOut) => (args) => (args.includes('rev-parse') ? topOut : listOut);
+    const common = path.join(fs.realpathSync.native(repo), '.git');
+    assert.equal(isListedWorktree(wt, { run: run(`${real}\n${common}\n`, `worktree ${real}\nHEAD 0\ndetached\n`) }), true);
+    assert.equal(isListedWorktree(wt, { run: run(`${real}\n${common}\n`, `worktree ${real}\nHEAD 0\ndetached\nprunable gitdir file points to non-existent location\n`) }), false);
+    assert.equal(isListedWorktree(wt, { run: run(`${root}\n${common}\n`, `worktree ${real}\nHEAD 0\ndetached\n`) }), false);
+    assert.equal(isListedWorktree(wt, { run: run(`${real}\n${common}\n`, `worktree ${root}\nHEAD 0\ndetached\n`) }), false);
+  });
+});
 // engsys#371 review round 2 N1: every gate that reads history from a worker-writable repository turns off replace refs,
 // grafts and the commit-graph, through the one helper, and keeps the session's own GIT_CONFIG_* entries.
 test('historyLockedEnv: no replace refs, no grafts, core.commitGraph=false appended after inherited config', () => {

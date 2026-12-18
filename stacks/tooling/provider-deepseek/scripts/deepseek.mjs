@@ -20,7 +20,9 @@ const BASE_URL = 'https://api.deepseek.com/anthropic';
 // From scratch, not filtered: an allowlist misses new sensitive vars safely,
 // a blocklist misses them dangerously.
 function childEnv(model) {
-	const keep = ['PATH', 'HOME', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM'];
+	// CLAUDE_CONFIG_DIR: the private config home worker-run's sandbox gives the CLI (engsys#367); without it the CLI
+	// would reach for ~/.claude, which the sandbox does not let it write.
+	const keep = ['PATH', 'HOME', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'CLAUDE_CONFIG_DIR'];
 	const env = {};
 	for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
 	env.ANTHROPIC_BASE_URL = BASE_URL;
