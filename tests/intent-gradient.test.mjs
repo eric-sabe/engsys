@@ -1371,10 +1371,26 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     assert.ok(rule('pull_request'), 'a pull request is required');
     assert.deepEqual(rule('pull_request').parameters.required_reviewers.map((r) => [r.file_patterns, r.reviewer.type]), [[['.github/**'], 'Team']]);
     assert.deepEqual(rule('required_status_checks').parameters.required_status_checks, [{ context: 'contained-branch-guard', integration_id: 15368 }]);
+    // #493: the push ruleset is the block's second JSON block, with the operators team as its only bypass and no conditions.
+    const blocks = [...block.matchAll(/```json\n([\s\S]*?)\n```/g)];
+    assert.equal(blocks.length, 2, 'the branch ruleset and the push ruleset are given as JSON');
+    const push = JSON.parse(blocks[1][1].replace('OPERATORS_TEAM_ID', '1'));
+    assert.equal(push.target, 'push');
+    assert.equal(push.enforcement, 'active');
+    assert.equal(push.conditions, undefined, 'a push ruleset has no conditions');
+    assert.deepEqual(push.bypass_actors, [{ actor_id: 1, actor_type: 'Team', bypass_mode: 'always' }]);
+    assert.deepEqual(push.rules, [
+      { type: 'file_path_restriction', parameters: { restricted_file_paths: ['.github/workflows/**/*', '.github/actions/**/*'] } },
+    ], 'one file_path_restriction rule for the workflows and local actions, with no ignored paths');
+    for (const need of ['The push ruleset, for a private or internal repository owned by an organization:',
+      'A push ruleset has no `conditions`', '`pull_request` applies only to branch rulesets',
+      'Fleet sessions must not run as a member of the operators team']) {
+      assert.ok(block.includes(need), `the upgrade block is missing ${need}`);
+    }
     for (const need of ['default_workflow_permissions=read', 'can_approve_pull_request_reviews=false', 'deployment branch policy is the default branch', 'OIDC',
       ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch', 'required-check-skip.yml.example',
       'only that the GitHub Actions app reported the context', '`checks: write`', '`file_path_restriction`', 'Neither of the settings below is available on every plan',
-      'push rulesets only for private and internal', '`statuses: write`', 'checks out with `persist-credentials: false`', 'only this one closes the gap',
+      'push rulesets only for private and internal repositories owned by an organization', '422 "Source only org-owned repos can have push rules"', '`statuses: write`', 'checks out with `persist-credentials: false`', 'only this one closes the gap',
       'when a check run and a status share a name, both must pass', 'may join an existing suite', '`$RUNNER_TEMP` that `.git/config`',
       'a commit\n  SHA, or a tag or branch they cannot push to', 'targets all branches', 'engsys is both, so neither setting applies',
       'tests/**/__snapshots__/**']) {
@@ -1399,7 +1415,7 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
       'REVIEW_REQUIRED', 'operators team', '.github/contained-branch-guard.allow', 'not run: no Merge Monster in the sandbox', 'deletes the writer\'s PAT',
       '4c. **The pin\'s limit', 'check-runs', 'file_path_restriction', '**Existing job.**', 'a file under `$RUNNER_TEMP` that\n      `.git/config` includes', '`$GITHUB_EVENT_PATH` (`.pull_request.head.sha`)', 'Then delete the push ruleset',
       'can satisfy it', 'may group such a check run into an existing suite', '`contents: read` and `checks: write`',
-      'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', 'not run: push rulesets need a private or internal repository on a plan that offers them',
+      'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', '`.github/workflows/.x.yml`', 'a free organization owned\nby the operator\'s account is enough to hold that team', 'not run: push rulesets need a private or internal repository owned by an organization, on a plan that offers them',
     ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });
