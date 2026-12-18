@@ -20,11 +20,12 @@ harness_capabilities() { printf 'claude_config_dir remote_control inbox_hook'; }
 #   not passed on; a level the family lacks leaves the id as it was, with a warning. A bare family name takes the
 #   level the same way.
 # - Any other id that ends in a level is passed as written, its --effort dropped with a warning. An id with no
-#   level, or no --model at all, keeps --effort as given, after the other flags.
+#   level keeps --effort as given, after the other flags. With no --model, agy runs the map's default family, so
+#   --effort max becomes xhigh when that family has xhigh and no max.
 harness_translate_flags() { # harness_translate_flags <claude-style flags> <session name>
   local raw="$1" session_name="${2:-}" out=() tok q=() has_rc=0 has_rc_name=0
   local models_file effort="" effort_used=0 prev="" tier id want fam lvls
-  local map_read=0 map_tiers="" map_levels="" m_line m_parts m_fam m_lv
+  local map_read=0 map_tiers="" map_levels="" map_default="" model_named=0 m_line m_parts m_fam m_lv
   models_file="$(dirname "${BASH_SOURCE[0]}")/antigravity-models.conf"
   if [ -f "$models_file" ]; then
     map_read=1
@@ -37,7 +38,10 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
       # shellcheck disable=SC2206 # the line holds only name characters and white space, so nothing globs
       m_parts=($m_line)
       [ "${#m_parts[@]}" -gt 0 ] || continue
-      if [ "${m_parts[0]}" = levels ]; then
+      if [ "${m_parts[0]}" = default ]; then
+        [ "${#m_parts[@]}" -eq 2 ] || { echo "error: $models_file: bad default line: $m_line" >&2; return 1; }
+        map_default="${m_parts[1]}"
+      elif [ "${m_parts[0]}" = levels ]; then
         [ "${#m_parts[@]}" -ge 3 ] || { echo "error: $models_file: bad levels line: $m_line" >&2; return 1; }
         map_levels+="${m_parts[*]:1}"$'\n'
       else
@@ -126,7 +130,7 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
               esac
             fi
           fi
-          [ -z "$id" ] || out+=(--model "$id")
+          [ -z "$id" ] || { out+=(--model "$id"); model_named=1; }
           shift
         fi ;;
       # ~ is spliced as a literal prefix, never by pattern substitution (an & in HOME, bash 5.2+)
@@ -139,6 +143,15 @@ harness_translate_flags() { # harness_translate_flags <claude-style flags> <sess
     esac
   done
   if [ -n "$effort" ] && [ "$effort_used" = 0 ]; then
+    # No --model: agy runs its default family (the map's default line), which may have no max level.
+    if [ "$model_named" = 0 ] && [ "$effort" = max ] && [ -n "$map_default" ]; then
+      while read -r m_fam m_lv; do
+        if [ "$m_fam" = "$map_default" ]; then
+          case " $m_lv " in *" max "*) ;; *" xhigh "*) effort=xhigh ;; esac
+          break
+        fi
+      done <<<"$map_levels"
+    fi
     out+=(--effort "$effort")
   fi
   if [ "${AGY_REMOTE_CONTROL:-0}" = 1 ] && [ "$has_rc" = 0 ]; then
