@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { PassThrough, Readable } from 'node:stream';
 import {
   HOOK_CONTEXT_CHAR_LIMIT,
   detectHarness,
@@ -13,6 +14,7 @@ import {
   normalizeHookInput,
   normalizeToolName,
   parseHookInput,
+  readHookPayload,
   resolvePluginRoot,
   splitAtHeadings,
   writeHookResult,
@@ -239,5 +241,23 @@ describe('splitAtHeadings and the hook output cap (#472)', () => {
     assert.deepEqual(splitAtHeadings(`intro\n${big}## S\n`, 20), ['intro\n', big, '## S\n']);
     assert.deepEqual(splitAtHeadings('', 100), []);
     assert.deepEqual(splitAtHeadings('no headings at all\n', 5), ['no headings at all\n']);
+  });
+});
+
+describe('readHookPayload (#482 review)', () => {
+  test('parses a JSON payload, and gives null for none, non-JSON, a terminal or a stream that never ends', async () => {
+    assert.deepEqual(await readHookPayload(Readable.from(['{"hook_event_name":', '"SessionStart"}'])), { hook_event_name: 'SessionStart' });
+    assert.equal(await readHookPayload(Readable.from([])), null);
+    assert.equal(await readHookPayload(Readable.from(['not json'])), null);
+    assert.equal(await readHookPayload(Readable.from(['"a string"'])), null);
+    const tty = Readable.from(['{"a":1}']);
+    tty.isTTY = true;
+    assert.equal(await readHookPayload(tty), null);
+    const open = new PassThrough();
+    open.write('{"partial":');
+    const started = Date.now();
+    assert.equal(await readHookPayload(open, { timeoutMs: 50 }), null);
+    assert.ok(Date.now() - started < 2000);
+    assert.ok(open.destroyed, 'the stream is closed so the process can exit');
   });
 });

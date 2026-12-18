@@ -22,6 +22,7 @@ import { pathToFileURL } from 'node:url';
 import {
   detectHarness,
   emitSessionStartContext,
+  readHookPayload,
   resolvePluginRoot,
   splitAtHeadings,
   writeHookResult,
@@ -49,8 +50,8 @@ export function conventionParts(text) {
   return parts.map((p, i) => partLabel(i + 1, parts.length) + p);
 }
 
-/** The plugin-view conventions, rendered for the harness and settings in `env`. Throws on a bad render. */
-export async function renderConventions(env = process.env) {
+/** The plugin-view conventions, rendered for `harness` and the settings in `env`. Throws on a bad render. */
+export async function renderConventions(env = process.env, harness = detectHarness(env)) {
   const root = resolvePluginRoot(env, import.meta.url);
   const tmpl = fs.readFileSync(path.join(root, 'templates', 'CLAUDE.md.tmpl'), 'utf8');
   const hasFleetPrime = fs.existsSync(path.join(root, 'commands', 'fleet-prime.md'));
@@ -96,7 +97,6 @@ export async function renderConventions(env = process.env) {
   t = t.replace(/\n<!--\s*\n\s*ENGSYS:PROJECT-FACTS region\.[\s\S]*$/, '\n'); // the project's CLAUDE.md is its facts
 
   if (/\{\{[A-Z_]+\}\}/.test(t)) throw new Error('unrendered template token'); // never inject a half-rendered template
-  const harness = detectHarness(env);
   const coAuthorByHarness = {
     claude: 'Co-Authored-By: Claude <noreply@anthropic.com>',
     copilot: 'Co-Authored-By: GitHub Copilot <noreply@github.com>',
@@ -133,8 +133,11 @@ export function selectOutput(text, argv, harness) {
 
 if (isMainEntry(import.meta.url)) {
   try {
-    const harness = detectHarness(process.env);
-    const out = selectOutput(await renderConventions(process.env), process.argv.slice(2), harness);
+    // The payload decides the harness (Claude Code sends snake_case `hook_event_name`, Copilot CLI
+    // camelCase), so a Copilot or Antigravity variable left in a Claude Code session's environment
+    // cannot turn the split off. With no payload, detectHarness falls back to the environment.
+    const harness = detectHarness(process.env, await readHookPayload(process.stdin));
+    const out = selectOutput(await renderConventions(process.env, harness), process.argv.slice(2), harness);
     if (out !== null) {
       writeHookResult(emitSessionStartContext(harness, out, { jsonMode: true }), { hook: 'engsys-context', event: 'SessionStart' });
     }

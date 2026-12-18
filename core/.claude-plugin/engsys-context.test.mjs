@@ -16,8 +16,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(ROOT, '.claude-plugin', 'engsys-context.mjs');
 const base = { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: ROOT };
 
-const context = (env, args = []) => {
-  const out = execFileSync(process.execPath, [HOOK, ...args], { env: { ...base, ...env }, encoding: 'utf8' });
+const context = (env, args = [], input = undefined) => {
+  const out = execFileSync(process.execPath, [HOOK, ...args], { env: { ...base, ...env }, encoding: 'utf8', input });
   if (out === '') return null;
   return out.trimStart().startsWith('{') ? JSON.parse(out).hookSpecificOutput.additionalContext : out;
 };
@@ -151,20 +151,20 @@ test('#453: the plugin conventions say a resume restores the conversation', () =
 // 2 KB preview. The hook splits the conventions at `## ` headings into CONTEXT_PARTS parts.
 
 // A plugin root with a long path (a deep plugin cache): the root path is part of the rendered text.
-const withLongRoot = (fn) => {
+const withLongRoot = async (fn) => {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-472-'));
   let root = top;
   for (let i = 0; root.length < 300; i++) root = path.join(root, `plugin-cache-segment-${i}-abcdefghijklmnopqrstuvwxyz`);
   fs.mkdirSync(root, { recursive: true });
   for (const d of ['templates', 'commands', 'lib']) fs.symlinkSync(path.join(ROOT, d), path.join(root, d));
-  try { return fn(root); } finally { fs.rmSync(top, { recursive: true, force: true }); }
+  try { return await fn(root); } finally { fs.rmSync(top, { recursive: true, force: true }); }
 };
 const stripLabel = (part) => part.replace(PART_LABEL_RE, '');
 
-test('#472: every part is within the measured cap, labelled k of n, and the parts join back to the full text', () => {
+test('#472: every part is within the measured cap, labelled k of n, and the parts join back to the full text', async () => {
   assert.equal(HOOK_CONTEXT_CHAR_LIMIT, 10_000);
   assert.ok(PART_BUDGET <= HOOK_CONTEXT_CHAR_LIMIT);
-  withLongRoot((root) => {
+  await withLongRoot((root) => {
     const env = { ...ET, CLAUDE_PLUGIN_ROOT: root };
     const full = context(env);
     assert.ok(full.includes(root), 'the long root is in the text');
@@ -190,6 +190,9 @@ test('#472: every part is within the measured cap, labelled k of n, and the part
 test('#472: the render fits the wired parts, and no one section exceeds the part budget', async () => {
   await withLongRoot(async (root) => {
     const full = await renderConventions({ ...base, ...ET, CLAUDE_PLUGIN_ROOT: root });
+    assert.ok(full.includes(root), 'the long root is in the text');
+    assert.match(full, /Show dates and times to the operator/, 'the render finished before the root was removed');
+    assert.match(full, /Host toolchain:/);
     const room = PART_BUDGET - LABEL_RESERVE;
     for (const section of splitAtHeadings(full, 0)) {
       assert.ok(section.length <= room, `section "${section.split('\n')[0]}" is ${section.length} characters, over ${room}`);
@@ -236,4 +239,44 @@ test('#472: fail-open: a bad --part value or a missing template prints nothing a
   try {
     for (const args of [[], ['--part', '1']]) assert.equal(context({ CLAUDE_PLUGIN_ROOT: empty }, args), null, JSON.stringify(args));
   } finally { fs.rmSync(empty, { recursive: true, force: true }); }
+});
+
+// Review of #482: a Copilot or Antigravity variable in a Claude Code session's environment must not
+// turn the split off. The hook's stdin payload names the harness; the environment is the fallback.
+const CLAUDE_PAYLOAD = JSON.stringify({ session_id: 's', hook_event_name: 'SessionStart', source: 'startup' });
+const COPILOT_PAYLOAD = JSON.stringify({ sessionId: 's', hookEventName: 'sessionStart' });
+
+test('#472: a Claude Code payload keeps the split when Copilot or Antigravity variables are set', () => {
+  for (const stray of [{ COPILOT_HOME: '/tmp/x' }, { GITHUB_COPILOT_CLI: '1' }, { COPILOT_PLUGIN_ROOT: ROOT }, { ANTIGRAVITY_SESSION: '1' }]) {
+    const label = JSON.stringify(stray);
+    const p1 = context(stray, ['--part', '1'], CLAUDE_PAYLOAD);
+    const p2 = context(stray, ['--part', '2'], CLAUDE_PAYLOAD);
+    assert.match(p1, PART_LABEL_RE, label);
+    assert.ok(p1.length <= PART_BUDGET, `${label}: part 1 is ${p1.length} characters`);
+    assert.match(p2 ?? '', PART_LABEL_RE, `${label}: part 2 is printed`);
+    assert.match(p1, /Co-Authored-By: Claude <noreply@anthropic\.com>/, `${label}: the Claude trailer`);
+  }
+  // control: the same variable with no payload, or with a Copilot payload, gives Copilot's single output
+  assert.equal(context({ COPILOT_HOME: '/tmp/x' }, ['--part', '2']), null);
+  assert.equal(context({}, ['--part', '2'], COPILOT_PAYLOAD), null);
+  assert.ok(context({}, ['--part', '1'], COPILOT_PAYLOAD).length > PART_BUDGET);
+});
+
+// A stdin that stays open with nothing written must not hold the hook. The child runs in its own
+// process group, and only that group is signalled if the hook overruns.
+test('#472: a hook whose stdin stays open still prints its part and exits 0', async () => {
+  const child = spawn(process.execPath, [HOOK, '--part', '1'], { env: { ...base }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
+  const result = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is already gone */ }
+      resolve({ timedOut: true });
+    }, 10000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code }); });
+  });
+  child.stdin.destroy();
+  assert.ok(!result.timedOut, `the hook returned within 10 s (process group ${child.pid} was killed)`);
+  assert.equal(result.code, 0);
+  assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, PART_LABEL_RE);
 });
