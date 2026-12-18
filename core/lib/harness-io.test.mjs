@@ -193,9 +193,27 @@ describe('core/lib/harness-io.mjs', () => {
     assert.equal(denyCopilot.json.permissionDecision, 'deny');
     assert.equal(denyCopilot.json.hookSpecificOutput.permissionDecision, 'deny');
 
+    // engsys#520: agy blocks only on exit 0 with JSON on stdout; a non-zero exit fails open.
     const denyAgy = emitPreToolDeny('antigravity', 'fenced only');
-    assert.equal(denyAgy.exitCode, 2);
-    assert.equal(denyAgy.stderr, 'fenced only');
+    assert.equal(denyAgy.exitCode, 0);
+    assert.deepEqual(denyAgy.json, { decision: 'deny', reason: 'fenced only' });
+    assert.equal(denyAgy.stderr, undefined);
+
+    const allowAgy = emitPreToolAllowWithContext('antigravity', 'lesson A', { prompt: 'x' });
+    assert.equal(allowAgy.exitCode, 0);
+    assert.deepEqual(allowAgy.json, { decision: 'allow' });
+
+    const postAgy = emitPostToolContext('antigravity', 'inbox msg');
+    assert.equal(postAgy.exitCode, 0);
+    assert.deepEqual(postAgy.json, {}, 'agy PostToolUse takes {} (overwriteResult would replace the result)');
+
+    const stopAgy = emitStopBlock('antigravity', 'incomplete work');
+    assert.equal(stopAgy.exitCode, 0);
+    assert.deepEqual(stopAgy.json, { decision: 'continue', reason: 'incomplete work' });
+
+    const stopClaude = emitStopBlock('claude', 'incomplete work');
+    assert.equal(stopClaude.exitCode, 2);
+    assert.equal(stopClaude.stderr, 'incomplete work');
 
     const allowCtx = emitPreToolAllowWithContext('claude', 'lesson A', { prompt: 'x' });
     assert.equal(allowCtx.json.permissionDecision, 'allow');
@@ -220,9 +238,17 @@ describe('core/lib/harness-io.mjs', () => {
       stdout: { write: (s) => { outStr += s; } },
       stderr: { write: (s) => { errStr += s; } },
     });
-    assert.equal(code, 2);
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(outStr), { decision: 'deny', reason: 'fenced only' });
+    assert.equal(errStr, '');
+
+    outStr = ''; errStr = '';
+    assert.equal(writeHookResult(stopClaude, {
+      stdout: { write: (s) => { outStr += s; } },
+      stderr: { write: (s) => { errStr += s; } },
+    }), 2);
     assert.equal(outStr, '');
-    assert.equal(errStr, 'fenced only\n');
+    assert.equal(errStr, 'incomplete work\n');
   });
 });
 

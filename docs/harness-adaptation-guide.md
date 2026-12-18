@@ -66,7 +66,7 @@ injects text only when there is something new. The rest have no Antigravity equi
 | `SubagentStop`, `Stop`: `handback-guard.mjs` | Not rendered: Antigravity has no `SubagentStop` event, and the `Stop` half acts only on hand-backs that half recorded. |
 | `SessionStart` `compact`, `clear\|resume`: the re-ground scripts | Not rendered: Antigravity's `SessionStart` carries no source to match, and it loads `GEMINI.md` and `AGENTS.md` as rules in every session. |
 
-So no engsys `PreToolUse` or `Stop` guard runs under Antigravity today. Antigravity sessions have no handback guard, no singleton write fence and no post-edit reminders. Wiring a guard for Antigravity also needs `core/lib/harness-io.mjs` to answer in Antigravity's blocking shape (#520).
+So no engsys `PreToolUse` or `Stop` guard runs under Antigravity today. Antigravity sessions have no handback guard, no singleton write fence and no post-edit reminders. `core/lib/harness-io.mjs` gives each of its emitters Antigravity's documented output (#520): `{"decision": "deny"}` for a `PreToolUse` deny and `{"decision": "continue"}` to block a stop, both on exit 0, since a non-zero exit fails open; `{"decision": "allow"}` and `{}` where Claude Code would add context, which Antigravity's tool events cannot carry. Wiring a guard for Antigravity also needs a decision the operator has not made: a workspace hook fails open on any error (a crash, a timeout, malformed output), while Antigravity's organization-required hooks fail closed.
 
 `lib/render.js` (`renderAntigravityHooksJson`) writes `.agents/hooks.json` in Antigravity's schema: one named hook per
 script (`engsys-fleet-inbox`, `engsys-weather-check`), flat handler lists for `SessionStart` and `PreInvocation`, and

@@ -344,11 +344,12 @@ async function main() {
   const rawInput = JSON.parse(raw);
   const input = {
     ...rawInput,
-    session_id: rawInput.session_id ?? rawInput.sessionId,
+    session_id: rawInput.session_id ?? rawInput.sessionId ?? rawInput.conversationId,
     agent_id: rawInput.agent_id ?? rawInput.agentId,
     agent_type: rawInput.agent_type ?? rawInput.agentType,
     last_assistant_message: rawInput.last_assistant_message ?? rawInput.lastAssistantMessage,
-    stop_hook_active: rawInput.stop_hook_active ?? rawInput.stopHookActive,
+    // Antigravity's Stop payload says `continuationActive` once a Stop hook has kept the agent going this turn.
+    stop_hook_active: rawInput.stop_hook_active ?? rawInput.stopHookActive ?? rawInput.continuationActive,
   };
   if (process.env.ENGSYS_HANDBACK_DEBUG) { // opt-in: what the hook actually receives
     const { last_assistant_message: m, ...rest } = input;
@@ -371,23 +372,14 @@ async function main() {
   }
   const evName = mode === 'subagent' ? 'SubagentStop' : 'Stop';
   if (reason) {
+    // emitStopBlock gives each harness its blocking shape: exit 2 and stderr for Claude Code, a JSON block for
+    // Copilot CLI, {"decision": "continue"} for Antigravity, whose hooks fail open on a non-zero exit (engsys#520).
     const harness = detectHarness(process.env, rawInput);
-    if (harness === 'copilot') {
-      process.exitCode = writeHookResult(emitStopBlock('copilot', reason), {
-        hook: 'handback-guard',
-        event: evName,
-        detail: `${input.agent_type || mode}: ${reason.split('\n')[0]}`,
-      });
-    } else {
-      recordHookTelemetry({
-        hook: 'handback-guard',
-        event: evName,
-        decision: 'block',
-        detail: `${input.agent_type || mode}: ${reason.split('\n')[0]}`,
-      });
-      process.stderr.write(`${reason}\n`);
-      process.exitCode = 2; // block: the reason goes back to the model, which keeps working
-    }
+    process.exitCode = writeHookResult(emitStopBlock(harness, reason), {
+      hook: 'handback-guard',
+      event: evName,
+      detail: `${input.agent_type || mode}: ${reason.split('\n')[0]}`,
+    });
   } else {
     recordHookTelemetry({
       hook: 'handback-guard',

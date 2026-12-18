@@ -331,9 +331,11 @@ export function emitPreToolDeny(harness, reason) {
   const h = normalizeHarnessName(harness) || 'claude';
   const msg = String(reason ?? '');
   if (h === 'antigravity') {
+    // agy 1.6.0 (agy-customizations/docs/hooks.md): a workspace PreToolUse hook blocks only by exiting 0 with
+    // {"decision": "deny"} on stdout; a non-zero exit is logged and fails open, so the tool call would run (engsys#520).
     return {
-      stderr: msg,
-      exitCode: 2,
+      json: { decision: 'deny', reason: msg },
+      exitCode: 0,
     };
   }
   return {
@@ -357,8 +359,11 @@ export function emitPreToolAllowWithContext(harness, additionalContext, updatedI
   const h = normalizeHarnessName(harness) || 'claude';
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
+    // agy's PreToolUse output has no context field and parses stdout strictly as JSON, so plain text was dropped
+    // and logged as an error (engsys#520). The call is allowed; the context and any updatedInput (Claude Code's
+    // argument names, not agy's) do not reach agy. A PreInvocation hook can deliver context at the next model call.
     return {
-      stdout: ctx,
+      json: { decision: 'allow' },
       exitCode: 0,
     };
   }
@@ -384,8 +389,10 @@ export function emitPostToolContext(harness, additionalContext) {
   const h = normalizeHarnessName(harness) || 'claude';
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
+    // agy's PostToolUse output is {} or {"overwriteResult": ...}, which would replace the tool's result: it has no
+    // field that adds context (engsys#520). Return {} so the output parses; the context does not reach agy.
     return {
-      stdout: ctx,
+      json: {},
       exitCode: 0,
     };
   }
@@ -519,6 +526,16 @@ export function emitStopBlock(harness, reason) {
   const h = normalizeHarnessName(harness) || 'claude';
   const msg = String(reason ?? '');
   if (h === 'antigravity') {
+    // agy 1.6.0: a Stop hook keeps the agent going only with {"decision": "continue"} on stdout; a non-zero exit is
+    // logged and fails open (engsys#520). The caller must not block again while the payload's continuationActive is
+    // true, or the agent loops.
+    return {
+      json: { decision: 'continue', reason: msg },
+      exitCode: 0,
+    };
+  }
+  if (h === 'claude') {
+    // Claude Code: exit 2 with the reason on stderr, as handback-guard has blocked since #31.
     return {
       stderr: msg,
       exitCode: 2,
@@ -609,9 +626,9 @@ export function writeHookResult(result, { stdout = process.stdout, stderr = proc
     stdout.write(s);
     const j = result.json;
     inferredEvent = inferredEvent || j?.hookSpecificOutput?.hookEventName || null;
-    if (j?.permissionDecision === 'deny' || j?.hookSpecificOutput?.permissionDecision === 'deny') {
+    if (j?.permissionDecision === 'deny' || j?.hookSpecificOutput?.permissionDecision === 'deny' || j?.decision === 'deny') {
       decision = 'deny';
-    } else if (j?.decision === 'block') {
+    } else if (j?.decision === 'block' || j?.decision === 'continue') {
       decision = 'block';
     } else if (j?.additionalContext || j?.hookSpecificOutput?.additionalContext || j?.injectSteps?.length) {
       decision = 'context';
