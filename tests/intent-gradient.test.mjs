@@ -1756,6 +1756,9 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     assert.ok(step3.indexOf('- `7`:') < step3.indexOf('- anything else:'), 'before the catch-all');
     assert.match(step3, /Restore or remove the paths it names, log that, then run the checkpoint again/, 'a re-run after exit 6 logs the removal');
     assert.ok(text.includes('**Iterate.** One line in `## Decision log` and one in `## Log`, a checkpoint'), 'iterate\'s checkpoint carries a Log line');
+    assert.ok(text.includes('-m "spike(<slug>): final state"` (exit `7`: log first)'), 'Conclude names exit 7');
+    assert.ok(text.includes('1. A last checkpoint: its tip is the `final_sha` every step below reads. Exit `7` means uncommitted work with no new `## Log` line: log it, re-run.'), 'keep step 1 names exit 7');
+    assert.match(read('core/commands/prototype.md'), /log one line, overwrite `## Next step` and run\n\s+`node <engsys-root>\/scripts\/explore-checkpoint\.mjs <slug>`/, 'prototype.md logs a line at each checkpoint');
     const { EXIT } = await import('../core/scripts/explore-checkpoint.mjs');
     assert.equal(EXIT.LOG_UNCHANGED, 7);
   });

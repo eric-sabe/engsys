@@ -15,8 +15,9 @@
 //   2. stages everything in the worktree (`git add -A`). For a prototype (never a spike) it then regenerates the brief's
 //      shortcut ledger with proto-ledger.mjs, in-process, against a candidate commit of exactly that staged work (its
 //      tree on the current tip; no ref names it and it is never pushed): a near-miss or a bad brief stops the checkpoint
-//      here, before anything is committed (exit 5), and otherwise the regenerated brief is staged too. When something is
-//      staged, the spec's `## Log` must hold a line that the branch's last commit lacks: `## Log` and `## Next step` are
+//      here, before anything is committed (exit 5), and otherwise the regenerated brief is staged too. When `git add -A`
+//      staged work (the ledger's own rewrite does not count), the spec's `## Log` must hold a line that the branch's last
+//      commit lacks: `## Log` and `## Next step` are
 //      the resume point, so a checkpoint that records no line loses the history a resumed session needs (#495). With no
 //      new line it exits 7 before committing, the work still staged. Then it commits (the project's commit hooks included),
 //      unless nothing changed;
@@ -48,7 +49,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
+import { FENCE_RE, SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
 import { KINDS, configuredHooksDir, isEnvName, outwardSymlinks, pushError, runGit, worktreeFor } from './explore-start.mjs';
 import { FLEET_ID_RE, readSpecFile } from './land-spec.mjs';
@@ -223,7 +224,10 @@ async function regenerateLedger(ctx, { worktree, slug, rel, parent, msg }) {
 
 /**
  * The non-blank lines of a spec's `## Log` section: from the `## Log` heading to the next heading of level 1 or 2 outside
- * a code fence, past any frontmatter. A text with no such section has none.
+ * a code fence, past any frontmatter, or null when there is no `## Log` heading. A fence (spec-slice.mjs FENCE_RE) closes
+ * only on a line of the same character, at least as long, with nothing after it (CommonMark), so a ```` fence holding a
+ * ``` line does not hide what follows. spec-slice.mjs findSection still toggles on any ``` line; one shared parser for
+ * both is left for later.
  */
 export function logLines(text) {
   const lines = String(text ?? '').split(/\r?\n/);
@@ -233,27 +237,35 @@ export function logLines(text) {
     i = close === -1 ? 0 : close + 1;
   }
   const out = [];
-  let inFence = false;
+  let fence = null; // the opening run of ` or ~, while inside a fence
+  let found = false;
   let inLog = false;
   for (; i < lines.length; i++) {
     const l = lines[i];
-    if (/^ {0,3}(`{3,}|~{3,})/.test(l)) inFence = !inFence;
-    const h = inFence ? null : /^(#{1,6})\s+(.*?)\s*$/.exec(l);
-    if (h && h[1].length <= 2) {
-      if (inLog) break;
-      inLog = h[1].length === 2 && h[2] === 'Log';
-      continue;
+    const f = FENCE_RE.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+    } else {
+      const h = /^(#{1,6})\s+(.*?)\s*$/.exec(l);
+      if (h && h[1].length <= 2) {
+        if (inLog) break;
+        inLog = h[1].length === 2 && h[2] === 'Log';
+        found ||= inLog;
+        continue;
+      }
     }
     if (inLog && l.trim()) out.push(l.trimEnd());
   }
-  return out;
+  return found ? out : null;
 }
 
 /** The lines of `after` that `before` lacks, counting repeats (a multiset difference). */
 export function addedLines(before, after) {
   const left = new Map();
-  for (const l of before) left.set(l, (left.get(l) ?? 0) + 1);
-  return after.filter((l) => {
+  for (const l of before ?? []) left.set(l, (left.get(l) ?? 0) + 1);
+  return (after ?? []).filter((l) => {
     const n = left.get(l) ?? 0;
     if (n > 0) { left.set(l, n - 1); return false; }
     return true;
@@ -289,6 +301,21 @@ async function checkpoint(ctx, slug, message) {
   const isProto = kind.prefix === 'proto';
   const add = await runGit(['add', '-A'], { cwd: worktree, env: ctx.env });
   if (add.code !== 0) throw failed('git_failed', `git add -A: ${oneLine(add.stderr)}`);
+  // The resume record (#495): work that this checkpoint commits needs a `## Log` line the branch's last commit lacks. It is
+  // judged before the ledger runs: a ledger that only rewrites `removed (this checkpoint)` as the commit that removed the
+  // marker stages the brief on a clean worktree, and that rewrite is bookkeeping, not work.
+  const work = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
+  if (work.code !== 0 && work.code !== 1) throw failed('git_failed', `git diff --cached: ${oneLine(work.stderr)}`);
+  if (work.code === 1) {
+    const now = logLines(await blobText(worktree, ctx.env, `:${rel}`));
+    if (addedLines(logLines(await blobText(worktree, ctx.env, `HEAD:${rel}`)), now).length === 0) {
+      const at = (await runGit(['rev-parse', '--short=12', 'HEAD'], { cwd: worktree, env: ctx.env })).stdout.trim();
+      const what = now === null
+        ? `${rel} in ${worktree} has no ## Log section (a "## Log" heading outside a code fence). Restore it and append one line to it,`
+        : `${rel} in ${worktree} has no ## Log line that the branch's last commit (${at}) lacks. Append one line to ## Log,`;
+      throw new CheckpointError(EXIT.LOG_UNCHANGED, 'log_not_appended', `${what} \`<UTC time> tried X -> result -> next\` (the time from \`date -u +%H:%MZ\`), then re-run the checkpoint. Nothing was committed or pushed; the work stays staged.`);
+    }
+  }
   let ledgerTree = null;
   if (isProto) {
     const parent = await gitOut(worktree, ctx.env, ['rev-parse', '--verify', 'HEAD^{commit}'], `reading HEAD in ${worktree}`);
@@ -296,12 +323,6 @@ async function checkpoint(ctx, slug, message) {
   }
   const staged = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
   if (staged.code === 1) {
-    // The resume record (#495): a checkpoint that commits work must add a `## Log` line the branch's last commit lacks.
-    const added = addedLines(logLines(await blobText(worktree, ctx.env, `HEAD:${rel}`)), logLines(await blobText(worktree, ctx.env, `:${rel}`)));
-    if (added.length === 0) {
-      const at = (await runGit(['rev-parse', '--short=12', 'HEAD'], { cwd: worktree, env: ctx.env })).stdout.trim();
-      throw new CheckpointError(EXIT.LOG_UNCHANGED, 'log_not_appended', `${rel} in ${worktree} has no ## Log line that the branch's last commit (${at}) lacks. Append one line to ## Log, \`<UTC time> tried X -> result -> next\` (the time from \`date -u +%H:%MZ\`), then re-run the checkpoint. Nothing was committed or pushed; the work stays staged.`);
-    }
     const commit = await runGit(['commit', '-q', '-F', '-'], { cwd: worktree, env: ctx.env, input: `${msg}\n` });
     if (commit.code !== 0) throw failed('commit_failed', `git commit in ${worktree}: ${oneLine(commit.stderr, 600)}. The changes stay staged; fix what the hook reports and re-run.`);
     ctx.out.write(`committed ${branch}: ${oneLine(msg, 120)}\n`);

@@ -602,6 +602,33 @@ describe('#495: a checkpoint that commits work adds a ## Log line, or exits 7 be
     }, { tier: 'P' });
   });
 
+  test('#511 review: a prototype\'s last checkpoint on a clean worktree passes with no Log line: the ledger\'s rewrite of a removed row is not work', () => {
+    withSandbox((sb) => {
+      sb.write('src/a.ts', `// ${MK}(a): fake auth -> real OAuth\n`);
+      assert.equal(sb.run().code, 0, 'marker added, logged');
+      sb.write('src/a.ts', 'export const a = 1;\n');
+      assert.equal(sb.run().code, 0, 'marker removed, logged');
+      assert.match(sb.brief(), /removed \(this checkpoint\)/);
+      assert.equal(gitC(sb.wt, ['status', '--porcelain']).trim(), '', 'the worktree is clean');
+      const r = sb.run(['a', '-m', `${'pro'}to(a): final state`], { log: false }); // built from parts: a literal is a marker line (CT-IG-51)
+      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+      assert.doesNotMatch(sb.brief(), /removed \(this checkpoint\)/, 'the ledger names the commit that removed the marker');
+      assert.equal(gitC(sb.wt, ['status', '--porcelain']).trim(), '', 'nothing left staged');
+      assert.equal(sb.remote(), sb.local(), 'pushed');
+    }, { tier: 'P' });
+  });
+
+  test('#511 review: a spec whose ## Log heading is gone exits 7 saying so', () => {
+    withSandbox((sb) => {
+      const p = path.join(sb.wt, 'docs', 'specs', 'a.md');
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('## Log\n', '## Notes\n\n09:00Z tried x -> ok -> y\n'));
+      sb.write('src/a.ts', 'a\n');
+      const r = sb.run(['a'], { log: false });
+      assert.equal(r.code, 7, `${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, /has no ## Log section \(a "## Log" heading outside a code fence\)\. Restore it and append one line to it,/);
+    });
+  });
+
   test('#495: logLines reads only ## Log, past frontmatter, to the next level-1 or level-2 heading outside a fence', () => {
     const text = [
       '---', '## Log', 'title: x', '---', '# Spike', '## Logs', 'not this', '## Log', '', '09:00Z a', '### detail', '  indented  ',
@@ -609,8 +636,19 @@ describe('#495: a checkpoint that commits work adds a ## Log line, or exits 7 be
     ].join('\n');
     assert.deepEqual(logLines(text), ['09:00Z a', '### detail', '  indented', '```text', '## Next step', '```', '~~~', '# inside', '~~~', '09:10Z b']);
     assert.deepEqual(logLines('## Log \r\n\r\nx\r\n## Next step\r\n'), ['x']);
-    assert.deepEqual(logLines('## Next step\nx\n'), []);
-    assert.deepEqual(logLines(''), []);
+    assert.equal(logLines('## Next step\nx\n'), null, 'no ## Log section');
+    assert.equal(logLines(''), null);
+    assert.deepEqual(logLines('## Log\n'), [], 'an empty section');
+    // #511 review: a fence closes only on the same character, at least as long, with nothing after it.
+    const fenced = (open, inner, close) => ['# T', open, inner, close, '## Log', 'x', '## Next step', 'y'].join('\n');
+    assert.deepEqual(logLines(fenced('````md', '```', '````')), ['x'], 'a ```` fence holding a ``` line');
+    assert.deepEqual(logLines(fenced('~~~', '```', '~~~')), ['x'], 'a ~~~ fence holding a ``` line');
+    assert.deepEqual(logLines(fenced('```', '~~~', '```')), ['x'], 'a ``` fence holding a ~~~ line');
+    assert.equal(logLines(fenced('```', 'a', '```js')), null, 'a ``` line with an info string does not close: the Log heading is still inside');
+    assert.equal(logLines(fenced('````', 'a', '```')), null, 'a shorter run does not close');
+    assert.deepEqual(logLines(fenced('``` a`b', 'plain', '')), ['x'], 'a backtick info string holding a backtick opens no fence');
+    assert.deepEqual(addedLines(null, ['c']), ['c']);
+    assert.deepEqual(addedLines(['c'], null), []);
     assert.deepEqual(addedLines(['a', 'b'], ['a', 'b']), []);
     assert.deepEqual(addedLines(['a', 'b'], ['b', 'a']), [], 'order alone adds nothing');
     assert.deepEqual(addedLines(['a'], ['a', 'a']), ['a']);
