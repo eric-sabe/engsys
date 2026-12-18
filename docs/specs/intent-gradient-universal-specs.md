@@ -224,8 +224,8 @@ on the bug issue, not in `docs/specs/`.
 
 1. Write `docs/specs/<slug>.md` from `spec-spike.md.tmpl`.
 2. Run `explore-start.mjs` (Architecture § 4). It creates the worktree and branch, stamps `started_at`,
-   makes the spec-first commit and pushes. **No edit other than the spec file before it exits 0.** Print
-   message `K1`.
+   makes the spec-first commit and pushes. **No edit other than the spec file before it exits 0.** It
+   prints message `K1`, which the session relays.
 3. Explore in the worktree. No issue, no tests, no review. **Checkpoint** at every change of approach,
    before every reply to the operator, and at least every 10 tool calls: append one line to `## Log`
    (`<UTC time> tried X -> result -> next`), overwrite `## Next step`, then run
@@ -250,7 +250,7 @@ A spec whose Log already has an `extended:` line gets `T2` (no extend). Running 
 1. Write the brief from `spec-proto.md.tmpl`. The demo path has at most 7 steps. Containment obligations
    has one line per tripwire the real thing would fire ("TW-3: auth is stubbed; runs on localhost only").
    Demo audience and data states that data is fake or the operator's own.
-2. Run `explore-start.mjs`. Print `K1`.
+2. Run `explore-start.mjs`, and relay the `K1` it prints.
 3. Optional single lens. The spawn prompt passes the committed brief path as its baseline.
 4. Build in the worktree, with the spike's checkpoint rule. Mark every deliberate shortcut with a code
    comment `PROTO(<slug>): <what is faked> -> <what real needs>`. **The code markers are the only source
@@ -371,8 +371,8 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `M1` | Preflight bounce, contained head | `This PR can never merge (NA-IG-2): land the spec with land-spec, or /promote.` |
 
 **Who prints what.** Scripts print the messages they can decide, so they are tested: `explore-start.mjs`
-prints `C1` to `C3` and `K5`; `spec-slice.mjs` prints `T1` to `T4` and `S1`; `start-gate.mjs` prints `G1`
-to `G6`; `mm-preflight.sh` carries `M1`. The command prose prints the rest (`A1`, `K0` to `K4`, `P1` to
+prints `C1` to `C3`, `K1` and `K5`; `spec-slice.mjs` prints `T1` to `T4` and `S1`; `start-gate.mjs` prints `G1`
+to `G6`; `mm-preflight.sh` carries `M1`. The command prose prints the rest (`A1`, `K0`, `K2` to `K4`, `P1` to
 `P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
 `spec/<slug>` (or `spec/<fleet>/<slug>`), with the slug taken from the issue's `spec_refs` path.
 

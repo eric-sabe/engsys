@@ -15,7 +15,8 @@ code never does. For anything real users or real data will touch, use `/spec` in
    It never blocks.
 2. Spec first: write `docs/specs/<slug>.md` from `spec-spike.md.tmpl`, then run
    `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md`. No other edit before it
-   exits 0. Print `K1`, and once suggest lowering the session's reasoning effort: a spike rarely needs it high.
+   exits 0. Your first reply text, before any other tool call, relays the `C1` to `C3` lines, the effort line and
+   `K1` it printed above its `started` line.
 3. Explore and checkpoint: at every change of approach, before every reply and at least every 10 tool calls,
    log one line, overwrite `## Next step` and run `node <engsys-root>/scripts/explore-checkpoint.mjs <slug>`.
    It commits, checks, pushes and reports the timebox; on `T1` or `T2`, stop and ask.

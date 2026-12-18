@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, GUARD_CONTEXT, GUARD_WORKFLOW, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
+import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, EFFORT_LINE, GUARD_CONTEXT, GUARD_WORKFLOW, KINDS, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k1, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-start.mjs');
@@ -196,6 +196,45 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
       assert.equal(sb.tip(), tip, 'the default branch itself was not touched');
       assert.equal(sb.bareGit(['for-each-ref', 'refs/namespaces/']), '', 'nothing pushed into a namespace');
       assert.match(r.stdout.trim().split('\n').at(-1), /^started kind=spike slug=a branch=spike\/a worktree=\S+ commit=[0-9a-f]{40} timebox=90m containment=\w+$/);
+    });
+  });
+
+  test('CT-IG-60 (#491): on exit 0 a start prints K1 right before the started line, from its fields; a spike also prints the effort line once, before K1', () => {
+    for (const [tier, timebox, kind, prefix] of [['X', '90m', 'spike', 'spike'], ['P', '1d', 'prototype', 'proto']]) {
+      withSandbox((sb) => {
+        sb.write('docs/specs/a.md', spec({ tier }));
+        const r = sb.start();
+        assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+        const lines = r.stdout.trim().split('\n');
+        const started = lines.at(-1);
+        const field = (k) => started.match(new RegExp(` ${k}=(\\S+)`))?.[1];
+        assert.equal(field('kind'), kind);
+        assert.equal(field('worktree'), sb.wt(`${prefix}-a`));
+        const cmd = tier === 'X' ? 'spike' : 'prototype';
+        assert.equal(lines.at(-2), `Started ${kind} a in ${sb.wt(`${prefix}-a`)} on ${prefix}/a. Timebox ${timebox}. Resume with /${cmd} a.`, 'K1, filled from the started line');
+        assert.equal(lines.at(-2), k1(KINDS[tier], field('slug'), field('worktree'), field('branch'), field('timebox')));
+        assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0, 'the effort line, once, for a spike only');
+        if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
+        assert.equal(lines.filter((l) => l.startsWith('Started ')).length, 1, 'K1 once');
+      });
+    }
+  });
+
+  test('CT-IG-60 (#491): K1 is printed only on a start that exits 0: not on a refusal, a K5 push failure or a resume', () => {
+    withSandbox((sb) => {
+      sb.write('docs/specs/a.md', spec({ extra: ['started_at: 2026-12-01T00:00:00Z'] }));
+      const refused = sb.start();
+      assert.notEqual(refused.code, 0);
+      assert.doesNotMatch(refused.stdout + refused.stderr, /^Started /m);
+      sb.write('docs/specs/a.md', spec());
+      sb.writable(false);
+      const k5run = sb.start();
+      assert.equal(k5run.code, 5, k5run.stderr);
+      assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |rarely needs high reasoning effort/m);
+      sb.writable(true);
+      const resumed = sb.resume('a');
+      assert.equal(resumed.code, 0, resumed.stderr);
+      assert.doesNotMatch(resumed.stdout, /^Started |rarely needs high reasoning effort/m);
     });
   });
 

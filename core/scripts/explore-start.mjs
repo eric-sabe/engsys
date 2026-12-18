@@ -23,7 +23,9 @@
 //   6. removes the draft from the main checkout (only the very file it read, only while untracked) and pushes the
 //      commit, create-only. A failed push prints K5 and keeps the worktree and the local branch: --resume retries it.
 // It never copies .env, .env.local or any other env file, and never runs the bootstrap's env sync (NA-IG-4). It prints
-// C1 when the level is not enforced (naming what is missing) and C2 on a public repository, on every run.
+// C1 when the level is not enforced (naming what is missing) and C2 on a public repository, on every run. On exit 0
+// it prints K1 right before the `started` line, built from that line's fields, and for a spike the one-time effort
+// line before K1 (#491): a session relays the lines it is given more reliably than it composes one from a template.
 //
 // Resume (--resume <slug>). Fetches the branch from origin and runs the control-path check (Architecture § 5) on its
 // tip against the merge base with the default branch BEFORE `git worktree add`: a branch that adds, changes or
@@ -34,7 +36,7 @@
 //
 // Exit codes: 0 started or resumed; 1 refused (nothing was created or changed); 2 usage; 4 a git or gh failure after
 // validation (anything created was rolled back); 5 the push failed (K5): the worktree and the local branch are kept.
-// The last stdout line is `started ...` or `resumed ...` with key=value fields.
+// The last stdout line is `started ...` or `resumed ...` with key=value fields; a start prints K1 right before it.
 //
 // NA-IG-10: every git and gh spawn is execFile with an argument array; git always gets scrubbedGitEnv(), replace refs
 // off, literal pathspecs and `core.fsmonitor=false`; nothing reaches a shell string.
@@ -628,6 +630,14 @@ async function pushCreate(ctx, cwd, sha, branch) {
   return { ok: r.code === 0, stderr: r.stderr, stdout: r.stdout };
 }
 
+/** K1 (Product § 9), from the fields of the `started` line. `kind` is a KINDS entry. */
+export function k1(kind, slug, worktree, branch, timebox) {
+  return `Started ${kind.word} ${slug} in ${worktree} on ${branch}. Timebox ${timebox}. Resume with /${kind.cmd} ${slug}.`;
+}
+
+/** Printed once per spike, at its start (AI section, "Model and effort"). */
+export const EFFORT_LINE = 'A spike rarely needs high reasoning effort: you may lower it for this session now.';
+
 /** K5 (Product § 9). */
 export function k5(branch, gitError, cmd, slug) {
   return `Could not push ${branch}: ${oneLine(gitError, 400) || 'git push failed'}. The spec must be on the remote before exploring. Fix access and re-run /${cmd} ${slug}.`;
@@ -725,6 +735,8 @@ async function start(ctx, argvPath) {
     return EXIT.PUSH_FAILED;
   }
   ctx.out.write(`pushed ${branch} (${commit.slice(0, 12)}) on ${tip.slice(0, 12)} of ${def}\n`);
+  if (kind === KINDS.X) ctx.out.write(`${EFFORT_LINE}\n`);
+  ctx.out.write(`${k1(kind, slug, worktree, branch, fm0.timebox)}\n`);
   ctx.out.write(`started ${fields}\n`);
   return EXIT.OK;
 }
