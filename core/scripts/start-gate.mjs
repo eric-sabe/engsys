@@ -106,7 +106,7 @@ export const MESSAGES = Object.freeze({
   G2: (n) => `#${n} is a bug with no bug spec. Run /file-issue #${n} to analyse it, then re-run /implement-issue ${n}.`,
   G3: (n, reason) => `A bug-spec block on #${n} was ignored: ${reason}.`,
   G4: (n) => `#${n} has no spec. Run /spec #${n}.`,
-  G5: (n, p) => `#${n} touches ${p}: a bug spec cannot cover it. Run /spec #${n}.`,
+  G5: (n, p) => `#${n} touches ${p}: a bug spec cannot cover it. Run /spec #${n} to write a Tier M spec on this issue.`,
   // The bugs phase (P6) appends the /file-issue clause to G6.
   G6: (n) => `#${n} has no trusted engsys meta. Run /spec #${n}. If it is a bug, run /file-issue #${n}.`,
 });
@@ -428,7 +428,7 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
   let res;
   {
     res = verifyContract({
-      repoRoot: root, issueContracts: contracts, baseRef: base, phase: 'pr',
+      repoRoot: root, issueContracts: contracts, issueNumbers: issues, baseRef: base, phase: 'pr',
       specSource: { kind: 'git', root, ref: base }, headSource: { kind: 'git', root, ref: 'HEAD' },
       tracker: tr.tracker, sensitiveGlobs, prBody: prBody ?? '', prBodyHtml,
     });

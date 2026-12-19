@@ -195,6 +195,17 @@ describe('#372 report(): the check runs posted on the head', () => {
     });
   }
 
+  test('CT-IG-79 (#496): a closing bug citing a spec whose issues: does not list it fails "issue contract" with bug_spec_not_cited', async () => {
+    const bug = meta(['schema: 2', 'track: bug', 'touches:', '  - src/**', 'spec_refs:', '  - docs/specs/feat.md#Goal']);
+    const spec = (list) => FEAT.replace('status: active\n', `status: active\nissues: [${list}]\n`);
+    const at = (list) => ({ [BASE]: { 'docs/specs/feat.md': spec(list) }, [HEAD]: { 'docs/specs/feat.md': spec(list) } });
+    const r = await run(world({ closing: [{ number: 1 }], issues: { 1: bug }, blobs: at('99') }));
+    assert.equal(r.contract.conclusion, 'failure', r.contract.summary);
+    assert.match(r.contract.summary, /#1 is a bug citing docs\/specs\/feat\.md, whose issues: list does not name #1/);
+    const ok = await run(world({ closing: [{ number: 1 }], issues: { 1: bug }, blobs: at('1') }));
+    assert.equal(ok.contract.conclusion, 'success', `positive control: ${ok.contract.summary}`);
+  });
+
   test('AC4: no committed operator file: "issue contract" is neutral, no issue is fetched, the spec gate still reports', async () => {
     const host = fs.mkdtempSync(path.join(os.tmpdir(), 'sgr-host-'));
     try {

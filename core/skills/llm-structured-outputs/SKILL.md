@@ -1,6 +1,6 @@
 ---
 name: llm-structured-outputs
-description: "Cross-provider reference for LLM structured outputs with Claude 5.5 (Opus 5.5 / Sonnet 5.5 / Haiku 5.5) + Opus 4.8 (security) + Fable 5.2, OpenAI GPT-6 / 6.1 (Astra / 6.1 Sol / Luna), Gemini 4 Argon / 3.8 Flash, DeepSeek V4 Pro / V4.1 Flash, and Grok 4.7. Use when implementing json_schema constrained decoding, writing Zod 4 schemas for LLM APIs, building multi-provider abstractions, or debugging schema compliance failures."
+description: "Cross-provider reference for LLM structured outputs with Claude 5.5 (Opus 5.5 / Sonnet 5.5 / Haiku 5.5) + Opus 4.8 (security) + Fable 5.2, OpenAI GPT-6 / 6.1 (Astra / 6.1 Sol / Luna), Gemini 4 Carbon / Helium, DeepSeek V4 Pro / V4.1 Flash, and Grok 4.7. Use when implementing json_schema constrained decoding, writing Zod 4 schemas for LLM APIs, building multi-provider abstractions, or debugging schema compliance failures."
 ---
 
 # LLM Structured Outputs
@@ -26,7 +26,7 @@ All five frontier providers support **constrained decoding**: you send a JSON Sc
 | Anthropic Claude 5.5 / 4.8 (security)            | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-4-8`, `claude-fable-5-2` | `output_config.format` | `"json_schema"` |
 | OpenAI GPT-6 / 6.1 (Responses API)               | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna`                       | `text.format`                         | `"json_schema"`     |
 | OpenAI GPT-6 / 6.1 (Chat Completions)            | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna`                       | `response_format`                     | `"json_schema"`     |
-| Google Gemini 4 Argon / 3.8 Flash                | `gemini-4-argon`, `gemini-3.8-flash`                             | `generationConfig.responseJsonSchema` | N/A (schema object) |
+| Google Gemini 4 Carbon / Helium                  | `gemini-4-carbon`, `gemini-helium`                               | `generationConfig.responseJsonSchema` | N/A (schema object) |
 | DeepSeek V4 / V4.1                               | `deepseek-v4-pro`, `deepseek-flash`                              | `response_format`                     | `"json_schema"`     |
 | xAI Grok 4.7                                     | `grok-4.7`, `grok-4.7-build-fast`                                | `response_format`                     | `"json_schema"`     |
 
@@ -92,14 +92,14 @@ const response = await openai.chat.completions.create({
 - **NOT supported:** `oneOf`, `allOf`, recursive schemas
 - `additionalProperties: false` and all fields listed in `required` (or `null`-unioned) are mandatory
 
-### Google Gemini 4 Argon & 3.8 Flash (`gemini-4-argon` / `gemini-3.8-flash`)
+### Google Gemini 4 Carbon & Helium (`gemini-4-carbon` / `gemini-helium`)
 
 ```typescript
 import { GoogleGenAI } from "@google/genai";
 const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
 
 const response = await ai.models.generateContent({
-  model: "gemini-4-argon", // or "gemini-3.8-flash" for low-latency / high-throughput
+  model: "gemini-4-carbon", // or "gemini-helium" for low-latency / high-throughput
   contents: prompt,
   config: {
     responseMimeType: "application/json",
@@ -160,7 +160,7 @@ const parsed = JSON.parse(response.choices[0].message.content);
 
 ## Cross-Provider Feature Matrix
 
-| Feature                       | Claude 5.5 / Opus 4.8 | GPT-6 / 6.1 (`astra`/`6.1-sol`/`luna`) | Gemini 4 Argon / 3.8 Flash | DeepSeek V4 / V4.1 |   Grok 4.7    |
+| Feature                       | Claude 5.5 / Opus 4.8 | GPT-6 / 6.1 (`astra`/`6.1-sol`/`luna`) | Gemini 4 Carbon / Helium   | DeepSeek V4 / V4.1 |   Grok 4.7    |
 | ----------------------------- | :-------------------: | :------------------------------------: | :------------------------: | :----------------: | :-----------: |
 | `anyOf`                       |          ❌           |                   ✅                   |             ✅             |         ✅         | ⚠️ flat only  |
 | `$ref` (recursive)            |     internal only     |                limited                 |             ✅             |         ❌         |      ❌       |
