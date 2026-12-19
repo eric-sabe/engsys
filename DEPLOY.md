@@ -72,7 +72,7 @@ git clone https://github.com/eric-sabe/engsys ~/git/engsys
 
 1. **Detect coding harness (`harness:`):**
    - Check which CLI / IDE the user is running (`claude` -> `harness: claude`, `copilot` -> `harness: copilot`, `agy` -> `harness: antigravity`), or ask if they want `harness: all`.
-   - Valid `harness:` values in `engsys.config.yaml`: `claude` (default) | `copilot` | `antigravity` | `all` (or a YAML list, e.g. `[claude, antigravity]`). Never write `harness: agy`.
+   - Valid `harness:` values in `engsys.config.yaml`: `claude` (default) | `copilot` | `antigravity` | `all` (or a YAML list, e.g. `[claude, antigravity]`; on the command line, `--harness claude,antigravity`). `agy` is accepted as an alias of `antigravity`.
 2. **Detect stack packs (`stack:`):**
    - `cloud`: inspect IaC/workflows/SDKs → `aws` | `azure` | `gcp` | `cloudflare` | `none` (scalar or list).
    - `iac`: inspect `*.tf` (`terraform`), `*.bicep` (`bicep`), `cdk.json` (`cdk`), else `none`.
