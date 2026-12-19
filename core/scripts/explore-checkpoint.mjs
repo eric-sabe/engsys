@@ -15,8 +15,12 @@
 //   2. stages everything in the worktree (`git add -A`). For a prototype (never a spike) it then regenerates the brief's
 //      shortcut ledger with proto-ledger.mjs, in-process, against a candidate commit of exactly that staged work (its
 //      tree on the current tip; no ref names it and it is never pushed): a near-miss or a bad brief stops the checkpoint
-//      here, before anything is committed (exit 5), and otherwise the regenerated brief is staged too. Then it commits
-//      (the project's commit hooks included), unless nothing changed;
+//      here, before anything is committed (exit 5), and otherwise the regenerated brief is staged too. When `git add -A`
+//      staged work (the ledger's own rewrite does not count), the spec's `## Log` must hold a line that the branch's last
+//      commit lacks: `## Log` and `## Next step` are
+//      the resume point, so a checkpoint that records no line loses the history a resumed session needs (#495). With no
+//      new line it exits 7 before committing, the work still staged. Then it commits (the project's commit hooks included),
+//      unless nothing changed;
 //   3. checks the tree difference between the merge base with origin's default branch (read live with `git ls-remote
 //      --symref origin HEAD`, never a local ref) and the new tip: no control path added, changed or deleted, no
 //      credential file added or changed (.env.example and id_*.pub are allowed; the repository's core.hooksPath counts
@@ -34,7 +38,8 @@
 // Exit codes: 0 pushed, within the timebox; 3 pushed, timebox reached (spec-slice's code); 1 refused before anything was
 // committed; 2 usage; 4 a git failure; 5 the prototype ledger refused (proto-ledger.mjs exit 2: a near-miss marker or not
 // exactly one begin and end line), nothing committed; 6 the control-path, credential or symlink check failed (the commit
-// stays local). Exits 1, 4 and 5 that report fold_ledger_failed come after step 1's local commit: nothing was pushed, and the
+// stays local); 7 the spec's `## Log` gained no line since the branch's last commit, nothing committed. 7 is an exit, never
+// a warning: the session already stops on each exit code the workflow lists, and a warning is one more line to skip. Exits 1, 4 and 5 that report fold_ledger_failed come after step 1's local commit: nothing was pushed, and the
 // branch is back on that commit.
 //
 // NA-IG-10: every git spawn is execFile with an argument array and scrubbedGitEnv() (explore-start.mjs runGit).
@@ -44,12 +49,12 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_BRANCH_RE } from '../lib/contract-check.mjs';
 import { isMainEntry } from '../lib/is-main.mjs';
-import { SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
+import { FENCE_RE, SLUG_RE, main as specSlice, parseSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
 import { KINDS, configuredHooksDir, isEnvName, outwardSymlinks, pushError, runGit, worktreeFor } from './explore-start.mjs';
 import { FLEET_ID_RE, readSpecFile } from './land-spec.mjs';
 
-export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, TIMEBOX: 3, FAILED: 4, LEDGER: 5, CHECK_FAILED: 6 });
+export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, TIMEBOX: 3, FAILED: 4, LEDGER: 5, CHECK_FAILED: 6, LOG_UNCHANGED: 7 });
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_MESSAGE = 200;
 
@@ -64,7 +69,8 @@ const USAGE = `usage:
 
 exit codes: 0 pushed; 3 pushed and the timebox is reached (T1 or T2 printed); 1 refused, nothing committed;
 2 usage; 4 a git failure; 5 the prototype ledger refused (a near-miss marker), nothing committed; 6 a control path,
-credential file or outward symlink: the commit stays local, nothing is pushed.
+credential file or outward symlink: the commit stays local, nothing is pushed; 7 the spec's ## Log has no line the
+branch's last commit lacks: nothing committed, the work stays staged.
 `;
 
 const oneLine = (s, n = 300) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n);
@@ -216,6 +222,62 @@ async function regenerateLedger(ctx, { worktree, slug, rel, parent, msg }) {
   return gitOut(worktree, ctx.env, ['write-tree'], 'writing the staged tree after the ledger');
 }
 
+/**
+ * The non-blank lines of a spec's `## Log` section: from the `## Log` heading to the next heading of level 1 or 2 outside
+ * a code fence, past any frontmatter, or null when there is no `## Log` heading. A fence (spec-slice.mjs FENCE_RE) closes
+ * only on a line of the same character, at least as long, with nothing after it (CommonMark), so a ```` fence holding a
+ * ``` line does not hide what follows. spec-slice.mjs findSection still toggles on any ``` line; one shared parser for
+ * both is left for later.
+ */
+export function logLines(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let i = 0;
+  if (lines[0] === '---') {
+    const close = lines.indexOf('---', 1);
+    i = close === -1 ? 0 : close + 1;
+  }
+  const out = [];
+  let fence = null; // the opening run of ` or ~, while inside a fence
+  let found = false;
+  let inLog = false;
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    const f = FENCE_RE.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) {
+      fence = f[1];
+    } else {
+      const h = /^(#{1,6})\s+(.*?)\s*$/.exec(l);
+      if (h && h[1].length <= 2) {
+        if (inLog) break;
+        inLog = h[1].length === 2 && h[2] === 'Log';
+        found ||= inLog;
+        continue;
+      }
+    }
+    if (inLog && l.trim()) out.push(l.trimEnd());
+  }
+  return found ? out : null;
+}
+
+/** The lines of `after` that `before` lacks, counting repeats (a multiset difference). */
+export function addedLines(before, after) {
+  const left = new Map();
+  for (const l of before ?? []) left.set(l, (left.get(l) ?? 0) + 1);
+  return (after ?? []).filter((l) => {
+    const n = left.get(l) ?? 0;
+    if (n > 0) { left.set(l, n - 1); return false; }
+    return true;
+  });
+}
+
+/** A blob's text at `rev:rel` (`:rel` reads the index), or '' when that path is absent there. */
+async function blobText(cwd, env, spec) {
+  const r = await runGit(['cat-file', 'blob', spec], { cwd, env });
+  return r.code === 0 ? r.stdout : '';
+}
+
 /** The paths that differ between two commits or trees (no renames). */
 async function pathsBetween(cwd, env, a, b) {
   const out = await runGit(['diff-tree', '-r', '-z', '--no-renames', '--ignore-submodules=none', '--name-only', '--no-commit-id', a, b], { cwd, env });
@@ -239,6 +301,21 @@ async function checkpoint(ctx, slug, message) {
   const isProto = kind.prefix === 'proto';
   const add = await runGit(['add', '-A'], { cwd: worktree, env: ctx.env });
   if (add.code !== 0) throw failed('git_failed', `git add -A: ${oneLine(add.stderr)}`);
+  // The resume record (#495): work that this checkpoint commits needs a `## Log` line the branch's last commit lacks. It is
+  // judged before the ledger runs: a ledger that only rewrites `removed (this checkpoint)` as the commit that removed the
+  // marker stages the brief on a clean worktree, and that rewrite is bookkeeping, not work.
+  const work = await runGit(['diff', '--cached', '--quiet', '--ignore-submodules=none'], { cwd: worktree, env: ctx.env });
+  if (work.code !== 0 && work.code !== 1) throw failed('git_failed', `git diff --cached: ${oneLine(work.stderr)}`);
+  if (work.code === 1) {
+    const now = logLines(await blobText(worktree, ctx.env, `:${rel}`));
+    if (addedLines(logLines(await blobText(worktree, ctx.env, `HEAD:${rel}`)), now).length === 0) {
+      const at = (await runGit(['rev-parse', '--short=12', 'HEAD'], { cwd: worktree, env: ctx.env })).stdout.trim();
+      const what = now === null
+        ? `${rel} in ${worktree} has no ## Log section (a "## Log" heading outside a code fence). Restore it and append one line to it,`
+        : `${rel} in ${worktree} has no ## Log line that the branch's last commit (${at}) lacks. Append one line to ## Log,`;
+      throw new CheckpointError(EXIT.LOG_UNCHANGED, 'log_not_appended', `${what} \`<UTC time> tried X -> result -> next\` (the time from \`date -u +%H:%MZ\`), then re-run the checkpoint. Nothing was committed or pushed; the work stays staged.`);
+    }
+  }
   let ledgerTree = null;
   if (isProto) {
     const parent = await gitOut(worktree, ctx.env, ['rev-parse', '--verify', 'HEAD^{commit}'], `reading HEAD in ${worktree}`);

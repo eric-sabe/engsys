@@ -14,7 +14,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hermeticGit } from '../lib/git-env.mjs';
 import { parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
-import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, GUARD_CONTEXT, GUARD_WORKFLOW, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
+import { relayMessage } from '../.claude-plugin/explore-relay.mjs';
+import { ACTIONS_APP_ID, CONTAINMENT_ITEMS, CONTROL_PATHS, C_MESSAGES, EFFORT_LINE, GUARD_CONTEXT, RELAY_LINE, GUARD_WORKFLOW, KINDS, configuredHooksDir, containmentLevel, expectedBranch, isControlPath, isCredentialFile, k1, k5, normalizeHooksDir, stamp, symlinkLeaves } from './explore-start.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'explore-start.mjs');
@@ -197,6 +198,91 @@ describe('CT-IG-60: explore-start makes the spec-first commit in a contained wor
       assert.equal(sb.bareGit(['for-each-ref', 'refs/namespaces/']), '', 'nothing pushed into a namespace');
       assert.match(r.stdout.trim().split('\n').at(-1), /^started kind=spike slug=a branch=spike\/a worktree=\S+ commit=[0-9a-f]{40} timebox=90m containment=\w+$/);
     });
+  });
+
+  test('CT-IG-60 (#491): on exit 0 a start prints K1 right before the started line, from its fields; a spike also prints the effort line once, before K1', () => {
+    for (const [tier, timebox, kind, prefix] of [['X', '90m', 'spike', 'spike'], ['P', '1d', 'prototype', 'proto']]) {
+      withSandbox((sb) => {
+        sb.write('docs/specs/a.md', spec({ tier }));
+        const r = sb.start();
+        assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
+        const lines = r.stdout.trim().split('\n');
+        const started = lines.at(-1);
+        const field = (k) => started.match(new RegExp(` ${k}=(\\S+)`))?.[1];
+        assert.equal(field('kind'), kind);
+        assert.equal(field('worktree'), sb.wt(`${prefix}-a`));
+        const cmd = tier === 'X' ? 'spike' : 'prototype';
+        assert.equal(lines.at(-2), `Started ${kind} a in ${sb.wt(`${prefix}-a`)} on ${prefix}/a. Timebox ${timebox}. Resume with /${cmd} a.`, 'K1, filled from the started line');
+        assert.equal(lines.at(-2), k1(KINDS[tier], field('slug'), field('worktree'), field('branch'), field('timebox')));
+        assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0, 'the effort line, once, for a spike only');
+        if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
+        assert.equal(lines.filter((l) => l.startsWith('Started ')).length, 1, 'K1 once');
+        // The relay request heads the relayed block: after `pushed`, before the C lines (C2 here: a private repo, so no C2;
+        // the stubbed level is not enforced, so C1), the effort line and K1.
+        const relay = lines.indexOf(RELAY_LINE);
+        assert.ok(relay > 0 && lines[relay - 1].startsWith(`pushed ${prefix}/a `), `the relay line follows pushed: ${r.stdout}`);
+        assert.ok(lines.slice(relay + 1, -2).every((l) => /^(containment:|contained branches|env:)/.test(l) || l === EFFORT_LINE), `only C lines and the effort line sit between it and K1: ${r.stdout}`);
+        assert.ok(lines.slice(relay + 1).some((l) => l.startsWith('containment: ')), 'C1 is under the relay line');
+        // The PostToolUse hook (core/.claude-plugin/explore-relay.mjs) relays exactly the effort line and K1 from this output.
+        const hook = relayMessage({ tool_name: 'Bash', tool_input: { command: `node .claude/scripts/explore-start.mjs --repo acme/widget docs/specs/a.md; echo "exit=$?"` }, tool_response: { stdout: `${r.stdout}exit=0\n` } });
+        assert.equal(hook, [...(tier === 'X' ? [EFFORT_LINE] : []), lines.at(-2)].join('\n'), 'the hook relays the effort line and K1 of a real start');
+      });
+    }
+  });
+
+  test('CT-IG-60 (#491): the effort line is worded as the workflow relays it', () => {
+    assert.equal(EFFORT_LINE, 'A spike rarely needs high reasoning effort: you may lower it for this session now.');
+    assert.equal(RELAY_LINE, 'Open your next reply to the operator with the lines from here to the started line, verbatim, as text before any other tool call or else atop the reply that ends your turn:');
+  });
+
+  test('CT-IG-60 (#491): K1 is printed on a start that exits 0 and on the --resume that finishes a K5 start; never on a refusal, a K5 failure or a resume of a pushed branch', () => {
+    for (const [tier, prefix, cmd, word, timebox] of [['X', 'spike', 'spike', 'spike', '90m'], ['P', 'proto', 'prototype', 'prototype', '1d']]) {
+      withSandbox((sb) => {
+        sb.write('docs/specs/a.md', spec({ tier, extra: ['started_at: 2026-12-01T00:00:00Z'] }));
+        const refused = sb.start();
+        assert.notEqual(refused.code, 0);
+        assert.doesNotMatch(refused.stdout + refused.stderr, /^Started |reasoning effort/m);
+        sb.write('docs/specs/a.md', spec({ tier }));
+        sb.writable(false);
+        const k5run = sb.start();
+        assert.equal(k5run.code, 5, k5run.stderr);
+        assert.doesNotMatch(k5run.stdout + k5run.stderr, /^Started |reasoning effort|^Open your next reply/m);
+        assert.match(k5run.stdout, /^containment: /m, 'a K5 exit still prints the C lines, for the session to relay with K5');
+        sb.writable(true);
+        // The resume that retries the K5 push finishes the start: effort line (a spike only), K1, then `resumed`.
+        const finished = sb.resume('a');
+        assert.equal(finished.code, 0, finished.stderr);
+        const lines = finished.stdout.trim().split('\n');
+        assert.match(lines.at(-1), new RegExp(`^resumed kind=${word} slug=a `));
+        assert.equal(lines.at(-2), `Started ${word} a in ${sb.wt(`${prefix}-a`)} on ${prefix}/a. Timebox ${timebox}. Resume with /${cmd} a.`);
+        assert.equal(lines.filter((l) => l === EFFORT_LINE).length, tier === 'X' ? 1 : 0);
+        if (tier === 'X') assert.equal(lines.at(-3), EFFORT_LINE);
+        const relay = lines.indexOf(RELAY_LINE);
+        assert.ok(relay > 0 && /^pushed .*: the spec-first push that failed before$/.test(lines[relay - 1]), finished.stdout);
+        const resumeCall = (stdout) => relayMessage({ tool_name: 'Bash', tool_input: { command: 'node .claude/scripts/explore-start.mjs --repo acme/widget --resume a' }, tool_response: { stdout } });
+        assert.equal(resumeCall(finished.stdout), [...(tier === 'X' ? [EFFORT_LINE] : []), lines.at(-2)].join('\n'), 'the hook relays K1 when a resume finishes a K5 start');
+        // A resume of the pushed branch stays silent.
+        const again = sb.resume('a');
+        assert.equal(again.code, 0, again.stderr);
+        assert.doesNotMatch(again.stdout, /^Started |reasoning effort|^Open your next reply/m);
+        assert.equal(resumeCall(again.stdout), null, 'the hook stays silent on a plain resume');
+      });
+    }
+  });
+
+  test('CT-IG-61 (#491 review): a spec with no timebox, or one that is not <n>m, <n>h or <n>d, is refused with nothing left behind', () => {
+    for (const bad of [null, 'soon', '90']) {
+      withSandbox((sb) => {
+        const text = spec().replace('timebox: 90m\n', bad === null ? '' : `timebox: ${bad}\n`);
+        assert.equal(text.includes('timebox: 90m'), false);
+        sb.write('docs/specs/a.md', text);
+        const r = sb.start();
+        assert.equal(r.code, 1, `${bad}: ${r.stdout}\n${r.stderr}`);
+        assert.match(r.stderr, /^invalid_timebox: timebox: .* must match/m);
+        assert.doesNotMatch(r.stdout, /Timebox undefined|^Started /m);
+        assertNothingLeft(sb);
+      });
+    }
   });
 
   test('CT-IG-60: tier P gives worktree proto-a on proto/a with `spec(a): open prototype spec`', () => {
