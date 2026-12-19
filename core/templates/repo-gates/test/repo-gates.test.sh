@@ -1506,6 +1506,27 @@ forge_below() {
   fake="$(git -C "$1" cat-file commit "$CC_P" | awk -v m="$CC_M" 'NR == 2 { print; print "parent " m; next } { print }' | git -C "$1" hash-object -w -t commit --stdin)"
   forge_loose "$1" "$CC_P" "$fake"
 }
+t_hooks_interrupt() { # <runner> <tag>: Ctrl-C during the re-hash leaves no temporary file or directory
+  local H="$1" tag="$2-ci" tip shim pid i
+  hook_repo "$tag"
+  h_branch spike/ci; echo more >>"$HR/README.md"; commit "$HR" more; tip="$(sha_of HEAD)"
+  mkdir -p "$T/tmp-$tag"
+  shim="$(git_shim "$T/shim-$tag" pack-objects ": >'$T/started-$tag'; sleep 2")"
+  printf '%s\n' "refs/heads/spike/ci $tip refs/heads/spike/ci $ZERO" >"$T/in-$tag"
+  # The hook runs as its own process group (job control on), and SIGINT goes to that group, as a terminal's Ctrl-C
+  # would: the hook, the helper's subshell and the shim's sleep. Nothing outside the group is signalled.
+  (
+    set -m
+    (cd "$HR" && PATH="$shim:$PATH" TMPDIR="$T/tmp-$tag" PRECHECK_CMD=true exec "$H" "$GATES_DIR/husky/pre-push" origin "$HO" <"$T/in-$tag" >"$T/out-$tag" 2>&1) &
+    pid=$!
+    i=0; while [ ! -f "$T/started-$tag" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    kill -INT -- "-$pid" 2>/dev/null
+    wait "$pid"; echo "$?" >"$T/rc-$tag"
+  )
+  check "  #502 review [$tag] (the setup): the hook was re-hashing when interrupted" test -f "$T/started-$tag"
+  eq "#502 review [$tag]: an interrupted contained push exits 130" 130 "$(cat "$T/rc-$tag")"
+  eq "  …and leaves no temporary file or directory behind" "" "$(find "$T/tmp-$tag" -mindepth 1 | head -n 1)"
+}
 t_hooks_below() { # <runner> <tag>: the #502 review's probe, a forged commit below the merge bases
   local H="$1" tag="$2-bm"
   hook_repo "$tag"
@@ -1519,6 +1540,32 @@ t_hooks_below() { # <runner> <tag>: the #502 review's probe, a forged commit bel
   eq "  #502 review [$tag] (the setup): ...and plain git's diff from A leaves ci.yml out" "t" "$(git -C "$HR" diff --name-only "$CC_A" "$CC_T1" 2>/dev/null)"
   run_hook "$H" "refs/heads/spike/bm $CC_T1 refs/heads/spike/bm $ZERO${NL}"
   h_refused "#502 review [$tag]: a forged commit below the merge bases does not drop merge base M" "NA-IG-8: cannot trust the objects the control-path check of spike/bm reads: the object $CC_P does not hash to its id"
+}
+# chain_repo <repo> <K>: trunk of 2,000 commits; spike/x at its tip; then K one-commit branches forked at trunk
+# commits 1990, 1985, ... and merged into trunk one by one (the #502 review's chain, built with git fast-import).
+chain_repo() {
+  local r="$1" k="$2" i j mk=1 t=1600000000 prev=""
+  git init -q -b trunk "$r"
+  {
+    printf 'blob\nmark :1\ndata 2\nx\n'
+    i=0
+    while [ "$i" -lt 2000 ]; do
+      mk=$((mk + 1)); t=$((t + 10))
+      printf 'commit refs/heads/trunk\nmark :%s\ncommitter t <t@t> %s +0000\ndata 2\nc\n' "$mk" "$t"
+      [ -n "$prev" ] && printf 'from :%s\n' "$prev"
+      printf 'M 100644 inline f%s\ndata %s\n%s\n\n' "$((i % 50))" "${#i}" "$i"
+      prev="$mk"; i=$((i + 1))
+    done
+    printf 'reset refs/heads/spike/x\nfrom :%s\n\n' "$prev"
+    j=0
+    while [ "$j" -lt "$k" ]; do
+      mk=$((mk + 1)); t=$((t + 10))
+      printf 'commit refs/heads/feat\nmark :%s\ncommitter t <t@t> %s +0000\ndata 2\nf\nfrom :%s\nM 100644 inline g%s\ndata 1\nf\n\n' "$mk" "$t" "$((1990 - 5 * j + 2))" "$j"
+      mk=$((mk + 1)); t=$((t + 10))
+      printf 'commit refs/heads/trunk\nmark :%s\ncommitter t <t@t> %s +0000\ndata 2\nm\nfrom :%s\nmerge :%s\n\n' "$mk" "$t" "$prev" "$((mk - 1))"
+      prev="$mk"; j=$((j + 1))
+    done
+  } | git -C "$r" fast-import --quiet
 }
 t_hooks_window() { # <runner> <tag>
   local H="$1" tag="$2-sw" tip root spike shim shim2 evil b1 b2 fake
@@ -1562,6 +1609,7 @@ for H in sh ${SHELLS[@]+"${SHELLS[@]}"}; do
   t_hooks_forged "$H" "$HTAG"
   t_hooks_window "$H" "$HTAG"
   t_hooks_below "$H" "$HTAG"
+  t_hooks_interrupt "$H" "$HTAG"
 done
 echo "3. husky pre-commit"
 t_precommit
@@ -1696,6 +1744,16 @@ t_verify_objects_502() { # <runner> <scratch prefix>
   eq "  #502 review [$SH] (the setup): after it, plain git's merge base is M" "$CC_M" "$(git -C "$R" merge-base --all "$CC_B1" "$CC_T1")"
   eq "#502 review [$SH]: commits that hid the newest merge base and were swapped back exit 1" 1 "$rc"
   has "  …and name the merge base the re-hashed objects lack" "the re-hashed objects do not hold the commit $CC_M that the walk from $CC_B1 reads" "$out"
+  # #502 review round 2: K one-commit branches forked below the merge base and merged into trunk after it put K
+  # commits on the boundary. The proof is one walk, down to their common ancestor, whatever K is: three
+  # rev-list --boundary calls in all (GIT_TRACE), well within a few seconds at K=300.
+  R="$2-502k"; chain_repo "$R" 300
+  out="$(cd "$R" && GIT_TRACE="$R.trace" "$SH" "$VERIFY_OBJ" diff trunk spike/x 2>&1)"; rc=$?
+  eq "#502 review [$SH]: diff across 300 branches merged over the merge base exits 0" "0:" "$rc:$out"
+  eq "  …with three rev-list --boundary walks, not one per boundary commit" 3 "$(grep -c 'rev-list --boundary' "$R.trace")"
+  i=$SECONDS
+  (cd "$R" && "$SH" "$VERIFY_OBJ" diff trunk spike/x >/dev/null 2>&1)
+  check "  …in at most 3 s (whole seconds; one walk per boundary commit took 7 s)" test $((SECONDS - i)) -le 3
   # The CLI removes its temporary directory when it is terminated (a git that sleeps while packing keeps it busy).
   R="$2-502t"; git init -q "$R"; git -C "$R" checkout -q -b trunk; echo 1 >"$R/f"; commit "$R" one; echo 2 >"$R/f"; commit "$R" two
   mkdir -p "$R.tmp"

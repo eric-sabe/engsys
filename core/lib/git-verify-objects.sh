@@ -15,6 +15,8 @@
 #       no rename detection) read: both commits, each merge base, every commit on the walk from <base> and from <tip>
 #       down to the merge bases, the root trees of each merge base and of <tip>, and every subtree on the paths that
 #       differ. --blobs adds the changed files' blobs, for a reader of their content (-U0, git show <tip>:<path>).
+#       Rename and copy detection read blobs too, so a name-only or name-status diff without --blobs must pass
+#       --no-renames; without it the diff of the re-hashed objects fails on the first blob it needs (exit 1).
 #       With `--`, it then prints `git diff <option>... <merge-base> <tip> --` for each merge base, read from the
 #       re-hashed objects alone. Each further `--` starts another diff of the same objects; with two or more, each
 #       diff's output follows a line that gives its length in bytes. The options come from the caller's code, never
@@ -116,33 +118,40 @@ gvo_walk() {
   return 0
 }
 # gvo_prove <dir> <merge base>...: list from the clone's store the commits that join each commit in <dir>/bnd to a
-# merge base, for gvo_graph to check. Each round walks down from the commits the last round reached (the merge bases
-# first) to the boundary commits not reached yet; a round that reaches none of them fails (1). In a real history
-# every boundary commit is below a merge base, so this lists only commits between the two.
+# merge base, for gvo_graph to check. One walk goes down from the merge bases to a common ancestor of all those
+# boundary commits (`git merge-base --octopus`, 500 commits a call): every commit on a path from a merge base down to
+# a boundary commit lies above that ancestor, so the walk lists it. With no common ancestor the walk covers the whole
+# history below the merge bases. The listing only has to be complete; gvo_graph decides from the re-hashed parents,
+# so a wrong answer from the clone's store can only make the check fail.
 gvo_prove() {
-  local d="$1"
+  local d="$1" c floor="" none=0 chunk=() floors=()
   shift
   LC_ALL=C sort -u "$d/bnd" >"$d/todo.all"
   printf '%s\n' "$@" | LC_ALL=C sort -u >"$d/from"
   LC_ALL=C comm -23 "$d/todo.all" "$d/from" >"$d/todo"
-  while [ -s "$d/todo" ]; do
-    { cat "$d/from"; sed 's/^/^/' "$d/todo"; } >"$d/revs"
-    gvo_git rev-list --boundary --stdin <"$d/revs" >"$d/walk" 2>/dev/null || {
-      echo 'cannot list the commits below the merge bases'
-      return 2
-    }
-    sed 's/^-//' "$d/walk" >>"$d/list"
-    sed 's/^-//' "$d/walk" >>"$d/commits"
-    sed -n 's/^-//p' "$d/walk" | LC_ALL=C sort -u | LC_ALL=C comm -12 - "$d/todo" >"$d/from"
-    if [ ! -s "$d/from" ]; then
-      printf 'the commit %s, where a walk to the merge bases stops, is not below any merge base\n' "$(head -n 1 "$d/todo")"
-      return 1
+  [ -s "$d/todo" ] || return 0
+  while IFS= read -r c || [ ${#chunk[@]} -gt 0 ]; do
+    [ -n "$c" ] && chunk+=("$c")
+    if [ ${#chunk[@]} -ge 500 ] || { [ -z "$c" ] && [ ${#chunk[@]} -gt 0 ]; }; then
+      c="$(gvo_git merge-base --octopus "${chunk[@]}" </dev/null 2>/dev/null | head -n 1)"
+      chunk=()
+      if gvo_is_oid "$c"; then floors+=("$c"); else none=1; break; fi
     fi
-    if ! { LC_ALL=C comm -23 "$d/todo" "$d/from" >"$d/todo.next" && mv "$d/todo.next" "$d/todo"; }; then
-      echo 'cannot record the commits below the merge bases'
-      return 2
-    fi
-  done
+    c=""
+  done <"$d/todo"
+  if [ "$none" = 0 ] && [ ${#floors[@]} -eq 1 ]; then
+    floor="${floors[0]}"
+  elif [ "$none" = 0 ] && [ ${#floors[@]} -gt 1 ]; then
+    floor="$(gvo_git merge-base --octopus "${floors[@]}" </dev/null 2>/dev/null | head -n 1)"
+    gvo_is_oid "$floor" || floor=""
+  fi
+  { cat "$d/from"; [ -n "$floor" ] && printf '^%s\n' "$floor"; } >"$d/revs"
+  gvo_git rev-list --boundary --stdin <"$d/revs" >"$d/walk" 2>/dev/null || {
+    echo 'cannot list the commits below the merge bases'
+    return 2
+  }
+  sed 's/^-//' "$d/walk" >>"$d/list"
+  sed 's/^-//' "$d/walk" >>"$d/commits"
   return 0
 }
 # gvo_graph <dir> <side>... `--` <merge base>...: check the history from the parents that the re-hashed commits name,
@@ -297,22 +306,30 @@ gvo_ancestor_in() { # <dir> <ancestor> <descendant>
   gvo_rehash "$d" || return $?
   gvo_graph "$d" "$desc" -- "$anc"
 }
+# gvo_in_tmp <function> <arg>...: run <function> <dir> <arg>... in a subshell that owns a new temporary directory
+# <dir> and removes it on any exit, a signal included (HUP, INT, PIPE, TERM), so Ctrl-C leaves nothing behind.
+gvo_in_tmp() {
+  (
+    fn="$1"
+    shift
+    d="$(gvo_tmpdir)" || { echo 'cannot create a temporary directory'; exit 2; }
+    trap 'rm -rf "$d"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 141' PIPE
+    trap 'exit 143' TERM
+    "$fn" "$d" "$@"
+  )
+}
 # verify_diff_objects [--blobs] <base> <tip>, verify_ancestor_objects <ancestor> <descendant>: see the header. Exit 0,
 # 1 or 2; on 1 or 2 the reason is printed on stdout (one line), for a caller that captures it.
 verify_diff_objects() {
-  local blobs=0 d rc
+  local blobs=0
   if [ "${1:-}" = --blobs ]; then blobs=1; shift; fi
-  d="$(gvo_tmpdir)" || { echo 'cannot create a temporary directory'; return 2; }
-  gvo_diff_in "$d" "$blobs" "$1" "$2"; rc=$?
-  rm -rf "$d"
-  return $rc
+  gvo_in_tmp gvo_diff_in "$blobs" "$1" "$2"
 }
 verify_ancestor_objects() {
-  local d rc
-  d="$(gvo_tmpdir)" || { echo 'cannot create a temporary directory'; return 2; }
-  gvo_ancestor_in "$d" "$1" "$2"; rc=$?
-  rm -rf "$d"
-  return $rc
+  gvo_in_tmp gvo_ancestor_in "$1" "$2"
 }
 # gvo_store_diff_base <dir> <out> <merge base> [<git diff option>...]: append to the file <out> the output of
 # `git diff <option>... <merge base> <tip> --`, read from the re-hashed objects that gvo_diff_in left in <dir>.
@@ -335,18 +352,20 @@ gvo_store_diff() {
 # verified_diff <out> [--blobs] <base> <tip> [<git diff option>...]: as verify_diff_objects, then write to the file
 # <out> the diff gvo_store_diff reads. Exit and reason as verify_diff_objects; on a non-zero exit <out> holds nothing
 # to trust.
+gvo_verified_diff_in() { # <dir> <out> <blobs 0|1> <base> <tip> [<git diff option>...]
+  local d="$1" out="$2" blobs="$3" base="$4" tip="$5"
+  shift 5
+  gvo_diff_in "$d" "$blobs" "$base" "$tip" || return $?
+  gvo_store_diff "$d" "$out" "$@"
+}
 verified_diff() {
-  local out="$1" blobs=0 d rc base tip
+  local out="$1" blobs=0 base tip
   shift
   if [ "${1:-}" = --blobs ]; then blobs=1; shift; fi
   base="${1:-}" tip="${2:-}"
   shift 2 || { echo 'verified_diff needs a base and a tip'; return 2; }
   : >"$out" || { echo 'cannot write the diff file'; return 2; }
-  d="$(gvo_tmpdir)" || { echo 'cannot create a temporary directory'; return 2; }
-  gvo_diff_in "$d" "$blobs" "$base" "$tip"; rc=$?
-  if [ "$rc" = 0 ]; then gvo_store_diff "$d" "$out" "$@" || rc=1; fi
-  rm -rf "$d"
-  return $rc
+  gvo_in_tmp gvo_verified_diff_in "$out" "$blobs" "$base" "$tip" "$@"
 }
 # END git-verify-objects
 
