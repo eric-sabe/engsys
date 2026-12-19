@@ -716,7 +716,10 @@ When several apply, the lowest exit code above 1 wins.
   diff, else `regression_test_missing`.
 - **Co-commit justification (NA-SDD-4, as tightened by #387, read from GitHub's rendering by #422).** At
   `--phase pr` a changed file outside every issue's `touches` is cleared only when a `### Co-commit
-  justification` section of the PR body, as GitHub renders it, names it. The rule is the exact path, as
+  justification` section of the PR body, as GitHub renders it, names it. A sensitive path is never cleared
+  this way, on any route (#515): a tripwire path (`tripwire-paths.mjs`) or a `security_sensitive_globs`
+  entry outside the touches fails `undeclared_touches` with `sensitive_path_not_declared`, named or not,
+  and must be added to an issue's operator-approved `touches` by a new contract comment. The rule is the exact path, as
   the diff lists it: case-sensitive, compared after the touches check's normalization (backslashes to `/`,
   no leading `./`). The text is GitHub's HTML of the body, never its markdown: the merge gate reads
   `body_html` from the pulls/N read that pins the head (the full+json media type), and the start gate
@@ -1219,6 +1222,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-78` | P11 | Prototype, promote and spike `go` end to end (AC 7, 9 to 12, 16) | Sandbox: `/prototype` with a marker added and later removed; timebox `T3`, extend, `T4`; `/promote` with nothing to promote; two unclear verdicts; `/promote` on a `no-go` spike; keep with a dirty worktree; kill with a dirty worktree; keep where the brief lists a TW-3 obligation and the diff changes only a lockfile; a `go` spike, then `/promote`; prune `--apply` | Ledger has both rows; `T3` then `T4`; `P5` and `P6` with no writes; `P7`; `P8`; kill concludes in one question; keep shows the tripwire table and rebuild before `/spec`, Nyx is dispatched, harden is not offered; `K2`'s `Next:` works; the branch is kept until the brief is on the default branch | Manual W6 · `tests/fixtures/intent-gradient-walkthroughs.md` |
 | `CT-IG-79` | #496 | A bug on the spec route builds only from a spec written for it | `schema: 2`, `track: bug`, `spec_refs` to a spec at the base whose `issues:` is `[99]`, at the start and pr phases; the branch adding 12 to that list; a feature citing the same spec; a caller with no issue number | exit 1 `bug_spec_not_cited` with `G7` at both phases, still 1 after the branch edit (the list is read at the base); 0; 0 with the warning `spec_issues_unchecked` | Auto · `core/scripts/start-gate.test.mjs`, `core/lib/contract-check.test.mjs` |
 | `CT-IG-80` | #487 | `--index` and `--evidence --ref` print no concluded exploration text | `docs/specs/` holding the injected spike, a concluded prototype, a product spec with an injected title, values outside their enums, a symlink, a non-slug name, a 5 MiB file, an unreadable file, and specs whose tier is ambiguous (duplicate `tier` or `status`, spike keys on tier S, `status: concluded` on tier M, a `---x` closer); `--evidence --ref` at a branch, a SHA, a tree SHA, a range, an option look-alike, a `ref:path`, an absent path, a symlink in the tree, and under a replace ref | One line per file; X, P and ambiguous files only as the runnable `--evidence` command, never their text; titles as `title (data):`, quoted and cut; `invalid` values; the non-slug name withheld; one `not read:` line per failed file and the survey goes on; `--evidence` wraps ambiguous files. `--ref`: the envelope, the commit SHA in the header, nothing checked out or staged, the replace ref ignored; exit 2 naming `invalid_ref`, `ref_not_found`, `spec_not_found` or `invalid_spec_path` for the rest | Auto · `core/lib/spec-slice.test.mjs` |
+| `CT-IG-81` | #515 | A co-commit justification never clears a sensitive path | A diff with an undeclared `Dockerfile` named in the justification (the review-514 probe), at contract-check and through `start-gate.mjs --phase pr --pr-body-file`; the same unnamed; an undeclared `security_sensitive_globs` entry and `.github/workflows/ci.yml` named for a `schema: 2` feature; an ordinary file named; `Dockerfile` and the globbed path in the touches | `undeclared_touches` with `sensitive_path_not_declared` naming the path and its tripwire or glob, nothing reported as permitted; the same; the same; cleared with the permitted warning; ok | Auto · `core/lib/contract-check.test.mjs`, `core/scripts/start-gate.test.mjs` |
 
 ### Anchor coverage
 
@@ -1568,3 +1572,14 @@ Decisions recorded before closeout:
   `G5`'s text now says what it does, and `F2` keeps its text, since for a feature `/spec #<n>` may size
   M or L and stop. Any other issue that sizes M, and every issue that sizes L, still stops with nothing
   written.
+
+### Operator decision, 2026-12-18 (#515, from the review of PR #514)
+
+- **A co-commit justification never clears a sensitive path.** It still clears an ordinary undeclared
+  file it names. A changed file outside every issue's `touches` that is a tripwire path or a
+  `security_sensitive_globs` entry fails `undeclared_touches` with `sensitive_path_not_declared` on every
+  route, whatever the PR body says, so the paths a design review approved bound the sensitive part of
+  every diff. Such a path must be in an issue's operator-approved `touches`. The start gate reads
+  `security_sensitive_globs` at the pr phase whenever it is given a PR body, Merge Monster's preflight
+  whenever the PR body is not blank (the section is found in its rendering, so no phrase in the markdown
+  decides), and spec-gate-report already reads them for every PR; the tripwire paths apply everywhere.

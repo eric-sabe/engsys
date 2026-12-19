@@ -1578,9 +1578,31 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
       // (Without the PR body the undeclared touch fails too; the message never promises the body clears a check given none.)
       const bare = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract(m2({ touches: ['core/**'] }))]);
       assert.equal(bare.res.status, 'undeclared_touches', bare.stderr);
-      // #377: the message names the flag that carries the body to the pre-push check.
-      assert.match(bare.stderr, /pass that body to the check with --pr-body-file <file> \(start-gate\.mjs <n>\.\.\. --phase pr --pr-body-file <file>;[^)]*\): a check given the body permits them, one given no body still lists them as undeclared/);
+      // #515: an undeclared sensitive path gets its own message: no justification can clear it.
+      assert.match(bare.stderr, /sensitive_path_not_declared: an undeclared sensitive path, which a co-commit justification cannot clear: `\.github\/workflows\/ci\.yml` \(TW-6\)/);
       assert.equal(run(sb.repo, ['--phase', 'pr', '--no-test-id-check', '--pr-body-file', writeCoCommit(sb)], [bugContract({ touches: ['core/**'] })]).code, 8);
+      // #377: for an ordinary undeclared file, the message names the flag that carries the body to the pre-push check.
+      commitOnBranch(sb.repo, { 'docs/notes.md': 'notes\n' }, 'notes');
+      const plain = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract(m2({ touches: ['core/**', '.github/**'] }))]);
+      assert.equal(plain.res.status, 'undeclared_touches', plain.stderr);
+      assert.match(plain.stderr, /pass that body to the check with --pr-body-file <file> \(start-gate\.mjs <n>\.\.\. --phase pr --pr-body-file <file>;[^)]*\): a check given the body permits them, one given no body still lists them as undeclared/);
+      assert.doesNotMatch(plain.stderr, /sensitive_path_not_declared/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#515 (#528 review): the git-mode diff is read with -z, so a non-ASCII workflow path, a path holding a quote and one holding a newline are judged as they are', () => {
+    const sb = sandbox();
+    try {
+      const wf = '.github/workflows/\u00e9.yml';
+      commitOnBranch(sb.repo, { [wf]: 'on: push\n', 'src/a"b.ts': 'x\n', 'src/n\nl.ts': 'x\n', 'core/ok.mjs': '//\n' });
+      const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract(m2({ touches: ['core/**'] }))]);
+      assert.equal(r.res.status, 'undeclared_touches', r.stderr);
+      const listed = r.res.undeclaredTouches.map((f) => f.normalize('NFC')).sort();
+      assert.deepEqual(listed, [wf, 'src/a"b.ts', 'src/n\nl.ts'].sort(), 'each path as the tree holds it, never in git\'s quoted form, a newline in a name included');
+      assert.ok(!r.res.undeclaredTouches.some((f) => f.startsWith('"') || f.includes('\\303')), 'no C-quoted path');
+      assert.match(r.stderr.normalize('NFC'), new RegExp(`sensitive_path_not_declared: [^\\n]*\\.github/workflows/\u00e9\\.yml\` \\(TW-6\\)`));
     } finally {
       sb.done();
     }
@@ -2244,6 +2266,45 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     assert.ok(r.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: core/foo.js'), 'and is permitted with a warning');
   });
 
+  // #515 (operator decision, 2026-12-18): a justification never clears a sensitive path, on any route.
+  it('#515: an undeclared sensitive path named in a justification still fails; an ordinary one is cleared; one in touches passes', () => {
+    const named = (p) => sec(`- \`${p}\`: the shared helper moved.`);
+    const htmlFor = (p) => renderOf(named('core/foo.js')).replace('core/foo.js', p);
+    const at = ({ issueBodies = [ISSUE], issueContracts = [], extra, body = null, sensitiveGlobs = [] }) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc515-'));
+      try {
+        fs.mkdirSync(path.join(dir, 'docs', 'specs'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'docs', 'specs', 'feat.md'), '# Feat\n\n## Architecture\nDetails.\n');
+        return verifyContract({ repoRoot: dir, issueBodies, issueContracts, changedFiles: ['core/lib/x.mjs', ...extra], prBody: body ? named(body) : '', prBodyHtml: body ? htmlFor(body) : null, checkTestIds: false, sensitiveGlobs });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    // The review-514 probe: an undeclared Dockerfile named in the justification.
+    let r = at({ extra: ['Dockerfile'], body: 'Dockerfile' });
+    assert.deepEqual(verdict(r), [false, 'undeclared_touches', ['Dockerfile']]);
+    assert.match(r.errors.join('\n'), /sensitive_path_not_declared: an undeclared sensitive path, which a co-commit justification cannot clear: `Dockerfile` \(TW-6\)\. Add it to the issue's touches in a new operator contract comment, or take it out of the diff\./);
+    assert.ok(!r.warnings.some((w) => w.includes('permitted via')), 'nothing is reported as permitted');
+    assert.ok(!/If they are intentional, name each one/.test(r.errors.join('\n')), 'and the error does not suggest a justification');
+    // A security_sensitive_globs entry, and a schema 2 feature on the spec route, the same way.
+    const feature = { meta: { schema: '2', track: 'feature', touches: ['core/lib/**'], spec_refs: ['docs/specs/feat.md#Architecture'] }, metaSource: 'body', bugSpec: null, ignored: [], restrict: { noExternal: false, because: [] } };
+    r = at({ issueBodies: [], issueContracts: [feature], extra: ['services/payments/charge.js'], body: 'services/payments/charge.js', sensitiveGlobs: ['services/payments/**'] });
+    assert.deepEqual(verdict(r), [false, 'undeclared_touches', ['services/payments/charge.js']]);
+    assert.match(r.errors.join('\n'), /cannot clear: `services\/payments\/charge\.js` \(security_sensitive_globs: services\/payments\/\*\*\)/);
+    r = at({ issueBodies: [], issueContracts: [feature], extra: ['.github/workflows/ci.yml'], body: '.github/workflows/ci.yml' });
+    assert.deepEqual(verdict(r), [false, 'undeclared_touches', ['.github/workflows/ci.yml']]);
+    // Unnamed, it gets the same message.
+    r = at({ extra: ['Dockerfile'] });
+    assert.match(r.errors.join('\n'), /sensitive_path_not_declared: [^\n]*`Dockerfile` \(TW-6\)/);
+    // Controls: an ordinary file named in a justification is cleared; a sensitive path in the touches passes.
+    r = at({ extra: ['core/foo.js'], body: 'core/foo.js' });
+    assert.deepEqual(verdict(r), [true, 'ok', []]);
+    assert.ok(r.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: core/foo.js'));
+    const declared = ['<!-- engsys:issue-meta', 'touches: ["core/lib/**", "Dockerfile", "services/payments/**"]', 'spec_refs: ["docs/specs/feat.md#Architecture"]', '-->'].join('\n');
+    r = at({ issueBodies: [declared], extra: ['Dockerfile', 'services/payments/charge.js'], sensitiveGlobs: ['services/payments/**'] });
+    assert.deepEqual(verdict(r), [true, 'ok', []]);
+  });
+
   it('#427 re-review M1: a section holding a bidirectional control character names nothing, and the error names it by code point', () => {
     const body = sec('- `core/foo.js`: the helper.\n- The caller \u202E core/bar.js \u202C.');
     const r = check(body);
@@ -2637,8 +2698,9 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
         commitOnBranch(sb2.repo, { 'core/x.mjs': 'export const x = 1;\n' });
         const blob = gitC(sb2.repo, ['rev-parse', 'refs/remotes/origin/trunk:docs/specs/feat.md']).trim();
         const forged = looseFile(sb2.repo, looseBlob(sb2.repo, FORGED_SPEC));
-        // Here the forged blob lands once the spec's objects are re-hashed: the first git call with -z is show's read.
-        process.env.PATH = gitShim(sb2.dir, '-z', `rm -f '${looseFile(sb2.repo, blob)}'; cp '${forged}' '${looseFile(sb2.repo, blob)}'`).PATH;
+        // Here the forged blob lands once the spec's objects are re-hashed, at show's `ls-tree -z --full-tree` read. (The
+        // file list is NUL-separated too since #528, so a bare -z would fire at the diff, before the spec is re-hashed.)
+        process.env.PATH = gitShim(sb2.dir, '-z --full-tree', `rm -f '${looseFile(sb2.repo, blob)}'; cp '${forged}' '${looseFile(sb2.repo, blob)}'`).PATH;
         const s = spec502(sb2.repo);
         assert.ok(fs.existsSync(path.join(sb2.dir, 'shim', 'done')), 'control: the swap ran');
         assert.match(gitC(sb2.repo, ['show', 'refs/remotes/origin/trunk:docs/specs/feat.md']), /CT-FORGED-99/, 'control: plain git shows the forged text');

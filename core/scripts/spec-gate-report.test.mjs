@@ -206,6 +206,19 @@ describe('#372 report(): the check runs posted on the head', () => {
     assert.equal(ok.contract.conclusion, 'success', `positive control: ${ok.contract.summary}`);
   });
 
+  test('#515: a co-commit justification clears an ordinary undeclared file but never a sensitive path', async () => {
+    const named = (p) => ({ body: `Closes #1\n\n### Co-commit justification\n\n- \`${p}\`: needed.\n`, bodyHtml: `<p dir="auto">Closes #1</p>\n<h3 dir="auto">Co-commit justification</h3>\n<ul dir="auto">\n<li><code class="notranslate">${p}</code>: needed.</li>\n</ul>` });
+    const base = { closing: [{ number: 1 }], issues: { 1: META2 } };
+    const globbed = await run(world({ ...base, ...named('lib/evil.ts'), files: files('src/a.ts', 'lib/evil.ts'), mergeMonster: 'operators:\n  - solo:42\nsecurity_sensitive_globs:\n  - "lib/**"\n' }));
+    assert.equal(globbed.contract.conclusion, 'failure', globbed.contract.summary);
+    assert.match(globbed.contract.summary, /cannot clear: .lib\/evil\.ts. \(security_sensitive_globs: lib\/\*\*\)/ /* the summary shows a backtick inside a code span as ? */);
+    const docker = await run(world({ ...base, ...named('Dockerfile'), files: files('src/a.ts', 'Dockerfile') }));
+    assert.equal(docker.contract.conclusion, 'failure', docker.contract.summary);
+    assert.match(docker.contract.summary, /cannot clear: .Dockerfile. \(TW-6\)/);
+    const ordinary = await run(world({ ...base, ...named('lib/evil.ts'), files: files('src/a.ts', 'lib/evil.ts') }));
+    assert.equal(ordinary.contract.conclusion, 'success', `control: ${ordinary.contract.summary}`);
+  });
+
   test('AC4: no committed operator file: "issue contract" is neutral, no issue is fetched, the spec gate still reports', async () => {
     const host = fs.mkdtempSync(path.join(os.tmpdir(), 'sgr-host-'));
     try {

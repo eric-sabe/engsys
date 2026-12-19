@@ -418,9 +418,11 @@ async function prPhase({ issues, repo, root, env, out, err, prBody = null }) {
   const tr = await trackerFor(contracts, root, base, env);
   if (tr.error) { err.write(`start-gate: cannot read the tracker setting: ${tr.error}\n`); return 1; }
   let sensitiveGlobs = [];
-  if (needsBugInputs(contracts, tr.tracker)) {
+  // #515: a co-commit justification never clears a sensitive path, so a PR body (which may carry one) needs the globs too.
+  const bugInputs = needsBugInputs(contracts, tr.tracker);
+  if (bugInputs || prBody !== null) {
     const sg = await sensitiveGlobsOf({ repo, env });
-    if (sg.error) { err.write(`start-gate: cannot read security_sensitive_globs, so bug escalation cannot be decided: ${sg.error}\n`); return 1; }
+    if (sg.error) { err.write(`start-gate: cannot read security_sensitive_globs, so ${bugInputs ? 'bug escalation' : 'which undeclared paths a co-commit justification may clear'} cannot be decided: ${sg.error}\n`); return 1; }
     sensitiveGlobs = sg.globs;
   }
   // verifyContract's diff and test-file scan run git in this process. contract-check builds every one of those git
