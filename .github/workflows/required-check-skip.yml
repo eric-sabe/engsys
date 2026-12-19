@@ -1,0 +1,74 @@
+name: npm test skip (docs/specs only)
+
+# Companion to test.yml (engsys#532), copied from core/templates/repo-gates/github/workflows/
+# required-check-skip.yml.example; that file explains the pattern in full.
+#
+# The main ruleset requires the `npm test (macOS)` check. test.yml skips a pull request that changes
+# only docs/specs/** (spec PRs are cheap on purpose), so on a spec PR the required check would never
+# report. This workflow runs on those pull requests and reports a green check under the same name,
+# but only after it lists the PR's own files from the API and finds every one under docs/specs/. On a
+# PR that also changes anything else it fails on purpose, and test.yml's real run decides the check.
+# Never re-run this workflow to turn a red `npm test (macOS)` green.
+#
+# PATH-FILTER CONTRACT: `paths` below is test.yml's `paths-ignore`, and DOCS_ONLY_REGEX matches only
+# paths test.yml ignores. Change them together.
+# NAME CONTRACT: the job name equals test.yml's job name. Never `contained-branch-guard` or any
+# security check.
+
+on:
+  pull_request:
+    branches: [main]
+    # test.yml's paths-ignore, inverted: run only when docs/specs/** changes.
+    paths:
+      - "docs/specs/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read # pulls/<n>/files needs it; any permission not listed is none
+
+jobs:
+  npm-test-skip:
+    name: npm test (macOS) # must equal test.yml's job name
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Pass only if every changed file is docs-only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          # Inside what test.yml ignores (docs/specs/**): a spec file directly under docs/specs/.
+          DOCS_ONLY_REGEX: '^docs/specs/[^/]+\.md$'
+        run: |
+          set -euo pipefail
+          # The PR's own file list, every page (the compare endpoint stops at 300 files): "F <path>" per file, "P <path>" for
+          # the old path of a rename.
+          list="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+            --jq '.[] | "F \(.filename)", (.previous_filename // empty | "P \(.)")')"
+          if [ -z "$list" ]; then
+            echo "::error::the API listed no changed files, so this job cannot tell the PR is docs-only"
+            exit 1
+          fi
+          count="$(printf '%s\n' "$list" | grep -c '^F ' || true)"
+          if [ "$count" != "$CHANGED_FILES" ] || [ "$CHANGED_FILES" -gt 3000 ]; then
+            echo "::error::the API listed ${count} files, the PR changes ${CHANGED_FILES} (GitHub lists at most 3000), so this job cannot tell the PR is docs-only"
+            exit 1
+          fi
+          bad=0
+          while IFS= read -r line; do
+            path="${line#? }"
+            if ! grep -Eq -- "$DOCS_ONLY_REGEX" <<< "$path"; then
+              echo "::error::not a docs-only path: ${path}"
+              bad=1
+            fi
+          done <<< "$list"
+          if [ "$bad" != 0 ]; then
+            echo "This PR changes more than docs. The main CI must report this check; do not re-run this job."
+            exit 1
+          fi
+          echo "Every changed path is docs-only: the main CI would have been skipped; satisfying the required check."

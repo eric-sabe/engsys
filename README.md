@@ -87,7 +87,7 @@ For Claude Code users who want zero agent/skill files committed to the target re
 {
   "extraKnownMarketplaces": {
     "engsys": {
-      "source": { "source": "github", "repo": "eric-sabe/engsys", "ref": "v2.4.0" },
+      "source": { "source": "github", "repo": "eric-sabe/engsys", "ref": "v2.4.1" },
       "autoUpdate": false
     }
   },
@@ -99,7 +99,7 @@ For Claude Code users who want zero agent/skill files committed to the target re
 }
 ```
 
-Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.0`, then `claude plugin install engsys@engsys` and your chosen pack plugins). Commands and agents are namespaced (`/engsys:implement-issue`, `engsys:isabelle`).
+Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.1`, then `claude plugin install engsys@engsys` and your chosen pack plugins). Commands and agents are namespaced (`/engsys:implement-issue`, `engsys:isabelle`).
 
 ### What Stage 1 Gives You Immediately
 
