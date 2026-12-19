@@ -315,6 +315,9 @@ export function relayHandback(input, remains, env = process.env) {
 /** Stop decision → reason string to block with (marks the listed hand-backs surfaced), or null. */
 export function stopDecision(input, env = process.env) {
   if (input.stop_hook_active) return null;
+  // Antigravity says why the loop stopped. Only a normal end of turn (NO_TOOL_CALL) is held: a cancel by the
+  // operator, an error or a hit limit must stop, and a block there would override it (engsys#520 review).
+  if (input.terminationReason !== undefined && input.terminationReason !== 'NO_TOOL_CALL') return null;
   if (env.ENGSYS_SINGLETON_ROLE) return null; // block C: a monster tracks its agents in its registry
   const dir = stateDir(input.session_id);
   const open = [];

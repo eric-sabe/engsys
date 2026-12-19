@@ -109,10 +109,27 @@ test('hook I/O under Antigravity: a Stop block is {"decision":"continue"} on exi
   const out = JSON.parse(blocked.stdout);
   assert.equal(out.decision, 'continue');
   assert.match(out.reason, /tests still running/);
-  // a Stop hook already kept the agent going this turn: let it stop
+  // a Stop hook already kept the agent going this turn: let it stop, though a fresh hand-back is open
+  recordHandback({ session_id: 'conv-520', agent_id: 'a520b', agent_type: 'engsys:bert', last_assistant_message: 'STATUS: INCOMPLETE: lint still running' });
   const again = run({ ...agy, continuationActive: true });
   assert.equal(again.status, 0);
-  assert.equal(again.stdout, '');
+  assert.equal(again.stdout, '', 'continuationActive is read as stop_hook_active');
+  // control: the same open hand-back, with continuationActive false, is held
+  const held = run(agy);
+  assert.equal(JSON.parse(held.stdout).decision, 'continue');
+});
+
+test('Antigravity Stop: only a normal end of turn is held; a cancel, an error or a limit stops (engsys#520 review)', () => {
+  const run = (input) => spawnSync(process.execPath, [HOOK, 'stop'], { input: JSON.stringify(input), env: { ...process.env, ENGSYS_HANDBACK_DIR: DIR, HARNESS: 'claude' }, encoding: 'utf8' });
+  const reasons = ['USER_CANCELED', 'ERROR', 'MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED', 'TERMINAL_STEP_TYPE', 'TERMINAL_CUSTOM_HOOK', 'INJECTED_RESPONSE'];
+  for (const terminationReason of [...reasons, 'NO_TOOL_CALL', undefined]) {
+    const conv = `conv-520-${terminationReason || 'none'}`;
+    recordHandback({ session_id: conv, agent_id: `a-${conv}`, agent_type: 'engsys:bert', last_assistant_message: 'STATUS: INCOMPLETE: still running' });
+    const r = run({ conversationId: conv, workspacePaths: ['/w'], hookEventName: 'Stop', continuationActive: false, ...(terminationReason ? { terminationReason } : {}) });
+    assert.equal(r.status, 0, String(terminationReason));
+    if (reasons.includes(terminationReason)) assert.equal(r.stdout, '', `${terminationReason}: allowed to stop`);
+    else assert.equal(JSON.parse(r.stdout).decision, 'continue', `${terminationReason || 'no reason'}: held`);
+  }
 });
 
 // ---------------------------------------------------------------------------------- engsys#126 --

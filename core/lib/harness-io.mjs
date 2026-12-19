@@ -212,7 +212,10 @@ export function parseHookInput(rawStdin, env = process.env) {
       : null;
 
   let rawToolInput = {};
-  if (typeof obj.toolArgs === 'string') {
+  if (decisivePayloadHarness(obj) === 'claude' && obj.tool_input && typeof obj.tool_input === 'object') {
+    // a payload proven Claude Code's: its tool_input is the call, whatever other fields it carries
+    rawToolInput = obj.tool_input;
+  } else if (typeof obj.toolArgs === 'string') {
     try {
       rawToolInput = JSON.parse(obj.toolArgs);
     } catch {
@@ -255,6 +258,7 @@ export function parseHookInput(rawStdin, env = process.env) {
     rawToolInput.CodeContent ??
     rawToolInput.new_str ??
     rawToolInput.ReplacementContent ??
+    rawToolInput.Replacement ??
     rawToolInput.Content ??
     // agy's edit_file step: { Path, Edits: [{ Target, Replacement }] }
     (Array.isArray(rawToolInput.Edits) ? rawToolInput.Edits.map((e) => String(e?.Replacement ?? '')).join('\n') : null) ??
@@ -357,8 +361,12 @@ export function emitPreToolAllowWithContext(harness, additionalContext, updatedI
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
     // agy's PreToolUse output has no context field and parses stdout strictly as JSON, so plain text was dropped
-    // and logged as an error (engsys#520). The call is allowed; the context and any updatedInput (Claude Code's
-    // argument names, not agy's) do not reach agy. A PreInvocation hook can deliver context at the next model call.
+    // and logged as an error (engsys#520). The call is allowed and the context does not reach agy; a PreInvocation
+    // hook can deliver it at the next model call. An updatedInput is refused: allowing the call without it would
+    // let a caller that sanitizes arguments fail open, and its keys are Claude Code's, not agy's `overwrite` ones.
+    if (updatedInput !== undefined) {
+      throw new Error('emitPreToolAllowWithContext: Antigravity cannot carry updatedInput; deny the call or rewrite it another way');
+    }
     return {
       json: { decision: 'allow' },
       exitCode: 0,

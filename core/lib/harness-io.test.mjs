@@ -3,6 +3,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { PassThrough, Readable } from 'node:stream';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   HOOK_CONTEXT_CHAR_LIMIT,
   detectHarness,
@@ -95,6 +98,11 @@ describe('core/lib/harness-io.mjs', () => {
     assert.deepEqual([wf.toolName, wf.filePath, wf.content], ['Write', '/repo/a.ts', 'x']);
     const ef = agyStep('edit_file', { Path: '/repo/b.ts', Edits: [{ Target: 'a', Replacement: 'b' }, { Target: 'c', Replacement: 'd' }] });
     assert.deepEqual([ef.toolName, ef.filePath, ef.content], ['Edit', '/repo/b.ts', 'b\nd']);
+    const ef1 = agyStep('edit_file', { Path: '/repo/b.ts', Target: 'a', Replacement: 'b' });
+    assert.deepEqual([ef1.toolName, ef1.filePath, ef1.content], ['Edit', '/repo/b.ts', 'b'], 'the single-edit shape');
+    // a payload proven Claude Code's reads its tool_input, even beside a toolCall
+    const both = parseHookInput(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: '/repo/x', content: 'c' }, toolCall: { name: 'write_file', args: { Path: '/repo/y' } } }), {});
+    assert.deepEqual([both.harness, both.filePath], ['claude', '/repo/x']);
     const rf = agyStep('read_file', { Path: '/repo/c.ts', StartLine: 1 });
     assert.deepEqual([rf.toolName, rf.filePath], ['Read', '/repo/c.ts']);
     const rc = agyStep('run_command', { CommandLine: 'git status', WaitMsBeforeAsync: 5000 });
@@ -171,8 +179,10 @@ describe('core/lib/harness-io.mjs', () => {
       assert.equal(detectHarness({}, mcp), 'claude', `no env: ${JSON.stringify(tool_input)}`);
       assert.equal(parseHookInput(JSON.stringify(mcp), { HARNESS: 'claude' }).harness, 'claude');
     }
-    // and an agy payload is proven by its own top-level fields, whatever the environment says
+    // and an agy payload is proven by its own top-level fields, whatever the environment says: each one alone
     assert.equal(detectHarness({ HARNESS: 'claude' }, { toolCall: { name: 'write_file', args: { Path: '/r/x' } } }), 'antigravity');
+    assert.equal(detectHarness({ HARNESS: 'claude' }, { conversationId: 'c' }), 'antigravity', 'conversationId alone');
+    assert.equal(detectHarness({ HARNESS: 'claude' }, { workspacePaths: ['/w'] }), 'antigravity', 'workspacePaths alone');
 
     assert.equal(resolvePluginRoot({ COPILOT_PLUGIN_ROOT: '/p/copilot' }), '/p/copilot');
     assert.equal(resolvePluginRoot({ AGY_PLUGIN_ROOT: '/p/agy' }), '/p/agy');
@@ -221,9 +231,11 @@ describe('core/lib/harness-io.mjs', () => {
     assert.deepEqual(denyAgy.json, { decision: 'deny', reason: 'fenced only' });
     assert.equal(denyAgy.stderr, undefined);
 
-    const allowAgy = emitPreToolAllowWithContext('antigravity', 'lesson A', { prompt: 'x' });
+    const allowAgy = emitPreToolAllowWithContext('antigravity', 'lesson A');
     assert.equal(allowAgy.exitCode, 0);
     assert.deepEqual(allowAgy.json, { decision: 'allow' });
+    // a caller that rewrites arguments must not be allowed through without its rewrite (fails open otherwise)
+    assert.throws(() => emitPreToolAllowWithContext('antigravity', 'lesson A', { prompt: 'x' }), /cannot carry updatedInput/);
 
     const postAgy = emitPostToolContext('antigravity', 'inbox msg');
     assert.equal(postAgy.exitCode, 0);
@@ -263,6 +275,14 @@ describe('core/lib/harness-io.mjs', () => {
     assert.equal(code, 0);
     assert.deepEqual(JSON.parse(outStr), { decision: 'deny', reason: 'fenced only' });
     assert.equal(errStr, '');
+
+    // hook telemetry records agy's JSON deny as deny and its JSON continue as block
+    const telFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'engsys-520-tel-')), 't.jsonl');
+    const sink = { write: () => {} };
+    writeHookResult(denyAgy, { stdout: sink, stderr: sink, hook: 't520', event: 'PreToolUse', env: { ENGSYS_HOOK_TELEMETRY_FILE: telFile } });
+    writeHookResult(stopAgy, { stdout: sink, stderr: sink, hook: 't520', event: 'Stop', env: { ENGSYS_HOOK_TELEMETRY_FILE: telFile } });
+    assert.deepEqual(fs.readFileSync(telFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l).decision), ['deny', 'block']);
+    fs.rmSync(path.dirname(telFile), { recursive: true, force: true });
 
     outStr = ''; errStr = '';
     assert.equal(writeHookResult(stopClaude, {
