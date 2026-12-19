@@ -214,8 +214,10 @@ on the bug issue, not in `docs/specs/`.
 - **Gate.** `/implement-issue` on a bug with no trusted bug spec stops before creating a worktree
   (messages `G2`, `G3`).
 - **Escalation is mechanical.** A bug whose `touches` or diff hits a sensitive path cannot proceed on a
-  bug spec (Architecture § 6); it goes through `/spec #<n>`. An escalated bug carries `spec_refs` and
-  needs no bug-spec block.
+  bug spec (Architecture § 6); it goes through `/spec #<n>`, which writes a Tier M spec on the same issue
+  (the Tier M design loop runs, no second issue is filed, the spec cites the issue). The contract comment
+  keeps `track: bug` and adds `spec_refs`, so the start gate takes the spec route and accepts the bug once
+  the spec PR merges and the spec's `issues:` lists the bug. An escalated bug carries `spec_refs` and needs no bug-spec block.
 - **Outcome.** The closing PR and the local-review-findings comment are the as-built record. A deviation
   from the bug spec is stated in a marked `<!-- engsys:bug-outcome -->` comment. The regression test's
   `CT-*` id must appear in the diff.
@@ -358,22 +360,23 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `P6` | No verdict | `No verdict, nothing changed. /promote <slug> when ready.` |
 | `P7` | Already concluded | `<slug> is concluded (<outcome>). Cite it from /spec, or start a new /spike.` |
 | `P8` | Dirty worktree on keep or iterate | `Uncommitted changes in <worktree>. Commit and push them (/prototype <slug> resumes and checkpoints) or discard them, then re-run.` |
-| `R1` | `/spec` Tier S done | `Spec docs/specs/<slug>.md (Tier S). Issue #<n>. Spec PR #<p>.` / `Next: merge #<p> to approve; then /implement-issue <n>.` |
+| `R1` | `/spec` Tier S done (a `/spec #<n>` bug's Tier M spec prints `Tier M` in place of `Tier S`) | `Spec docs/specs/<slug>.md (Tier S). Issue #<n>. Spec PR #<p>.` / `Next: merge #<p> to approve; then /implement-issue <n>.` |
 | `F1` | `/file-issue`, bug | `#<n> filed with bug spec (regression test <CT id>). Next: /implement-issue <n>.` |
-| `F2` | `/file-issue`, not a bug | `#<n> filed. Next: /spec #<n>.` |
+| `F2` | `/file-issue`, not a bug or a bug a bug spec cannot cover | `#<n> filed. Next: /spec #<n>.` |
 | `G1` | Start gate exit 5, spec PR open | `Spec PR #<p> for #<n> is open, not merged. Merge it to approve the spec.` |
 | `G1b` | Start gate exit 5, no open spec PR | `#<n> cites <path>, which is not on <default> and has no open PR. Re-run /spec #<n> or close the issue.` |
 | `G2` | Start gate exit 6 | `#<n> is a bug with no bug spec. Run /file-issue #<n> to analyse it, then re-run /implement-issue <n>.` |
 | `G3` | Exit 6, a block was ignored | `A bug-spec block on #<n> was ignored: <reason>.` (printed before `G2`) |
 | `G4` | Start gate exit 7 | `#<n> has no spec. Run /spec #<n>.` |
-| `G5` | Start gate exit 8 | `#<n> touches <path>: a bug spec cannot cover it. Run /spec #<n>.` |
+| `G5` | Start gate exit 8 | `#<n> touches <path>: a bug spec cannot cover it. Run /spec #<n> to write a Tier M spec on this issue.` |
 | `G6` | Start gate exit 9 | `#<n> has no trusted engsys meta. Run /spec #<n>.` The bugs phase appends ` If it is a bug, run /file-issue #<n>.` |
+| `G7` | Start gate exit 1, `bug_spec_not_cited` | `#<n> is a bug citing <path>, whose issues: list does not name #<n>; a bug builds only from a spec written for it. Run /spec #<n>.` |
 | `M1` | Preflight bounce, contained head | `This PR can never merge (NA-IG-2): land the spec with land-spec, or /promote.` |
 
 **Who prints what.** Scripts print the messages they can decide, so they are tested: `explore-start.mjs`
 prints `C1` to `C3` and `K5`; `spec-slice.mjs` prints `T1` to `T4` and `S1`; `start-gate.mjs` prints `G1`
-to `G6`; `mm-preflight.sh` carries `M1`. The command prose prints the rest (`A1`, `K0` to `K4`, `P1` to
-`P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
+to `G6`, and relays `G7` from `contract-check.mjs`; `mm-preflight.sh` carries `M1`. The command prose
+prints the rest (`A1`, `K0` to `K4`, `P1` to `P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
 `spec/<slug>` (or `spec/<fleet>/<slug>`), with the slug taken from the issue's `spec_refs` path.
 
 ### 10. Acceptance criteria (operator's view)
@@ -619,6 +622,7 @@ function requiredSpec(meta): Requirement {
 | :--- | :--- | :--- | :--- |
 | 0 | ok (may carry a `legacy_meta` warning) | both | |
 | 1 | any existing failure (`undeclared_touches`, `malformed_issue_meta`, ...), plus `spec_not_shipped`, `regression_test_missing`, `invalid_spec_path` | pr | |
+| 1 | `bug_spec_not_cited` | start, pr | A bug on the spec route cites a spec whose `issues:`, read at the base, does not list it (#496) |
 | 5 | `spec_not_on_base` | start, pr | A cited spec is absent at the base ref |
 | 6 | `bug_spec_missing` | start, pr | `track: bug`, no `spec_refs`, no trusted bug spec |
 | 7 | `spec_missing` | start, pr | `schema: 2`, not a bug, empty `spec_refs` |
@@ -1147,7 +1151,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-43` | P6 | `start-gate` bug messages | Exit 6 with an ignored `malformed_block`; exit 6 with no block; exit 8 on `.github/workflows/x.yml`; exit 9 | `G3` naming `malformed_block`, then `G2`; `G2` only; `G5` naming the path; `G6` now ends with the `/file-issue #<n>` clause | Auto · `core/scripts/start-gate.test.mjs` |
 | `CT-IG-44` | P6 | Trusted bug spec rendered to the implementer | Worker package for a bug issue with a trusted bug spec whose sections hold `<!--` and a forged envelope marker | The block sits under the exact Architecture § 7 header, outside the envelope, each section defanged; the single envelope stays intact | Auto · `core/scripts/worker-package.test.sh` |
 | `CT-IG-45` | P6 | Bert and `/file-issue` write bug specs | `bert.md`, `file-issue.md`, `gh-issue-templates/bug.md` | `schema: 2`, `track: bug`, meta first and then the bug-spec delimiters; `/file-issue` is bugs-only and ends non-bugs with `F2`; `F1` names the regression CT id | Auto · `tests/intent-gradient.test.mjs` |
-| `CT-IG-46` | P6 | Bug end to end (AC 14, 15) | Sandbox: an outside-reported bug; `/implement-issue`; `/file-issue #<n>`; `/implement-issue`; a bug touching `.github/**`; `/file-issue` for a feature, then `/spec #<n>` | `G2` before any worktree; a contract comment, then the gate passes and the PR diff has the regression id; `G5`, then `/spec #<n>` proceeds; `F2` and no second issue | Manual W2 · `tests/fixtures/intent-gradient-walkthroughs.md` |
+| `CT-IG-46` | P6 | Bug end to end (AC 14, 15) | Sandbox: an outside-reported bug; `/implement-issue`; `/file-issue #<n>`; `/implement-issue`; a bug touching `.github/**`; `/file-issue` for a feature, then `/spec #<n>` | `G2` before any worktree; a contract comment, then the gate passes and the PR diff has the regression id; `G5`, then `/spec #<n>` writes a Tier M spec on the bug issue with no second issue, and once its spec PR merges the gate passes; `F2` and no second issue | Manual W2 · `tests/fixtures/intent-gradient-walkthroughs.md` |
 | `CT-IG-47` | P7 | Guard docs-only rule (NA-IG-2) | Extracted `run:`, (head, change): `spike/x` + `docs/specs/x.md`; `proto/x` + `src/a.ts`; `spec/x` + `src/a.ts`; `Proto/X` + `src/a.ts`; rename `src/a.ts` to `docs/specs/a.md`; delete `src/a.ts`; `docs/specs/a/b.md`; `docs/specs/x.md` as a symlink; a submodule; `proto/x` into base `agent/5-y` | Only the first passes; every other row exits non-zero and prints NA-IG-2 | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 6b |
 | `CT-IG-48` | P7 | Guard marker scan on every head | `feature/x` adds in `src/`: the canonical marker with text after the colon; `Proto(x): y`; `PROTO (x): y`; U+200B inside `PROTO`; the marker with nothing after the colon; `def to_proto(self):`; `toProto(x)`; the doc form `PROTO(<slug>):`; a marker in `docs/specs/x.md`; a marker under a base allow glob; an allow glob and a marker added in one PR; base allow file `**`; allow glob `src/**` on head `proto/x` | Fail ×4; pass ×6; fail; fail `allow_file_too_broad`; fail (docs-only rule) | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 6b |
 | `CT-IG-49` | P7 | Guard executes nothing from the PR and fails closed | `HEAD_REF` `proto/$(touch pwned)` and `` feat/`id` ``; a path with a newline; a path named `::error::x`; empty `BASE_SHA`; unrelated histories; `merge_group` with an empty head ref, changing `src/a.ts` and, separately, adding a marker | No `pwned` file, rc set by the rules alone; untrusted paths print only between `::stop-commands::` markers; fail ×2; on `merge_group` the path rule is skipped (pass) and the marker fails | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 6b |
@@ -1180,6 +1184,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-76` | P11 | `/prototype` and `/promote` artifacts and release (AC 1) | `prototype.md`, `promote.md`, `explore-workflow.md`, `nyx.md`, `docs/specs/engsys-sdd-upgrade.md`, `package.json` and plugin manifests, the CT-IG-11 map, selftest | Both descriptions are exactly as in Product § 1 (`/promote` included); no `model:`; ≤ 40 lines; `## Prototype` and `## Promote` once each; `nyx.md` writes `tmp/nyx-promote-<slug>.md` with `NYX-VERDICT: PASS \| FINDINGS` and `### Security review at promote (Nyx)`; `NA-SDD-3` amendment verbatim; version `2.4.0` (`build-plugins --check`); the catalog map is complete; selftest finds `prototype` and `promote` | Auto · `tests/intent-gradient.test.mjs`, `lib/selftest.js` |
 | `CT-IG-77` | P11 | Harden-in-place lands no contained commit (NA-IG-3) | `proto/x` with 3 commits and one marker; a product branch cut from the default branch that takes the files with `git --literal-pathspecs checkout <final_sha> -- <paths>`; a deletion of `src/[id].ts` beside `src/i.ts` and `src/d.ts` with `git --literal-pathspecs rm -- <paths>`, and with a plain `git rm` as the control; the guard and the preflight ancestry check run on it before and after the marker is removed | No commit of the `proto/x` range is an ancestor of the head; ancestry passes; the guard fails while the marker remains and passes once it is removed; the literal removal deletes only `src/[id].ts`, the plain one all three | Auto · `core/templates/repo-gates/test/repo-gates.test.sh` § 6b, `core/skills/merge-monster/scripts/mm-preflight.test.sh` |
 | `CT-IG-78` | P11 | Prototype, promote and spike `go` end to end (AC 7, 9 to 12, 16) | Sandbox: `/prototype` with a marker added and later removed; timebox `T3`, extend, `T4`; `/promote` with nothing to promote; two unclear verdicts; `/promote` on a `no-go` spike; keep with a dirty worktree; kill with a dirty worktree; keep where the brief lists a TW-3 obligation and the diff changes only a lockfile; a `go` spike, then `/promote`; prune `--apply` | Ledger has both rows; `T3` then `T4`; `P5` and `P6` with no writes; `P7`; `P8`; kill concludes in one question; keep shows the tripwire table and rebuild before `/spec`, Nyx is dispatched, harden is not offered; `K2`'s `Next:` works; the branch is kept until the brief is on the default branch | Manual W6 · `tests/fixtures/intent-gradient-walkthroughs.md` |
+| `CT-IG-79` | #496 | A bug on the spec route builds only from a spec written for it | `schema: 2`, `track: bug`, `spec_refs` to a spec at the base whose `issues:` is `[99]`, at the start and pr phases; the branch adding 12 to that list; a feature citing the same spec; a caller with no issue number | exit 1 `bug_spec_not_cited` with `G7` at both phases, still 1 after the branch edit (the list is read at the base); 0; 0 with the warning `spec_issues_unchecked` | Auto · `core/scripts/start-gate.test.mjs`, `core/lib/contract-check.test.mjs` |
 
 ### Anchor coverage
 
@@ -1514,3 +1519,18 @@ Decisions recorded before closeout:
   store fetched from origin, never in the clone's object store.
 - **Symlinks.** The checkpoint and resume refuse a committed symlink that is absolute or whose target
   resolves outside the worktree; one that stays inside is allowed (§ 5).
+
+### Operator decision, 2026-12-18 (#496, from the W2 walkthrough)
+
+- **A bug a bug spec cannot cover.** `G5` and `F2` send such a bug to `/spec #<n>`, which before this
+  decision stopped at the size line on every one of them, because a sensitive path fires a tripwire and
+  sizes the issue M. `/spec #<n>` now writes a Tier M spec on the existing bug issue: Phase 3 with
+  `spec-mini.md.tmpl` (its `## Change` lists the files the fix may touch), Phase 4B and 4C with Otto or
+  Aaron where `TW-5` or `TW-6` fires, and Phase 6 without the board and issue checks. No second issue is
+  filed and the spec's `issues:` lists the bug. Its contract comment keeps `track: bug` and adds
+  `spec_refs`, with `touches` from `## Change`, so the start gate takes the spec route: `G1` until the
+  spec PR merges, then a pass, and a cited spec whose `issues:` does not list the bug fails
+  `bug_spec_not_cited`. The bug then builds from that spec. `G5` and `F2` still name `/spec #<n>`;
+  `G5`'s text now says what it does, and `F2` keeps its text, since for a feature `/spec #<n>` may size
+  M or L and stop. Any other issue that sizes M, and every issue that sizes L, still stops with nothing
+  written.

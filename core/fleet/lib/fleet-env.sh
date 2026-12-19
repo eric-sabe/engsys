@@ -44,7 +44,7 @@ unset TMUX_SESSION LOG_DIR
 unset FLEET_ID FEDERATION_FILE FLEET_INSTANCE_REPO ROLES ROSTER_EXCLUDE OPERATOR_TIMEZONE OPERATOR_CLOCK
 # So do the fleet's Claude config dir and the integrity check's user-plugin allowlist: what `fleet verify`
 # accepts must come from the operator's config files, never from whoever ran the command.
-unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE FLEET_CLAUDE_CONFIG_DIR_PER_SESSION FLEET_SECURITY_VERDICT_KEY FLEET_SECURITY_VERDICT_KEY_FILE ENGSYS_SECURITY_VERDICT_KEY_FILE FLEET_MEMORY_SIGNING_KEY FLEET_MEMORY_SIGNING_KEY_FILE ENGSYS_MEMORY_SIGNING_KEY_FILE VERIFY_ALLOWED_USER_PLUGINS VERIFY_ALLOWED_USER_HOOKS VERIFY_ALLOWED_USER_FILES
+unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE FLEET_CLAUDE_CONFIG_DIR_PER_SESSION FLEET_SECURITY_VERDICT_KEY FLEET_SECURITY_VERDICT_KEY_FILE ENGSYS_SECURITY_VERDICT_KEY_FILE GH_SECURITY_APP_ENV ENGSYS_SECURITY_APP_ENV_FILE FLEET_MEMORY_SIGNING_KEY FLEET_MEMORY_SIGNING_KEY_FILE ENGSYS_MEMORY_SIGNING_KEY_FILE VERIFY_ALLOWED_USER_PLUGINS VERIFY_ALLOWED_USER_HOOKS VERIFY_ALLOWED_USER_FILES
 # PIN_SETTINGS (where the pins are read) too: only a conf file, or sync's own pins copy in .fleet/
 # (FLEET_SYNC_PINS, set by sync.sh across its re-execs), may point it somewhere else.
 _pin_settings_sync="${FLEET_SYNC_RESUMED:+${PIN_SETTINGS:-}}"
@@ -361,6 +361,13 @@ if [ -n "${GH_APP_ENV:-}" ]; then
     echo "fleet: WARNING GH_APP_ENV is set but $ENGSYS_DIR/core/fleet/identity/git-env.sh is missing — git identity not applied" >&2
   fi
 fi
+# GH_SECURITY_APP_ENV (engsys#220, option A): the security lane's own GitHub App, an env file of the same shape as
+# GH_APP_ENV's (GH_APP_ID, GH_APP_INSTALLATION_ID, GH_APP_PEM; core/fleet/identity/README.md, "A separate App for the
+# security lane"). `fleet launch` checks it and tells only the security-env lines where it is; their signed verdicts are
+# then posted by that App's bot, and merge-monster can require it (ready_requirements.security_verdict_app). Unset = the
+# security lane posts with the fleet App, as before. Only the conf files set it, and it is never exported: the PATH would
+# otherwise reach the tmux server's global environment, and so every window opened by hand.
+if [ -n "${GH_SECURITY_APP_ENV:-}" ]; then export -n GH_SECURITY_APP_ENV; fi
 # Optional separate Claude Code config dir for the fleet (a machine shared with a person's own Claude
 # use): its own login (the fleet's seat), user settings and plugin installs. Set = every fleet command
 # (`claude plugin` in sync, `claude plugin list` in verify, the supervisor's login probe) and every

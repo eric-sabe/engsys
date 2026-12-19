@@ -15,6 +15,24 @@
 // on the same account. The boundary is a separate GitHub identity for the security lane (option A,
 // tracked in engsys#197's follow-up). docs/fleet-guide.md and the merge-monster skill say the same.
 //
+// THE AUTHOR CHECK (engsys#220, option A). When the merge config names the security lane's own GitHub App
+// (ready_requirements.security_verdict_app), verify also takes `--app-slug` (and `--app-id`), and a `nyx-review`
+// claim counts only when GitHub reports its author as that App's bot: the REST comment's `user.login` is
+// `<slug>[bot]`, `user.type` is `Bot` and `performed_via_github_app` names the same App. Those fields come from the
+// API, never from the comment text. A verdict posted with the shared fleet App token fails that check whatever its
+// MAC, so the HMAC above becomes the second layer and the App's private key the boundary. The comments must then be
+// the REST shape (GET /repos/{o}/{r}/issues/{n}/comments); gh's GraphQL `comments` carry no App and all fail it.
+//
+// EDITED COMMENTS (engsys#220 review). GitHub keeps `user` and `performed_via_github_app` as the ORIGINAL poster
+// after an edit, and anyone with write access to the repo (the fleet App included) can edit a comment. So an author
+// check alone would accept the security bot's FINDINGS rewritten into a PASS by a session holding the HMAC key. With
+// an App configured, each comment must also carry `edited`, a boolean the caller reads from GraphQL (`lastEditedAt`
+// set, or `includesCreatedEdit`), and a claim from the security bot that was ever edited, or whose `edited` is
+// anything but `false`, fails the whole gate (verdict_comment_edited, verdict_edit_state_unknown) whatever else is
+// there: dropping only that comment would let an edit erase a later FINDINGS and revive an earlier PASS. An operator
+// clears it by deleting the edited comment; a fresh verdict then decides. Deletion itself is not detected: a deleted
+// FINDINGS no longer blocks (docs/fleet-guide.md § 6.1).
+//
 // Comment layout (the first marker keeps the existing `nyx-review` convention):
 //   <!-- nyx-review -->
 //   NYX-VERDICT: PASS | FINDINGS
@@ -25,9 +43,13 @@
 //   security-verdict.mjs keygen --key-file PATH           create PATH (0600, never overwrites)
 //   security-verdict.mjs post --repo O/N --pr N --sha SHA --verdict PASS|FINDINGS --body-file F|-
 //                                                         (needs ENGSYS_SECURITY_VERDICT_KEY_FILE; `-` reads the review
-//                                                         text on stdin: how the baton guard hands it over, engsys#231)
+//                                                         text on stdin: how the baton guard hands it over, engsys#231;
+//                                                         with ENGSYS_SECURITY_APP_ENV_FILE set, gh posts as the
+//                                                         security App, engsys#220)
 //   security-verdict.mjs verify --repo O/N --pr N --sha SHA --key-file PATH [--require] [--max-age-hours H]
-//                                                         (comments as JSON on stdin: gh's `comments` array)
+//                               [--app-slug SLUG [--app-id N]]
+//                                                         (comments as JSON on stdin: gh's `comments` array, or the REST
+//                                                         comments when --app-slug is given)
 // verify prints one JSON object. Exit: 0 ok (or nothing to check) | 1 not verified | 4 verified FINDINGS |
 // 2 usage | 3 error (unreadable key, gh failure): never act on 3.
 
@@ -50,6 +72,8 @@ const SIG_RE =
   /^<!-- nyx-verdict-sig v1 sha=([0-9a-f]{40}) verdict=(PASS|FINDINGS) ts=(\d{1,12}) nonce=([0-9a-f]{16}) body=([0-9a-f]{64}) mac=([0-9a-f]{64}) -->$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// A GitHub App slug as it appears in `<slug>[bot]`: letters, digits and inner hyphens, given without `[bot]`.
+export const APP_SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?$/;
 
 /** Create the key file: 32 random bytes as hex, mode 0600, exclusive create. Never overwrites. */
 export function generateKeyFile(file) {
@@ -163,6 +187,34 @@ export function checkVerdictBody({ key, repo, pr, headSha, body, now = () => Dat
 }
 
 /**
+ * The security App a verdict must come from: `{ slug, id? }`, checked. Throws on a malformed slug or id, so a
+ * configuration mistake never turns into an author check that accepts nothing (or anything).
+ */
+export function securityApp(slug, id) {
+  const s = String(slug ?? '');
+  if (!APP_SLUG_RE.test(s)) throw new Error(`security App slug ${JSON.stringify(slug)} is not an App slug (give it without [bot])`);
+  if (id === undefined || id === null || id === '') return { slug: s.toLowerCase() };
+  if (!/^[1-9][0-9]{0,15}$/.test(String(id))) throw new Error(`security App id ${JSON.stringify(id)} is not a positive integer`);
+  return { slug: s.toLowerCase(), id: Number(id) };
+}
+
+/**
+ * Did GitHub post this comment as the security App's bot? Only the API's author fields count: `user.login` must be
+ * `<slug>[bot]`, `user.type` must be `Bot`, and `performed_via_github_app.slug` must be the slug (and its `id` the
+ * App id, when one is configured). Returns '' when it did, else the first field that differs.
+ */
+export function authorMismatch(comment, app) {
+  const user = comment?.user;
+  const via = comment?.performed_via_github_app;
+  if (!user || typeof user.login !== 'string') return 'no_rest_author';
+  if (user.type !== 'Bot') return 'author_not_a_bot';
+  if (user.login.toLowerCase() !== `${app.slug}[bot]`) return 'author_not_security_app';
+  if (!via || typeof via.slug !== 'string' || via.slug.toLowerCase() !== app.slug) return 'app_not_security_app';
+  if (app.id !== undefined && Number(via.id) !== app.id) return 'app_id_differs';
+  return '';
+}
+
+/**
  * Decide the security gate for a PR from its comments (gh's `comments` array: {body, createdAt, author}).
  * Only comments whose MAC verifies ("authentic") take part; they are ranked by their SIGNED timestamp, never
  * by the comment's createdAt (anyone can re-post an old authentic body, which would otherwise outrank a
@@ -178,15 +230,25 @@ export function checkVerdictBody({ key, repo, pr, headSha, body, now = () => Dat
  *       else ok, state 'none'.
  * Invalid comments are ignored when an authentic verdict decides. Returns { ok, state, reason, exit, counts };
  * exit: 0 ok | 1 not ok | 4 findings.
+ *
+ * With `app` ({ slug, id? } from securityApp, engsys#220), a claim whose author is not that App's bot
+ * (authorMismatch) is never authentic, whatever its MAC: it is counted in counts.wrongAuthor and treated as an
+ * invalid claim (reason verdict_not_from_security_app when nothing authentic decides). A claim from that bot whose
+ * `edited` is not `false` (counts.edited, counts.editUnknown) fails the gate outright: verdict_comment_edited or
+ * verdict_edit_state_unknown, exit 1, whatever else the comments hold. Without `app` the result is the same as before
+ * engsys#220, key for key.
  */
-export function evaluateSecurityVerdicts({ key, repo, pr, headSha, comments, require = false, now = () => Date.now(), maxAgeSec = DEFAULT_MAX_AGE_SEC }) {
+export function evaluateSecurityVerdicts({ key, repo, pr, headSha, comments, require = false, now = () => Date.now(), maxAgeSec = DEFAULT_MAX_AGE_SEC, app = null }) {
   if (!SHA_RE.test(String(headSha ?? '').toLowerCase())) return { ok: false, state: 'error', reason: 'head_sha_unknown', exit: 1, counts: {} };
   const counts = { claimed: 0, valid: 0, stale: 0, invalid: 0, duplicate: 0 };
+  if (app) Object.assign(counts, { wrongAuthor: 0, edited: 0, editUnknown: 0 });
   const nonces = new Set();
   let latest = null;
   for (const c of Array.isArray(comments) ? comments : []) {
     if (!claimsNyxReview(c?.body)) continue;
     counts.claimed += 1;
+    if (app && authorMismatch(c, app)) { counts.wrongAuthor += 1; continue; } // engsys#220: never authentic, MAC or not
+    if (app && c.edited !== false) { counts[c.edited === true ? 'edited' : 'editUnknown'] += 1; continue; } // engsys#220 review
     const r = checkVerdictBody({ key, repo, pr, headSha, body: c.body, now, maxAgeSec });
     if (r.nonce === undefined) { counts.invalid += 1; continue; } // MAC did not verify
     if (nonces.has(r.nonce)) { counts.duplicate += 1; continue; } // a re-post of an authentic body
@@ -194,6 +256,9 @@ export function evaluateSecurityVerdicts({ key, repo, pr, headSha, comments, req
     counts[r.state] += 1;
     if (!latest || r.ts > latest.ts || (r.ts === latest.ts && r.verdict === 'FINDINGS')) latest = r;
   }
+  // engsys#220 review: an edited (or unknown) security-bot claim fails the gate before anything else decides
+  if (app && counts.edited > 0) return { ok: false, state: 'invalid', reason: 'verdict_comment_edited', exit: 1, counts };
+  if (app && counts.editUnknown > 0) return { ok: false, state: 'invalid', reason: 'verdict_edit_state_unknown', exit: 1, counts };
   if (latest?.verdict === 'FINDINGS') {
     return {
       ok: false,
@@ -205,6 +270,7 @@ export function evaluateSecurityVerdicts({ key, repo, pr, headSha, comments, req
   }
   if (latest?.state === 'valid') return { ok: true, state: 'verified', reason: 'signed_pass_for_head', exit: 0, counts };
   if (require) return { ok: false, state: 'missing', reason: 'no_valid_verdict', exit: 1, counts };
+  if (app && counts.wrongAuthor > 0) return { ok: false, state: 'invalid', reason: 'verdict_not_from_security_app', exit: 1, counts };
   if (counts.invalid > 0) return { ok: false, state: 'invalid', reason: 'forged_or_unsigned', exit: 1, counts };
   return { ok: true, state: 'none', reason: counts.stale > 0 ? 'only_stale_verdicts' : 'no_verdict_claimed', exit: 0, counts };
 }
@@ -223,7 +289,7 @@ export async function main(argv = process.argv.slice(2), { exec = execFileSync, 
     options: {
       'key-file': { type: 'string' }, repo: { type: 'string' }, pr: { type: 'string' }, sha: { type: 'string' },
       verdict: { type: 'string' }, 'body-file': { type: 'string' }, require: { type: 'boolean', default: false },
-      'max-age-hours': { type: 'string' },
+      'max-age-hours': { type: 'string' }, 'app-slug': { type: 'string' }, 'app-id': { type: 'string' },
     },
     strict: true,
   });
@@ -240,11 +306,17 @@ export async function main(argv = process.argv.slice(2), { exec = execFileSync, 
     if (!keyFile) die('not a security-lane session (ENGSYS_SECURITY_VERDICT_KEY_FILE is unset); refusing to sign a verdict', 1);
     let key;
     try { key = readKeyFile(keyFile); } catch (e) { die(e.message, 3); }
+    // engsys#220: a line the launcher told where the security lane's own GitHub App is (ENGSYS_SECURITY_APP_ENV_FILE)
+    // posts as that App: both gh calls run through the fleet's gh shim with GH_APP_ENV_FILE pointed at it, and
+    // GH_APP_CACHE=none, so the token is minted for the call and never written to the shared token cache. Nothing
+    // else in the session uses that App. Unset: gh runs with the session's own environment, as before.
+    const appEnvFile = env.ENGSYS_SECURITY_APP_ENV_FILE;
+    const ghEnv = appEnvFile ? { env: { ...env, GH_APP_ENV_FILE: appEnvFile, GH_APP_CACHE: 'none' } } : {};
     // Never sign a verdict for a SHA that is not the PR's head right now.
     let head;
     try {
       // Both gh calls fit inside the baton guard's 30 s kill (10 s + 15 s), so a fenced post never dies mid-flight.
-      head = exec('gh', ['pr', 'view', String(pr), '-R', repo, '--json', 'headRefOid', '--jq', '.headRefOid'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 }).trim().toLowerCase();
+      head = exec('gh', ['pr', 'view', String(pr), '-R', repo, '--json', 'headRefOid', '--jq', '.headRefOid'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, ...ghEnv }).trim().toLowerCase();
     } catch (e) { die(`could not read the PR head: ${e.message}`, 3); }
     if (head !== String(sha).toLowerCase()) die(`--sha ${sha} is not the PR head ${head}; refusing to sign`, 1);
     let comment;
@@ -259,14 +331,19 @@ export async function main(argv = process.argv.slice(2), { exec = execFileSync, 
     let failed = null;
     try {
       fs.writeFileSync(tmp, comment, { mode: 0o600, flag: 'wx' });
-      exec('gh', ['pr', 'comment', String(pr), '-R', repo, '--body-file', tmp], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000 });
+      exec('gh', ['pr', 'comment', String(pr), '-R', repo, '--body-file', tmp], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, ...ghEnv });
     } catch (e) { failed = e; } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
     if (failed) die(`gh pr comment failed: ${failed.message}`, 3); // after the cleanup: die() exits at once
     return 0;
   }
   if (cmd === 'verify') {
     const { repo, pr, sha } = values;
-    if (!repo || !pr || !sha || !values['key-file']) die('usage: verify --repo O/N --pr N --sha SHA --key-file PATH [--require] [--max-age-hours H]', 2);
+    if (!repo || !pr || !sha || !values['key-file']) die('usage: verify --repo O/N --pr N --sha SHA --key-file PATH [--require] [--max-age-hours H] [--app-slug SLUG [--app-id N]]', 2);
+    if (values['app-id'] !== undefined && values['app-slug'] === undefined) die('--app-id needs --app-slug', 2);
+    let app = null;
+    if (values['app-slug'] !== undefined) {
+      try { app = securityApp(values['app-slug'], values['app-id']); } catch (e) { die(e.message, 2); }
+    }
     let key;
     try { key = readKeyFile(values['key-file']); } catch (e) {
       process.stdout.write(`${JSON.stringify({ ok: false, state: 'error', reason: `key_unavailable: ${e.message}` })}\n`);
@@ -276,7 +353,7 @@ export async function main(argv = process.argv.slice(2), { exec = execFileSync, 
     try { comments = JSON.parse(readStdin()); } catch { die('stdin must be the PR comments as a JSON array', 2); }
     const maxAgeSec = values['max-age-hours'] != null ? Number(values['max-age-hours']) * 3600 : DEFAULT_MAX_AGE_SEC;
     if (!Number.isFinite(maxAgeSec) || maxAgeSec < 0) die('--max-age-hours must be a non-negative number', 2);
-    const r = evaluateSecurityVerdicts({ key, repo, pr, headSha: sha, comments, require: values.require, now, maxAgeSec });
+    const r = evaluateSecurityVerdicts({ key, repo, pr, headSha: sha, comments, require: values.require, now, maxAgeSec, app });
     process.stdout.write(`${JSON.stringify(r)}\n`);
     return r.exit;
   }
