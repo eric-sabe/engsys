@@ -2515,6 +2515,144 @@ describe('#387 and #422: a co-commit justification clears only the files GitHub 
     }
   });
 
+  // #502: the spec's text and the -U0 diff's blobs are re-hashed too, and every answer is read from the re-hashed
+  // objects alone. A forged spec names CT-FORGED-99 in its Testing Strategy.
+  const FORGED_SPEC = SPEC(['CT-FORGED-99']);
+  const looseBlob = (repo, text) => hermeticGit(repo, ['hash-object', '-w', '--stdin'], { ...G, input: text }).trim();
+  const looseTree = (repo, entries) => hermeticGit(repo, ['mktree'], { ...G, input: entries.map(([mode, type, id, name]) => `${mode} ${type} ${id}\t${name}\n`).join('') }).trim();
+  // The spec's Testing Strategy ids, as the check read them: no test file holds any, so each is a missing case id.
+  const spec502 = (repo) => run(repo, ['--phase', 'pr'], [contract(m2())]);
+  const slices = (r) => JSON.stringify(r.res.missingCaseIds);
+  /** A `git` on PATH that runs `action` (a shell command) the first time git is called with `on` among its arguments. */
+  const gitShim = (dir, on, action) => {
+    const real = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const bin = path.join(dir, 'shim');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/bash\ncase " $* " in *" ${on} "*) [ -f "${bin}/done" ] || { : >"${bin}/done"; ${action}; } ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    return { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  };
+
+  it('#502: a forged loose spec blob at the base is refused with objects_unverified, and its text is not read', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'core/x.mjs': 'export const x = 1;\n' });
+      const r0 = spec502(sb.repo);
+      assert.match(slices(r0), /CT-BASE-01/, `control: the real spec is read: ${r0.stderr}`);
+      const blob = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk:docs/specs/feat.md']).trim();
+      forgeLoose(sb.repo, blob, looseBlob(sb.repo, FORGED_SPEC));
+      assert.match(gitC(sb.repo, ['show', 'refs/remotes/origin/trunk:docs/specs/feat.md']), /CT-FORGED-99/, 'control: plain git shows the forged text');
+      const r = spec502(sb.repo);
+      assert.notEqual(r.code, 0, r.stderr);
+      assert.match(r.stderr, new RegExp(`objects_unverified: spec_ref "docs/specs/feat.md#Testing Strategy": docs/specs/feat.md at refs/remotes/origin/trunk: the object ${blob} does not hash to its id`));
+      assert.doesNotMatch(slices(r), /CT-FORGED-99/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#502: a forged loose tree on the spec\'s path at the base is refused with objects_unverified, and its text is not read', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'core/x.mjs': 'export const x = 1;\n' });
+      const sub = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk:docs/specs']).trim();
+      forgeLoose(sb.repo, sub, looseTree(sb.repo, [['100644', 'blob', looseBlob(sb.repo, FORGED_SPEC), 'feat.md']]));
+      assert.match(gitC(sb.repo, ['show', 'refs/remotes/origin/trunk:docs/specs/feat.md']), /CT-FORGED-99/, 'control: plain git shows the forged text');
+      const r = spec502(sb.repo);
+      assert.notEqual(r.code, 0, r.stderr);
+      assert.match(r.stderr, new RegExp(`objects_unverified: spec_ref "docs/specs/feat.md#Testing Strategy": docs/specs/feat.md at refs/remotes/origin/trunk: the object ${sub} does not hash to its id`));
+      assert.doesNotMatch(slices(r), /CT-FORGED-99/);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#502: a forged blob on the diff path that adds a CT-* line does not satisfy the regression-id rule', () => {
+    const sb = sandbox();
+    try {
+      commitOnBranch(sb.repo, { 'core/fix.mjs': 'export const fix = 1;\n' });
+      const pr = (flags) => run(sb.repo, ['--phase', 'pr', ...flags], [bugContract()]);
+      assert.deepEqual([pr(['--no-test-id-check']).code, pr(['--no-test-id-check']).res.status], [1, 'regression_test_missing'], 'control: no CT-FOO-01 line yet');
+      const blob = gitC(sb.repo, ['rev-parse', 'HEAD:core/fix.mjs']).trim();
+      forgeLoose(sb.repo, blob, looseBlob(sb.repo, 'export const fix = 1;\n// covers CT-FOO-01\n'));
+      assert.match(gitC(sb.repo, ['diff', '-U0', 'refs/remotes/origin/trunk...HEAD']), /^\+\/\/ covers CT-FOO-01$/m, 'control: plain git\'s diff adds the line');
+      const r = pr([]);
+      assert.deepEqual([r.code, r.res.status, r.res.missingRegressionIds], [1, 'regression_test_missing', ['CT-FOO-01']], r.stderr);
+      assert.match(r.stderr, new RegExp(`the diff could not be read: objects_unverified: the object ${blob} does not hash to its id`));
+      // With the test-id check off (Merge Monster's preflight, which fails on this warning), the rule is unchecked: the
+      // forged line is not taken as the regression test either.
+      const off = pr(['--no-test-id-check']);
+      assert.deepEqual([off.res.missingRegressionIds, off.res.warnings.includes('regression_test_unchecked')], [[], true], off.stderr);
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#502 review: with two merge bases, a CT-* line one of them already holds is not an added line', () => {
+    const sb = sandbox();
+    try {
+      // A criss-cross: A adds the test line, M does not; the base (B1) and HEAD (T1) each merge M and A, so the merge
+      // bases are M and A. Against M the line looks added; against A it is not.
+      const o = gitC(sb.repo, ['rev-parse', 'HEAD']).trim();
+      gitC(sb.repo, ['checkout', '-q', '-b', 'side-a']);
+      commitOnBranch(sb.repo, { 'core/p.mjs': 'export const p = 1;\n' }, 'P');
+      commitOnBranch(sb.repo, { 'core/t.test.mjs': '// covers CT-FOO-01\n' }, 'A');
+      gitC(sb.repo, ['checkout', '-q', '-b', 'side-m', o]);
+      commitOnBranch(sb.repo, { 'core/m.mjs': 'export const m = 1;\n' }, 'M');
+      gitC(sb.repo, ['checkout', '-q', '-b', 'base-b1']);
+      gitC(sb.repo, ['merge', '-q', '--no-ff', '--no-edit', 'side-a']);
+      commitOnBranch(sb.repo, { 'core/b.mjs': 'export const b = 1;\n' }, 'B1');
+      gitC(sb.repo, ['update-ref', 'refs/remotes/origin/trunk', 'HEAD']);
+      gitC(sb.repo, ['checkout', '-q', '-b', 'work', 'side-m']);
+      gitC(sb.repo, ['merge', '-q', '--no-ff', '--no-edit', 'side-a']);
+      commitOnBranch(sb.repo, { 'core/fix.mjs': 'export const fix = 1;\n' }, 'T1');
+      assert.equal(gitC(sb.repo, ['merge-base', '--all', 'refs/remotes/origin/trunk', 'HEAD']).trim().split('\n').length, 2, 'control: two merge bases');
+      assert.match(gitC(sb.repo, ['diff', '-U0', gitC(sb.repo, ['rev-parse', 'side-m']).trim(), 'HEAD']), /^\+\/\/ covers CT-FOO-01$/m, 'control: against M the line is added');
+      const pr = () => run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [bugContract()]);
+      const r = pr();
+      assert.deepEqual([r.code, r.res.status, r.res.missingRegressionIds], [1, 'regression_test_missing', ['CT-FOO-01']], r.stderr);
+      commitOnBranch(sb.repo, { 'core/fix.test.mjs': '// covers CT-FOO-01 again\n' }, 'the test');
+      assert.deepEqual([pr().code, pr().res.status], [0, 'ok'], 'control: a line new against both merge bases counts');
+    } finally {
+      sb.done();
+    }
+  });
+
+  it('#502: an object swapped into the store after the re-hash is not read (the undeclared-touch diff and the spec)', () => {
+    const sb = sandbox();
+    const saved = process.env.PATH;
+    try {
+      const base = gitC(sb.repo, ['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      commitOnBranch(sb.repo, { 'evil/x.sh': 'echo\n', 'core/lib/a.mjs': 'export const a = 1;\n' });
+      const root = gitC(sb.repo, ['rev-parse', `${base}^{tree}`]).trim();
+      const spike = looseFile(sb.repo, gitC(sb.repo, ['rev-parse', 'HEAD^{tree}']).trim());
+      // The forged root tree lands once the helper has listed and re-hashed the objects (its show-index call).
+      process.env.PATH = gitShim(sb.dir, 'show-index', `rm -f '${looseFile(sb.repo, root)}'; cp '${spike}' '${looseFile(sb.repo, root)}'`).PATH;
+      const r = check447(sb.repo);
+      assert.ok(fs.existsSync(path.join(sb.dir, 'shim', 'done')), 'control: the swap ran');
+      assert.equal(gitC(sb.repo, ['diff', '--name-only', 'refs/remotes/origin/trunk...HEAD']), '', 'control: plain git now lists no change at all');
+      assert.deepEqual([r.status, r.undeclaredTouches], ['undeclared_touches', ['evil/x.sh']], r.errors.join('\n'));
+
+      const sb2 = sandbox();
+      try {
+        commitOnBranch(sb2.repo, { 'core/x.mjs': 'export const x = 1;\n' });
+        const blob = gitC(sb2.repo, ['rev-parse', 'refs/remotes/origin/trunk:docs/specs/feat.md']).trim();
+        const forged = looseFile(sb2.repo, looseBlob(sb2.repo, FORGED_SPEC));
+        // Here the forged blob lands once the spec's objects are re-hashed: the first git call with -z is show's read.
+        process.env.PATH = gitShim(sb2.dir, '-z', `rm -f '${looseFile(sb2.repo, blob)}'; cp '${forged}' '${looseFile(sb2.repo, blob)}'`).PATH;
+        const s = spec502(sb2.repo);
+        assert.ok(fs.existsSync(path.join(sb2.dir, 'shim', 'done')), 'control: the swap ran');
+        assert.match(gitC(sb2.repo, ['show', 'refs/remotes/origin/trunk:docs/specs/feat.md']), /CT-FORGED-99/, 'control: plain git shows the forged text');
+        assert.match(slices(s), /CT-BASE-01/, s.stderr);
+        assert.doesNotMatch(slices(s), /CT-FORGED-99/);
+      } finally {
+        sb2.done();
+      }
+    } finally {
+      process.env.PATH = saved;
+      sb.done();
+    }
+  });
+
   it('M2 (#407): each unnamed file\'s error gives the exact path to write, and says when the body used a short name or a sibling', () => {
     const files = ['core/skills/merge-monster/SKILL.md', 'core/lib2/issue-contract.test.mjs', 'core/lib2/issue-contract.mjs', 'docs/x.md'];
     const r = check('### Co-commit justification\n\n- `SKILL.md` and `merge-monster/SKILL.md`: the docs.\n- `core/lib2/issue-contract.mjs` and its test: the fix.\n', files);
