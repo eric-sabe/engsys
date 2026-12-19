@@ -1182,6 +1182,14 @@ cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts`: the share
 rc_is "#515: a justification naming lib/evil.ts, a security_sensitive_globs entry, does not clear it: rc 1" 1
 has "  …as undeclared_touches" '"status": "undeclared_touches"'
 has "  …naming the path and its glob" 'cannot clear: `lib/evil.ts` (security_sensitive_globs: lib/**)'
+# #528 review: a heading with two spaces renders as the same section; the globs are read for any body, with no phrase test.
+TWO=$'Closes #1\n\n### Co-commit  justification\n\n- `lib/evil.ts`: the shared helper.\n'
+ONE_HTML="$(jq -r --arg b $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts`: the shared helper.\n' '.renders[$b]' "$RENDERS")"
+jq --arg b "$TWO" '.body = $b' "$T/view.json" >"$T/v.new" && mv "$T/v.new" "$T/view.json"
+jq --arg h "${ONE_HTML/Co-commit justification/Co-commit  justification}" '.body_html = $h' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"
+runj
+rc_is "#528: a two-space Co-commit  justification heading naming lib/evil.ts does not clear it: rc 1" 1
+has "  …because the globs were read" 'cannot clear: `lib/evil.ts` (security_sensitive_globs: lib/**)'
 ic_fixture trusted
 cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts` <!-- note -->\n'; runj
 rc_is "#422: a name beside an inline comment counts, as GitHub shows it: rc 0" 0

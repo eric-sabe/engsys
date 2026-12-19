@@ -1581,5 +1581,5 @@ Decisions recorded before closeout:
   route, whatever the PR body says, so the paths a design review approved bound the sensitive part of
   every diff. Such a path must be in an issue's operator-approved `touches`. The start gate reads
   `security_sensitive_globs` at the pr phase whenever it is given a PR body, Merge Monster's preflight
-  whenever the PR body holds a co-commit justification, and spec-gate-report already reads them for every
-  PR; the tripwire paths apply everywhere.
+  whenever the PR body is not blank (the section is found in its rendering, so no phrase in the markdown
+  decides), and spec-gate-report already reads them for every PR; the tripwire paths apply everywhere.

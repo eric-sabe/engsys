@@ -1533,11 +1533,10 @@ export function verifyContract({
     } else if (!Array.isArray(files)) {
       try {
         // --no-renames: both paths of a rename, as preflight lists them (previous_filename), so the gates agree (#407 M1).
-        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', `${baseRef}...HEAD`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() });
-        files = raw
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter(Boolean);
+        // -z (#528 review): without it git quotes an unusual path (`".github/workflows/\303\251.yml"`), which then matches
+        // no tripwire or glob and could be cleared by naming the quoted form.
+        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER });
+        files = raw.split('\0').filter(Boolean);
       } catch (e) {
         errors.push(`could not diff ${baseRef}...HEAD in ${repoRoot}: ${e?.message || e}`);
         files = [];

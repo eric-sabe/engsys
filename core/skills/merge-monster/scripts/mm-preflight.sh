@@ -1090,9 +1090,10 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
   # The bug rules' inputs (engsys#376). The added lines: the ancestry check's own store of this run (every object in it was hashed on
   # arrival; it holds head.sha and the base's history), its HEAD set to head.sha, so contract-check diffs base.sha...HEAD.
   # security_sensitive_globs: start-gate's sources and preflight's own, united. Either failing fails the preflight.
-  # engsys#515: a co-commit justification never clears a sensitive path, so a body that holds one needs the globs too.
+  # engsys#515: a co-commit justification never clears a sensitive path, so any PR body needs the globs too. No phrase test:
+  # the section is found in body_html, where `Co-commit  justification` or `Co-*commit*` still render as the heading (#528).
   CC_ROOT="$CC_WORK/run" BUG_ARGS=() NEED_GLOBS="$BUG"
-  if [ "$NEED_GLOBS" -ne 1 ] && jq -e '(.body // "") | test("co-commit justification"; "i")' <<<"$VIEW" >/dev/null 2>&1; then NEED_GLOBS=1; fi
+  if [ "$NEED_GLOBS" -ne 1 ] && jq -e '(.body // "") | test("\\S")' <<<"$VIEW" >/dev/null 2>&1; then NEED_GLOBS=1; fi
   if [ "$BUG" -eq 1 ]; then
     CC_ROOT="$ANC_VERIFIED"
     { [ -n "$CC_ROOT" ] && vgit update-ref --no-deref HEAD "$PR_HEAD_SHA"; } >/dev/null 2>"$CC_WORK/err" \

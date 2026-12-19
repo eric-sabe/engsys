@@ -739,6 +739,29 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
     }
   });
 
+  // #528 review: the pr phase reads security_sensitive_globs for any PR body, not only for a bug.
+  test('#515: with a body, an undeclared security_sensitive_globs path (no tripwire) is refused; unreadable globs fail a feature closed', () => {
+    const sb = bodySandbox();
+    try {
+      sb.fixture({ rest: mergeConfig('security_sensitive_globs:\n  - "evil/**"\n') });
+      let r = sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED)));
+      assert.equal(r.code, 1, r.stderr);
+      assert.deepEqual([JSON.parse(r.stdout).status, JSON.parse(r.stdout).unjustifiedTouches], ['undeclared_touches', ['evil/x.sh']]);
+      assert.match(r.stderr, /sensitive_path_not_declared: [^\n]*`evil\/x\.sh` \(security_sensitive_globs: evil\/\*\*\)/);
+      // Control: the same body clears evil/x.sh when no glob covers it.
+      sb.fixture({ rest: mergeConfig('security_sensitive_globs:\n  - "other/**"\n') });
+      r = sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED)));
+      assert.equal(r.code, 0, r.stderr);
+      // Globs that cannot be read fail the feature closed, naming what cannot be decided.
+      sb.fixture({ rest: mergeConfig('security_sensitive_globs: oops\n') });
+      r = sb.gate(PR('--pr-body-file', sb.body(JUSTIFIED)));
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /cannot read security_sensitive_globs, so which undeclared paths a co-commit justification may clear cannot be decided/);
+    } finally {
+      sb.done();
+    }
+  });
+
   test('with no body the undeclared touch still fails, and the message names --pr-body-file', () => {
     const sb = bodySandbox();
     try {
