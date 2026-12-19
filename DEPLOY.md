@@ -246,7 +246,10 @@ ENGSYS_ROOT="${ENGSYS_ROOT:-$(node -e 'const fs=require("fs"),path=require("path
    ```bash
    node "$ENGSYS_ROOT/core/scripts/memory-brief.mjs" --agent-type isabelle --paths README.md
    ```
-- **Pass criteria:** Outputs a `< 2048`-byte brief containing mandatory `security: true` lessons plus path-matched lessons/pointers.
+- **Pass criteria:** the command exits 0 and prints at most 2048 bytes. What the brief holds depends on whether the install has reached the default branch yet:
+  - Before the install is merged (the usual state right after this stage, on the install branch), the brief holds only bundled lessons (from `$ENGSYS_ROOT/core/lessons-library/` or the plugin's copy) that match the paths, the agent or the stack, plus any Class B pointers from step 2. It may be empty. It has no project overlay and no lessons from `docs/agent-lessons/`, and that is a pass. `memory-brief.mjs` reads project Class A content (the brief overlay, `docs/agent-lessons/**`, ADRs) only from the reviewed default branch, `refs/remotes/origin/<default>`, never from the working tree, so an unreviewed edit cannot reach a subagent.
+  - Once the install is merged to the default branch and fetched, and the repo is in the `repos` allowlist (`repos: [owner/repo]` in the operator's `memory.yml`; see [`docs/memory-spec.md`](docs/memory-spec.md) § 10), re-run the command: the brief now starts with the project overlay text, and seeded or project lessons from `docs/agent-lessons/` can appear. Without the allowlist entry the brief stays at bundled lessons only.
+  - `security: true` lessons are not forced into the brief. They are scored like every other lesson (path globs, agent role, stack, and a BM25 match on the prompt and paths) and appear only when they match. The flag protects a lesson from suppression by an unreviewed `supersedes`.
 
 ---
 
