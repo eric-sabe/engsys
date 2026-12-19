@@ -1066,14 +1066,18 @@ const MAX_DIFF_BUFFER = 256 * 1024 * 1024;
 const MAX_UNTRACKED_BYTES = 4 * 1024 * 1024;
 
 /**
- * The diff's added lines, for the regression-id rule. → { lines } | { error }. Never throws.
- *   - git base and HEAD (start-gate --phase pr, the CLI): `git diff -U0 <base>...HEAD`;
+ * The diff's added lines, for the regression-id rule. Returns { lines } or { error }. Never throws.
+ *   - git base and HEAD (start-gate --phase pr, the CLI): `git diff -U0 <merge-base> HEAD` against each merge base,
+ *     read from re-hashed objects only (`verifiedLines()`, from verifiedDiffs), an error when they do not re-hash; a
+ *     line counts only if it is added against every merge base;
  *   - a git base and a working-tree head (worker-run: uncommitted edits on the frozen head): `git diff -U0 <ref>` for
  *     tracked files, and every line of each untracked regular file in `changedFiles` (inside the repo, no symlink,
- *     at most MAX_UNTRACKED_BYTES; a larger one adds nothing, which can only fail the rule);
+ *     at most MAX_UNTRACKED_BYTES; a larger one adds nothing, which can only fail the rule). This diff reads the
+ *     base side's blobs from the clone's store unchecked: the head side is the worker's own working tree, where it
+ *     can add any line, so a forged base blob gives it nothing it lacks (#502);
  *   - otherwise there is no diff to read.
  */
-function readAddedLines(repoRoot, { baseRef, source, head, changedFiles }) {
+function readAddedLines(repoRoot, { baseRef, source, head, changedFiles, verifiedLines }) {
   const opts = { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER };
   try {
     if (source.kind === 'git' && head?.kind === 'fs' && Array.isArray(changedFiles)) {
@@ -1094,7 +1098,14 @@ function readAddedLines(repoRoot, { baseRef, source, head, changedFiles }) {
       return { lines };
     }
     if (baseRef && !baseRefProblem(baseRef)) {
-      return { lines: addedLinesOf(hermeticGit(repoRoot, ['diff', ...DIFF_FLAGS, `${baseRef}...HEAD`, '--'], opts)) };
+      // Read from re-hashed objects only, the changed files' blobs included (#502): a forged blob on the diff path
+      // could add a CT-* line.
+      const d = verifiedLines();
+      if (d.problem) return { error: `objects_unverified: ${d.problem}` };
+      // A line counts only if it is added against every merge base (#502 review): with several merge bases (a
+      // criss-cross history), a line one of them already holds is not new in this branch.
+      const [first = [], ...rest] = d.perBase.map((t) => new Set(addedLinesOf(t)));
+      return { lines: [...first].filter((l) => rest.every((set) => set.has(l))) };
     }
   } catch (e) {
     return { error: String(e?.stderr || e?.message || e).trim().split('\n')[0].slice(0, 200) };
@@ -1172,23 +1183,60 @@ const NO_REPLACE = () => {
 };
 
 /**
- * Why the objects that `git diff --name-only <baseRef>...<head>` reads cannot be trusted, or null when every one of them
- * re-hashes to its id (#447). git does not re-hash a loose object it reads, so a forged root tree or subtree changes the
- * file list, and a forged ancestor commit that names an extra parent moves the merge base past an undeclared file. The
- * shared helper git-verify-objects.sh (the pre-push guard carries a copy of it) re-hashes both commits, each merge base,
- * every commit on the walk down to the merge bases, and every tree on the diff path, with the history lock on; its git
- * commands read objects only, so no hook or fsmonitor runs. The name-only diff reads no blob. `baseRef` must already
- * have passed baseRefProblem.
+ * Run the shared helper git-verify-objects.sh (the pre-push guard carries a copy of it) in `repoRoot`. Returns
+ * { out } on exit 0, else { rc, problem } with the helper's one-line reason. git does not re-hash a loose object it
+ * reads (#447, #502): a forged root tree or subtree changes a diff's file list, a forged ancestor commit that names an
+ * extra parent moves the merge base past an undeclared file, and a forged blob or tree on a file's path changes its
+ * text. The helper re-hashes every object the answer depends on, with the history lock on, and reads the answer from
+ * the re-hashed objects alone, so an object swapped in after the re-hash is not read either. Its git commands run no
+ * hook.
  */
 const VERIFY_OBJECTS = fileURLToPath(new URL('./git-verify-objects.sh', import.meta.url));
-export function diffObjectsProblem(repoRoot, baseRef, head = 'HEAD') {
+function runVerifyObjects(repoRoot, args, maxBuffer = MAX_DIFF_BUFFER, encoding = 'utf8') {
   try {
-    execFileSync('bash', [VERIFY_OBJECTS, 'diff', baseRef, head], { cwd: repoRoot, env: { ...scrubbedGitEnv(process.env), ...NO_REPLACE() }, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
-    return null;
+    const out = execFileSync('bash', [VERIFY_OBJECTS, ...args], { cwd: repoRoot, env: { ...scrubbedGitEnv(process.env), ...NO_REPLACE() }, stdio: ['ignore', 'pipe', 'pipe'], encoding, maxBuffer });
+    return { out };
   } catch (e) {
+    if (e?.code === 'ENOBUFS') return { rc: 2, tooLarge: true, problem: `its output is larger than ${maxBuffer} bytes` };
     const why = String(e?.stderr ?? '').trim().split('\n')[0].replace(/^git-verify-objects: /, '');
-    return why || `git-verify-objects.sh failed: ${String(e?.message || e).split('\n')[0]}`;
+    return { rc: typeof e?.status === 'number' ? e.status : 2, problem: why || `git-verify-objects.sh failed: ${String(e?.message || e).split('\n')[0]}` };
   }
+}
+
+/**
+ * For each group of options, `git diff <options> <merge-base> <head> --` against each merge base of `baseRef` and
+ * `head`, all read from one set of re-hashed objects (#447, #502). `blobs` re-hashes the changed files' blobs, for a
+ * reader of their content. Returns { outs }, where outs[g] holds group g's diff against each merge base in turn, or
+ * { problem }. `baseRef` must already have passed baseRefProblem.
+ */
+export function verifiedDiffs(repoRoot, baseRef, head, groups, { blobs = false } = {}) {
+  const r = runVerifyObjects(repoRoot, ['diff', ...(blobs ? ['--blobs'] : []), '--per-base', baseRef, head, ...groups.flatMap((g) => ['--', ...g])], MAX_DIFF_BUFFER, 'buffer');
+  if (r.problem) return { problem: r.problem };
+  // --per-base: a line with the number of merge bases, then each group's diff against each of them, each after a line
+  // that gives its length in bytes.
+  const bad = { problem: 'git-verify-objects.sh printed a diff this check cannot read' };
+  let at = 0;
+  const line = () => {
+    const nl = r.out.indexOf(0x0a, at);
+    if (nl < 0) return null;
+    const n = Number(r.out.subarray(at, nl).toString('latin1'));
+    at = nl + 1;
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const bases = line();
+  if (!bases) return bad;
+  const outs = [];
+  for (let g = 0; g < groups.length; g++) {
+    const each = [];
+    for (let i = 0; i < bases; i++) {
+      const len = line();
+      if (len === null || at + len > r.out.length) return bad;
+      each.push(r.out.subarray(at, at + len).toString('utf8'));
+      at += len;
+    }
+    outs.push(each);
+  }
+  return { outs };
 }
 
 /**
@@ -1209,15 +1257,14 @@ export function baseRefProblem(ref) {
   return 'it is not a full commit SHA or a fully qualified refs/... name (pass refs/remotes/origin/<default>, not origin/<default>)';
 }
 
-/** Resolve an accepted base (or `HEAD`) to the tree it names, ignoring replace refs. Throws spec_source_error. */
-function resolveTree(root, ref) {
+/** The commit id or name of an accepted base (or `HEAD`) for the helper, read with replace refs off. Throws spec_source_error. */
+function resolveCommitish(root, ref) {
+  // A full ref name is looked up exactly (show-ref --verify does no DWIM), never through rev-parse's search order.
+  if (!ref.startsWith('refs/')) return ref;
   try {
-    let commitish = ref;
-    // A full ref name is looked up exactly (show-ref --verify does no DWIM), never through rev-parse's search order.
-    if (ref.startsWith('refs/')) commitish = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
-    const tree = hermeticGit(root, ['rev-parse', '--verify', '--quiet', `${commitish}^{tree}`], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
-    if (!FULL_SHA_RE.test(tree)) throw new Error(`no tree for ${ref}`);
-    return tree;
+    const id = hermeticGit(root, ['show-ref', '--verify', '--hash', ref], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() }).trim();
+    if (!FULL_SHA_RE.test(id)) throw new Error(`no object for ${ref}`);
+    return id;
   } catch (e) {
     throw coded('spec_source_error', `cannot read ${ref} in ${root}: ${String(e?.stderr || e?.message || e).trim().split('\n')[0]}`);
   }
@@ -1225,9 +1272,10 @@ function resolveTree(root, ref) {
 
 /**
  * Read a spec's text from a SpecSource: `{kind:'fs',root}`, `{kind:'git',root,ref}` or `{kind:'snapshot',files}`.
- * A git `ref` is a full commit SHA, a fully qualified `refs/...` name or `HEAD`; it is resolved once to a tree SHA
- * with replace refs off, and the blob is read by its own SHA.
- * Throws an error whose `code` is `invalid_spec_path`, `spec_not_on_base` or `spec_source_error`.
+ * A git `ref` is a full commit SHA, a fully qualified `refs/...` name or `HEAD`. The commit, its root tree, each tree
+ * on the spec's path and the spec's blob are re-hashed, and the entry and its text are read from those objects alone
+ * (git-verify-objects.sh show, #502), so a forged tree or blob in the clone's store cannot supply the spec's text.
+ * Throws an error whose `code` is `invalid_spec_path`, `spec_not_on_base`, `objects_unverified` or `spec_source_error`.
  */
 export function readSpec(source, specPath) {
   const p = lexicalSpecPath(specPath);
@@ -1240,25 +1288,19 @@ export function readSpec(source, specPath) {
     const { root, ref } = source;
     const problem = ref === 'HEAD' ? null : baseRefProblem(ref);
     if (typeof ref !== 'string' || problem) throw coded('spec_source_error', `invalid base ref ${JSON.stringify(ref)}: ${problem ?? 'not a string'}`);
-    const tree = resolveTree(root, ref);
-    let entry;
-    try {
-      entry = hermeticGit(root, ['ls-tree', '-z', tree, '--', p], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE() });
-    } catch (e) {
-      throw coded('spec_source_error', `cannot read ${ref} in ${root}: ${String(e?.stderr || e?.message || e).trim().split('\n')[0]}`);
-    }
-    const rec = entry.split('\0').filter(Boolean).find((r) => r.slice(r.indexOf('\t') + 1) === p);
-    if (!rec) throw coded('spec_not_on_base', `spec is not at ${ref}: ${p}`);
-    const [mode, type, blob] = rec.slice(0, rec.indexOf('\t')).split(' ');
+    // <mode> <type> <id>TAB<path>NUL, then the blob's text; nothing when the path is not in the commit.
+    const r = runVerifyObjects(root, ['show', resolveCommitish(root, ref), p], MAX_SPEC_BYTES * 2 + 4096);
+    if (r.tooLarge) throw coded('spec_source_error', `${p} at ${ref} is larger than ${MAX_SPEC_BYTES} bytes`);
+    if (r.rc === 1) throw coded('objects_unverified', `${p} at ${ref}: ${r.problem}`);
+    if (r.problem) throw coded('spec_source_error', `cannot read ${ref}:${p} in ${root}: ${r.problem}`);
+    const nul = r.out.indexOf('\0');
+    const rec = nul < 0 ? '' : r.out.slice(0, nul);
+    if (!rec || rec.slice(rec.indexOf('\t') + 1) !== p) throw coded('spec_not_on_base', `spec is not at ${ref}: ${p}`);
+    const [mode, type] = rec.slice(0, rec.indexOf('\t')).split(' ');
     if (mode !== '100644' || type !== 'blob') throw coded('invalid_spec_path', `${p} at ${ref} has mode ${mode}, not a regular file (100644)`);
-    try {
-      const text = hermeticGit(root, ['cat-file', 'blob', blob], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_SPEC_BYTES * 2, env: NO_REPLACE() });
-      if (Buffer.byteLength(text) > MAX_SPEC_BYTES) throw coded('spec_source_error', `${p} at ${ref} is larger than ${MAX_SPEC_BYTES} bytes`);
-      return text;
-    } catch (e) {
-      if (e?.code === 'spec_source_error') throw e;
-      throw coded('spec_source_error', `cannot read ${ref}:${p}: ${String(e?.message || e).split('\n')[0]}`);
-    }
+    const text = r.out.slice(nul + 1);
+    if (Buffer.byteLength(text) > MAX_SPEC_BYTES) throw coded('spec_source_error', `${p} at ${ref} is larger than ${MAX_SPEC_BYTES} bytes`);
+    return text;
   }
   // fs: the working tree, with the symlink-escape checks of spec-slice.
   const abs = validateSpecPath(p, source.root);
@@ -1521,25 +1563,48 @@ export function verifyContract({
   const unboundedTouches = []; // changed files no touches glob covers and at least one could not be checked (#378)
   let unjustifiedTouches = []; // undeclared touches no co-commit justification section names (#387)
   let objectsProblem = null; // set when the objects of base...HEAD do not re-hash (#447): no diff of it is read
+  // The PR's own side: HEAD for a git base, else the working tree.
+  const head = headSource ?? (source.kind === 'git' ? { kind: 'git', root: source.root, ref: 'HEAD' } : { kind: 'fs', root: repoRoot });
+  // Every diff of base...HEAD this check reads comes from one call of git-verify-objects.sh, read from re-hashed
+  // objects only (#447, #502): the file list, the same list NUL-separated for a bug's sensitive paths, and the -U0
+  // diff (with the changed files' blobs re-hashed) for the regression-id rule. Asked for once, on first use.
+  const branchDiffable = !start && Boolean(baseRef) && !baseRefProblem(baseRef);
+  const wantNames = branchDiffable && !Array.isArray(changedFiles);
+  const wantNamesZ = wantNames && bugIssues.length > 0;
+  const wantLines = branchDiffable && bugIssues.some((m) => m.bugSpec) && !Array.isArray(addedLines)
+    && !(source.kind === 'git' && head?.kind === 'fs' && Array.isArray(changedFiles));
+  let branch = null;
+  const branchDiff = (which) => {
+    if (!branch) {
+      const kinds = [wantNames && 'names', wantNamesZ && 'namesZ', wantLines && 'lines'].filter(Boolean);
+      const groups = { names: ['--name-only', '--no-renames', '-z'], namesZ: ['--name-only', '--no-renames', '-z'], lines: DIFF_FLAGS };
+      const d = verifiedDiffs(repoRoot, baseRef, 'HEAD', kinds.map((k) => groups[k]), { blobs: wantLines });
+      branch = d.problem ? { problem: d.problem } : Object.fromEntries(kinds.map((k, i) => [k, d.outs[i]]));
+    }
+    // A file list is the union over the merge bases (a path changed against any of them is a change); the added lines
+    // are taken per merge base, for readAddedLines.
+    if (branch.problem) return { problem: branch.problem };
+    return which === 'lines' ? { perBase: branch.lines } : { out: branch[which].join('') };
+  };
   if (!start) {
     files = changedFiles;
     if (!Array.isArray(files) && baseRefProblem(baseRef)) {
       // Never hand git an option-like or short ref: `--output=<path>` would write a file, a short name can be shadowed.
       errors.push(`invalid base ref ${JSON.stringify(String(baseRef).slice(0, 120))}: ${baseRefProblem(baseRef)}`);
       files = [];
-    } else if (!Array.isArray(files) && (objectsProblem = diffObjectsProblem(repoRoot, baseRef))) {
-      errors.push(`objects_unverified: ${objectsProblem}. The undeclared-touch check reads ${baseRef}...HEAD from this clone's object store, which does not hold what those ids name, so it is not run; the CI guard, on a fresh checkout, still applies. Check the store with git fsck, or run the check in a fresh clone.`);
-      files = [];
     } else if (!Array.isArray(files)) {
-      try {
-        // --no-renames: both paths of a rename, as preflight lists them (previous_filename), so the gates agree (#407 M1).
-        // -z (#528 review): without it git quotes an unusual path (`".github/workflows/\303\251.yml"`), which then matches
-        // no tripwire or glob and could be cleared by naming the quoted form.
-        const raw = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER });
-        files = raw.split('\0').filter(Boolean);
-      } catch (e) {
-        errors.push(`could not diff ${baseRef}...HEAD in ${repoRoot}: ${e?.message || e}`);
+      // --no-renames: both paths of a rename, as preflight lists them (previous_filename), so the gates agree (#407 M1);
+      // -z: the names group is NUL-separated (#528).
+      const d = branchDiff('names');
+      if (d.problem) {
+        objectsProblem = d.problem;
+        errors.push(`objects_unverified: ${objectsProblem}. The undeclared-touch check reads ${baseRef}...HEAD from this clone's object store, which does not hold what those ids name, so it is not run; the CI guard, on a fresh checkout, still applies. Check the store with git fsck, or run the check in a fresh clone.`);
         files = [];
+      } else {
+        // NUL-separated (#528 review): a newline-separated list C-quotes an unusual path (`".github/workflows/\303\251.yml"`),
+        // which then matches no tripwire or glob and could be cleared by naming the quoted form. The union over the merge
+        // bases may list a path once per base: each is kept once.
+        files = [...new Set(d.out.split('\0').filter(Boolean))];
       }
     }
     if (allTouches.length > 0) {
@@ -1563,11 +1628,9 @@ export function verifyContract({
     if (bugIssues.length) {
       let paths = files;
       if (!Array.isArray(changedFiles) && baseRef && !baseRefProblem(baseRef) && !objectsProblem) {
-        try {
-          paths = hermeticGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...HEAD`, '--'], { stdio: ['ignore', 'pipe', 'pipe'], env: NO_REPLACE(), maxBuffer: MAX_DIFF_BUFFER }).split('\0').filter(Boolean);
-        } catch (e) {
-          errors.push(`could not list ${baseRef}...HEAD without rename detection in ${repoRoot}: ${e?.message || e}`);
-        }
+        const d = branchDiff('namesZ');
+        if (d.problem) errors.push(`objects_unverified: could not list ${baseRef}...HEAD without rename detection in ${repoRoot}: ${d.problem}`);
+        else paths = d.out.split('\0').filter(Boolean);
       }
       const others = metas.filter((m) => !bugIssues.includes(m)).flatMap(({ meta }) => (Array.isArray(meta.touches) ? meta.touches : []));
       for (const { label, meta } of bugIssues) {
@@ -1613,8 +1676,18 @@ export function verifyContract({
   const resolvedSpecSlices = [];
   const requiredCaseIds = new Set();
   let invalidPath = false;
-  // The PR's own side: HEAD for a git base, else the working tree.
-  const head = headSource ?? (source.kind === 'git' ? { kind: 'git', root: source.root, ref: 'HEAD' } : { kind: 'fs', root: repoRoot });
+  // A git spec read re-hashes its objects (#502), so each (ref, path) is read once per check: its text or its error.
+  const specReads = new Map();
+  const readSpecOnce = (src, sp) => {
+    if (src.kind !== 'git') return readSpec(src, sp);
+    const key = `${src.root}\0${src.ref}\0${sp}`;
+    if (!specReads.has(key)) {
+      try { specReads.set(key, { text: readSpec(src, sp) }); } catch (e) { specReads.set(key, { error: e }); }
+    }
+    const r = specReads.get(key);
+    if (r.error) throw r.error;
+    return r.text;
+  };
 
   for (const ref of allRefs) {
     try {
@@ -1623,7 +1696,7 @@ export function verifyContract({
       // ref is resolved from the PR's side, as before P3 (Architecture § 6 "Versioning": a trusted schema 1 issue
       // behaves exactly as before), so a legacy issue citing a spec its own branch adds still passes (review round 2,
       // G2-N1).
-      const text = readSpec(start || strictRefs.has(ref) ? source : head, specPath);
+      const text = readSpecOnce(start || strictRefs.has(ref) ? source : head, specPath);
       // #496: a bug on the spec route builds only from a spec written for it, so the cited spec's `issues:` (read at the
       // base) must list the bug's number. A caller that passes no number cannot be checked, and says so.
       for (const { num } of bugRefOwners.get(ref) ?? []) {
@@ -1645,6 +1718,8 @@ export function verifyContract({
       } else if (e?.code === 'invalid_spec_path') {
         invalidPath = true;
         errors.push(`spec_ref "${ref}" failed validation: ${e.message}`);
+      } else if (e?.code === 'objects_unverified') {
+        errors.push(`objects_unverified: spec_ref "${ref}": ${e.message}. The spec is read from this clone's object store, which does not hold what those ids name, so its text is not used; the CI guard, on a fresh checkout, still applies.`);
       } else {
         errors.push(`spec_ref "${ref}" failed validation: ${e?.message || e}`);
       }
@@ -1660,7 +1735,7 @@ export function verifyContract({
         // The tier comes from `source`, the base side. With a git or snapshot source that is the base version, so a
         // diff cannot dodge the rule by editing `tier:` itself; with the fs source base and head are the same working
         // tree, which is why every pr-phase caller passes --spec-source git (or, in worker-run, a git base).
-        tier = parseSpecFrontmatter(readSpec(source, sp)).frontmatter.tier;
+        tier = parseSpecFrontmatter(readSpecOnce(source, sp)).frontmatter.tier;
       } catch {
         continue; // absent or unreadable: reported by the ref loop above
       }
@@ -1670,7 +1745,7 @@ export function verifyContract({
         why = 'the diff does not change it';
       } else {
         try {
-          const { frontmatter, body } = parseSpecFrontmatter(readSpec(head, sp));
+          const { frontmatter, body } = parseSpecFrontmatter(readSpecOnce(head, sp));
           const v = validateSpecFrontmatter(frontmatter);
           if (!v.ok) why = `its frontmatter is invalid (${v.errors[0]})`;
           else if (frontmatter.status !== 'shipped') why = `its status is ${JSON.stringify(frontmatter.status)}, not "shipped"`;
@@ -1704,13 +1779,13 @@ export function verifyContract({
       seen.add(sp);
       let before;
       try {
-        before = readSpec(source, sp);
+        before = readSpecOnce(source, sp);
       } catch (e) {
         before = null; // new in this PR (spec_not_on_base), or unreadable: an edit either way
       }
       if (!citedPaths.has(sp) || before === null) { specEdits.push(sp); continue; }
       let after;
-      try { after = readSpec(head, sp); } catch { specEdits.push(sp); continue; } // deleted or unreadable
+      try { after = readSpecOnce(head, sp); } catch { specEdits.push(sp); continue; } // deleted or unreadable
       if (specEditView(before) !== specEditView(after)) specEdits.push(sp);
     }
     specEdits.sort();
@@ -1732,7 +1807,7 @@ export function verifyContract({
   const missingRegressionIds = [];
   const withSpec = bugIssues.filter((m) => m.bugSpec);
   if (!start && withSpec.length) {
-    const read = Array.isArray(addedLines) ? { lines: addedLines } : readAddedLines(repoRoot, { baseRef, source, head, changedFiles });
+    const read = Array.isArray(addedLines) ? { lines: addedLines } : readAddedLines(repoRoot, { baseRef, source, head, changedFiles, verifiedLines: () => branchDiff('lines') });
     if (read.error && !checkTestIds) {
       if (!warnings.includes('regression_test_unchecked')) warnings.push('regression_test_unchecked');
     } else {
