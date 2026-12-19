@@ -143,7 +143,7 @@ engsys install --into .
 - Seeds the curated cross-project lessons that apply to the selected stacks (up to 51) into `docs/agent-lessons/library/`, and seeds the project brief overlay at `.claude/workflows/briefs/project-brief-overlay.md` (`.agents/workflows/briefs/project-brief-overlay.md` under `antigravity`) for `/naturalize` to fill.
 
 > **Alternative (Claude Code Plugin Mode — zero files copied into the repo):**
-> If you use Claude Code and prefer not to commit `.claude/agents/` into the repo, add the marketplace once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.1 && claude plugin install engsys@engsys`) and declare `extraKnownMarketplaces` + `enabledPlugins` in `.claude/settings.json` (see `README.md` § Option B). In plugin mode, commands and agents are namespaced as `/engsys:<command>` and `engsys:<agent>`.
+> If you use Claude Code and prefer not to commit `.claude/agents/` into the repo, add the marketplace once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.2 && claude plugin install engsys@engsys`) and declare `extraKnownMarketplaces` + `enabledPlugins` in `.claude/settings.json` (see `README.md` § Option B). In plugin mode, commands and agents are namespaced as `/engsys:<command>` and `engsys:<agent>`.
 
 ### Step 1.5 — Naturalize Project Facts (The Only Model-Driven Step)
 
@@ -282,7 +282,7 @@ done
 node -v   # must be >= v22.5.0
 ```
 
-Ensure `~/git/engsys` is cloned on the host and checked out at the pinned release tag (e.g., `v2.4.1`).
+Ensure `~/git/engsys` is cloned on the host and checked out at the pinned release tag (e.g., `v2.4.2`).
 
 ### Step 3.2 — Scaffold the Fleet Instance Repo
 

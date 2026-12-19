@@ -2206,7 +2206,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
   // The release half of CT-IG-76 (#358): Infrastructure § 7 ships P10 and P11 together as 2.4.0.
   // The version files are the 24 the 2.3.12 bump changed: package.json, the two core manifests, the
   // marketplace and one manifest per stack pack.
-  const RELEASE = '2.4.1';
+  const RELEASE = '2.4.2';
   const stackManifests = () => {
     const out = [];
     const walk = (rel) => {
