@@ -604,7 +604,19 @@ name); `merge_config_unreadable`;
 `spec_not_shipped`, `undeclared_touches`, `missing_issue_meta` and the rest of
 its table; and the security ones (`security_config_unreadable`,
 `security_file_list_unreadable`, `security_verdict_unconfigured`,
-`security_verdict_check_failed`, and `security_review_required` as exit 3).
+`security_verdict_check_failed`, `security_verdict_comments_unreadable` (the
+PR's comments could not be read over REST while
+`ready_requirements.security_verdict_app` is set, engsys#220), and
+`security_review_required` as exit 3). With `security_verdict_app` set, a
+`nyx-review` verdict posted by any other author than that App's bot is not
+authentic whatever its signature: verify reports it as
+`verdict_not_from_security_app`, or `no_valid_verdict` when the PR needs a
+verdict. A verdict comment from that bot that was ever edited (GraphQL
+`lastEditedAt` or `includesCreatedEdit`) fails the gate outright as
+`verdict_comment_edited`, and one whose edit state can't be read as
+`verdict_edit_state_unknown`: GitHub keeps the original author on an edit, and
+the fleet App can edit comments. An operator clears it by deleting the edited
+comment; a fresh verdict then decides.
 
 ### Containment (NA-IG-2, Architecture § 5)
 
