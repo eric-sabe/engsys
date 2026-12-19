@@ -1,7 +1,7 @@
 # 🧌 Merge Monster — design spec
 
 **Status:** v1 design, ratified 2026-07-06 (design session, first deployment).
-**Component:** `core/skills/merge-monster/` (+ `core/commands/merge-monster.md`,
+**Component:** `core/skills/merge-monster/` (+ `core/commands/start-merge-monster.md`,
 `core/workflows/merge-monster-protocol.md`).
 **Audience:** anyone operating, extending, or porting the orchestrator.
 
@@ -489,12 +489,14 @@ Deliberately out of v1 scope; the design leaves each a clean seam.
 
 ## 14. Portability & requirements
 
-- **Ships as** an engsys core skill, alongside the `/merge-monster` command
-  and the enqueue-protocol workflow doc, in either install mode:
+- **Ships as** an engsys core skill, invoked as `/merge-monster`, alongside
+  the `/start-merge-monster` command and the enqueue-protocol workflow doc,
+  in either install mode:
   - **Copy mode:** installed into any project by the engsys installer
     (`core/skills/` is always-all), so it lives under `.claude/skills/`.
-  - **Plugin mode:** part of the `engsys` core plugin; the command is
-    `/engsys:merge-monster`, and `<engsys-root>` is the plugin root. Its
+  - **Plugin mode:** part of the `engsys` core plugin; the skill is
+    `/engsys:merge-monster`, the command is `/engsys:start-merge-monster`,
+    and `<engsys-root>` is the plugin root. Its
     scripts run from the plugin cache (the plugin's hook auto-approves
     exactly those bookkeeping scripts).
   - **Fleet kit:** for an always-on machine, `core/fleet/` (see
@@ -541,7 +543,7 @@ repo the fleet serves:
 **B. Copy mode (a single repo, no fleet kit).**
 
 1. Install the skill (engsys installer, or copy `core/skills/merge-monster/`
-   + `core/commands/merge-monster.md` into `.claude/`).
+   + `core/commands/start-merge-monster.md` into `.claude/`).
 2. Write `.claude/merge-monster.yml` (start from `config.example.yml`).
 3. Run `mm-setup.sh --repo <owner/name>`; record the ledger issue number in
    the config.
