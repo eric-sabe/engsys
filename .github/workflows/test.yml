@@ -14,7 +14,9 @@ name: Test
 
 # Spec PRs are cheap (docs/specs/** only): a pull request that changes nothing but docs/specs/** skips
 # this suite. The filter is on pull_request ONLY, so every merged spec still runs the full suite on main
-# (push has no path filter). engsys has no required status checks, so skipping this workflow strands no PR.
+# (push has no path filter). The main ruleset requires this job's check, so required-check-skip.yml
+# reports it on those spec PRs after checking every changed file is under docs/specs/ (engsys#532).
+# Keep this paths-ignore and that workflow's paths identical.
 on:
   pull_request:
     paths-ignore:

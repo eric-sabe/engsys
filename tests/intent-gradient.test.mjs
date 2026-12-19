@@ -704,15 +704,32 @@ describe('SPEC-2026-INTENT-GRADIENT cheap spec PRs (#333)', () => {
     for (const bad of ['docs/**', '**/*.md', '**.md']) assert.ok(!d.on.pull_request['paths-ignore'].includes(bad), bad);
   });
 
-  it('CT-IG-37: no other workflow in engsys gains a path filter', () => {
+  it('CT-IG-37: no other workflow in engsys gains a path filter, except the skip companion (#532)', () => {
     const dir = path.join(ROOT, '.github', 'workflows');
-    for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x) && x !== 'test.yml')) {
+    const skip = new Set(['test.yml', 'required-check-skip.yml']);
+    for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x) && !skip.has(x))) {
       const on = parseYaml(fs.readFileSync(path.join(dir, f), 'utf8')).on ?? {};
       for (const [event, cfg] of Object.entries(on)) {
         assert.equal(cfg?.paths, undefined, `${f}: on.${event}.paths`);
         assert.equal(cfg?.['paths-ignore'], undefined, `${f}: on.${event}.paths-ignore`);
       }
     }
+  });
+
+  it('CT-IG-37 (#532): the skip companion runs exactly where test.yml skips, under test.yml\'s job name, and passes only spec files', () => {
+    const dir = path.join(ROOT, '.github', 'workflows');
+    const test = parseYaml(fs.readFileSync(path.join(dir, 'test.yml'), 'utf8'));
+    const text = fs.readFileSync(path.join(dir, 'required-check-skip.yml'), 'utf8');
+    const skip = parseYaml(text);
+    assert.deepEqual(Object.keys(skip.on), ['pull_request'], 'pull_request only');
+    assert.deepEqual(skip.on.pull_request.paths, test.on.pull_request['paths-ignore'], 'paths mirror test.yml paths-ignore');
+    assert.equal(skip.on.pull_request['paths-ignore'], undefined);
+    const jobs = Object.values(skip.jobs);
+    assert.equal(jobs.length, 1, 'one job');
+    assert.equal(jobs[0].name, Object.values(test.jobs)[0].name, "the job name is test.yml's");
+    assert.notEqual(jobs[0].name, 'contained-branch-guard');
+    assert.match(text, /DOCS_ONLY_REGEX: '\^docs\/specs\/\[\^\/\]\+\\\.md\$'/, 'docs-only pattern inside docs/specs/');
+    assert.match(text, /\[ "\$count" != "\$CHANGED_FILES" \]/, 'it checks the API listed every file');
   });
 
   it('CT-IG-37: the shipped auto-draft job if: exempts spec/ heads and nothing from the PR reaches a run: body', () => {
@@ -2189,7 +2206,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
   // The release half of CT-IG-76 (#358): Infrastructure § 7 ships P10 and P11 together as 2.4.0.
   // The version files are the 24 the 2.3.12 bump changed: package.json, the two core manifests, the
   // marketplace and one manifest per stack pack.
-  const RELEASE = '2.4.0';
+  const RELEASE = '2.4.1';
   const stackManifests = () => {
     const out = [];
     const walk = (rel) => {
@@ -2205,7 +2222,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     return out.sort();
   };
 
-  it('CT-IG-76: version 2.4.0 in package.json, both core manifests, the marketplace and every stack manifest (24 files)', () => {
+  it('CT-IG-76: the release version in package.json, both core manifests, the marketplace and every stack manifest (24 files)', () => {
     const json = (rel) => JSON.parse(read(rel));
     const stacks = stackManifests();
     assert.equal(stacks.length, 20, 'one manifest per stack pack plugin');
@@ -2220,7 +2237,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
     for (const [rel, v] of Object.entries(versions)) assert.equal(v, RELEASE, `${rel} is at ${RELEASE}`);
   });
 
-  it('CT-IG-76: build-plugins --check passes, so the generated plugin files carry 2.4.0', () => {
+  it('CT-IG-76: build-plugins --check passes, so the generated plugin files carry the release version', () => {
     const r = spawnSync(process.execPath, ['scripts/build-plugins.mjs', '--check'], { cwd: ROOT, encoding: 'utf8' });
     assert.equal(r.status, 0, `build-plugins --check: ${r.stdout}${r.stderr}`);
     assert.match(r.stdout, new RegExp(`\\bv${RELEASE.replace(/\./g, '\\.')}\\b`));
