@@ -276,9 +276,10 @@ function main() {
   if (cmd === 'uninstall') {
     if (!args.into) { console.error('error: --into <path> is required'); process.exit(1); }
     const into = path.resolve(args.into);
-    const r = runUninstall({ into, dryRun: args.dryRun });
     const tag = args.dryRun ? ' (dry run — nothing written)' : '';
     console.log(`engsys uninstall${tag} → ${into}`);
+    // #536: a warning about a rollback copy prints before uninstall restores it.
+    const r = runUninstall({ into, dryRun: args.dryRun, onWarning: (w) => console.log(`  ! ${w}`) });
     console.log(`  removed ${r.removed.length} engsys file(s), restored ${r.restored.length} original(s).`);
     for (const w of r.warnings || []) console.log(`  ! ${w}`);
     if (!r.hadManifest) console.log('  note: no rollback manifest found — removed engsys files but had no snapshot to restore.');
