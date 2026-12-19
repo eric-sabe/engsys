@@ -715,6 +715,30 @@ describe('#377 start-gate.mjs --phase pr --pr-body-file: the co-commit justifica
   const verdict = (res) => ({ ok: res.ok, status: res.status, exitCode: res.exitCode, undeclaredTouches: res.undeclaredTouches, warnings: res.warnings, errors: res.errors });
   const JUSTIFIED = '## Summary\n\nThe fix.\n\n### Co-commit justification\n\nevil/x.sh: the hook the fix needs.\n\nCloses #12\n';
 
+  // #515 (the review-514 probe): a justification naming an undeclared Dockerfile no longer clears it, on any route.
+  test('#515: an undeclared Dockerfile named in the justification fails; the ordinary file beside it is still cleared', () => {
+    const sb = bodySandbox();
+    try {
+      fs.writeFileSync(path.join(sb.repo, 'Dockerfile'), 'FROM scratch\n');
+      gitC(sb.repo, ['add', '-A']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'docker']);
+      const html = RENDERS[JUSTIFIED];
+      assert.ok(html && html.includes('evil/x.sh'), 'the recorded rendering of JUSTIFIED');
+      const body = JUSTIFIED.replace('evil/x.sh: the hook the fix needs.', 'evil/x.sh: the hook the fix needs.\n\nDockerfile: the image the fix needs.');
+      const bodyHtml = html.replace('</p>\n<p dir="auto">Closes', '</p>\n<p dir="auto">Dockerfile: the image the fix needs.</p>\n<p dir="auto">Closes');
+      assert.notEqual(bodyHtml, html, 'the rendering names Dockerfile');
+      sb.fixture({ markdown: { [body]: bodyHtml } });
+      const r = sb.gate(PR('--pr-body-file', sb.body(body)));
+      assert.equal(r.code, 1, r.stderr);
+      const res = JSON.parse(r.stdout);
+      assert.deepEqual([res.status, res.unjustifiedTouches], ['undeclared_touches', ['Dockerfile']]);
+      assert.match(r.stderr, /start-gate: sensitive_path_not_declared: an undeclared sensitive path, which a co-commit justification cannot clear: `Dockerfile` \(TW-6\)/);
+      assert.ok(res.warnings.includes('Undeclared file touches permitted via ### Co-commit justification: evil/x.sh'), 'the ordinary file is still cleared');
+    } finally {
+      sb.done();
+    }
+  });
+
   test('with no body the undeclared touch still fails, and the message names --pr-body-file', () => {
     const sb = bodySandbox();
     try {

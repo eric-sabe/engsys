@@ -1090,18 +1090,23 @@ $(jq -r '.contract.meta.spec_refs[]? | select(type == "string") | split("#")[0] 
   # The bug rules' inputs (engsys#376). The added lines: the ancestry check's own store of this run (every object in it was hashed on
   # arrival; it holds head.sha and the base's history), its HEAD set to head.sha, so contract-check diffs base.sha...HEAD.
   # security_sensitive_globs: start-gate's sources and preflight's own, united. Either failing fails the preflight.
-  CC_ROOT="$CC_WORK/run" BUG_ARGS=()
+  # engsys#515: a co-commit justification never clears a sensitive path, so a body that holds one needs the globs too.
+  CC_ROOT="$CC_WORK/run" BUG_ARGS=() NEED_GLOBS="$BUG"
+  if [ "$NEED_GLOBS" -ne 1 ] && jq -e '(.body // "") | test("co-commit justification"; "i")' <<<"$VIEW" >/dev/null 2>&1; then NEED_GLOBS=1; fi
   if [ "$BUG" -eq 1 ]; then
     CC_ROOT="$ANC_VERIFIED"
     { [ -n "$CC_ROOT" ] && vgit update-ref --no-deref HEAD "$PR_HEAD_SHA"; } >/dev/null 2>"$CC_WORK/err" \
       || contract_fail added_lines_unreadable "the head commit could not be set up for the diff: $(head -c 300 "$CC_WORK/err")"
+    BUG_ARGS=(--base "$BASE_SHA")
+  fi
+  if [ "$NEED_GLOBS" -eq 1 ]; then
     GLOBS_JSON="$(mm_helper globs "$BASE_REPO" ${SS_CONFIGS[@]+"${SS_CONFIGS[@]}"} 2>"$CC_WORK/err")" \
       || { if jq -e 'type == "object" and .ok == false' "$CC_WORK/err" >/dev/null 2>&1; then cat "$CC_WORK/err" >&2; exit 1; fi
            contract_fail sensitive_globs_unreadable "$(head -c 300 "$CC_WORK/err")"; }
     jq -e 'type == "array" and all(.[]; type == "string")' <<<"$GLOBS_JSON" >/dev/null 2>&1 \
       || contract_fail sensitive_globs_unreadable "security_sensitive_globs did not come back as a list"
     printf '%s\n' "$GLOBS_JSON" >"$CC_WORK/globs.json"
-    BUG_ARGS=(--base "$BASE_SHA" --sensitive-globs-file "$CC_WORK/globs.json")
+    BUG_ARGS+=(--sensitive-globs-file "$CC_WORK/globs.json")
   fi
   PR_BODY_TMP="$(mktemp)"
   jq -r '.body // ""' <<<"$VIEW" >"$PR_BODY_TMP"

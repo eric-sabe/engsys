@@ -1175,6 +1175,14 @@ rc_is "#387 AC2: a justification naming lib/evil.ts clears it: rc 0" 0
 jq_is "  …it stays listed, and the contract passes" '.contractCheck.status + " " + (.contractCheck.undeclaredTouches|join(","))' "ok lib/evil.ts"
 if grep -Fq -- "repos/acme/app/pulls/7 -H Accept: application/vnd.github.full+json" "$T/gh.log"; then ok "#422: pulls/7 is read with the full+json media type, for body_html"
 else bad "#422: pulls/7 is read with the full+json media type" "$(cat "$T/gh.log")"; fi
+# engsys#515: on any route, a justification never clears a sensitive path. A feature (not a bug) whose body names lib/evil.ts,
+# which the default branch's security_sensitive_globs cover: the preflight reads the globs because the body holds a section.
+IC_MM=$'operators: [op:42]\nsecurity_sensitive_globs:\n  - "lib/**"\n' ic_fixture trusted
+cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts`: the shared helper.\n'; runj
+rc_is "#515: a justification naming lib/evil.ts, a security_sensitive_globs entry, does not clear it: rc 1" 1
+has "  …as undeclared_touches" '"status": "undeclared_touches"'
+has "  …naming the path and its glob" 'cannot clear: `lib/evil.ts` (security_sensitive_globs: lib/**)'
+ic_fixture trusted
 cc_body $'Closes #1\n\n### Co-commit justification\n\n- `lib/evil.ts` <!-- note -->\n'; runj
 rc_is "#422: a name beside an inline comment counts, as GitHub shows it: rc 0" 0
 jq 'del(.body_html)' "$T/pull.json" >"$T/p.new" && mv "$T/p.new" "$T/pull.json"; runj

@@ -1481,7 +1481,7 @@ export function verifyContract({
   let bugSpecNotCited = false;
   const escalations = [];
   // Glob work is bounded per check (#378): one meter for the touches overlap, one for the diff, one for touches matching.
-  const meters = { touches: globBudget(), diff: globBudget(), match: globBudget() };
+  const meters = { touches: globBudget(), diff: globBudget(), match: globBudget(), justify: globBudget() };
   for (const m of metas) {
     const { label, meta } = m;
     const req = requiredSpec(meta, { tracker });
@@ -1580,17 +1580,30 @@ export function verifyContract({
     }
     // NA-SDD-4 as tightened by #387: a co-commit justification clears only the paths it names, read from GitHub's
     // rendering of the body (#422). The markdown body alone clears nothing.
-    const { cleared, unjustified, hints } = justifyUndeclaredTouches(undeclaredTouches, prBodyHtml);
+    const named = justifyUndeclaredTouches(undeclaredTouches, prBodyHtml);
+    // #515 (operator decision, 2026-12-18): a justification never clears a sensitive path, on any route. A tripwire
+    // path (tripwire-paths.mjs) or a security_sensitive_globs entry must be in an issue's operator-approved touches.
+    // A sensitive path is reported on its own, named or not, since naming it cannot help; the rest keep the usual rule.
+    const sensitive = new Map(pathEscalations(undeclaredTouches, sensitiveGlobs, { meter: meters.justify }).map((h) => [normPath(h.path), h]));
+    const refused = undeclaredTouches.filter((f) => sensitive.has(normPath(f)));
+    const cleared = named.cleared.filter((f) => !sensitive.has(normPath(f)));
+    const ordinary = named.unjustified.filter((f) => !sensitive.has(normPath(f)));
+    const unjustified = [...ordinary, ...refused];
+    const hints = named.hints;
     unjustifiedTouches = unjustified;
-    if (unjustified.length > 0) {
+    if (refused.length > 0) {
+      const which = refused.slice(0, 20).map((f) => { const h = sensitive.get(normPath(f)); return `\`${normPath(f)}\` (${h.unbounded ? `${h.unbounded}; ` : ''}${h.tw ?? `security_sensitive_globs: ${h.glob}`})`; }).join(', ');
+      errors.push(`sensitive_path_not_declared: an undeclared sensitive path, which a co-commit justification cannot clear: ${which}${refused.length > 20 ? `, and ${refused.length - 20} more` : ''}. Add it to the issue's touches in a new operator contract comment, or take it out of the diff.`);
+    }
+    if (ordinary.length > 0) {
       const section = prBodyHtml != null && coCommitSectionsFromHtml(prBodyHtml).length > 0;
       // The paths to copy, in backticks, and what the body came near (#407 review M2); both capped, so the message stays bounded.
-      const copy = unjustified.slice(0, 50).map((f) => `\`${normPath(f)}\``).join(', ') + (unjustified.length > 50 ? `, and ${unjustified.length - 50} more` : '');
+      const copy = ordinary.slice(0, 50).map((f) => `\`${normPath(f)}\``).join(', ') + (ordinary.length > 50 ? `, and ${ordinary.length - 50} more` : '');
       const noHtml = prBodyHtml == null && String(prBody ?? '').trim()
         ? ' The markdown body alone clears nothing: pass GitHub\'s rendering of it with --pr-body-html-file (start-gate.mjs and the merge gate do this).'
         : '';
       errors.push(
-        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${unjustified.join(', ')}.${noHtml} If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
+        `Undeclared file touches outside engsys:issue-meta \`touches\` globs${section ? ' that the ### Co-commit justification section does not name' : ''}: ${ordinary.join(', ')}.${noHtml} If they are intentional, name each one, exactly as the diff lists it (for example \`path/to/file\` in backticks), with the reason, in a ### Co-commit justification section of the PR body, and pass that body to the check with --pr-body-file <file> (start-gate.mjs <n>... --phase pr --pr-body-file <file>; the merge gate passes the PR's own body): a check given the body permits them, one given no body still lists them as undeclared. Write these exact paths in the section: ${copy}.${hints.length ? ` ${hints.slice(0, 20).join(' ')}` : ''} A short name, a relative name or "and its test" names nothing.`,
       );
     }
     if (cleared.length > 0) {
