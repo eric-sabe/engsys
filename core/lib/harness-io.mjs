@@ -19,18 +19,6 @@ const COPILOT_EVENTS = new Set([
 
 const COPILOT_TOOLS = new Set(['bash', 'edit', 'create', 'view', 'glob', 'grep', 'task']);
 
-const AGY_TOOLS = new Set([
-  'run_command',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-  'view_file',
-  'grep_search',
-  'find_by_name',
-  'invoke_subagent',
-  'schedule',
-]);
-
 const EVENT_MAP = {
   preToolUse: 'PreToolUse',
   PreToolUse: 'PreToolUse',
@@ -140,6 +128,9 @@ export function resolvePluginRoot(env = process.env, importMetaUrl = null, harne
 /**
  * Map harness-native tool names to canonical engsys tool names.
  */
+// agy's hooks receive its step names (run_command, read_file, write_file, edit_file, as agy 1.6.0's hook payloads
+// record), and its model tool list names some of them differently (view_file, write_to_file,
+// replace_file_content, multi_replace_file_content). Both map here (engsys#520).
 export function normalizeToolName(rawToolName) {
   const name = String(rawToolName ?? '').trim();
   switch (name) {
@@ -151,10 +142,12 @@ export function normalizeToolName(rawToolName) {
       return 'Monitor';
     case 'create':
     case 'write_to_file':
+    case 'write_file':
     case 'Write':
       return 'Write';
     case 'edit':
     case 'replace_file_content':
+    case 'edit_file':
     case 'Edit':
       return 'Edit';
     case 'multi_replace_file_content':
@@ -164,6 +157,7 @@ export function normalizeToolName(rawToolName) {
       return 'NotebookEdit';
     case 'view':
     case 'view_file':
+    case 'read_file':
     case 'Read':
       return 'Read';
     case 'grep':
@@ -218,7 +212,10 @@ export function parseHookInput(rawStdin, env = process.env) {
       : null;
 
   let rawToolInput = {};
-  if (typeof obj.toolArgs === 'string') {
+  if (decisivePayloadHarness(obj) === 'claude' && obj.tool_input && typeof obj.tool_input === 'object') {
+    // a payload proven Claude Code's: its tool_input is the call, whatever other fields it carries
+    rawToolInput = obj.tool_input;
+  } else if (typeof obj.toolArgs === 'string') {
     try {
       rawToolInput = JSON.parse(obj.toolArgs);
     } catch {
@@ -251,6 +248,7 @@ export function parseHookInput(rawStdin, env = process.env) {
     rawToolInput.file_path ??
     rawToolInput.path ??
     rawToolInput.TargetFile ??
+    rawToolInput.Path ??
     rawToolInput.AbsolutePath ??
     rawToolInput.notebook_path ??
     null;
@@ -260,6 +258,10 @@ export function parseHookInput(rawStdin, env = process.env) {
     rawToolInput.CodeContent ??
     rawToolInput.new_str ??
     rawToolInput.ReplacementContent ??
+    rawToolInput.Replacement ??
+    rawToolInput.Content ??
+    // agy's edit_file step: { Path, Edits: [{ Target, Replacement }] }
+    (Array.isArray(rawToolInput.Edits) ? rawToolInput.Edits.map((e) => String(e?.Replacement ?? '')).join('\n') : null) ??
     null;
 
   let prompt = rawToolInput.prompt ?? rawToolInput.Prompt ?? obj.prompt ?? null;
@@ -330,9 +332,11 @@ export function emitPreToolDeny(harness, reason) {
   const h = normalizeHarnessName(harness) || 'claude';
   const msg = String(reason ?? '');
   if (h === 'antigravity') {
+    // agy 1.6.0 (agy-customizations/docs/hooks.md): a workspace PreToolUse hook blocks only by exiting 0 with
+    // {"decision": "deny"} on stdout; a non-zero exit is logged and fails open, so the tool call would run (engsys#520).
     return {
-      stderr: msg,
-      exitCode: 2,
+      json: { decision: 'deny', reason: msg },
+      exitCode: 0,
     };
   }
   return {
@@ -356,8 +360,15 @@ export function emitPreToolAllowWithContext(harness, additionalContext, updatedI
   const h = normalizeHarnessName(harness) || 'claude';
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
+    // agy's PreToolUse output has no context field and parses stdout strictly as JSON, so plain text was dropped
+    // and logged as an error (engsys#520). The call is allowed and the context does not reach agy; a PreInvocation
+    // hook can deliver it at the next model call. An updatedInput is refused: allowing the call without it would
+    // let a caller that sanitizes arguments fail open, and its keys are Claude Code's, not agy's `overwrite` ones.
+    if (updatedInput !== undefined) {
+      throw new Error('emitPreToolAllowWithContext: Antigravity cannot carry updatedInput; deny the call or rewrite it another way');
+    }
     return {
-      stdout: ctx,
+      json: { decision: 'allow' },
       exitCode: 0,
     };
   }
@@ -383,8 +394,10 @@ export function emitPostToolContext(harness, additionalContext) {
   const h = normalizeHarnessName(harness) || 'claude';
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
+    // agy's PostToolUse output is {} or {"overwriteResult": ...}, which would replace the tool's result: it has no
+    // field that adds context (engsys#520). Return {} so the output parses; the context does not reach agy.
     return {
-      stdout: ctx,
+      json: {},
       exitCode: 0,
     };
   }
@@ -522,6 +535,16 @@ export function emitStopBlock(harness, reason) {
   const h = normalizeHarnessName(harness) || 'claude';
   const msg = String(reason ?? '');
   if (h === 'antigravity') {
+    // agy 1.6.0: a Stop hook keeps the agent going only with {"decision": "continue"} on stdout; a non-zero exit is
+    // logged and fails open (engsys#520). The caller must not block again while the payload's continuationActive is
+    // true, or the agent loops.
+    return {
+      json: { decision: 'continue', reason: msg },
+      exitCode: 0,
+    };
+  }
+  if (h === 'claude') {
+    // Claude Code: exit 2 with the reason on stderr, as handback-guard has blocked since #31.
     return {
       stderr: msg,
       exitCode: 2,
@@ -612,9 +635,9 @@ export function writeHookResult(result, { stdout = process.stdout, stderr = proc
     stdout.write(s);
     const j = result.json;
     inferredEvent = inferredEvent || j?.hookSpecificOutput?.hookEventName || null;
-    if (j?.permissionDecision === 'deny' || j?.hookSpecificOutput?.permissionDecision === 'deny') {
+    if (j?.permissionDecision === 'deny' || j?.hookSpecificOutput?.permissionDecision === 'deny' || j?.decision === 'deny') {
       decision = 'deny';
-    } else if (j?.decision === 'block') {
+    } else if (j?.decision === 'block' || j?.decision === 'continue') {
       decision = 'block';
     } else if (j?.additionalContext || j?.hookSpecificOutput?.additionalContext || j?.injectSteps?.length) {
       decision = 'context';

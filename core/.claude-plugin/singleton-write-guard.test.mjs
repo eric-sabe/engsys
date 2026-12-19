@@ -1247,23 +1247,28 @@ test('CT-03 (NA-2): Copilot edit or Bash targeting .github/copilot, .github/hook
   }
 });
 
-test('CT-04 (NA-1, NA-2): Antigravity replace_file_content targeting .gemini/settings.json exits 2 with denial on stderr', () => {
-  const r = spawnSync(
-    process.execPath,
-    [HOOK],
-    {
-      // agy's own payload shape (engsys#518: a snake_case tool_name/tool_input payload is Claude Code's)
-      input: JSON.stringify({
-        conversationId: 'conv-ct04',
-        toolCall: { name: 'replace_file_content', args: { TargetFile: '/repo/.gemini/settings.json', ReplacementContent: '{}' } },
-      }),
-      env: { ...process.env, ENGSYS_SINGLETON_ROLE: 'maintain', AGY_PLUGIN_ROOT: ROOT },
-      encoding: 'utf8',
-    },
-  );
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /singleton-write guard/);
-});
+// engsys#520: agy blocks only on exit 0 with {"decision":"deny"} on stdout; a non-zero exit fails open.
+for (const [label, toolCall] of [
+  ['replace_file_content (model tool-list name, TargetFile)', { name: 'replace_file_content', args: { TargetFile: '/repo/.gemini/settings.json', ReplacementContent: '{}' } }],
+  ['write_file (the step name hooks receive, Path)', { name: 'write_file', args: { Path: '/repo/.gemini/settings.json', Content: '{}' } }],
+  ['edit_file (the step name hooks receive, Path and Edits)', { name: 'edit_file', args: { Path: '/repo/.gemini/settings.json', Edits: [{ Target: '{}', Replacement: '{"x":1}' }] } }],
+]) {
+  test(`CT-04 (NA-1, NA-2): Antigravity ${label} targeting .gemini/settings.json is denied in agy's shape`, () => {
+    const r = spawnSync(
+      process.execPath,
+      [HOOK],
+      {
+        input: JSON.stringify({ conversationId: 'conv-ct04', toolCall }),
+        env: { ...process.env, ENGSYS_SINGLETON_ROLE: 'maintain', AGY_PLUGIN_ROOT: ROOT, HARNESS: 'claude' },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(r.status, 0);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.decision, 'deny');
+    assert.match(out.reason, /singleton-write guard/);
+  });
+}
 
 test('#96 Comment 2: partially-quoted/escaped heredoc delimiters, <<-, numbered fds, here-strings, and process-substitution loops are pinned', () => {
   const env = { ...MERGE, HOME: '/Users/x', CLAUDE_PLUGIN_ROOT: ROOT };
