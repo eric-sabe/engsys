@@ -272,9 +272,10 @@ Eleven core specialists: a product/UX designer (`leith`), a planner (`jody`), a 
 
 `spec` (Adaptive SDD; `design-change` and `generate-project` are deprecated aliases), `spike`,
 `prototype` and `promote`; then `implement-project` / `implement-issue`, `file-issue`, `project-closeout` and
-`pre-push`; plus `design-audit`/`-local`/`design-critique`,
+`start-pre-push` (the gate checklist; `/pre-push` runs the `pre-push` skill); plus `design-audit`/`-local`/`design-critique`,
 the `prep-review*` review-package flow, and `naturalize`; and for an always-on fleet,
-`merge-monster`, `maintenance-monster`, `resource-broker`, `fleet-prime` and `fleet-bootstrap`. Commands invoke agents
+`start-merge-monster`, `start-maintenance-monster`, `start-resource-broker` (each loads the skill named without the
+`start-` prefix), `fleet-prime` and `fleet-bootstrap`. Commands invoke agents
 by name and reference long-form procedure in `core/workflows/`.
 
 The first four, `spec`, `spike`, `prototype` and `promote`, are design commands, specified in

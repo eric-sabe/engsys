@@ -21,17 +21,18 @@ project supplies the commands.
    git diff --name-only refs/remotes/origin/<default>...HEAD
    ```
 
-2. **If the project has a single precheck entrypoint, run it.** It is usually diff-driven and picks
-   the gates below itself (§ The Contract).
-3. **Otherwise run the gate by hand from `CLAUDE.md`.** Always run the core gate, which mirrors CI:
-   build or typecheck, lint, format check, unit tests. Then add each check the touched paths call for:
+2. **Run the core gate.** If the project has a single precheck entrypoint, run it; it is usually
+   diff-driven (§ The Contract). Otherwise run the core gate by hand from `CLAUDE.md`, which mirrors CI:
+   build or typecheck, lint, format check, unit tests.
+3. **Then run each path-gated check the touched paths call for**, whichever way step 2 ran. Skip a
+   check only when the precheck's output shows it already ran that check for this diff:
    - Database migrations touched: build the data layer and apply the migration against a local
      database, to confirm the SQL and schema apply cleanly.
    - Infrastructure-as-code touched: run the project's IaC validate, synth or plan step (whatever the
      active stack's skill pack defines).
    - A container build file touched: smoke-build the image. A build failure (a missing COPY, a bad
      layer) blocks the push; runtime env or database errors when running the image are expected and fine.
-4. **Report** each step as green or red. All green clears the push.
+4. Report each step as green or red. All green clears the push.
 
 ## The Contract
 
@@ -61,7 +62,7 @@ what the diff touched. Each project defines its own table — the shape is alway
 | -------------------------------------- | ------------------------------------------------------ |
 | Any                                    | build + lint (always)                                  |
 | Source files                           | + unit tests                                           |
-| Data/schema/migration files           | + codegen + dependent-package builds                   |
+| Data/schema/migration files           | + codegen + package builds + apply to a local DB       |
 | End-to-end / integration spec files    | + e2e for the changed specs only                       |
 | Test-harness / matrix config           | + full e2e suite (harness change can affect all specs) |
 | UI / frontend source                   | + browser/e2e suite                                    |
