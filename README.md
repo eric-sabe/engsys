@@ -257,8 +257,9 @@ For organizations running multiple repositories or multiple always-on hosts ([`d
 core/
   agents/             11 core specialists (melvin, aaron, isabelle, bert, jody, leith, marcelo, patricia, nyx, otto, gary)
   commands/           /spec, /spike, /prototype, /promote (deprecated aliases of /spec: /design-change, /generate-project),
-                      /implement-project, /implement-issue, /file-issue, /pre-push,
-                      /prep-review*, /project-closeout, /naturalize, /start-merge-monster, /start-maintenance-monster,
+                      /implement-project, /implement-issue, /file-issue, /start-pre-push (the gate checklist;
+                      /pre-push runs the pre-push skill), /prep-review*, /project-closeout, /naturalize,
+                      /start-merge-monster, /start-maintenance-monster,
                       /start-resource-broker (each loads the monster skill of the same name without the start- prefix)
   skills/             stack-agnostic skills: git-workflow-agents, code-review, gh-cli, github-actions, pre-push,
                       refactor, llm-structured-outputs, web-design-reviewer, webapp-testing, chrome-devtools,

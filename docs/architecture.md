@@ -94,7 +94,7 @@ engsys/
       spec.md              spike.md              prototype.md          promote.md
       implement-project.md implement-issue.md
       design-change.md     generate-project.md   (deprecated aliases of spec.md)
-      file-issue.md        project-closeout.md   pre-push.md
+      file-issue.md        project-closeout.md   start-pre-push.md
       design-audit.md      design-audit-local.md design-critique.md
       prep-review.md       prep-review-publish.md prep-review-collect.md
       prep-review-finalize.md  naturalize.md

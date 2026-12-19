@@ -18,9 +18,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MONSTERS = ['merge-monster', 'maintenance-monster', 'resource-broker'];
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-// A command named like a skill hides that skill from the Skill tool (engsys#218). pre-push has the same overlap
-// and is left for its own issue; this list may only shrink.
-const KNOWN_OVERLAPS = ['pre-push'];
+// A command named like a skill hides that skill from the Skill tool (engsys#218). pre-push had the same overlap until
+// engsys#529 renamed its command start-pre-push. The list is empty and stays empty.
+const KNOWN_OVERLAPS = [];
 
 test('no core command shares its name with a core skill, beyond the known list (engsys#218)', () => {
   const commands = fs.readdirSync(path.join(ROOT, 'core/commands')).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3));
@@ -28,6 +28,8 @@ test('no core command shares its name with a core skill, beyond the known list (
   const overlaps = commands.filter((c) => skills.has(c)).sort();
   assert.deepEqual(overlaps.filter((c) => !KNOWN_OVERLAPS.includes(c)), [], 'rename the command, e.g. start-<skill>.md');
   for (const m of MONSTERS) assert.ok(!overlaps.includes(m), `${m}: /engsys:${m} must reach the skill`);
+  assert.deepEqual(KNOWN_OVERLAPS, [], 'no command may share a skill\'s name (engsys#529)');
+  assert.ok(fs.existsSync(path.join(ROOT, 'core/commands/start-pre-push.md')), 'the pre-push checklist command is start-pre-push');
 });
 
 for (const skill of MONSTERS) {

@@ -661,7 +661,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
   });
 
   it('review round 4 F5/F7: no typed origin/main left in the worktree, rebase and pre-push prose; § 4 names --phase pr', () => {
-    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/agents/aaron.md', 'core/commands/pre-push.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
+    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/agents/aaron.md', 'core/commands/start-pre-push.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
       const bad = read(file).split('\n').filter((l) => /origin\/main\b/.test(l) && !/never a typed `origin\/main`/.test(l));
       assert.deepEqual(bad, [], `${file} still types origin/main`);
     }
