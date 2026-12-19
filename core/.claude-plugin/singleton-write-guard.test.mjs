@@ -1252,9 +1252,10 @@ test('CT-04 (NA-1, NA-2): Antigravity replace_file_content targeting .gemini/set
     process.execPath,
     [HOOK],
     {
+      // agy's own payload shape (engsys#518: a snake_case tool_name/tool_input payload is Claude Code's)
       input: JSON.stringify({
-        tool_name: 'replace_file_content',
-        tool_input: { TargetFile: '/repo/.gemini/settings.json', ReplacementContent: '{}' },
+        conversationId: 'conv-ct04',
+        toolCall: { name: 'replace_file_content', args: { TargetFile: '/repo/.gemini/settings.json', ReplacementContent: '{}' } },
       }),
       env: { ...process.env, ENGSYS_SINGLETON_ROLE: 'maintain', AGY_PLUGIN_ROOT: ROOT },
       encoding: 'utf8',

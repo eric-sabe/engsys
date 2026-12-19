@@ -23,7 +23,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectHarness, recordHookTelemetry } from '../lib/harness-io.mjs';
+import { agyInjectSteps, detectHarness, readHookPayload, recordHookTelemetry } from '../lib/harness-io.mjs';
 import { formatFromEnv, isConfigured as isOperatorTimeConfigured } from '../lib/operator-time.mjs';
 import {
   isBoardStale,
@@ -196,11 +196,12 @@ function readSeenState(seenFile) {
   }
 }
 
-function wrapHookOutput(event, text, env = process.env) {
+function wrapHookOutput(event, text, env = process.env, payload = null) {
   if (!text) return '';
-  const harness = detectHarness(env);
+  // The payload names the harness (Antigravity's carries conversationId and workspacePaths), as engsys-context does.
+  const harness = detectHarness(env, payload);
   if (harness === 'copilot') return JSON.stringify({ additionalContext: text });
-  if (harness === 'antigravity') return text;
+  if (harness === 'antigravity') return JSON.stringify(agyInjectSteps(text));
   const hookEventName = event === 'prompt' ? 'UserPromptSubmit' : 'SessionStart';
   return JSON.stringify({
     additionalContext: text,
@@ -215,7 +216,7 @@ function wrapHookOutput(event, text, env = process.env) {
  * Execute the weather-check hook for `session-start` or `prompt`.
  * Returns the serialized hook output string (or `""` when silent).
  */
-export function run(event = 'session-start', env = process.env, { now = new Date() } = {}) {
+export function run(event = 'session-start', env = process.env, { now = new Date(), payload = null } = {}) {
   const cacheFile = resolveWeatherCachePath(env);
   if (!cacheFile) return '';
   const board = loadCachedBoard(cacheFile);
@@ -240,13 +241,14 @@ export function run(event = 'session-start', env = process.env, { now = new Date
     if (deltaText) {
       recordHookTelemetry({
         hook: 'weather-check',
+        harness: detectHarness(env, payload),
         event: hookEventName,
         decision: 'inject',
         bytes: Buffer.byteLength(deltaText, 'utf8'),
         detail: deltaText.slice(0, 120),
       }, env);
     }
-    return wrapHookOutput('prompt', deltaText, env);
+    return wrapHookOutput('prompt', deltaText, env, payload);
   }
 
   // session-start
@@ -254,12 +256,13 @@ export function run(event = 'session-start', env = process.env, { now = new Date
   const startText = formatWeatherSessionStart(board, { env, now });
   recordHookTelemetry({
     hook: 'weather-check',
+    harness: detectHarness(env, payload),
     event: hookEventName,
     decision: startText ? 'inject' : 'allow',
     bytes: Buffer.byteLength(startText, 'utf8'),
     detail: startText ? startText.split('\n')[0].slice(0, 120) : 'all-up',
   }, env);
-  return wrapHookOutput('session-start', startText, env);
+  return wrapHookOutput('session-start', startText, env, payload);
 }
 
 const isMain = () => {
@@ -270,7 +273,7 @@ if (isMain()) {
   const arg = process.argv[2];
   const event = arg === 'prompt' ? 'prompt' : 'session-start';
   try {
-    const out = run(event, process.env);
+    const out = run(event, process.env, { payload: await readHookPayload(process.stdin) });
     if (out) process.stdout.write(`${out}\n`);
   } catch {
     // fail-open: never block a session or prompt

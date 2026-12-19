@@ -531,8 +531,83 @@ narrower than the security model: the merge monster runs Opus 4.8 and reads atta
 key path and cannot mint a PASS (`post` refuses), but it still verifies, because `mm-preflight.sh` reads the key file by path.
 The maintenance monster runs on the security env file, so it holds the signing grant, but it signs verdicts only on PRs it did not author: a PR the maintenance monster wrote itself waits for an operator (its skill's § Security review requests: any `<!-- mm-handoff -->` block on the PR naming the session marks it as its own; the launcher does not tell authors apart). The key path
 reaches a session only on its own launch line, never the launcher's or the tmux server's environment. The real
-boundary is a separate GitHub identity for the security lane (eric-sabe/engsys#220); the keystone-side gate that reads these
+boundary is a separate GitHub identity for the security lane, next; the keystone-side gate that reads these
 verdicts is wired separately.
+
+**The security lane's own GitHub App: `GH_SECURITY_APP_ENV` (eric-sabe/engsys#220).** With the HMAC alone, a `nyx-review`
+verdict can't prove where it came from, because every session posts with the same fleet App token and every session can
+read the HMAC key. A second GitHub App, used only for verdicts, moves the proof to GitHub: the comment's author is
+recorded by GitHub, not written by the session. Setup is in `core/fleet/identity/README.md` § 8. What engsys does with it:
+
+- `fleet launch` reads `GH_SECURITY_APP_ENV` from the conf files (never from the environment, never exported), checks it
+  (an absolute path to a readable env file with `GH_APP_ID`, `GH_APP_INSTALLATION_ID` and `GH_APP_PEM`, not the fleet
+  App's file, not the fleet App's id, and `GH_APP_ENV` set), and passes the path to the session launcher as a flag. A
+  check that fails refuses the security-lane sessions (`SKIPPED`, exit 1) and launches the rest. Each launch logs one line:
+  the App's id, the reason it is not used, or that it is not configured.
+- The launcher tells only the security-env lines (the env file is `security.env` or `nyx.env`, not a merge line: the
+  lines that get the verdict key) where the App is (`ENGSYS_SECURITY_APP_ENV_FILE`, after the env file) and unsets it on
+  every other line. A `GH_APP_ENV_FILE` that names the security App's file is unset on every line, so no session's own gh
+  runs as that App.
+- `security-verdict.mjs post` runs its two gh calls (the head check and the comment) through the gh shim with that env
+  file and `GH_APP_CACHE=none`: the installation token is minted for the call and written to no cache file and no log.
+  Every other gh and git call in the session, the maintenance monster's included, stays the fleet App, so the security
+  App needs only the permissions in the README.
+- Merge-monster requires the author when its config sets `ready_requirements.security_verdict_app` (the App's slug,
+  without `[bot]`) and, optionally, `security_verdict_app_id`. `mm-preflight.sh` then reads the PR's comments over REST
+  and counts a `nyx-review` comment only when GitHub reports `user.login` as `<slug>[bot]`, `user.type` as `Bot` and
+  `performed_via_github_app` as that App. The HMAC check still runs as a second layer. A verdict posted with the fleet App
+  token is rejected (`verdict_not_from_security_app`), and a PR that needs a verdict asks for a review instead
+  (`no_valid_verdict`, exit 3). Verdicts posted before the switch were posted by the fleet App, so they stop counting.
+- An edit doesn't change who GitHub names as a comment's author, and anyone with write access to the repository, the
+  fleet App included, can edit a comment. So `mm-preflight.sh` also reads each comment's edit state over GraphQL
+  (`lastEditedAt`, `includesCreatedEdit`), and a verdict comment from the security App that was ever edited, or whose
+  edit state can't be read, fails the gate whatever else the PR holds (`verdict_comment_edited`,
+  `verdict_edit_state_unknown`). An operator clears it by deleting that comment; the next verdict then decides.
+
+Both settings are off by default, and each is inert without the other: a fleet with neither behaves as before. Set the
+launch side first and the merge side once the security lane has posted one verdict as the new App.
+
+Where the App's private key lives decides who besides the security lane can mint its token, and engsys leaves that choice
+to the operator. On a single OS user, no option below stops an attended session from minting. `security-verdict.mjs post`
+mints through `gh-app-token.mjs`, running as the fleet user and reading `GH_APP_PEM` from a file, so whatever lets the
+security lane mint lets every other process of the fleet user mint too. The options:
+
+- **A separate macOS user.** The key file belongs to a second user (mode 0600) and the fleet user can't read it.
+  engsys can't mint with that key as shipped, because the post reads the key as the fleet user. It needs an
+  operator-supplied wrapper around the minting step, for example a `sudo` rule that lets the fleet user run only
+  `gh-app-token.mjs` as the second user. Any process of the fleet user can then run the same rule. engsys does not ship
+  that wrapper.
+- **A Keychain item restricted to the minting program.** The key is a Keychain item whose access list names only the
+  minting program. engsys does not implement this either: `gh-app-token.mjs` reads `GH_APP_PEM` from a file, and nothing
+  in engsys calls the Keychain. If the access list names `node`, any `node` process of the fleet user qualifies.
+
+With the key in a plain file of the fleet user, the App still separates the identities on GitHub, but any process of that
+user can read the file and mint a token: the same exposure as the HMAC key. Hiding the env file's path is no protection
+either: it is in `fleet.local.conf`, and the session launcher's argv carries it while a launch runs.
+
+What engsys guarantees, whatever the key storage: the env file's path reaches only security-env launch lines, never
+another line, the launcher's or tmux server's environment or a log; the token is minted per verdict post and never
+cached; merge-monster accepts only what GitHub attributes to the App, from a comment that was never edited. What it does
+not guarantee: that an attended session can't read the key or run the minting step. Only a boundary outside the fleet
+user, which engsys does not provide, gives that.
+
+Residual risk:
+
+- Two roles hold the security App: every Nyx session on `security.env` or `nyx.env`, and the maintenance monster, which
+  runs on the security env file because it posts the signed verdicts. Any process in those sessions can read the env
+  file's path and mint a security token, not only `security-verdict.mjs post`. The maintenance monster reads PR and issue
+  content that anyone with write access, or an outside contributor, can author, so a maintenance monster that such
+  content has prompt-injected could post a verdict the merge gate accepts. A compromised Nyx session can do the same.
+  Narrowing the security line to Nyx-only sessions, and moving verdict posting out of the maintenance monster, would
+  remove the maintenance monster from that set; it is an operator decision and is not built.
+- Deleting a comment is not detected. The fleet App can delete the security App's FINDINGS, which clears a sticky block
+  on a PR that doesn't require a verdict. To keep such PRs blocked, require the verdict on the paths that matter
+  (`security_sensitive_globs`, or the `security_sensitive_label`): a PR that requires one waits for a fresh review
+  (exit 3) when its FINDINGS disappears. A FINDINGS posted after a PASS for the same head is the exception: deleting it
+  revives the PASS even when a verdict is required, so treat a second review of an unchanged head as a review to watch.
+- The checking side runs as the same OS user. A hostile fleet-user process can edit the fleet's merge config to drop
+  `security_verdict_app`, or merge with the fleet token directly unless branch protection (a required review or status
+  the fleet App can't satisfy) stops it.
 
 **Signed memory refs: `FLEET_MEMORY_SIGNING_KEY=on` (F5, FeedFrwd/ff-engsys-fleet#60).** Monsters publish history to
 `refs/engsys/memory/*` (docs/memory-spec.md §9), and a reader has to know which fleet wrote a ref. GitHub's own metadata
@@ -2004,6 +2079,7 @@ format) overrides it per machine. Environment values for `ENGSYS_REF` / `INSTANC
 | `INSTANCE_MARKETPLACE` | no | The instance's own marketplace name (for example `acme`). Empty means no instance plugin: no instance release, and the instance checkout is not pinned |
 | `WORKTREES_DIR` | no | Agent worktrees directory; created by `launch`; available to templates for `--add-dir` |
 | `GH_APP_ENV` | no | Path to the GitHub App env file. Set means identity kit on |
+| `GH_SECURITY_APP_ENV` | no | Path to the security lane's own GitHub App env file (eric-sabe/engsys#220, § 6.1). Only security-env lines are told where it is, and they post their signed verdicts as that App. Needs `GH_APP_ENV`. Never inherited from the caller's environment and never exported. Unset: the security lane posts with the fleet App |
 | `FLEET_CLAUDE_CONFIG_DIR` | no | A separate Claude Code config dir for the fleet, with its own login (§ 6.1). Every fleet command and every launched session runs with `CLAUDE_CONFIG_DIR` set to it; `fleet sync` installs the plugins there and `fleet verify` checks it. An absolute path (or `~/…`). Never inherited from the caller's environment. Unset means `~/.claude` |
 | `FLEET_CLAUDE_CONFIG_DIR_PER_SESSION` | no | `on`: every session that uses `FLEET_CLAUDE_CONFIG_DIR` gets its own dir, `<FLEET_CLAUDE_CONFIG_DIR>.sessions/<name>`, with its own login, so no two long-lived sessions share a refresh token (anthropics/claude-code#88583; § 6.1). `off` (default) or unset: one shared dir. Needs `FLEET_CLAUDE_CONFIG_DIR`. Never inherited from the caller's environment |
 | `FLEET_CLAUDE_CONFIG_DIR_SCOPE` | no | `all` (default): every launched session runs on `FLEET_CLAUDE_CONFIG_DIR`. `supervised`: only the lines positively classified as interactive keep `~/.claude`; everything else (monsters, supervised and security-tier lines, anything unclassified) runs on the fleet dir. `fleet sync` keeps the pinned plugins in both, and `fleet verify` also checks the engsys install in `~/.claude` (§ 6.1). Never inherited from the caller's environment |

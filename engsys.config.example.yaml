@@ -106,9 +106,12 @@ naturalize:
 # - claude:      judgement=opus, execution=sonnet, security=claude-opus-4-8, escalation=fable, fast=haiku
 #                (pinned in fleet.conf to claude-opus-5-5, claude-sonnet-5-5, claude-opus-4-8, claude-fable-5-2, claude-haiku-5-5)
 # - copilot:     judgement=claude-opus-5.5, execution=claude-sonnet-5.5, security=claude-opus-4.8, fast=claude-haiku-5.5
-#                (or swap to OpenAI/Google: e.g. judgement=gpt-6-astra, execution=gpt-6.1-sol, fast=gpt-6-luna, or gemini-4-argon / gemini-3.8-flash)
-# - antigravity: judgement=gemini-4-argon, execution=gemini-4-argon, security=gemini-4-argon, escalation=gemini-4-argon, fast=gemini-3.8-flash
-#                (Gemini 4 Argon is the premier model scaled via `effort: medium|high|max`; Gemini 3.8 Flash is the smaller/faster model)
+#                (or swap to OpenAI: e.g. judgement=gpt-6-astra, execution=gpt-6.1-sol, fast=gpt-6-luna)
+# - antigravity: judgement=gemini-4-neon-high, execution=gemini-4-neon-medium, escalation=gemini-4-neon-xhigh,
+#                fast=gemini-helium-low; security is a refusal stub (Antigravity cannot run claude-opus-4-8).
+#                The defaults live in core/skills/agent-sessions/scripts/lib/harness/antigravity-models.conf. An agy id
+#                ends in its effort level. If `agy models` lists other ids on your account (Enterprise, a Gemini API
+#                key), set the tiers here to ids it lists, e.g. judgement: gemini-4-carbon-high.
 # models:
 #   judgement: claude-opus-5.5
 #   execution: claude-sonnet-5.5

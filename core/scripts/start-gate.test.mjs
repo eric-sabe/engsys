@@ -869,7 +869,7 @@ describe('start-gate pure helpers and the message text (#327)', () => {
     assert.equal(MESSAGES.G4(12), '#12 has no spec. Run /spec #12.');
     assert.equal(MESSAGES.G2(12), '#12 is a bug with no bug spec. Run /file-issue #12 to analyse it, then re-run /implement-issue 12.');
     assert.equal(MESSAGES.G3(12, 'malformed_block'), 'A bug-spec block on #12 was ignored: malformed_block.');
-    assert.equal(MESSAGES.G5(12, '.github/workflows/x.yml'), '#12 touches .github/workflows/x.yml: a bug spec cannot cover it. Run /spec #12.');
+    assert.equal(MESSAGES.G5(12, '.github/workflows/x.yml'), '#12 touches .github/workflows/x.yml: a bug spec cannot cover it. Run /spec #12 to write a Tier M spec on this issue.');
     assert.equal(MESSAGES.G6(12), '#12 has no trusted engsys meta. Run /spec #12. If it is a bug, run /file-issue #12.');
   });
 });
@@ -931,7 +931,7 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       sb.fixture({ body: bugBody('.github/workflows/x.yml') });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 8, r.stderr);
-      assert.equal(r.stderr, '#12 touches .github/workflows/x.yml: a bug spec cannot cover it. Run /spec #12.\n');
+      assert.equal(r.stderr, '#12 touches .github/workflows/x.yml: a bug spec cannot cover it. Run /spec #12 to write a Tier M spec on this issue.\n');
     });
   });
 
@@ -948,7 +948,7 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       sb.fixture({ body: bugBody('services/payments/**'), rest: mergeConfig('security_sensitive_globs:\n  - services/payments/**\n') });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 8, r.stderr);
-      assert.equal(r.stderr, '#12 touches services/payments/**: a bug spec cannot cover it. Run /spec #12.\n');
+      assert.equal(r.stderr, '#12 touches services/payments/**: a bug spec cannot cover it. Run /spec #12 to write a Tier M spec on this issue.\n');
       // Control: without the entry the same bug passes.
       sb.fixture({ body: bugBody('services/payments/**'), rest: mergeConfig('') });
       assert.equal(sb.gate(ARGS()).code, 0);
@@ -960,7 +960,7 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       sb.fixture({ body: bugBody('"#ops/deploy.ts"'), rest: mergeConfig('security_sensitive_globs:\n  - "#ops/**"\n') });
       const r = sb.gate(ARGS());
       assert.equal(r.code, 8, r.stderr);
-      assert.equal(r.stderr, '#12 touches #ops/deploy.ts: a bug spec cannot cover it. Run /spec #12.\n');
+      assert.equal(r.stderr, '#12 touches #ops/deploy.ts: a bug spec cannot cover it. Run /spec #12 to write a Tier M spec on this issue.\n');
     });
   });
 
@@ -1060,6 +1060,91 @@ describe('CT-IG-43: start-gate bug messages (#339)', () => {
       assert.equal(r.code, 8, r.stderr);
       assert.deepEqual(JSON.parse(r.stdout).escalations.map((x) => [x.path, x.source]), [['Dockerfile', 'diff']]);
       assert.doesNotMatch(r.stderr, /Run \/spec #12\.\n$/, 'the pr phase prints no G message');
+      // #496: contract-check's own message names the issue and fills its number into the next step.
+      assert.ok(r.stderr.includes('start-gate: #12: a bug spec cannot cover a sensitive path: Dockerfile (TW-6, diff). Run /spec #12 to write a Tier M spec on this issue.\n'), r.stderr);
+      assert.doesNotMatch(r.stderr, /Issue-json|#<n>/);
+    });
+  });
+});
+
+// #496: the route for a bug a bug spec cannot cover. G5 sends it to /spec #<n>, which writes a Tier M spec on the same
+// issue and posts a contract comment that keeps `track: bug` and adds `spec_refs`. The gate then takes the spec route:
+// G1 while the spec PR is open, a pass once it merges, and a pr phase whose diff reaches the sensitive path passes.
+describe('#496: a sensitive-path bug reaches the gate through its Tier M spec', () => {
+  const CI = '.github/workflows/ci.yml';
+  const TIER_M = ['---', 'spec_id: SPEC-2026-CI-FIX', 'status: active', 'tier: M', 'owners: [solo]', 'generated: 2026-12-18', 'issues: [12]',
+    'supercedes: []', 'non_negotiable_anchors: []', '---', '', '# Fix the CI cache key', '', '## Change', '', `- ${CI}`, ''].join('\n');
+  const specComment = (login = 'solo', id = 42) => commentNode(0, login, id, meta(['schema: 2', 'track: bug', 'touches:', `  - ${CI}`, 'spec_refs:', '  - docs/specs/ci-fix.md']));
+  const withComment = (c) => ({ issue: issueNode(bugBody(CI)), 'comments:first': { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [c] } });
+
+  test('G5, then the contract comment: G1 while the spec PR is open, then rc 0 once it merges; the pr phase passes a diff on the path', () => {
+    withSandbox({ spec: false }, (sb) => {
+      // 1. The bug as /file-issue filed it: a bug spec whose touches reach a control path.
+      sb.fixture({ body: bugBody(CI) });
+      let r = sb.gate(ARGS());
+      assert.deepEqual([r.code, r.stderr], [8, `#12 touches ${CI}: a bug spec cannot cover it. Run /spec #12 to write a Tier M spec on this issue.\n`]);
+      // 2. /spec #12 landed the Tier M spec (PR #7 open) and the operator posted its contract comment.
+      sb.fixture({ graphql: withComment(specComment()), prs: [{ number: 7, headRefName: 'spec/ci-fix', isCrossRepository: false, files: [{ filename: 'docs/specs/ci-fix.md', status: 'added' }] }] });
+      r = sb.gate(ARGS());
+      assert.deepEqual([r.code, r.stderr], [5, 'Spec PR #7 for #12 is open, not merged. Merge it to approve the spec.\n']);
+      // 3. The operator merged the spec PR: the bug passes the start gate, silent.
+      fs.rmSync(path.join(sb.repo, 'tmp'), { recursive: true, force: true }); // the gate's tmp/issue-12.json, never committed
+      onDefaultBranch(sb, { 'docs/specs/ci-fix.md': TIER_M });
+      sb.fixture({ graphql: withComment(specComment()) });
+      r = sb.gate(ARGS());
+      assert.deepEqual([r.code, r.stderr], [0, ''], r.stderr);
+      // 4. The fix itself edits the control path; the spec covers it, so the pr phase does not escalate.
+      gitC(sb.repo, ['checkout', '-q', '-b', 'agent/12-ci-fix']);
+      fs.mkdirSync(path.join(sb.repo, '.github', 'workflows'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, CI), 'on: push\n');
+      gitC(sb.repo, ['add', '--', CI]); // the start gate's tmp/issue-12.json stays untracked, as tmp/ is in a project
+      gitC(sb.repo, ['commit', '-q', '-m', 'fix the cache key (#12)']);
+      r = sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout).escalations, []);
+    });
+  });
+
+  test('CT-IG-79: a merged spec whose issues: list does not name the bug fails, at both phases, even when the branch adds it', () => {
+    withSandbox({ spec: false }, (sb) => {
+      onDefaultBranch(sb, { 'docs/specs/ci-fix.md': TIER_M.replace('issues: [12]', 'issues: [99]') });
+      sb.fixture({ graphql: withComment(specComment()) });
+      let r = sb.gate(ARGS());
+      assert.equal(r.code, 1, r.stderr);
+      assert.ok(r.stderr.includes("#12 is a bug citing docs/specs/ci-fix.md, whose issues: list does not name #12; a bug builds only from a spec written for it. Run /spec #12."), r.stderr);
+      fs.rmSync(path.join(sb.repo, 'tmp'), { recursive: true, force: true });
+      gitC(sb.repo, ['checkout', '-q', '-b', 'agent/12-ci-fix']);
+      fs.mkdirSync(path.join(sb.repo, '.github', 'workflows'), { recursive: true });
+      fs.writeFileSync(path.join(sb.repo, CI), 'on: push\n');
+      gitC(sb.repo, ['add', '--', CI]);
+      gitC(sb.repo, ['commit', '-q', '-m', 'fix (#12)']);
+      r = sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']);
+      assert.equal(r.code, 1, r.stderr);
+      assert.equal(JSON.parse(r.stdout).status, 'bug_spec_not_cited');
+      // The list is read at the base: the branch adding 12 to it changes nothing (CT-IG-79).
+      fs.writeFileSync(path.join(sb.repo, 'docs', 'specs', 'ci-fix.md'), TIER_M);
+      gitC(sb.repo, ['add', '--', 'docs/specs/ci-fix.md']);
+      gitC(sb.repo, ['commit', '-q', '-m', 'list #12 in the spec']);
+      r = sb.gate(['12', '--repo', 'acme/widget', '--phase', 'pr']);
+      assert.equal(r.code, 1, r.stderr);
+      assert.equal(JSON.parse(r.stdout).status, 'bug_spec_not_cited');
+      assert.ok(r.stderr.includes('whose issues: list does not name #12'), r.stderr);
+      // A feature citing the same spec is not held to the rule.
+      gitC(sb.repo, ['checkout', '-q', 'trunk']);
+      fs.rmSync(path.join(sb.repo, 'tmp'), { recursive: true, force: true });
+      sb.fixture({ body: meta(['schema: 2', 'track: feature', 'touches:', `  - ${CI}`, 'spec_refs:', '  - docs/specs/ci-fix.md']) });
+      r = sb.gate(ARGS());
+      assert.deepEqual([r.code, r.stderr], [0, ''], r.stderr);
+    });
+  });
+
+  test('control: the same comment from a non-operator is ignored, so the bug still gives G5', () => {
+    withSandbox({ spec: false }, (sb) => {
+      onDefaultBranch(sb, { 'docs/specs/ci-fix.md': TIER_M });
+      sb.fixture({ graphql: withComment(specComment('mallory', 666)) });
+      const r = sb.gate(ARGS());
+      assert.equal(r.code, 8, r.stderr);
+      assert.match(r.stderr, /Run \/spec #12 to write a Tier M spec on this issue\.\n$/);
     });
   });
 });

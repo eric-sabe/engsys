@@ -1439,6 +1439,7 @@ export function verifyContract({
   repoRoot = process.cwd(),
   issueBodies = [],
   issueContracts = [],
+  issueNumbers = [],
   changedFiles = null,
   baseRef = null,
   prBody = '',
@@ -1505,7 +1506,8 @@ export function verifyContract({
       const why = (c.ignored ?? []).map((x) => x?.reason).filter(Boolean);
       fail('missing_issue_meta', `Issue-json[${idx + 1}]: no trusted <!-- engsys:issue-meta --> block${why.length ? ` (ignored: ${why.join(', ')})` : ''}.`);
     } else {
-      metas.push({ label: `Issue-json[${idx + 1}]`, meta: c.meta, bugSpec: c.bugSpec ?? null, ignored: Array.isArray(c.ignored) ? c.ignored : [] });
+      const num = /^[1-9][0-9]{0,9}$/.test(String(issueNumbers[idx] ?? '')) ? Number(issueNumbers[idx]) : null;
+      metas.push({ label: `Issue-json[${idx + 1}]`, num, meta: c.meta, bugSpec: c.bugSpec ?? null, ignored: Array.isArray(c.ignored) ? c.ignored : [] });
     }
   }
   if (bodiesWithMeta === 0 && issueContracts.length === 0) {
@@ -1517,6 +1519,8 @@ export function verifyContract({
   const implicitTouches = []; // exact spec paths cited by schema-2 issues (Architecture § 6)
   const allRefs = new Set();
   const bugIssues = []; // the issues that proceed on a bug spec (requiredSpec 'bug_spec')
+  const bugRefOwners = new Map(); // #496: ref -> the bugs on the spec route that cite it, whose number its issues: must list
+  let bugSpecNotCited = false;
   const escalations = [];
   // Glob work is bounded per check (#378): one meter for the touches overlap, one for the diff, one for touches matching.
   const meters = { touches: globBudget(), diff: globBudget(), match: globBudget() };
@@ -1539,6 +1543,7 @@ export function verifyContract({
       if (refs.length === 0) fail('spec_missing', `${label}: schema 2 issue declares no spec_refs.`);
       for (const r of refs) {
         strictRefs.add(r);
+        if (meta.track === 'bug') bugRefOwners.set(r, [...(bugRefOwners.get(r) ?? []), { num: m.num ?? null }]);
         try {
           const sp = lexicalSpecPath(parseSpecRef(r).specPath);
           if (!implicitTouches.includes(sp)) implicitTouches.push(sp);
@@ -1678,6 +1683,17 @@ export function verifyContract({
       // behaves exactly as before), so a legacy issue citing a spec its own branch adds still passes (review round 2,
       // G2-N1).
       const text = readSpecOnce(start || strictRefs.has(ref) ? source : head, specPath);
+      // #496: a bug on the spec route builds only from a spec written for it, so the cited spec's `issues:` (read at the
+      // base) must list the bug's number. A caller that passes no number cannot be checked, and says so.
+      for (const { num } of bugRefOwners.get(ref) ?? []) {
+        const listed = parseSpecFrontmatter(text).frontmatter.issues;
+        if (num === null) {
+          if (!warnings.includes('spec_issues_unchecked')) warnings.push('spec_issues_unchecked');
+        } else if (!(Array.isArray(listed) && listed.some((x) => String(x).trim() === String(num)))) {
+          bugSpecNotCited = true;
+          fail('bug_spec_not_cited', `#${num} is a bug citing ${specPath}, whose issues: list does not name #${num}; a bug builds only from a spec written for it. Run /spec #${num}.`);
+        }
+      }
       if (start) continue; // presence only
       const sliced = sliceSpecText(text, heading, { specPath });
       resolvedSpecSlices.push(sliced);
@@ -1763,7 +1779,12 @@ export function verifyContract({
 
   if (escalations.length) {
     const named = escalations.slice(0, 5).map((x) => `${x.path} (${x.unbounded ? `${x.unbounded}; ` : ''}${x.tw ?? `security_sensitive_globs: ${x.glob}`}, ${x.source})`);
-    fail('bug_spec_escalate', `${[...new Set(escalations.map((x) => x.issue))].join(', ')}: a bug spec cannot cover a sensitive path: ${named.join(', ')}${escalations.length > 5 ? `, and ${escalations.length - 5} more` : ''}. Run /spec #<n>.`);
+    // #496: name each issue as #<n> and fill the number into the next step (G5's route); an issue whose number the
+    // caller did not pass keeps its input label and the placeholder.
+    const numOf = new Map(metas.map((m) => [m.label, m.num ?? null]));
+    const who = [...new Set(escalations.map((x) => (numOf.get(x.issue) ? `#${numOf.get(x.issue)}` : x.issue)))];
+    const next = [...new Set(escalations.map((x) => `/spec #${numOf.get(x.issue) ?? '<n>'}`))].join(', ');
+    fail('bug_spec_escalate', `${who.join(', ')}: a bug spec cannot cover a sensitive path: ${named.join(', ')}${escalations.length > 5 ? `, and ${escalations.length - 5} more` : ''}. Run ${next} to write a Tier M spec on ${who.length > 1 ? 'each issue' : 'this issue'}.`);
   }
 
   // Bug regression test (Architecture § 6): at --phase pr, each bug spec's CT-* id appears in an added line of the diff,
@@ -1814,6 +1835,8 @@ export function verifyContract({
         ? 'glob_unbounded'
         : invalidPath
         ? 'invalid_spec_path'
+        : bugSpecNotCited
+        ? 'bug_spec_not_cited'
         : specNotShipped
           ? 'spec_not_shipped'
           : missingRegressionIds.length > 0
@@ -1936,6 +1959,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
 
   const issueBodies = (values['issue-file'] || []).map((f) => fs.readFileSync(path.resolve(f), 'utf8'));
   const issueContracts = [];
+  const issueNumbers = []; // each --issue-json file's issue number, for the messages that name it (#496)
   const recordedBases = new Map(); // sha -> the record
   let unrecorded = 0; // --issue-json files that record no base
   for (const f of values['issue-json'] || []) {
@@ -1943,6 +1967,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     try {
       const doc = JSON.parse(fs.readFileSync(path.resolve(f), 'utf8'));
       parsed = readIssueContract(doc);
+      if (!parsed.error) issueNumbers.push(doc.number);
       // The base start-gate resolved (the default branch's commit), recorded beside the contract.
       if (!parsed.error && doc.base !== undefined) {
         const b = doc.base;
@@ -2025,6 +2050,7 @@ export function main(argv = process.argv.slice(2), { out = process.stdout, err =
     repoRoot,
     issueBodies,
     issueContracts,
+    issueNumbers,
     changedFiles,
     baseRef: base ?? null,
     prBody,

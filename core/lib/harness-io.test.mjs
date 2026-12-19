@@ -81,10 +81,11 @@ describe('core/lib/harness-io.mjs', () => {
     assert.equal(agy.toolInput.command, 'git push origin main');
     assert.equal(agy.sessionId, 'sess-agy');
 
+    // agy sends its tool call as toolCall; a snake_case tool_name/tool_input payload is Claude Code's (engsys#518)
     const agyWrite = parseHookInput(
       JSON.stringify({
-        tool_name: 'write_to_file',
-        tool_input: { TargetFile: '/repo/.gemini/settings.json', CodeContent: '{}' },
+        conversationId: 'conv-agy-1',
+        toolCall: { name: 'write_to_file', args: { TargetFile: '/repo/.gemini/settings.json', CodeContent: '{}' } },
       }),
       {},
     );
@@ -139,6 +140,28 @@ describe('core/lib/harness-io.mjs', () => {
     assert.equal(detectHarness({ COPILOT_PLUGIN_ROOT: '/p/copilot' }), 'copilot');
     assert.equal(detectHarness({ AGY_PLUGIN_ROOT: '/p/agy' }), 'antigravity');
     assert.equal(detectHarness({}), 'claude');
+
+    // engsys#518 review: a payload whose shape proves its harness beats every harness variable, which can be
+    // stale after a fleet relaunch on another harness. A payload that proves nothing leaves it to the environment.
+    const agyPayload = { conversationId: 'c', workspacePaths: ['/w'], hookEventName: 'SessionStart' };
+    const claudePayload = { session_id: 's', hook_event_name: 'SessionStart' };
+    for (const k of ['HARNESS', 'FLEET_HARNESS', 'FLEET_ACTIVE_HARNESS', 'ENGSYS_HARNESS']) {
+      assert.equal(detectHarness({ [k]: 'claude' }, agyPayload), 'antigravity', `${k}=claude, agy payload`);
+      assert.equal(detectHarness({ [k]: 'antigravity' }, claudePayload), 'claude', `${k}=antigravity, Claude payload`);
+      assert.equal(detectHarness({ [k]: 'copilot' }, claudePayload), 'claude', `${k}=copilot, Claude payload`);
+      assert.equal(detectHarness({ [k]: 'antigravity' }, { sessionId: 's', hookEventName: 'sessionStart' }), 'antigravity', `${k}: a Copilot-like payload proves nothing`);
+      assert.equal(detectHarness({ [k]: 'copilot' }, {}), 'copilot', `${k}: an empty payload proves nothing`);
+    }
+    // A Claude Code payload whose model-chosen tool arguments look like agy's still reads as Claude Code: an MCP
+    // write must keep Claude Code's deny shape, or it could pass the singleton fence once agy's deny exits 0.
+    for (const tool_input of [{ TargetFile: '/r/x', CodeContent: 'y' }, { CommandLine: 'gh pr merge 1' }]) {
+      const mcp = { session_id: 's', hook_event_name: 'PreToolUse', tool_name: 'mcp__fs__write', tool_input };
+      assert.equal(detectHarness({ HARNESS: 'claude' }, mcp), 'claude', JSON.stringify(tool_input));
+      assert.equal(detectHarness({}, mcp), 'claude', `no env: ${JSON.stringify(tool_input)}`);
+      assert.equal(parseHookInput(JSON.stringify(mcp), { HARNESS: 'claude' }).harness, 'claude');
+    }
+    // and an agy payload is proven by its own top-level fields, whatever the environment says
+    assert.equal(detectHarness({ HARNESS: 'claude' }, { toolCall: { name: 'write_file', args: { Path: '/r/x' } } }), 'antigravity');
 
     assert.equal(resolvePluginRoot({ COPILOT_PLUGIN_ROOT: '/p/copilot' }), '/p/copilot');
     assert.equal(resolvePluginRoot({ AGY_PLUGIN_ROOT: '/p/agy' }), '/p/agy');
