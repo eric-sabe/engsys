@@ -72,7 +72,7 @@ git clone https://github.com/eric-sabe/engsys ~/git/engsys
 
 1. **Detect coding harness (`harness:`):**
    - Check which CLI / IDE the user is running (`claude` -> `harness: claude`, `copilot` -> `harness: copilot`, `agy` -> `harness: antigravity`), or ask if they want `harness: all`.
-   - Valid `harness:` values in `engsys.config.yaml`: `claude` (default) | `copilot` | `antigravity` | `all` (or a YAML list, e.g. `[claude, antigravity]`). Never write `harness: agy`.
+   - Valid `harness:` values in `engsys.config.yaml`: `claude` (default) | `copilot` | `antigravity` | `all` (or a YAML list, e.g. `[claude, antigravity]`; on the command line, `--harness claude,antigravity`). `agy` is accepted as an alias of `antigravity`.
 2. **Detect stack packs (`stack:`):**
    - `cloud`: inspect IaC/workflows/SDKs → `aws` | `azure` | `gcp` | `cloudflare` | `none` (scalar or list).
    - `iac`: inspect `*.tf` (`terraform`), `*.bicep` (`bicep`), `cdk.json` (`cdk`), else `none`.
@@ -136,7 +136,8 @@ engsys install --into .
 - Materializes the files for your chosen `harness`:
   - `claude`: `.claude/{agents,commands,skills,hooks,workflows,scripts,lib,fleet,templates}/`, `CLAUDE.md`, `.claude/settings.json`, `.claude/settings.local.json` and `.claude/engsys.lock`.
   - `copilot`: everything `claude` writes, since Copilot CLI reads `.claude/` and `CLAUDE.md` itself, plus `AGENTS.md` and `.github/copilot/settings.json`. Nothing else is written under `.github/`, and no `.vscode/mcp.json`. An existing `.github/copilot-instructions.md` or `.github/agents/*.agent.md` is only read, to be adopted as above.
-  - `antigravity`: `GEMINI.md`, `AGENTS.md`, `.agents/{agents,skills,rules,workflows,hooks,scripts,lib,fleet,templates}/`, `.agents/hooks.json` and `.agents/engsys.lock`.
+  - `antigravity`: `GEMINI.md`, `AGENTS.md` (see below), `.agents/{agents,skills,rules,workflows,hooks,scripts,lib,fleet,templates}/`, `.agents/hooks.json` and `.agents/engsys.lock`.
+    - agy loads both `GEMINI.md` and `AGENTS.md` as always-on rules, so the engsys rules and PROJECT-FACTS go into one of them. `GEMINI.md` holds them, and `AGENTS.md` is not written, unless something else reads `AGENTS.md`: Copilot CLI when `copilot` is among the harnesses, the `codex` or `copilot` worker provider, or Claude Code through a link that makes `CLAUDE.md` and `AGENTS.md` one file (either way round). Then `AGENTS.md` holds them and `GEMINI.md` is a short pointer to it.
   - `all`: the union of the three: `.claude/`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.github/copilot/settings.json` and `.agents/`.
   - MCP config, any harness: `.mcp.json` (with `claude`, `copilot` or `all`) and `.agents/mcp_config.json` (with `antigravity` or `all`) are written only when MCP servers are active: a selected stack pack declares one (today `cloud: azure`, `platform: ios`, `platform: web` and `issue_tracker: linear`), `naturalize.mcp_servers` in `engsys.config.yaml` names one, or the existing file already lists servers of the project's own. Most stacks, TypeScript among them, declare none, so a missing `.mcp.json` is correct there.
 - Seeds the curated cross-project lessons that apply to the selected stacks (up to 51) into `docs/agent-lessons/library/`, and seeds the project brief overlay at `.claude/workflows/briefs/project-brief-overlay.md` (`.agents/workflows/briefs/project-brief-overlay.md` under `antigravity`) for `/naturalize` to fill.
@@ -154,7 +155,7 @@ Inside your coding harness (`claude`, `copilot`, or `agy`), run:
 
 **(Agent Instruction when running `/naturalize`):**
 1. Inspect the repository's build/test/lint commands, service layout, and architectural invariants.
-2. Fill the fenced `<!-- ENGSYS:PROJECT-FACTS:START -->` … `<!-- ENGSYS:PROJECT-FACTS:END -->` region in `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` (whichever the harness installed).
+2. Fill the fenced `<!-- ENGSYS:PROJECT-FACTS:START -->` … `<!-- ENGSYS:PROJECT-FACTS:END -->` region in `CLAUDE.md`, and in `GEMINI.md` or `AGENTS.md` (whichever holds the rules; the other is a pointer), as the harness installed them.
 3. Fill `.claude/workflows/briefs/project-brief-overlay.md` (and `.agents/workflows/briefs/project-brief-overlay.md` if present) with the repo's exact verification commands and house invariants.
 4. If `docs/imported-ai-config/` was created during install, fold its durable rules into `PROJECT-FACTS` and delete `docs/imported-ai-config/`.
 
