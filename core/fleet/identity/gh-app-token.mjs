@@ -19,8 +19,9 @@
 // Config: an env file named by GH_APP_ENV_FILE (required; there is no default location) providing
 // GH_APP_ID, GH_APP_INSTALLATION_ID, GH_APP_PEM. Optional keys: GH_APP_REQUIRED_PERMS (comma list of
 // perm:level for --check), GH_APP_INSTALLATIONS (more installations of the same App, as a comma list
-// of owner=id; GH_APP_INSTALLATION_ID serves every owner not listed), GH_APP_CACHE (cache file path),
-// FLEET_ORG (cache directory name).
+// of owner=id; GH_APP_INSTALLATION_ID serves every owner not listed), GH_APP_CACHE (cache file path, or
+// `none`: no cache at all, every call mints and the token is written nowhere; the security App's verdict
+// post uses it, engsys#220), FLEET_ORG (cache directory name).
 // Values already present in the process environment win over the file.
 // Cache: ~/.cache/<FLEET_ORG or "engsys-fleet">/gh-app-token-<installation id>.json (dir 700, file 600).
 // No token is ever written anywhere else. See README.md next to this file.
@@ -113,8 +114,14 @@ export function ownerFromCredentialPath(p) {
   return m ? m[1] : '';
 }
 
+/** True when caching is off (GH_APP_CACHE=none): no cache file is read or written. */
+export function cacheDisabled(cfg) {
+  return cfg.GH_APP_CACHE === 'none';
+}
+
 /** Where the token cache lives. `cfg.GH_APP_CACHE` overrides; `custom` tells the caller not to chmod the directory. */
 export function cachePath(cfg, home = os.homedir()) {
+  if (cacheDisabled(cfg)) return { file: null, custom: true };
   const expand = (p) => p.replace(/^~(?=\/|$)/, home);
   if (cfg.GH_APP_CACHE) {
     const file = expand(cfg.GH_APP_CACHE);
@@ -191,6 +198,7 @@ async function gh(url, { method = 'GET', token, bearer } = {}) {
 }
 
 function readCache(cfg) {
+  if (cacheDisabled(cfg)) return null;
   try {
     const c = JSON.parse(fs.readFileSync(cachePath(cfg).file, 'utf8'));
     if (c.token && Date.parse(c.expires_at) - Date.now() > REFRESH_MARGIN_MS) return c;
@@ -199,6 +207,7 @@ function readCache(cfg) {
 }
 
 function writeCache(cfg, entry) {
+  if (cacheDisabled(cfg)) return; // engsys#220: the token stays in this process only
   const { file, custom } = cachePath(cfg);
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

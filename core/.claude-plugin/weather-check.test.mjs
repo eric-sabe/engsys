@@ -183,6 +183,29 @@ describe('weather-check.mjs hook (#98)', () => {
     }
   });
 
+  test('Antigravity PreInvocation (prompt): a board change is one injectSteps line, then silence (engsys#518)', () => {
+    const tmp = makeTmpDir();
+    try {
+      const now = new Date('2026-10-15T18:00:00.000Z');
+      const board = (state, at) => ({ version: 1, last_updated: at, stale_minutes: 30, services: { 'svc-a': { id: 'svc-a', state } } });
+      writeBoardCache(tmp, board('up', '2026-10-15T17:59:00.000Z'), { fetchedAt: now.toISOString() });
+      // HARNESS=claude is stale: the payload is Antigravity's, before a model call (invocationNum)
+      const env = { FLEET_STATE: tmp, ENGSYS_SESSION: 'agy-1', HARNESS: 'claude' };
+      const payload = { conversationId: 'c1', workspacePaths: [tmp], hookEventName: 'PreInvocation', invocationNum: 0 };
+      assert.equal(run('session-start', env, { now, payload }), '');
+      assert.equal(run('prompt', env, { now, payload }), '');
+      writeBoardCache(tmp, board('down', '2026-10-15T18:01:00.000Z'), { fetchedAt: '2026-10-15T18:01:00.000Z' });
+      const later = new Date('2026-10-15T18:01:05.000Z');
+      const out = JSON.parse(run('prompt', env, { now: later, payload: { ...payload, invocationNum: 3 } }));
+      assert.deepEqual(Object.keys(out), ['injectSteps']);
+      assert.match(out.injectSteps[0].systemMessage.systemMessage, /svc-a up -> down/);
+      // the next model call in the same turn, same board: nothing
+      assert.equal(run('prompt', env, { now: later, payload: { ...payload, invocationNum: 4 } }), '');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test('CLI execution exits 0 and fails open when invoked directly', () => {
     const tmp = makeTmpDir();
     try {
@@ -193,6 +216,33 @@ describe('weather-check.mjs hook (#98)', () => {
         encoding: 'utf8',
       });
       assert.equal(stdout, '');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('the stdin payload picks the output shape: injectSteps for Antigravity, additionalContext for Claude Code (engsys#485)', () => {
+    const tmp = makeTmpDir();
+    try {
+      const now = new Date();
+      writeBoardCache(tmp, {
+        version: 1,
+        last_updated: now.toISOString(),
+        stale_minutes: 30,
+        services: { 'svc-a': { id: 'svc-a', state: 'down' } },
+      }, { fetchedAt: now.toISOString() });
+      const script = path.join(__dirname, 'weather-check.mjs');
+      const hook = (payload) => execFileSync(process.execPath, [script, 'session-start'], {
+        cwd: tmp,
+        env: { PATH: process.env.PATH, FLEET_STATE: tmp, ENGSYS_SESSION: 'dev-1' },
+        encoding: 'utf8',
+        input: JSON.stringify(payload),
+      });
+      const agy = JSON.parse(hook({ conversationId: 'c1', workspacePaths: [tmp], hookEventName: 'SessionStart', cwd: tmp }));
+      assert.deepEqual(Object.keys(agy), ['injectSteps']);
+      assert.match(agy.injectSteps[0].systemMessage.systemMessage, /svc-a is DOWN/);
+      const claude = JSON.parse(hook({ hook_event_name: 'SessionStart', session_id: 's1', cwd: tmp }));
+      assert.match(claude.hookSpecificOutput.additionalContext, /svc-a is DOWN/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

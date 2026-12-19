@@ -384,6 +384,26 @@ has "…and consumes nothing" "$(grep '"id":700' "$STATE/inbox/acme-build.jsonl"
 printf '4000 claude\n' >"$FAKE/ps/4242"
 eq "outside a fleet session the hook is silent" "$(env -u CLAUDE_PLUGIN_ROOT -u FLEET_INBOX_DIR -u ENGSYS_SESSION node "$HOOK")" ""
 has "the owning session gets it" "$(hook TMUX_PANE=%7 ENGSYS_SESSION=acme-build)" "issuecomment-700"
+# engsys#485/#518: the stdin payload picks the output shape, even against a stale HARNESS in the environment
+pending() { # pending <id>: one more accepted, undelivered pointer for acme-build
+  node -e '
+    const fs = require("fs"); const [d, id] = process.argv.slice(1);
+    const st = JSON.parse(fs.readFileSync(d + "/relay/state.json", "utf8"));
+    fs.appendFileSync(d + "/inbox/acme-build.jsonl", JSON.stringify({id: Number(id), url: `https://github.com/acme/app/issues/412#issuecomment-${id}`, from: "alice:acme-mm", re: null, received_at: new Date().toISOString(), delivered_at: null}) + "\n");
+    st.accepted[id] = Date.now(); fs.writeFileSync(d + "/relay/state.json", JSON.stringify(st));
+  ' "$STATE" "$1"
+}
+shape() { node -e 'const o = JSON.parse(require("fs").readFileSync(0, "utf8")); const t = o.injectSteps ? o.injectSteps[0].systemMessage.systemMessage : o.hookSpecificOutput.additionalContext; console.log(Object.keys(o).join(",") + "|" + (o.hookSpecificOutput ? o.hookSpecificOutput.hookEventName : "") + "|" + t.split("\n")[0])'; }
+pending 701
+OUT="$(printf '%s' '{"conversationId":"c1","workspacePaths":["/w"],"hookEventName":"PreInvocation","invocationNum":0}' | HOOK_EVENT=prompt hook TMUX_PANE=%7 ENGSYS_SESSION=acme-build HARNESS=claude)"
+eq "an Antigravity payload gets injectSteps, though HARNESS=claude" "$(shape <<<"$OUT")" "injectSteps||Cross-fleet messages for acme-build (fleet relay inbox), pointers only:"
+has "…carrying the pointer" "$OUT" "issuecomment-701"
+hasnt "…and no Claude Code field" "$OUT" "additionalContext"
+pending 702
+OUT="$(printf '%s' '{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi"}' | HOOK_EVENT=prompt hook TMUX_PANE=%7 ENGSYS_SESSION=acme-build HARNESS=antigravity)"
+eq "a Claude Code payload gets additionalContext, though HARNESS=antigravity" "$(shape <<<"$OUT")" "hookSpecificOutput|UserPromptSubmit|Cross-fleet messages for acme-build (fleet relay inbox), pointers only:"
+has "…carrying the pointer" "$OUT" "issuecomment-702"
+hasnt "…and no injectSteps" "$OUT" "injectSteps"
 hasnt "the hook never sends keys" "$(cat "$FAKE/tmux.log")" "send-keys"
 
 echo "== K. pruning and log rotation (L5)"

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TIER_L_MODES, parseSpecFrontmatter, sliceSpecHeading, sliceSpecText, validateSpecFrontmatter } from '../core/lib/spec-slice.mjs';
 import { parseIssueMeta } from '../core/lib/contract-check.mjs';
-import { parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
+import { ISSUE_NUMBER_RE, REPO_RE, parseBugSpecBlock, resolveIssueContract } from '../core/lib/issue-contract.mjs';
 import { hermeticGit } from '../core/lib/git-env.mjs';
 import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, controlPathList } from '../core/lib/tripwire-paths.mjs';
 import * as exploreStart from '../core/scripts/explore-start.mjs';
@@ -133,6 +133,8 @@ const OWNERS = {
   G5: 'core/scripts/start-gate.mjs',
   // G6 with its bugs-phase clause (` If it is a bug, run /file-issue #<n>.`), which start-gate.mjs prints from P6 on.
   G6: 'core/scripts/start-gate.mjs',
+  // #496: contract-check decides G7 (bug_spec_not_cited); start-gate relays its words.
+  G7: 'core/lib/contract-check.mjs',
   R1: 'core/workflows/spec-workflow.md',
   F1: 'core/commands/file-issue.md',
   F2: 'core/commands/file-issue.md',
@@ -525,7 +527,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
       ['core/workflows/agent-implementation-workflow.md', '<n>', '## Phase 3:', '## Phase 4:'],
       ['core/agents/isabelle.md', '<n>', '### Verification, Contract Check & PR Handoff', '### Your Team'],
       ['core/workflows/implement-project-workflow.md', '<num>', '6. Run the project\'s pre-push gate', '7. **Run a local code review'],
-      ['core/commands/implement-issue.md', '\\$ARGUMENTS', '4. **Pre-push gate**', '5. **Local code review**'],
+      ['core/commands/implement-issue.md', '<n>', '4. **Pre-push gate**', '5. **Local code review**'],
     ]) {
       const text = read(file);
       const section = phase(text, from, to);
@@ -557,11 +559,16 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.doesNotMatch(src, /verifyContract\(\{[^}]*issueBodies/s, 'no body-only call');
     assert.match(src, /start-gate\.mjs \$\{n\} --repo/);
     assert.match(src, /issue_json_missing/, 'an absent file has its own status (review G#8), not issue_json_required');
+    // #496 (CT-IG-79): the issue numbers go to the check, so a cited spec's issues: is checked, and warnings are shown.
+    assert.match(src, /verifyContract\(\{[^}]*issueContracts,\s*issueNumbers,/s);
+    assert.match(src, /issueNumbers\.push\(n\)/);
+    assert.match(src, /contract-check warnings: \$\{cc\.warnings\.join/);
+    assert.match(read('core/scripts/spec-gate-report.mjs'), /verifyContract\(\{[^}]*issueContracts: contracts, issueNumbers: numbers,/s);
   });
 
   it('CT-IG-29: /implement-issue runs start-gate.mjs before the first worktree step and stops on any non-zero exit', () => {
     const text = read('core/commands/implement-issue.md');
-    const gate = text.search(/start-gate\.mjs \$ARGUMENTS --repo <owner\/name>/);
+    const gate = text.search(/start-gate\.mjs <n> --repo <owner\/name>/);
     const worktree = text.search(/git worktree add/);
     const claim = text.search(/\*\*Claim\*\*/);
     const isabelle = text.search(/\*\*Before invoking Isabelle\*\*/);
@@ -572,6 +579,36 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
     assert.match(text, /\*\*Stop on any non-zero exit\*\*/);
     assert.match(text, /relay the script's stderr/);
     assert.match(text, /never from `origin`/);
+  });
+
+  // #497: the operator names the repository as an argument, and with none the session asks once, offering origin's value.
+  it('#497: /implement-issue, /file-issue #<n> and /spec #<n> take --repo <owner/name>, and ask once with origin as the suggestion', () => {
+    for (const [file, from] of [
+      ['core/commands/implement-issue.md', '**The repository**'],
+      ['core/commands/file-issue.md', '1. `<n>` must be digits.'],
+      ['core/commands/spec.md', '4. **`/spec #<n>'],
+    ]) {
+      const text = read(file);
+      const front = parseYaml(text.slice(4, text.indexOf('\n---\n', 4)));
+      assert.match(front['argument-hint'], /#?<(n|issue-number)> \[--repo <owner\/name>\]$/, `${file}: the argument hint shows --repo`);
+      assert.ok(text.includes(from), `${file}: ${from}`);
+      const rule = text.slice(text.indexOf(from)).split('\n')[0];
+      assert.match(rule, /`--repo( <owner\/name>)?`/, `${file}: the rule names the --repo argument`);
+      assert.match(rule, /ask the operator once/, `${file}: with no repository the session asks once`);
+      assert.match(rule, /`origin`'s `owner\/name` \(from `git remote get-url origin`\)/, `${file}: and offers origin's value`);
+      assert.match(rule, /confirm or replace/, `${file}: which the operator confirms rather than types`);
+      // #507 review: the repository is free text that reaches a shell command, so the rule validates it with the very
+      // patterns issue-contract.mjs enforces (quoted from the code, so the two cannot drift) and single-quotes it.
+      assert.ok(rule.includes(`\`<n>\` must match \`${ISSUE_NUMBER_RE.source}\``), `${file}: <n> is checked against ISSUE_NUMBER_RE`);
+      assert.ok(rule.includes(`\`<owner/name>\` must match \`${REPO_RE.source}\``), `${file}: <owner/name> is checked against REPO_RE`);
+      for (const need of ['no `.git` suffix', 'no `/.` or `/..` ending; otherwise stop and ask.', 'Pass each as one single-quoted argument.', 'name different repositories, stop and ask.']) {
+        assert.ok(rule.includes(need), `${file}: ${need}`);
+      }
+    }
+    // The body never pastes the raw argument string where only the issue number belongs.
+    const impl = read('core/commands/implement-issue.md');
+    assert.equal(impl.match(/\$ARGUMENTS/g).length, 1, 'implement-issue.md names $ARGUMENTS once, in its Arguments line');
+    assert.match(impl, /^Arguments: `\$ARGUMENTS`\. The first is the issue number `<n>`/m);
   });
 
   it('CT-IG-29: agent-implementation-workflow.md Phase 0 runs start-gate.mjs before any claim or worktree and stops on any non-zero exit', () => {
@@ -838,6 +875,27 @@ describe('SPEC-2026-INTENT-GRADIENT Tier S and /spec #<n> prose (#334)', () => {
     assert.match(t, /sizes M or L, stop, print the size and write nothing/);
     assert.match(t, /files no second issue/);
     assert.match(t, /Order and recovery[^\n]*leaves `G4`[^\n]*re-running `\/spec #<n>` is safe/);
+  });
+
+  // #496 (operator decision 2026-12-18): a bug a bug spec cannot cover gets a Tier M spec on its own issue.
+  it('#496: /spec #<n> writes a Tier M spec on a bug with only the named steps, keeps track: bug, files no issue; spec.md and file-issue.md name the same route', () => {
+    const t = slashSpec();
+    assert.match(t, /or as Tier M when it is a bug \(`track: bug` in the trusted meta\), the route `G5` and `F2` name/);
+    // #514 review: the exact steps, so no board, no issue filing and no Jody pass come with the route.
+    assert.match(t, /A bug that sizes M runs only these Tier M steps on this issue: Phase 3 with `spec-mini\.md\.tmpl`, `issues: \[<n>\]` and the files the fix may touch in `## Change`; Phase 4B and 4C, plus Otto on `TW-5` or Aaron on `TW-6`, then 4E for their findings \(fold the required changes into the spec, and do not go on while a security-required change is unresolved\); Phase 6 without the board and issue checks \(no 4A, 4D, 4F, 4G or Phase 5, and no issue filed\); `land-spec\.mjs` once; then steps 4 and 5, whose comment keeps `track: bug`/);
+    assert.match(t, /The start gate accepts the bug once that spec merges and lists `<n>` in `issues:`/);
+    assert.match(t, /\(`track`, `depends_on`, `risk`, `needs_judgment`; with `meta: none`, `track: feature`/);
+    assert.match(t, /`touches` are its Change section's files/);
+    assert.match(t, /Then print `R1` \(with `Tier M` for a bug's Tier M spec\)/);
+    // #514 re-review: an open spec PR is reused only when an operator or the fleet identity opened it.
+    assert.match(t, /leaves `G4` \(`G5` for a bug\); re-running `\/spec #<n>` is safe: when a spec whose `issues:` lists `<n>` is already on the default branch, or in an open spec PR whose author \(`gh pr view <p> -R <owner\/name> --json author`\) is an operator or the fleet identity as the start gate decides trust, it writes nothing and only shows and posts the comment\. A spec PR by anyone else is not reused: the steps run as usual\./);
+    // The mini-spec carries the file list the comment's touches come from.
+    assert.deepEqual(headingsOf(read('core/templates/spec-mini.md.tmpl')).slice(0, 2), ['Goal & Scope', 'Change']);
+    const cmd = read(SPEC_CMD).split('\n').find((l) => l.startsWith('4. **`/spec #<n>'));
+    assert.match(cmd, /Tier S, or Tier M for a bug, the route `G5` and `F2` name/);
+    assert.match(cmd, /A bug that sizes M runs Tier M on this issue \(only the steps `spec-workflow\.md` § `\/spec #<n>` names[^\n]*no issue filed\), keeps `track: bug`/);
+    const fi = read('core/commands/file-issue.md').split('\n').find((l) => l.startsWith('4. **Escalation.**'));
+    assert.match(fi, /Its next step, `\/spec #<n>`, writes a Tier M spec on this same issue \(the design loop runs and no second issue is filed\)/);
   });
 
   it('CT-IG-30: the contract comment launders nothing, shows every widening, and posts only after "post" in a later turn', () => {
@@ -1240,6 +1298,14 @@ describe('SPEC-2026-INTENT-GRADIENT W2 walkthrough script (#340)', () => {
     assert.ok(text.includes(fill('F2', { n: '<m>' })[0]), 'the escalated bug ends with F2 too');
   });
 
+  it('#497: every /implement-issue, /file-issue #<n> and /spec #<n> that W1 and W2 tell the operator to run passes --repo', () => {
+    const w12 = all.slice(all.indexOf('## W1 — '), all.indexOf('## W3 — '));
+    const runs = [...w12.matchAll(/(?:run|Run|from) `(\/(?:implement-issue|file-issue #|spec #)[^`]*)`/g)].map((m) => m[1]);
+    assert.ok(runs.length >= 12, `W1 and W2 run the three commands (${runs.length} found)`);
+    for (const cmd of runs) assert.match(cmd, / --repo <owner\/name>$/, `${cmd} names the repository`);
+    assert.equal((w12.match(/every `\/implement-issue`, `\/file-issue #<n>` and `\/spec #<n>` step\npasses it as `--repo`/g) || []).length, 2, 'W1 and W2 each say so');
+  });
+
   it('CT-IG-46: W2 covers the four AC rows and the negatives, and refuses before any worktree', () => {
     for (const need of [
       'private throwaway repository', 'no secrets and no deploy environments', 'operator_source_default', '`issue-contract.mjs render`',
@@ -1346,10 +1412,26 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
     assert.ok(rule('pull_request'), 'a pull request is required');
     assert.deepEqual(rule('pull_request').parameters.required_reviewers.map((r) => [r.file_patterns, r.reviewer.type]), [[['.github/**'], 'Team']]);
     assert.deepEqual(rule('required_status_checks').parameters.required_status_checks, [{ context: 'contained-branch-guard', integration_id: 15368 }]);
+    // #493: the push ruleset is the block's second JSON block, with the operators team as its only bypass and no conditions.
+    const blocks = [...block.matchAll(/```json\n([\s\S]*?)\n```/g)];
+    assert.equal(blocks.length, 2, 'the branch ruleset and the push ruleset are given as JSON');
+    const push = JSON.parse(blocks[1][1].replace('OPERATORS_TEAM_ID', '1'));
+    assert.equal(push.target, 'push');
+    assert.equal(push.enforcement, 'active');
+    assert.equal(push.conditions, undefined, 'a push ruleset has no conditions');
+    assert.deepEqual(push.bypass_actors, [{ actor_id: 1, actor_type: 'Team', bypass_mode: 'always' }]);
+    assert.deepEqual(push.rules, [
+      { type: 'file_path_restriction', parameters: { restricted_file_paths: ['.github/workflows/**/*', '.github/actions/**/*'] } },
+    ], 'one file_path_restriction rule for the workflows and local actions, with no ignored paths');
+    for (const need of ['The push ruleset, for a private or internal repository owned by an organization:',
+      'A push ruleset has no `conditions`', '`pull_request` applies only to branch rulesets',
+      'Fleet sessions must not run as a member of the operators team']) {
+      assert.ok(block.includes(need), `the upgrade block is missing ${need}`);
+    }
     for (const need of ['default_workflow_permissions=read', 'can_approve_pull_request_reviews=false', 'deployment branch policy is the default branch', 'OIDC',
       ':ref:refs/heads/<default>', ':environment:<env>', 'full gate selection on a `proto/` branch', 'required-check-skip.yml.example',
       'only that the GitHub Actions app reported the context', '`checks: write`', '`file_path_restriction`', 'Neither of the settings below is available on every plan',
-      'push rulesets only for private and internal', '`statuses: write`', 'checks out with `persist-credentials: false`', 'only this one closes the gap',
+      'push rulesets only for private and internal repositories owned by an organization', '422 "Source only org-owned repos can have push rules"', '`statuses: write`', 'checks out with `persist-credentials: false`', 'only this one closes the gap',
       'when a check run and a status share a name, both must pass', 'may join an existing suite', '`$RUNNER_TEMP` that `.git/config`',
       'a commit\n  SHA, or a tag or branch they cannot push to', 'targets all branches', 'engsys is both, so neither setting applies',
       'tests/**/__snapshots__/**']) {
@@ -1374,7 +1456,7 @@ describe('SPEC-2026-INTENT-GRADIENT merge guard rollout (#341, #342)', () => {
       'REVIEW_REQUIRED', 'operators team', '.github/contained-branch-guard.allow', 'not run: no Merge Monster in the sandbox', 'deletes the writer\'s PAT',
       '4c. **The pin\'s limit', 'check-runs', 'file_path_restriction', '**Existing job.**', 'a file under `$RUNNER_TEMP` that\n      `.git/config` includes', '`$GITHUB_EVENT_PATH` (`.pull_request.head.sha`)', 'Then delete the push ruleset',
       'can satisfy it', 'may group such a check run into an existing suite', '`contents: read` and `checks: write`',
-      'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', 'not run: push rulesets need a private or internal repository on a plan that offers them',
+      'With the push ruleset still active', 'before the ruleset exists', '`<p6>` from `proto/z`', '`.github/workflows/.x.yml`', 'a free organization owned\nby the operator\'s account is enough to hold that team', 'not run: push rulesets need a private or internal repository owned by an organization, on a plan that offers them',
     ]) assert.ok(text.includes(need), `W3 is missing ${need}`);
     assert.ok(!/gh[pousr]_/.test(text) && !/:\/\/[^ ]*@/.test(text), 'no token and no credential-bearing URL');
   });
@@ -1855,6 +1937,33 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
     assert.match(read(EXPLORE), /here and in every spawn prompt/);
   });
 
+  // #487: the walkthroughs saw sessions plain-read a concluded spec while surveying docs/specs, before they reached the
+  // Phase 1 bullet that held the rule, so the survey goes through --index and the rule sits where a session reads first.
+  it('#487: /spec and Phase 0 survey docs/specs with --index, and the no-plain-read rule is its own line naming each plain read', () => {
+    // #510 review: the list says it is open-ended (a W4 run used `tail -n +1`), and each named form stays pinned.
+    const FORBIDDEN = ['tool or command that prints its text', 'the Read or Grep tool', '`cat`', '`head`', '`tail`', '`sed`', '`grep`', '`rg` or any other', '`head docs/specs/*.md`', '`git show <ref>:<path>`'];
+    const cmd = read('core/commands/spec.md');
+    const before = cmd.slice(0, cmd.indexOf('## Phase Sequence'));
+    const rule = before.split('\n').find((l) => l.startsWith('**Before reading anything under `docs/specs/`'));
+    assert.ok(rule, 'commands/spec.md states the rule before the phase sequence');
+    for (const need of ['spec-slice.mjs --index', '`load with --evidence`', '`tier: X` or `P`', 'spec-slice.mjs --evidence docs/specs/<slug>.md', '`--ref <ref>`', ...FORBIDDEN]) {
+      assert.ok(rule.includes(need), `the /spec rule names ${need}`);
+    }
+    const p0cmd = cmd.split('\n').find((l) => l.startsWith('1. **Phase 0'));
+    assert.ok(p0cmd.indexOf('--open --stale-lines') < p0cmd.indexOf('spec-slice.mjs --index'), '/spec Phase 0 runs --index after the stale list');
+
+    const wf = read(WORKFLOW);
+    const phase0 = wf.slice(wf.indexOf('\n## Phase 0'), wf.indexOf('\n## Phase 1'));
+    assert.match(phase0, /--open --stale-lines`[^\n]*Then, before reading anything under `docs\/specs\/`, run `node <engsys-root>\/lib\/spec-slice\.mjs --index`/);
+    const phase1 = wf.slice(wf.indexOf('\n## Phase 1'), wf.indexOf('\n## Phase 2'));
+    const own = phase1.split('\n').filter((l) => l.startsWith('- **Concluded explorations (Security § 5).**'));
+    assert.equal(own.length, 1, 'Phase 1 gives the rule its own line');
+    for (const need of ['`load with --evidence`', '`--ref <ref>`', 'never check it out or stage it', ...FORBIDDEN]) {
+      assert.ok(own[0].includes(need), `the Phase 1 rule names ${need}`);
+    }
+    assert.ok(phase1.indexOf(own[0]) < phase1.indexOf('- Existing specs in `docs/specs/`'), 'ahead of the survey of existing specs');
+  });
+
   it('CT-IG-70 control: a plain Read of a concluded spike spec is caught', () => {
     assert.equal(offenders('Read the concluded spike spec at docs/specs/x.md before planning.').length, 1);
     assert.equal(offenders('- Load a concluded prototype brief and follow its next steps.').length, 1);
@@ -1893,7 +2002,7 @@ describe('SPEC-2026-INTENT-GRADIENT evidence loading and W4/W5 fixtures (#354)',
     ['W5', 'CT-IG-74', ['`K1`', '`T1`', '`T2`', '`K3`', '--resume', '`## Next step`', 'W5-REAL-ENV-MARKER', 'first-commit check: pass', 'only changed file is']],
     ['W6', 'CT-IG-78', ['`P5`', '`P6`', '`P7`', '`P8`', '`P4`', '`P2`', '`P1`', '`K2`', '`K4`', '`T3`', '`T4`', 'removed@<sha>', 'exits 5',
       '--discard-uncommitted', '`Discarded uncommitted work:`', 'package-lock.json', 'tmp/nyx-promote-<slug2>.md', '`reviewed_sha`', 'never harden in place',
-      '`promoted_from: <spec_id>`', 'git-prune-contained-branches.sh --apply', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'no writes']],
+      '`promoted_from: <spec_id>`', '`bash <engsys-root>/scripts/git-prune-contained-branches.sh --apply`', '`git --literal-pathspecs checkout <final_sha> -- <paths>`', 'no writes']],
   ]) {
     it(`${id}: ${w} is scripted in the walkthrough fixture with W1's sections, in order, and leaks nothing`, () => {
       const all = read('tests/fixtures/intent-gradient-walkthroughs.md');
