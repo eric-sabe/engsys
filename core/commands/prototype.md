@@ -21,7 +21,7 @@ the operator's own only: for anything real users, real data or credentials will 
    `started` line: as text before any other tool call, or else atop the reply that ends your turn.
 3. Optional single lens (Leith or Melvin), given the committed brief's path as its baseline.
 4. Build and checkpoint: mark every shortcut `PROTO(<slug>): <what is faked> -> <what real needs>`. At every change
-   of approach, before every reply and at least every 10 tool calls, run
+   of approach, before every reply and at least every 10 tool calls, log one line, overwrite `## Next step` and run
    `node <engsys-root>/scripts/explore-checkpoint.mjs <slug>`. It regenerates the shortcut ledger, commits, checks,
    pushes and reports the timebox; on `T3` or `T4`, stop and ask.
 5. Smoke-test the demo path, record it in `## Smoke evidence`, checkpoint, and print `K4`.

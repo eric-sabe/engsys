@@ -54,10 +54,11 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
    - `0`: carry on.
    - `3`: the timebox is reached; see "Timebox expiry".
    - `6`: a control path (`.github/`, `.husky/`, `.claude/`, `CLAUDE.md`, ...) or a credential file was committed.
-     Nothing was pushed. Restore or remove the paths it names, then run the checkpoint again: the check compares
+     Nothing was pushed. Restore or remove the paths it names, log that, then run the checkpoint again: the check compares
      trees, so the next commit passes, and the refused commit is folded away before the push. Never work around it.
+   - `7`: `## Log` holds no line the branch's last commit lacks, so nothing was committed. Append the line, run it again.
    - anything else: relay the message and stop.
-4. Conclude: run a last checkpoint: `explore-checkpoint.mjs <slug> -m "spike(<slug>): final state"`. Then, in
+4. Conclude: run a last checkpoint: `explore-checkpoint.mjs <slug> -m "spike(<slug>): final state"` (exit `7`: log first). Then, in
    the worktree's spec, fill `## Outcome`: the answer; the evidence, quoted inline (at most 20 lines per item), each
    labelled `<path>@<sha>` with the final checkpoint's commit (`git rev-parse HEAD` in the worktree), never a bare
    `file:line`, because the branch is deleted later; and what doing it for real would need. Set
@@ -135,10 +136,10 @@ execution-tier session dispatches Melvin for the tripwire evaluation). Inputs co
 set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and run
 `land-spec.mjs --repo <owner/name> docs/specs/<slug>.md --from <branch> --discard-uncommitted` (it lists the uncommitted paths in Outcome, then discards them; relay any `warning: not discarded` line beside `P2`). Print `P2` `Killed <slug>. Learned: <one line>. Brief PR #<p>. Next: merge #<p>.`
 
-**Iterate.** One line in `## Decision log`, a checkpoint, no PR; the brief stays `active`. Print `P3` `Logged. Next: /prototype <slug>.`
+**Iterate.** One line in `## Decision log` and one in `## Log`, a checkpoint, no PR; the brief stays `active`. Print `P3` `Logged. Next: /prototype <slug>.`
 
 **Keep.**
-1. A last checkpoint: its tip is the `final_sha` every step below reads.
+1. A last checkpoint: its tip is the `final_sha` every step below reads. Exit `7` means uncommitted work with no new `## Log` line: log it, re-run.
 2. Tripwires `TW-1..TW-6`. Pre-pass, which can only add: `env -u GIT_TEST_COMMIT_GRAPH GIT_GRAFT_FILE=/dev/null/no-grafts GIT_SHALLOW_FILE=/dev/null/no-shallow git --no-replace-objects -c core.commitGraph=false diff --name-only -z --no-renames --ignore-submodules=none <merge-base> <tip> | node --input-type=module -e 'import {matchTripwires} from "<engsys-root>/lib/tripwire-paths.mjs"; let s=""; for await (const c of process.stdin) s+=c; for (const h of matchTripwires(s.split("\0").filter(Boolean))) console.log(h.tw, JSON.stringify(h.path))'`.
    Every tripwire in `## Containment obligations` (a spike's "If built for real") fires, and a dependency manifest or
    lockfile in the diff fires `TW-3`. Judge the rest, citing a file for each one marked not firing. On doubt, rebuild.
