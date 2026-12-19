@@ -573,9 +573,9 @@ faces.insertAdjacentHTML('beforeend','<span class="more">+5</span>');
 
 // harness switcher demo
 const HARNESSES=[
-  {id:'claude',label:'Claude Code',out:'Materializes <code>CLAUDE.md</code>, <code>.claude/{agents,commands,skills,hooks,workflows}/</code>, <code>.claude/settings.json</code>, and <code>.mcp.json</code> (or runs zero-copy from the Claude Code plugin marketplace).'},
-  {id:'copilot',label:'GitHub Copilot CLI',out:'Materializes <code>.github/copilot-instructions.md</code>, <code>.github/agents/*.agent.md</code>, <code>.github/skills/*/SKILL.md</code>, <code>.github/hooks/engsys-hooks.json</code>, and <code>.vscode/mcp.json</code>.'},
-  {id:'antigravity',label:'Google Antigravity',out:'Materializes <code>GEMINI.md</code>, <code>AGENTS.md</code>, <code>.agents/{agents,skills,rules,workflows}/</code>, <code>.agents/hooks.json</code>, and <code>.agents/plugins/engsys/plugin.json</code>.'},
+  {id:'claude',label:'Claude Code',out:'Materializes <code>CLAUDE.md</code>, <code>.claude/{agents,commands,skills,hooks,workflows}/</code>, and <code>.claude/settings.json</code>, plus <code>.mcp.json</code> when a selected stack pack declares MCP servers (or runs zero-copy from the Claude Code plugin marketplace).'},
+  {id:'copilot',label:'GitHub Copilot CLI',out:'Materializes the same <code>.claude/</code> tree and <code>CLAUDE.md</code>, which Copilot CLI reads itself, plus <code>AGENTS.md</code> and <code>.github/copilot/settings.json</code>.'},
+  {id:'antigravity',label:'Google Antigravity',out:'Materializes <code>GEMINI.md</code>, <code>AGENTS.md</code>, <code>.agents/{agents,skills,rules,workflows}/</code>, and <code>.agents/hooks.json</code>, plus <code>.agents/mcp_config.json</code> when a selected stack pack declares MCP servers.'},
   {id:'all',label:'All Three (hybrid team)',out:'Materializes <code>claude</code> + <code>copilot</code> + <code>antigravity</code> surfaces simultaneously from one <code>engsys.config.yaml</code>, sharing the same <code>harness-io.mjs</code> hook guards and memory index.'},
 ];
 const hChips=document.getElementById('harnessChips'), hOut=document.getElementById('harnessOut');

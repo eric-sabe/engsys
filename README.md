@@ -160,11 +160,11 @@ provider doctor:
 
 `engsys` ships a two-tier memory engine (requires Node.js `>= 22.5` for `node:sqlite`) that makes every subagent smarter without risking prompt injection from untrusted GitHub comments:
 
-- **Class A (Trusted Instructions):** Loaded strictly from reviewed git refs (`origin/HEAD`) across `core/lessons-library/*.md`, `docs/agent-lessons/library/*.md`, `docs/agent-lessons/*.md`, and `docs/agent-lessons-overlay.yml`.
+- **Class A (Trusted Instructions):** Loaded strictly from reviewed git refs (`origin/HEAD`) across `core/lessons-library/*.md`, `docs/agent-lessons/library/*.md`, `docs/agent-lessons/*.md`, and the project brief overlay (`.claude/workflows/briefs/project-brief-overlay.md`).
 - **Class B (Historical Repo Evidence):** Merged PR summaries, review findings, and issue outcomes stored on an append-only custom Git data ref (`refs/engsys/memory/events/v1` via [`core/lib/memory/ref-store.mjs`](core/lib/memory/ref-store.mjs)) with mandatory pre-write secret scanning, bot-identity (`databaseId`) & edit-history (`userContentEdits`) verification, and prompt-boundary spoofing quarantine ([`core/scripts/memory-sync.mjs`](core/scripts/memory-sync.mjs)).
 - **Subagent Brief Injection (`<= 2 KB`):**
   - On `PreToolUse` (`Agent|Task`), [`core/.claude-plugin/subagent-memory-inject.mjs`](core/.claude-plugin/subagent-memory-inject.mjs) stashes the subagent's task prompt and target paths (`0600`, 30s TTL).
-  - On `SubagentStart`, [`core/scripts/memory-brief.mjs`](core/scripts/memory-brief.mjs) queries a host-local `node:sqlite` FTS5 cache ([`core/lib/memory/index-db.mjs`](core/lib/memory/index-db.mjs)) to inject mandatory `security: true` lessons, BM25/path-matched Class A lessons, and compact Class B pointers (`anchor * idf * recency * outcome * flagMultiplier`).
+  - On `SubagentStart`, [`core/scripts/memory-brief.mjs`](core/scripts/memory-brief.mjs) queries a host-local `node:sqlite` FTS5 cache ([`core/lib/memory/index-db.mjs`](core/lib/memory/index-db.mjs)) to inject the project brief overlay, the Class A lessons that match the task (BM25 over the prompt and paths, plus glob, role and stack matches; a `security: true` lesson is matched like any other and is only protected from an unreviewed `supersedes`), and compact Class B pointers (`anchor * idf * recency * outcome * flagMultiplier`).
   - `nyx` (security) is strictly isolated to Class A instructions only. Full Class B evidence is fetched on demand (`memory-brief.mjs --evidence <key>`) inside an untrusted `HISTORICAL REPO EVIDENCE` envelope.
 - **Finding Harvester ([`core/scripts/harvest-findings.mjs`](core/scripts/harvest-findings.mjs)):** Clusters recurring PR review findings during `/project-closeout` into candidate Class A lessons.
 
