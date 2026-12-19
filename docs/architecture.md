@@ -98,7 +98,7 @@ engsys/
       design-audit.md      design-audit-local.md design-critique.md
       prep-review.md       prep-review-publish.md prep-review-collect.md
       prep-review-finalize.md  naturalize.md
-      merge-monster.md  maintenance-monster.md  resource-broker.md  fleet-prime.md  fleet-bootstrap.md
+      start-merge-monster.md  start-maintenance-monster.md  start-resource-broker.md  fleet-prime.md  fleet-bootstrap.md
     skills/               # stack-agnostic skills (all <= 200 lines progressive disclosure)
       git-workflow-agents/ code-review/ gh-cli/ github-actions/
       pre-push/ refactor/ llm-structured-outputs/ web-design-reviewer/

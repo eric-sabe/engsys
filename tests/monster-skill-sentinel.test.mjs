@@ -1,9 +1,13 @@
 // monster-skill-sentinel.test.mjs — engsys#211: a monster session detects a SKILL.md body that never reached its
 // context (the Skill tool answered "already loaded above" after the slash command) and re-reads it by path.
 //
-// The self-check lives in the slash command, the only text certain to be in context. Each SKILL.md carries a
-// sentinel line under its title; the command names the line's shape but never the full token, so seeing the
-// command can't stand in for seeing the body.
+// engsys#218 found the cause: a plugin command and a plugin skill with the same name share one entry, the command
+// wins, and the Skill call returns the command already in context. The start commands are named start-<skill>, so
+// /engsys:<skill> reaches the skill and the Skill call from a start command loads the body.
+//
+// The self-check stays in each start command as the backstop. Each SKILL.md carries a sentinel line under its
+// title; the command names the line's shape but never the full token, so seeing the command can't stand in for
+// seeing the body.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,9 +18,21 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MONSTERS = ['merge-monster', 'maintenance-monster', 'resource-broker'];
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
+// A command named like a skill hides that skill from the Skill tool (engsys#218). pre-push has the same overlap
+// and is left for its own issue; this list may only shrink.
+const KNOWN_OVERLAPS = ['pre-push'];
+
+test('no core command shares its name with a core skill, beyond the known list (engsys#218)', () => {
+  const commands = fs.readdirSync(path.join(ROOT, 'core/commands')).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3));
+  const skills = new Set(fs.readdirSync(path.join(ROOT, 'core/skills')).filter((d) => fs.existsSync(path.join(ROOT, 'core/skills', d, 'SKILL.md'))));
+  const overlaps = commands.filter((c) => skills.has(c)).sort();
+  assert.deepEqual(overlaps.filter((c) => !KNOWN_OVERLAPS.includes(c)), [], 'rename the command, e.g. start-<skill>.md');
+  for (const m of MONSTERS) assert.ok(!overlaps.includes(m), `${m}: /engsys:${m} must reach the skill`);
+});
+
 for (const skill of MONSTERS) {
   const body = read(`core/skills/${skill}/SKILL.md`);
-  const command = read(`core/commands/${skill}.md`);
+  const command = read(`core/commands/start-${skill}.md`);
   const sentinel = body.match(new RegExp(`^body-sentinel:${skill}:([0-9a-f]{4})$`, 'm'));
 
   test(`${skill}: SKILL.md carries one sentinel line right under its title`, () => {

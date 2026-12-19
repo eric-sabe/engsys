@@ -1,7 +1,7 @@
 # 🧌 Merge Monster — design spec
 
 **Status:** v1 design, ratified 2026-07-06 (design session, first deployment).
-**Component:** `core/skills/merge-monster/` (+ `core/commands/merge-monster.md`,
+**Component:** `core/skills/merge-monster/` (+ `core/commands/start-merge-monster.md`,
 `core/workflows/merge-monster-protocol.md`).
 **Audience:** anyone operating, extending, or porting the orchestrator.
 
@@ -541,7 +541,7 @@ repo the fleet serves:
 **B. Copy mode (a single repo, no fleet kit).**
 
 1. Install the skill (engsys installer, or copy `core/skills/merge-monster/`
-   + `core/commands/merge-monster.md` into `.claude/`).
+   + `core/commands/start-merge-monster.md` into `.claude/`).
 2. Write `.claude/merge-monster.yml` (start from `config.example.yml`).
 3. Run `mm-setup.sh --repo <owner/name>`; record the ledger issue number in
    the config.

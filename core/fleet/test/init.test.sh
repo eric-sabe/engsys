@@ -557,7 +557,9 @@ has "supervisor.conf rendered with the broker" "$(cat "$STATE/supervisor.conf")"
   eq "kit: the broker is a supervisor monster" "$(fleet_ledger_sessions | paste -sd' ' -)" "acme-mm acme-maintain acme-broker"
   eq "kit: it is in the roster" "$(fleet_roster_sessions | paste -sd' ' -)" "acme-mm acme-maintain acme-broker acme-build acme-investigate acme-design"
 ) || bad "kit library checks aborted (resource broker)"
-if [ -f "$CORE_SRC/commands/resource-broker.md" ] && grep -Fq 'argument-hint: "[fleet config dir: /abs/path]"' "$CORE_SRC/commands/resource-broker.md"; then ok "the /engsys:resource-broker command exists and takes the fleet config dir"; else bad "the /engsys:resource-broker command exists and takes the fleet config dir"; fi
+# engsys#218: the roster's /engsys:resource-broker prompt must reach the skill itself, so no command may share its name.
+if [ -f "$CORE_SRC/skills/resource-broker/SKILL.md" ] && [ ! -e "$CORE_SRC/commands/resource-broker.md" ]; then ok "the /engsys:resource-broker prompt reaches the skill (no same-name command)"; else bad "the /engsys:resource-broker prompt reaches the skill (no same-name command)"; fi
+if grep -Fq 'argument-hint: "[fleet config dir: /abs/path]"' "$CORE_SRC/commands/start-resource-broker.md"; then ok "the /engsys:start-resource-broker command takes the fleet config dir"; else bad "the /engsys:start-resource-broker command takes the fleet config dir"; fi
 
 echo "-- --fleet scaffold: launch carries FLEET_ID, status shows the registry"
 INST="$FL"; STATE="$INST/.fleet"
