@@ -137,7 +137,7 @@ engsys install --into .
   - **`claude`**: `.claude/{agents,commands,skills,hooks,workflows}/`, `CLAUDE.md`, `.claude/settings.json`, `.mcp.json`
   - **`copilot`**: `.github/copilot-instructions.md`, `.github/agents/*.agent.md`, `.github/skills/*/SKILL.md`, `.github/hooks/engsys-hooks.json`, `.github/copilot/settings.json`, `.vscode/mcp.json`
   - **`antigravity`**: `GEMINI.md`, `AGENTS.md` (see below), `.agents/{agents,skills,rules,workflows}/`, `.agents/hooks.json`, `.agents/plugins/engsys/plugin.json`
-    - agy loads both `GEMINI.md` and `AGENTS.md` as always-on rules, so the engsys rules and PROJECT-FACTS go into one of them. `GEMINI.md` holds them, and `AGENTS.md` is not written, unless something else reads `AGENTS.md`: Copilot CLI when `copilot` is among the harnesses, the `codex` or `copilot` worker provider, or Claude Code through a `CLAUDE.md -> AGENTS.md` link. Then `AGENTS.md` holds them and `GEMINI.md` is a short pointer to it.
+    - agy loads both `GEMINI.md` and `AGENTS.md` as always-on rules, so the engsys rules and PROJECT-FACTS go into one of them. `GEMINI.md` holds them, and `AGENTS.md` is not written, unless something else reads `AGENTS.md`: Copilot CLI when `copilot` is among the harnesses, the `codex` or `copilot` worker provider, or Claude Code through a link that makes `CLAUDE.md` and `AGENTS.md` one file (either way round). Then `AGENTS.md` holds them and `GEMINI.md` is a short pointer to it.
 - Seeds the 51 curated cross-project lessons into `docs/agent-lessons/library/` and writes `docs/project-brief-overlay.md` and `docs/agent-lessons-overlay.yml`.
 
 > **Alternative (Claude Code Plugin Mode — zero files copied into the repo):**
