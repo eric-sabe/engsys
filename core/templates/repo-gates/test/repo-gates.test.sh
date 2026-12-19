@@ -1507,7 +1507,16 @@ forge_below() {
   forge_loose "$1" "$CC_P" "$fake"
 }
 t_hooks_interrupt() { # <runner> <tag>: Ctrl-C during the re-hash leaves no temporary file or directory
-  local H="$1" tag="$2-ci" tip shim pid i
+  local H="$1" tag="$2-ci" tip shim pid i launch=()
+  # A job started with SIGINT ignored (a background job without job control, nohup) passes the ignore on, and a shell
+  # cannot trap a signal ignored when it started. perl restores the default before it runs the hook; without perl the
+  # case runs only when SIGINT is not ignored here.
+  if command -v perl >/dev/null 2>&1; then
+    launch=(perl -e '$SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "exec: $!\n"')
+  elif [ -n "$(trap -p INT)" ]; then
+    echo "  skip #502 review [$tag]: SIGINT is ignored in this shell and perl is not installed to restore it"
+    return 0
+  fi
   hook_repo "$tag"
   h_branch spike/ci; echo more >>"$HR/README.md"; commit "$HR" more; tip="$(sha_of HEAD)"
   mkdir -p "$T/tmp-$tag"
@@ -1517,7 +1526,7 @@ t_hooks_interrupt() { # <runner> <tag>: Ctrl-C during the re-hash leaves no temp
   # would: the hook, the helper's subshell and the shim's sleep. Nothing outside the group is signalled.
   (
     set -m
-    (cd "$HR" && PATH="$shim:$PATH" TMPDIR="$T/tmp-$tag" PRECHECK_CMD=true exec "$H" "$GATES_DIR/husky/pre-push" origin "$HO" <"$T/in-$tag" >"$T/out-$tag" 2>&1) &
+    (cd "$HR" && PATH="$shim:$PATH" TMPDIR="$T/tmp-$tag" PRECHECK_CMD=true exec ${launch[@]+"${launch[@]}"} "$H" "$GATES_DIR/husky/pre-push" origin "$HO" <"$T/in-$tag" >"$T/out-$tag" 2>&1) &
     pid=$!
     i=0; while [ ! -f "$T/started-$tag" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     kill -INT -- "-$pid" 2>/dev/null
@@ -1746,14 +1755,21 @@ t_verify_objects_502() { # <runner> <scratch prefix>
   has "  …and name the merge base the re-hashed objects lack" "the re-hashed objects do not hold the commit $CC_M that the walk from $CC_B1 reads" "$out"
   # #502 review round 2: K one-commit branches forked below the merge base and merged into trunk after it put K
   # commits on the boundary. The proof is one walk, down to their common ancestor, whatever K is: three
-  # rev-list --boundary calls in all (GIT_TRACE), well within a few seconds at K=300.
+  # rev-list --boundary calls in all (GIT_TRACE), the main check; the time is a loose second one.
   R="$2-502k"; chain_repo "$R" 300
   out="$(cd "$R" && GIT_TRACE="$R.trace" "$SH" "$VERIFY_OBJ" diff trunk spike/x 2>&1)"; rc=$?
   eq "#502 review [$SH]: diff across 300 branches merged over the merge base exits 0" "0:" "$rc:$out"
   eq "  …with three rev-list --boundary walks, not one per boundary commit" 3 "$(grep -c 'rev-list --boundary' "$R.trace")"
   i=$SECONDS
   (cd "$R" && "$SH" "$VERIFY_OBJ" diff trunk spike/x >/dev/null 2>&1)
-  check "  …in at most 3 s (whole seconds; one walk per boundary commit took 7 s)" test $((SECONDS - i)) -le 3
+  check "  …in at most 5 s (whole seconds, room for a loaded runner; one walk per boundary commit took 7 s)" test $((SECONDS - i)) -le 5
+  # In batches of 2 (GVO_OCTOPUS_BATCH), 7 boundary commits below the merge base take 4 octopus calls, and one more
+  # combines their 4 answers; the walk goes down to that combined ancestor, so the check still passes.
+  R="$2-502o"; chain_repo "$R" 7
+  out="$(cd "$R" && GVO_OCTOPUS_BATCH=2 GIT_TRACE="$R.trace" "$SH" "$VERIFY_OBJ" diff trunk spike/x 2>&1)"; rc=$?
+  eq "#502 review [$SH]: with octopus batches of 2, diff across 7 merged branches exits 0" "0:" "$rc:$out"
+  eq "  …after 5 merge-base --octopus calls (4 batches, then their answers combined)" 5 "$(grep -c 'merge-base --octopus' "$R.trace")"
+  eq "  …and still three rev-list --boundary walks" 3 "$(grep -c 'rev-list --boundary' "$R.trace")"
   # The CLI removes its temporary directory when it is terminated (a git that sleeps while packing keeps it busy).
   R="$2-502t"; git init -q "$R"; git -C "$R" checkout -q -b trunk; echo 1 >"$R/f"; commit "$R" one; echo 2 >"$R/f"; commit "$R" two
   mkdir -p "$R.tmp"

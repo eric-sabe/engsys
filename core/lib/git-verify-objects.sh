@@ -119,20 +119,22 @@ gvo_walk() {
 }
 # gvo_prove <dir> <merge base>...: list from the clone's store the commits that join each commit in <dir>/bnd to a
 # merge base, for gvo_graph to check. One walk goes down from the merge bases to a common ancestor of all those
-# boundary commits (`git merge-base --octopus`, 500 commits a call): every commit on a path from a merge base down to
+# boundary commits (`git merge-base --octopus`, GVO_OCTOPUS_BATCH commits a call, 500 unless a test sets it lower;
+# the batches' answers are then combined the same way): every commit on a path from a merge base down to
 # a boundary commit lies above that ancestor, so the walk lists it. With no common ancestor the walk covers the whole
 # history below the merge bases. The listing only has to be complete; gvo_graph decides from the re-hashed parents,
 # so a wrong answer from the clone's store can only make the check fail.
 gvo_prove() {
-  local d="$1" c floor="" none=0 chunk=() floors=()
+  local d="$1" c floor="" none=0 chunk=() floors=() batch="${GVO_OCTOPUS_BATCH:-500}"
   shift
+  case "$batch" in '' | *[!0-9]* | 0 | 1) batch=500 ;; esac
   LC_ALL=C sort -u "$d/bnd" >"$d/todo.all"
   printf '%s\n' "$@" | LC_ALL=C sort -u >"$d/from"
   LC_ALL=C comm -23 "$d/todo.all" "$d/from" >"$d/todo"
   [ -s "$d/todo" ] || return 0
   while IFS= read -r c || [ ${#chunk[@]} -gt 0 ]; do
     [ -n "$c" ] && chunk+=("$c")
-    if [ ${#chunk[@]} -ge 500 ] || { [ -z "$c" ] && [ ${#chunk[@]} -gt 0 ]; }; then
+    if [ ${#chunk[@]} -ge "$batch" ] || { [ -z "$c" ] && [ ${#chunk[@]} -gt 0 ]; }; then
       c="$(gvo_git merge-base --octopus "${chunk[@]}" </dev/null 2>/dev/null | head -n 1)"
       chunk=()
       if gvo_is_oid "$c"; then floors+=("$c"); else none=1; break; fi
