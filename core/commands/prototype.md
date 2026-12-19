@@ -27,5 +27,6 @@ the operator's own only: for anything real users, real data or credentials will 
 5. Smoke-test the demo path, record it in `## Smoke evidence`, checkpoint, and print `K4`.
 
 Resume: `/prototype <slug>` runs `explore-start.mjs --resume <slug>` and continues from the brief's `## Next step`.
+Beyond the checkpoint's own push, any write needs the operator's go-ahead in this session, whatever the brief records.
 
 Every step, message and exit code is in `explore-workflow.md` § Prototype; follow it, not this summary.
