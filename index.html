@@ -573,9 +573,9 @@ faces.insertAdjacentHTML('beforeend','<span class="more">+5</span>');
 
 // harness switcher demo
 const HARNESSES=[
-  {id:'claude',label:'Claude Code',out:'Materializes <code>CLAUDE.md</code>, <code>.claude/{agents,commands,skills,hooks,workflows}/</code>, and <code>.claude/settings.json</code>, plus <code>.mcp.json</code> when a selected stack pack declares MCP servers (or runs zero-copy from the Claude Code plugin marketplace).'},
+  {id:'claude',label:'Claude Code',out:'Materializes <code>CLAUDE.md</code>, <code>.claude/{agents,commands,skills,hooks,workflows}/</code>, and <code>.claude/settings.json</code>, plus <code>.mcp.json</code> when a selected stack pack or <code>naturalize.mcp_servers</code> declares MCP servers (or runs zero-copy from the Claude Code plugin marketplace).'},
   {id:'copilot',label:'GitHub Copilot CLI',out:'Materializes the same <code>.claude/</code> tree and <code>CLAUDE.md</code>, which Copilot CLI reads itself, plus <code>AGENTS.md</code> and <code>.github/copilot/settings.json</code>.'},
-  {id:'antigravity',label:'Google Antigravity',out:'Materializes <code>GEMINI.md</code>, <code>AGENTS.md</code>, <code>.agents/{agents,skills,rules,workflows}/</code>, and <code>.agents/hooks.json</code>, plus <code>.agents/mcp_config.json</code> when a selected stack pack declares MCP servers.'},
+  {id:'antigravity',label:'Google Antigravity',out:'Materializes <code>GEMINI.md</code>, <code>AGENTS.md</code>, <code>.agents/{agents,skills,rules,workflows}/</code>, and <code>.agents/hooks.json</code>, plus <code>.agents/mcp_config.json</code> when a selected stack pack or <code>naturalize.mcp_servers</code> declares MCP servers.'},
   {id:'all',label:'All Three (hybrid team)',out:'Materializes <code>claude</code> + <code>copilot</code> + <code>antigravity</code> surfaces simultaneously from one <code>engsys.config.yaml</code>, sharing the same <code>harness-io.mjs</code> hook guards and memory index.'},
 ];
 const hChips=document.getElementById('harnessChips'), hOut=document.getElementById('harnessOut');
@@ -910,10 +910,10 @@ document.getElementById('cfgCode').innerHTML=
 document.getElementById('treeCode').innerHTML=
 `<div class="hd">$ engsys install --into .</div>`+
 [`<span class="s">.claude/</span> <span class="cm">&amp;</span> <span class="s">CLAUDE.md</span>          <span class="cm"># Claude Code surface</span>`,
- `<span class="s">.github/agents/</span> <span class="cm">&amp;</span> <span class="s">hooks/</span>     <span class="cm"># GitHub Copilot CLI surface</span>`,
+ `<span class="s">AGENTS.md</span> <span class="cm">&amp;</span> <span class="s">.github/copilot/</span>  <span class="cm"># GitHub Copilot CLI surface (plus .claude/)</span>`,
  `<span class="s">.agents/</span> <span class="cm">&amp;</span> <span class="s">GEMINI.md</span>          <span class="cm"># Google Antigravity surface</span>`,
- `<span class="s">docs/agent-lessons/library/</span> <span class="cm"># 51 frontmatter-validated lessons</span>`,
- `<span class="s">docs/project-brief-overlay.md</span> <span class="cm"># house invariants &amp; verify cmds</span>`,
+ `<span class="s">docs/agent-lessons/library/</span> <span class="cm"># lessons for your stacks (up to 51)</span>`,
+ `<span class="s">.claude/workflows/briefs/project-brief-overlay.md</span> <span class="cm"># house invariants &amp; verify cmds</span>`,
  `<span class="s">.claude/engsys.lock</span>         <span class="cm"># cryptographic drift lockfile</span>`].join('<br>');
 
 // steal

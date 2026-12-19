@@ -29,7 +29,7 @@ Inside the meta-harness, every file `engsys` manages belongs to one of three par
 |---|---|---|---|
 | **Persona** | *Who* does the work | Stable across every project | `core/agents/` & `optional-agents/` |
 | **Capability** | *Which* stack / cloud / language | Chosen per project (composable packs) | `stacks/**/skills/` |
-| **Project Facts** | What is true about *this* repository | Unique per project | Generated `CLAUDE.md` / `GEMINI.md` / `.github/copilot-instructions.md` |
+| **Project Facts** | What is true about *this* repository | Unique per project | Generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` |
 
 The cloud architect (**Melvin**) never changes; you select `cloud: aws` **or** `azure` **or** `gcp` **or** `cloudflare` in `engsys.config.yaml` and he automatically loads the matching pack.
 
@@ -108,7 +108,7 @@ Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.1
    - `copilot`: the same `.claude/` files and `CLAUDE.md`, which Copilot CLI reads itself, plus `AGENTS.md` and `.github/copilot/settings.json`.
    - `antigravity`: `GEMINI.md`, `AGENTS.md`, `.agents/agents/*.md`, `.agents/skills/<name>/SKILL.md`, `.agents/rules/*.md`, `.agents/workflows/*.md`, and `.agents/hooks.json`.
    - `all`: all three sets together.
-   - `.mcp.json` (`.agents/mcp_config.json` under Antigravity) is written only when a selected stack pack declares MCP servers or the file already lists the project's own. [DEPLOY.md Step 1.4](DEPLOY.md#step-14--materialize-into-the-repository) lists every file.
+   - `.mcp.json` (`.agents/mcp_config.json` under Antigravity) is written only when a selected stack pack or the `naturalize.mcp_servers` config key declares MCP servers, or the file already lists the project's own. [DEPLOY.md Step 1.4](DEPLOY.md#step-14--materialize-into-the-repository) lists every file.
    - Universal hook I/O normalization ([`core/lib/harness-io.mjs`](core/lib/harness-io.mjs)) translates hook events, allow/deny/context decisions, and **harness-matched `Co-Authored-By` commit trailers** (`Claude <noreply@anthropic.com>`, `GitHub Copilot <noreply@github.com>`, `Google Antigravity <noreply@google.com>`) across all three harnesses automatically.
 2. **15 Specialist Personas (11 Core + 4 Opt-In)**:
    - **Core (`agents.core: all`):** **Leith** (Product/UX Specs), **Melvin** (Cloud & Scale Architect), **Aaron** (IaC & Deploys), **Jody** (Planner), **Isabelle** (Implementer), **Bert** (Bug Hunter), **Marcelo** (Testing Strategist), **Patricia** (Librarian / ADRs), **Nyx** (Offensive Security — pinned to `claude-opus-4-8`), **Otto** (LLM/Token Optimization), and **Gary** (Design Critic).

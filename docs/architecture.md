@@ -37,7 +37,7 @@ separate is the entire design.
 |-------|--------------------|-----------|----------------|
 | **Persona** | *Who* is doing the work | Stable across all projects | `core/agents/` & `optional-agents/` |
 | **Capability** | *Which stack/tech* the work targets | Chosen per project | `stacks/**/skills/` |
-| **Project facts** | What's true about *this* repo | Unique per project | generated `CLAUDE.md` / `GEMINI.md` / `.github/copilot-instructions.md` |
+| **Project facts** | What's true about *this* repo | Unique per project | generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` |
 
 ### Worked example: the cloud architect
 
