@@ -23,18 +23,21 @@
 //   6. removes the draft from the main checkout (only the very file it read, only while untracked) and pushes the
 //      commit, create-only. A failed push prints K5 and keeps the worktree and the local branch: --resume retries it.
 // It never copies .env, .env.local or any other env file, and never runs the bootstrap's env sync (NA-IG-4). It prints
-// C1 when the level is not enforced (naming what is missing) and C2 on a public repository, on every run.
+// C1 when the level is not enforced (naming what is missing) and C2 on a public repository, on every run. On exit 0
+// it prints K1 right before the `started` line, built from that line's fields, and for a spike the one-time effort
+// line before K1 (#491): a session relays the lines it is given more reliably than it composes one from a template.
 //
 // Resume (--resume <slug>). Fetches the branch from origin and runs the control-path check (Architecture § 5) on its
 // tip against the merge base with the default branch BEFORE `git worktree add`: a branch that adds, changes or
 // deletes a control path is refused, naming the paths, and nothing is checked out (a resumed worktree would run the
 // branch's own hooks). So is a branch that adds a credential file, or a symlink whose target is absolute or resolves
 // outside the worktree. Then it re-creates the worktree at the origin tip. If the branch exists only locally (the K5
-// case), it checks every unpushed commit the same way and retries the push first.
+// case), it checks every unpushed commit the same way and retries the push first; once that push succeeds the start has
+// finished, so it prints K1 (and a spike's effort line) as a start does.
 //
 // Exit codes: 0 started or resumed; 1 refused (nothing was created or changed); 2 usage; 4 a git or gh failure after
 // validation (anything created was rolled back); 5 the push failed (K5): the worktree and the local branch are kept.
-// The last stdout line is `started ...` or `resumed ...` with key=value fields.
+// The last stdout line is `started ...` or `resumed ...` with key=value fields; a start prints K1 right before it.
 //
 // NA-IG-10: every git and gh spawn is execFile with an argument array; git always gets scrubbedGitEnv(), replace refs
 // off, literal pathspecs and `core.fsmonitor=false`; nothing reaches a shell string.
@@ -51,7 +54,7 @@ import { isMainEntry } from '../lib/is-main.mjs';
 import { REPO_RE, ghRunner, resolveGh } from '../lib/issue-contract.mjs';
 import { matchRules, reviewerRules } from '../lib/ruleset-gates.mjs';
 import { CONTROL_PATHS, CREDENTIAL_ALLOWED, CREDENTIAL_FILES, foldPath, isControlPath, isCredentialFile } from '../lib/tripwire-paths.mjs';
-import { BRANCH_RE, DUPLICATE_KEYS, SLUG_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
+import { BRANCH_RE, DUPLICATE_KEYS, SLUG_RE, TIMEBOX_RE, parseSpecFrontmatter, validateSpecFrontmatter } from '../lib/spec-slice.mjs';
 import { FLEET_ID_RE, checkOrigin, readSpecFile, scanSecrets, slugOfSpecPath } from './land-spec.mjs';
 
 // ---------------------------------------------------------------------------------------------
@@ -628,6 +631,21 @@ async function pushCreate(ctx, cwd, sha, branch) {
   return { ok: r.code === 0, stderr: r.stderr, stdout: r.stdout };
 }
 
+/** K1 (Product § 9), from the fields of the `started` line. `kind` is a KINDS entry. */
+export function k1(kind, slug, worktree, branch, timebox) {
+  return `Started ${kind.word} ${slug} in ${worktree} on ${branch}. Timebox ${timebox}. Resume with /${kind.cmd} ${slug}.`;
+}
+
+/** Printed once per spike, at its start (AI section, "Model and effort"). */
+export const EFFORT_LINE = 'A spike rarely needs high reasoning effort: you may lower it for this session now.';
+
+/**
+ * Printed above the lines a session relays when a start finishes (C1 to C3, the effort line, K1). In the W5 and W6
+ * walkthroughs, and in headless reruns with a request for text before the next tool call, sessions went from the
+ * `started` line straight to their next tool call; so the request also allows the top of the reply that ends the turn.
+ */
+export const RELAY_LINE = 'Open your next reply to the operator with the lines from here to the started line, verbatim, as text before any other tool call or else atop the reply that ends your turn:';
+
 /** K5 (Product § 9). */
 export function k5(branch, gitError, cmd, slug) {
   return `Could not push ${branch}: ${oneLine(gitError, 400) || 'git push failed'}. The spec must be on the remote before exploring. Fix access and re-run /${cmd} ${slug}.`;
@@ -652,6 +670,8 @@ async function start(ctx, argvPath) {
   const { frontmatter: fm0 } = parseSpecFrontmatter(text);
   const branch = expectedBranch(fm0, slug, fleet);
   const kind = KINDS[fm0.tier];
+  // K1 and the timebox report read it: a spike or prototype without one would start with "Timebox undefined".
+  if (typeof fm0.timebox !== 'string' || !TIMEBOX_RE.test(fm0.timebox)) throw refuse('invalid_timebox', `timebox: ${JSON.stringify(oneLine(fm0.timebox, 40))} must match ${TIMEBOX_RE.source} (the template's default is ${kind.word === 'spike' ? '90m' : '1d'})`);
   const fmt = await runGit(['check-ref-format', '--branch', branch], { cwd: ctx.top, env: ctx.env });
   if (fmt.code !== 0) throw refuse('invalid_branch', `${branch} is not a valid branch name (git check-ref-format --branch)`);
   // A trial stamp: every frontmatter refusal (already started, not active, invalid) happens before anything is created.
@@ -718,13 +738,17 @@ async function start(ctx, argvPath) {
   if (moved) ctx.out.write(`${moved}\n`);
   const push = await pushCreate(ctx, worktree, commit, branch);
   const fields = `kind=${kind.word} slug=${slug} branch=${branch} worktree=${worktree} commit=${commit} timebox=${fm0.timebox} containment=${containment.level}`;
-  for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
   if (!push.ok) {
+    for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
     ctx.err.write(`${k5(branch, pushError(push), kind.cmd, slug)}\n`);
     ctx.out.write(`not_pushed ${fields}\n`);
     return EXIT.PUSH_FAILED;
   }
   ctx.out.write(`pushed ${branch} (${commit.slice(0, 12)}) on ${tip.slice(0, 12)} of ${def}\n`);
+  ctx.out.write(`${RELAY_LINE}\n`);
+  for (const l of [...containment.lines, ...envLines]) ctx.out.write(`${l}\n`);
+  if (kind === KINDS.X) ctx.out.write(`${EFFORT_LINE}\n`);
+  ctx.out.write(`${k1(kind, slug, worktree, branch, fm0.timebox)}\n`);
   ctx.out.write(`started ${fields}\n`);
   return EXIT.OK;
 }
@@ -873,8 +897,14 @@ async function resume(ctx, slug) {
     ctx.out.write(`not_pushed ${fields}\n`);
     return EXIT.PUSH_FAILED;
   }
-  for (const l of containment.lines) ctx.out.write(`${l}\n`);
   ctx.out.write(`pushed ${branch} (${tip.slice(0, 12)}): the spec-first push that failed before\n`);
+  ctx.out.write(`${RELAY_LINE}\n`);
+  for (const l of containment.lines) ctx.out.write(`${l}\n`);
+  // The start finishes here, so this run prints what a start that pushed would have (#491), from the committed spec.
+  const blob = await runGit(['cat-file', 'blob', spec.sha], { cwd: ctx.top, env: ctx.env });
+  const timebox = parseSpecFrontmatter(blob.code === 0 ? blob.stdout : '').frontmatter.timebox;
+  if (kind === KINDS.X) ctx.out.write(`${EFFORT_LINE}\n`);
+  ctx.out.write(`${k1(kind, slug, worktree, branch, typeof timebox === 'string' && TIMEBOX_RE.test(timebox) ? timebox : '?')}\n`);
   ctx.out.write(`resumed ${fields}\n`);
   return EXIT.OK;
 }

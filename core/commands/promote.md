@@ -1,6 +1,6 @@
 ---
 description: "Decide keep, kill or iterate on a prototype (or promote a go spike) into /spec."
-argument-hint: [slug] [keep|kill|iterate]
+argument-hint: "[slug] [keep|kill|iterate]"
 ---
 
 Follow `## Promote` in [<engsys-root>/workflows/explore-workflow.md](<engsys-root>/workflows/explore-workflow.md).
