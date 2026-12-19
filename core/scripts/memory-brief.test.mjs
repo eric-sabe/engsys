@@ -1108,6 +1108,27 @@ describe('buildBrief — end to end, fail-open, and the agent exclusion boundary
 		}
 	});
 
+	test('the overlay appears once, at the top, never as a lesson, and its slot goes to a real lesson (engsys#539)', { skip: !SQLITE_AVAILABLE }, () => {
+		// Six lessons and the overlay match "widget", which the overlay repeats so it outranks them on BM25; ten
+		// lessons that do not match keep the term's weight positive. The brief takes five lessons.
+		const matching = ['one', 'two', 'three', 'four', 'five', 'six'].map((slug) => [slug, { keywords: ['widget'], title: `Widget ${slug}`, body: 'widget' }]);
+		const other = Array.from({ length: 10 }, (_, i) => [`other${i}`, { keywords: ['gadget'], title: `Gadget ${i}`, body: 'gadget' }]);
+		const dir = makeRepo({ lessons: [...matching, ...other] });
+		try {
+			mkdirSync(join(dir, '.claude', 'workflows', 'briefs'), { recursive: true });
+			writeFileSync(join(dir, '.claude', 'workflows', 'briefs', 'project-brief-overlay.md'), `# OVERLAY-539\n\n${'widget '.repeat(20)}rules\n`);
+			commitAndPush(dir, 'add the overlay');
+			const result = buildBrief({ repoRoot: dir, agentType: 'isabelle', prompt: 'widget' });
+			assert.ok(result.text.startsWith('# OVERLAY-539\n'), `the overlay leads the brief; got ${JSON.stringify(result.text)}`);
+			assert.equal(result.text.split('OVERLAY-539').length - 1, 1, 'the overlay text appears once');
+			assert.deepEqual(result.lessonKeys.filter((k) => !k.startsWith('lesson:')), [], 'no overlay (or other non-lesson) key among the lessons');
+			assert.doesNotMatch(result.text, /^\[lesson overlay:/m);
+			assert.equal(result.lessonKeys.length, 5, 'all five slots go to real lessons');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('fails open to the empty brief when node:sqlite is unavailable', () => {
 		const dir = makeRepo({ lessons: [['one', { keywords: ['widget'] }]] });
 		try {

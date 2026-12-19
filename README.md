@@ -29,7 +29,7 @@ Inside the meta-harness, every file `engsys` manages belongs to one of three par
 |---|---|---|---|
 | **Persona** | *Who* does the work | Stable across every project | `core/agents/` & `optional-agents/` |
 | **Capability** | *Which* stack / cloud / language | Chosen per project (composable packs) | `stacks/**/skills/` |
-| **Project Facts** | What is true about *this* repository | Unique per project | Generated `CLAUDE.md` / `GEMINI.md` / `.github/copilot-instructions.md` |
+| **Project Facts** | What is true about *this* repository | Unique per project | Generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` |
 
 The cloud architect (**Melvin**) never changes; you select `cloud: aws` **or** `azure` **or** `gcp` **or** `cloudflare` in `engsys.config.yaml` and he automatically loads the matching pack.
 
@@ -87,7 +87,7 @@ For Claude Code users who want zero agent/skill files committed to the target re
 {
   "extraKnownMarketplaces": {
     "engsys": {
-      "source": { "source": "github", "repo": "eric-sabe/engsys", "ref": "v2.4.1" },
+      "source": { "source": "github", "repo": "eric-sabe/engsys", "ref": "v2.4.2" },
       "autoUpdate": false
     }
   },
@@ -99,14 +99,17 @@ For Claude Code users who want zero agent/skill files committed to the target re
 }
 ```
 
-Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.1`, then `claude plugin install engsys@engsys` and your chosen pack plugins). Commands and agents are namespaced (`/engsys:implement-issue`, `engsys:isabelle`).
+Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.2`, then `claude plugin install engsys@engsys` and your chosen pack plugins). Commands and agents are namespaced (`/engsys:implement-issue`, `engsys:isabelle`).
 
 ### What Stage 1 Gives You Immediately
 
 1. **Multi-Harness Materialization (`harness: claude | copilot | antigravity | all`)**:
-   - **`claude` (default):** `.claude/{agents,commands,skills,hooks,workflows}/`, `CLAUDE.md`, `.claude/settings.json`, and `.mcp.json`.
-   - **`copilot`:** `.github/copilot-instructions.md`, `.github/agents/*.agent.md`, `.github/skills/<name>/SKILL.md`, `.github/hooks/engsys-hooks.json`, `.github/copilot/settings.json`, and `.vscode/mcp.json`.
-   - **`antigravity`:** `GEMINI.md`, `AGENTS.md`, `.agents/agents/*.md`, `.agents/skills/<name>/SKILL.md`, `.agents/rules/*.md`, `.agents/workflows/*.md`, `.agents/hooks.json`, and `.agents/plugins/engsys/plugin.json`.
+   - `claude` (default): `.claude/{agents,commands,skills,hooks,workflows}/`, `CLAUDE.md`, and `.claude/settings.json`.
+   - `copilot`: the same `.claude/` files and `CLAUDE.md`, which Copilot CLI reads itself, plus `AGENTS.md` and `.github/copilot/settings.json`.
+   - `antigravity`: `GEMINI.md`, `AGENTS.md` (see below), `.agents/agents/*.md`, `.agents/skills/<name>/SKILL.md`, `.agents/rules/*.md`, `.agents/workflows/*.md`, and `.agents/hooks.json`.
+     agy loads both `GEMINI.md` and `AGENTS.md` as always-on rules, so the engsys rules and PROJECT-FACTS go into one of them. `GEMINI.md` holds them, and `AGENTS.md` is not written, unless something else reads `AGENTS.md`: Copilot CLI when `copilot` is among the harnesses, the `codex` or `copilot` worker provider, or Claude Code through a link that makes `CLAUDE.md` and `AGENTS.md` one file (either way round). Then `AGENTS.md` holds them and `GEMINI.md` is a short pointer to it.
+   - `all`: all three sets together.
+   - `.mcp.json` (`.agents/mcp_config.json` under Antigravity) is written only when a selected stack pack or the `naturalize.mcp_servers` config key declares MCP servers, or the file already lists the project's own. [DEPLOY.md Step 1.4](DEPLOY.md#step-14--materialize-into-the-repository) lists every file.
    - Universal hook I/O normalization ([`core/lib/harness-io.mjs`](core/lib/harness-io.mjs)) translates hook events, allow/deny/context decisions, and **harness-matched `Co-Authored-By` commit trailers** (`Claude <noreply@anthropic.com>`, `GitHub Copilot <noreply@github.com>`, `Google Antigravity <noreply@google.com>`) across all three harnesses automatically.
 2. **15 Specialist Personas (11 Core + 4 Opt-In)**:
    - **Core (`agents.core: all`):** **Leith** (Product/UX Specs), **Melvin** (Cloud & Scale Architect), **Aaron** (IaC & Deploys), **Jody** (Planner), **Isabelle** (Implementer), **Bert** (Bug Hunter), **Marcelo** (Testing Strategist), **Patricia** (Librarian / ADRs), **Nyx** (Offensive Security — pinned to `claude-opus-4-8`), **Otto** (LLM/Token Optimization), and **Gary** (Design Critic).
@@ -158,11 +161,11 @@ provider doctor:
 
 `engsys` ships a two-tier memory engine (requires Node.js `>= 22.5` for `node:sqlite`) that makes every subagent smarter without risking prompt injection from untrusted GitHub comments:
 
-- **Class A (Trusted Instructions):** Loaded strictly from reviewed git refs (`origin/HEAD`) across `core/lessons-library/*.md`, `docs/agent-lessons/library/*.md`, `docs/agent-lessons/*.md`, and `docs/agent-lessons-overlay.yml`.
+- **Class A (Trusted Instructions):** Loaded strictly from reviewed git refs (`origin/HEAD`) across `core/lessons-library/*.md`, `docs/agent-lessons/library/*.md`, `docs/agent-lessons/*.md`, and the project brief overlay (`.claude/workflows/briefs/project-brief-overlay.md`).
 - **Class B (Historical Repo Evidence):** Merged PR summaries, review findings, and issue outcomes stored on an append-only custom Git data ref (`refs/engsys/memory/events/v1` via [`core/lib/memory/ref-store.mjs`](core/lib/memory/ref-store.mjs)) with mandatory pre-write secret scanning, bot-identity (`databaseId`) & edit-history (`userContentEdits`) verification, and prompt-boundary spoofing quarantine ([`core/scripts/memory-sync.mjs`](core/scripts/memory-sync.mjs)).
 - **Subagent Brief Injection (`<= 2 KB`):**
   - On `PreToolUse` (`Agent|Task`), [`core/.claude-plugin/subagent-memory-inject.mjs`](core/.claude-plugin/subagent-memory-inject.mjs) stashes the subagent's task prompt and target paths (`0600`, 30s TTL).
-  - On `SubagentStart`, [`core/scripts/memory-brief.mjs`](core/scripts/memory-brief.mjs) queries a host-local `node:sqlite` FTS5 cache ([`core/lib/memory/index-db.mjs`](core/lib/memory/index-db.mjs)) to inject mandatory `security: true` lessons, BM25/path-matched Class A lessons, and compact Class B pointers (`anchor * idf * recency * outcome * flagMultiplier`).
+  - On `SubagentStart`, [`core/scripts/memory-brief.mjs`](core/scripts/memory-brief.mjs) queries a host-local `node:sqlite` FTS5 cache ([`core/lib/memory/index-db.mjs`](core/lib/memory/index-db.mjs)) to inject the project brief overlay, the Class A lessons that match the task (BM25 over the prompt and paths, plus glob, role and stack matches; a `security: true` lesson is matched like any other and is only protected from an unreviewed `supersedes`), and compact Class B pointers (`anchor * idf * recency * outcome * flagMultiplier`).
   - `nyx` (security) is strictly isolated to Class A instructions only. Full Class B evidence is fetched on demand (`memory-brief.mjs --evidence <key>`) inside an untrusted `HISTORICAL REPO EVIDENCE` envelope.
 - **Finding Harvester ([`core/scripts/harvest-findings.mjs`](core/scripts/harvest-findings.mjs)):** Clusters recurring PR review findings during `/project-closeout` into candidate Class A lessons.
 
@@ -257,8 +260,9 @@ For organizations running multiple repositories or multiple always-on hosts ([`d
 core/
   agents/             11 core specialists (melvin, aaron, isabelle, bert, jody, leith, marcelo, patricia, nyx, otto, gary)
   commands/           /spec, /spike, /prototype, /promote (deprecated aliases of /spec: /design-change, /generate-project),
-                      /implement-project, /implement-issue, /file-issue, /pre-push,
-                      /prep-review*, /project-closeout, /naturalize, /start-merge-monster, /start-maintenance-monster,
+                      /implement-project, /implement-issue, /file-issue, /start-pre-push (the gate checklist;
+                      /pre-push runs the pre-push skill), /prep-review*, /project-closeout, /naturalize,
+                      /start-merge-monster, /start-maintenance-monster,
                       /start-resource-broker (each loads the monster skill of the same name without the start- prefix)
   skills/             stack-agnostic skills: git-workflow-agents, code-review, gh-cli, github-actions, pre-push,
                       refactor, llm-structured-outputs, web-design-reviewer, webapp-testing, chrome-devtools,

@@ -661,7 +661,7 @@ describe('SPEC-2026-INTENT-GRADIENT start gate callers (#329)', () => {
   });
 
   it('review round 4 F5/F7: no typed origin/main left in the worktree, rebase and pre-push prose; § 4 names --phase pr', () => {
-    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/agents/aaron.md', 'core/commands/pre-push.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
+    for (const file of ['core/workflows/agent-implementation-workflow.md', 'core/agents/isabelle.md', 'core/agents/aaron.md', 'core/commands/start-pre-push.md', 'core/commands/implement-issue.md', 'core/workflows/implement-project-workflow.md', 'core/workflows/worker-dispatch.md']) {
       const bad = read(file).split('\n').filter((l) => /origin\/main\b/.test(l) && !/never a typed `origin\/main`/.test(l));
       assert.deepEqual(bad, [], `${file} still types origin/main`);
     }
@@ -2206,7 +2206,7 @@ describe('SPEC-2026-INTENT-GRADIENT /prototype and /promote (#356, #357)', () =>
   // The release half of CT-IG-76 (#358): Infrastructure § 7 ships P10 and P11 together as 2.4.0.
   // The version files are the 24 the 2.3.12 bump changed: package.json, the two core manifests, the
   // marketplace and one manifest per stack pack.
-  const RELEASE = '2.4.1';
+  const RELEASE = '2.4.2';
   const stackManifests = () => {
     const out = [];
     const walk = (rel) => {
