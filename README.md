@@ -104,9 +104,11 @@ Install once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.1
 ### What Stage 1 Gives You Immediately
 
 1. **Multi-Harness Materialization (`harness: claude | copilot | antigravity | all`)**:
-   - **`claude` (default):** `.claude/{agents,commands,skills,hooks,workflows}/`, `CLAUDE.md`, `.claude/settings.json`, and `.mcp.json`.
-   - **`copilot`:** `.github/copilot-instructions.md`, `.github/agents/*.agent.md`, `.github/skills/<name>/SKILL.md`, `.github/hooks/engsys-hooks.json`, `.github/copilot/settings.json`, and `.vscode/mcp.json`.
-   - **`antigravity`:** `GEMINI.md`, `AGENTS.md`, `.agents/agents/*.md`, `.agents/skills/<name>/SKILL.md`, `.agents/rules/*.md`, `.agents/workflows/*.md`, `.agents/hooks.json`, and `.agents/plugins/engsys/plugin.json`.
+   - `claude` (default): `.claude/{agents,commands,skills,hooks,workflows}/`, `CLAUDE.md`, and `.claude/settings.json`.
+   - `copilot`: the same `.claude/` files and `CLAUDE.md`, which Copilot CLI reads itself, plus `AGENTS.md` and `.github/copilot/settings.json`.
+   - `antigravity`: `GEMINI.md`, `AGENTS.md`, `.agents/agents/*.md`, `.agents/skills/<name>/SKILL.md`, `.agents/rules/*.md`, `.agents/workflows/*.md`, and `.agents/hooks.json`.
+   - `all`: all three sets together.
+   - `.mcp.json` (`.agents/mcp_config.json` under Antigravity) is written only when a selected stack pack declares MCP servers or the file already lists the project's own. [DEPLOY.md Step 1.4](DEPLOY.md#step-14--materialize-into-the-repository) lists every file.
    - Universal hook I/O normalization ([`core/lib/harness-io.mjs`](core/lib/harness-io.mjs)) translates hook events, allow/deny/context decisions, and **harness-matched `Co-Authored-By` commit trailers** (`Claude <noreply@anthropic.com>`, `GitHub Copilot <noreply@github.com>`, `Google Antigravity <noreply@google.com>`) across all three harnesses automatically.
 2. **15 Specialist Personas (11 Core + 4 Opt-In)**:
    - **Core (`agents.core: all`):** **Leith** (Product/UX Specs), **Melvin** (Cloud & Scale Architect), **Aaron** (IaC & Deploys), **Jody** (Planner), **Isabelle** (Implementer), **Bert** (Bug Hunter), **Marcelo** (Testing Strategist), **Patricia** (Librarian / ADRs), **Nyx** (Offensive Security — pinned to `claude-opus-4-8`), **Otto** (LLM/Token Optimization), and **Gary** (Design Critic).
