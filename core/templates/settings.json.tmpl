@@ -189,6 +189,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .claude/hooks/explore-relay.mjs",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SubagentStart": [
