@@ -1,8 +1,10 @@
 ---
-description: Run the project's full local pre-push gate (build/lint/format/test plus any path-gated checks for migrations, IaC, and containers)
+description: Run the project's full local pre-push gate as a checklist (build/lint/format/test plus any path-gated checks for migrations, IaC, and containers); /pre-push runs the pre-push skill, which holds the same steps
 ---
 
 Run the project's pre-push gate / precheck per `CLAUDE.md` § Pre-push gate. **Don't push if any step fails** — fix locally first.
+
+`/pre-push` runs the **pre-push** skill (`<engsys-root>/skills/pre-push/SKILL.md`): these steps plus the diff-aware contract behind them. This command is the checklist alone.
 
 The exact gate commands are **defined by the project** (in `CLAUDE.md` and, where present, a `precheck`/`pre-push` task that the local pre-push hook runs). This command is the discipline; the project supplies the concrete commands.
 

@@ -37,7 +37,7 @@ separate is the entire design.
 |-------|--------------------|-----------|----------------|
 | **Persona** | *Who* is doing the work | Stable across all projects | `core/agents/` & `optional-agents/` |
 | **Capability** | *Which stack/tech* the work targets | Chosen per project | `stacks/**/skills/` |
-| **Project facts** | What's true about *this* repo | Unique per project | generated `CLAUDE.md` / `GEMINI.md` / `.github/copilot-instructions.md` |
+| **Project facts** | What's true about *this* repo | Unique per project | generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` |
 
 ### Worked example: the cloud architect
 
@@ -94,7 +94,7 @@ engsys/
       spec.md              spike.md              prototype.md          promote.md
       implement-project.md implement-issue.md
       design-change.md     generate-project.md   (deprecated aliases of spec.md)
-      file-issue.md        project-closeout.md   pre-push.md
+      file-issue.md        project-closeout.md   start-pre-push.md
       design-audit.md      design-audit-local.md design-critique.md
       prep-review.md       prep-review-publish.md prep-review-collect.md
       prep-review-finalize.md  naturalize.md
@@ -272,9 +272,10 @@ Eleven core specialists: a product/UX designer (`leith`), a planner (`jody`), a 
 
 `spec` (Adaptive SDD; `design-change` and `generate-project` are deprecated aliases), `spike`,
 `prototype` and `promote`; then `implement-project` / `implement-issue`, `file-issue`, `project-closeout` and
-`pre-push`; plus `design-audit`/`-local`/`design-critique`,
+`start-pre-push` (the gate checklist; `/pre-push` runs the `pre-push` skill); plus `design-audit`/`-local`/`design-critique`,
 the `prep-review*` review-package flow, and `naturalize`; and for an always-on fleet,
-`merge-monster`, `maintenance-monster`, `resource-broker`, `fleet-prime` and `fleet-bootstrap`. Commands invoke agents
+`start-merge-monster`, `start-maintenance-monster`, `start-resource-broker` (each loads the skill named without the
+`start-` prefix), `fleet-prime` and `fleet-bootstrap`. Commands invoke agents
 by name and reference long-form procedure in `core/workflows/`.
 
 The first four, `spec`, `spike`, `prototype` and `promote`, are design commands, specified in
@@ -305,10 +306,10 @@ adds the guard and its ruleset. The `design-change` and `generate-project` alias
 
 Two trust classes ([`docs/memory-spec.md`](memory-spec.md)), kept strictly separate:
 
-1. **Class A (Trusted Instructions)** — `core/lessons-library/` (51 curated cross-project lessons) plus each project's `docs/agent-lessons/*.md` and `docs/agent-lessons-overlay.yml`, loaded strictly from reviewed git refs (`origin/HEAD`). Every lesson carries YAML frontmatter (`id`, `title`, `severity`, `security`, `applies_to.{stacks,paths,agents,roles}`, `triggers`, `summary`) validated by `core/scripts/validate-lessons.mjs`.
-2. **Class B (Historical Repo Evidence)** — merged PR summaries, review findings, and issue outcomes stored on per-fleet custom Git refs (`refs/engsys/memory/fleet/<fleet>/{events,merge,maintain}`, each signed by its fleet's key, via `core/lib/memory/ref-store.mjs`) and synced by `core/scripts/memory-sync.mjs` with secret scanning, bot `databaseId` verification, and prompt-boundary spoofing quarantine.
+1. **Class A (Trusted Instructions)**: `core/lessons-library/` (51 curated cross-project lessons) plus each project's `docs/agent-lessons/*.md` and the project brief overlay (`.claude/workflows/briefs/project-brief-overlay.md`), loaded strictly from reviewed git refs (`origin/HEAD`). Every lesson carries YAML frontmatter (`id`, `title`, `severity`, `security`, `applies_to.{stacks,paths,agents,roles}`, `triggers`, `summary`) validated by `core/scripts/validate-lessons.mjs`.
+2. **Class B (Historical Repo Evidence)**: merged PR summaries, review findings, and issue outcomes stored on per-fleet custom Git refs (`refs/engsys/memory/fleet/<fleet>/{events,merge,maintain}`, each signed by its fleet's key, via `core/lib/memory/ref-store.mjs`) and synced by `core/scripts/memory-sync.mjs` with secret scanning, bot `databaseId` verification, and prompt-boundary spoofing quarantine.
 
-At `SubagentStart`, `core/.claude-plugin/subagent-memory-inject.mjs` and `core/scripts/memory-brief.mjs` query a host-local `node:sqlite` FTS5 index (`core/lib/memory/index-db.mjs`) to inject a `<= 2 KB` brief containing mandatory `security: true` lessons, BM25/path-matched Class A lessons, and compact Class B pointers (`nyx` receives Class A only). `project-closeout` runs `core/scripts/harvest-findings.mjs` to cluster recurring PR review findings into new Class A lesson candidates.
+At `SubagentStart`, `core/.claude-plugin/subagent-memory-inject.mjs` and `core/scripts/memory-brief.mjs` query a host-local `node:sqlite` FTS5 index (`core/lib/memory/index-db.mjs`) to inject a `<= 2 KB` brief containing the project brief overlay, the Class A lessons that match the task (BM25 over the prompt and paths, plus glob, role and stack matches; `security: true` protects a lesson from an unreviewed `supersedes` but does not force it in), and compact Class B pointers (`nyx` receives Class A only). `project-closeout` runs `core/scripts/harvest-findings.mjs` to cluster recurring PR review findings into new Class A lesson candidates.
 
 ## 8. Configurability
 

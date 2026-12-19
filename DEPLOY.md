@@ -134,10 +134,12 @@ engsys install --into .
 **What this does deterministically (zero LLM improvisation):**
 - Adopts any existing `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, or `.cursor/` rules without clobbering them (snapshots originals into `.claude/.engsys-backup/` so `engsys uninstall --into .` can restore the repo byte-for-byte).
 - Materializes the files for your chosen `harness`:
-  - **`claude`**: `.claude/{agents,commands,skills,hooks,workflows}/`, `CLAUDE.md`, `.claude/settings.json`, `.mcp.json`
-  - **`copilot`**: `.github/copilot-instructions.md`, `.github/agents/*.agent.md`, `.github/skills/*/SKILL.md`, `.github/hooks/engsys-hooks.json`, `.github/copilot/settings.json`, `.vscode/mcp.json`
-  - **`antigravity`**: `GEMINI.md`, `AGENTS.md`, `.agents/{agents,skills,rules,workflows}/`, `.agents/hooks.json`, `.agents/plugins/engsys/plugin.json`
-- Seeds the 51 curated cross-project lessons into `docs/agent-lessons/library/` and writes `docs/project-brief-overlay.md` and `docs/agent-lessons-overlay.yml`.
+  - `claude`: `.claude/{agents,commands,skills,hooks,workflows,scripts,lib,fleet,templates}/`, `CLAUDE.md`, `.claude/settings.json`, `.claude/settings.local.json` and `.claude/engsys.lock`.
+  - `copilot`: everything `claude` writes, since Copilot CLI reads `.claude/` and `CLAUDE.md` itself, plus `AGENTS.md` and `.github/copilot/settings.json`. Nothing else is written under `.github/`, and no `.vscode/mcp.json`. An existing `.github/copilot-instructions.md` or `.github/agents/*.agent.md` is only read, to be adopted as above.
+  - `antigravity`: `GEMINI.md`, `AGENTS.md`, `.agents/{agents,skills,rules,workflows,hooks,scripts,lib,fleet,templates}/`, `.agents/hooks.json` and `.agents/engsys.lock`.
+  - `all`: the union of the three: `.claude/`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.github/copilot/settings.json` and `.agents/`.
+  - MCP config, any harness: `.mcp.json` (with `claude`, `copilot` or `all`) and `.agents/mcp_config.json` (with `antigravity` or `all`) are written only when MCP servers are active: a selected stack pack declares one (today `cloud: azure`, `platform: ios`, `platform: web` and `issue_tracker: linear`), `naturalize.mcp_servers` in `engsys.config.yaml` names one, or the existing file already lists servers of the project's own. Most stacks, TypeScript among them, declare none, so a missing `.mcp.json` is correct there.
+- Seeds the curated cross-project lessons that apply to the selected stacks (up to 51) into `docs/agent-lessons/library/`, and seeds the project brief overlay at `.claude/workflows/briefs/project-brief-overlay.md` (`.agents/workflows/briefs/project-brief-overlay.md` under `antigravity`) for `/naturalize` to fill.
 
 > **Alternative (Claude Code Plugin Mode — zero files copied into the repo):**
 > If you use Claude Code and prefer not to commit `.claude/agents/` into the repo, add the marketplace once per machine (`claude plugin marketplace add eric-sabe/engsys#v2.4.1 && claude plugin install engsys@engsys`) and declare `extraKnownMarketplaces` + `enabledPlugins` in `.claude/settings.json` (see `README.md` § Option B). In plugin mode, commands and agents are namespaced as `/engsys:<command>` and `engsys:<agent>`.
@@ -152,8 +154,8 @@ Inside your coding harness (`claude`, `copilot`, or `agy`), run:
 
 **(Agent Instruction when running `/naturalize`):**
 1. Inspect the repository's build/test/lint commands, service layout, and architectural invariants.
-2. Fill the fenced `<!-- ENGSYS:PROJECT-FACTS:START -->` … `<!-- ENGSYS:PROJECT-FACTS:END -->` region in `CLAUDE.md` / `GEMINI.md` / `.github/copilot-instructions.md`.
-3. Fill `docs/project-brief-overlay.md` (and `.claude/workflows/briefs/project-brief-overlay.md` if present) with the repo's exact verification commands and house invariants.
+2. Fill the fenced `<!-- ENGSYS:PROJECT-FACTS:START -->` … `<!-- ENGSYS:PROJECT-FACTS:END -->` region in `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` (whichever the harness installed).
+3. Fill `.claude/workflows/briefs/project-brief-overlay.md` (and `.agents/workflows/briefs/project-brief-overlay.md` if present) with the repo's exact verification commands and house invariants.
 4. If `docs/imported-ai-config/` was created during install, fold its durable rules into `PROJECT-FACTS` and delete `docs/imported-ai-config/`.
 
 ### Step 1.6 — Stage 1 Verification Gate
@@ -244,7 +246,10 @@ ENGSYS_ROOT="${ENGSYS_ROOT:-$(node -e 'const fs=require("fs"),path=require("path
    ```bash
    node "$ENGSYS_ROOT/core/scripts/memory-brief.mjs" --agent-type isabelle --paths README.md
    ```
-- **Pass criteria:** Outputs a `< 2048`-byte brief containing mandatory `security: true` lessons plus path-matched lessons/pointers.
+- **Pass criteria:** the command exits 0 and prints at most 2048 bytes. What the brief holds depends on whether the install has reached the default branch yet:
+  - Before the install is merged (the usual state right after this stage, on the install branch), the brief holds only bundled lessons (from `$ENGSYS_ROOT/core/lessons-library/` or the plugin's copy) that match the paths, the agent or the stack, plus any Class B pointers from step 2. It may be empty. It has no project overlay and no lessons from `docs/agent-lessons/`, and that is a pass. `memory-brief.mjs` reads project Class A content (the brief overlay, `docs/agent-lessons/**`, ADRs) only from the reviewed default branch, `refs/remotes/origin/<default>`, never from the working tree, so an unreviewed edit cannot reach a subagent.
+  - Once the install is merged to the default branch and fetched, and the repo is in the `repos` allowlist (`repos: [owner/repo]` in the operator's `memory.yml`; see [`docs/memory-spec.md`](docs/memory-spec.md) § 10), re-run the command: the brief now starts with the project overlay text, and seeded or project lessons from `docs/agent-lessons/` can appear. Without the allowlist entry the brief stays at bundled lessons only.
+  - `security: true` lessons are not forced into the brief. They are scored like every other lesson (path globs, agent role, stack, and a BM25 match on the prompt and paths) and appear only when they match. The flag protects a lesson from suppression by an unreviewed `supersedes`.
 
 ---
 
