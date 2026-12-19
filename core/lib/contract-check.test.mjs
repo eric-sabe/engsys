@@ -1592,15 +1592,15 @@ describe('CT-IG-40: bug exits 6 and 8 (schema 2, track: bug)', () => {
     }
   });
 
-  it('#515 (#528 review): the git-mode diff is read with -z, so a non-ASCII workflow path and a path holding a quote are judged as they are', () => {
+  it('#515 (#528 review): the git-mode diff is read with -z, so a non-ASCII workflow path, a path holding a quote and one holding a newline are judged as they are', () => {
     const sb = sandbox();
     try {
       const wf = '.github/workflows/\u00e9.yml';
-      commitOnBranch(sb.repo, { [wf]: 'on: push\n', 'src/a"b.ts': 'x\n', 'core/ok.mjs': '//\n' });
+      commitOnBranch(sb.repo, { [wf]: 'on: push\n', 'src/a"b.ts': 'x\n', 'src/n\nl.ts': 'x\n', 'core/ok.mjs': '//\n' });
       const r = run(sb.repo, ['--phase', 'pr', '--no-test-id-check'], [contract(m2({ touches: ['core/**'] }))]);
       assert.equal(r.res.status, 'undeclared_touches', r.stderr);
       const listed = r.res.undeclaredTouches.map((f) => f.normalize('NFC')).sort();
-      assert.deepEqual(listed, [wf, 'src/a"b.ts'].sort(), 'each path as the tree holds it, never in git\'s quoted form');
+      assert.deepEqual(listed, [wf, 'src/a"b.ts', 'src/n\nl.ts'].sort(), 'each path as the tree holds it, never in git\'s quoted form, a newline in a name included');
       assert.ok(!r.res.undeclaredTouches.some((f) => f.startsWith('"') || f.includes('\\303')), 'no C-quoted path');
       assert.match(r.stderr.normalize('NFC'), new RegExp(`sensitive_path_not_declared: [^\\n]*\\.github/workflows/\u00e9\\.yml\` \\(TW-6\\)`));
     } finally {
