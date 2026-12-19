@@ -226,8 +226,8 @@ on the bug issue, not in `docs/specs/`.
 
 1. Write `docs/specs/<slug>.md` from `spec-spike.md.tmpl`.
 2. Run `explore-start.mjs` (Architecture § 4). It creates the worktree and branch, stamps `started_at`,
-   makes the spec-first commit and pushes. **No edit other than the spec file before it exits 0.** Print
-   message `K1`.
+   makes the spec-first commit and pushes. **No edit other than the spec file before it exits 0.** It
+   prints message `K1`, which the session relays.
 3. Explore in the worktree. No issue, no tests, no review. **Checkpoint** at every change of approach,
    before every reply to the operator, and at least every 10 tool calls: append one line to `## Log`
    (`<UTC time> tried X -> result -> next`), overwrite `## Next step`, then run
@@ -252,7 +252,7 @@ A spec whose Log already has an `extended:` line gets `T2` (no extend). Running 
 1. Write the brief from `spec-proto.md.tmpl`. The demo path has at most 7 steps. Containment obligations
    has one line per tripwire the real thing would fire ("TW-3: auth is stubbed; runs on localhost only").
    Demo audience and data states that data is fake or the operator's own.
-2. Run `explore-start.mjs`. Print `K1`.
+2. Run `explore-start.mjs`, and relay the `K1` it prints.
 3. Optional single lens. The spawn prompt passes the committed brief path as its baseline.
 4. Build in the worktree, with the spike's checkpoint rule. Mark every deliberate shortcut with a code
    comment `PROTO(<slug>): <what is faked> -> <what real needs>`. **The code markers are the only source
@@ -307,7 +307,7 @@ tripwire question needs them.
       marked as not firing. On any doubt, rebuild.
    2. If `TW-3` fired by any input, dispatch Nyx (Security § 6). Harden-in-place is then unavailable.
    3. Run a last checkpoint, conclude the brief (`outcome: promoted`), run `land-spec.mjs --from`, print
-      `P1`, and start `/spec` in the same session
+      `P1` (`P1b` for a `go` spike), and start `/spec` in the same session
       with the brief attached as evidence (it is read from the `spec/` PR branch if not yet merged). The
       product spec carries `promoted_from: <spec_id>`, and every ledger row becomes an
       acceptance-checklist item.
@@ -353,6 +353,7 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `T4` | Prototype timebox reached again | `Timebox (<t>) reached again. Reply: promote or kill.` |
 | `S1` | Open spec past its timebox | `stale: <branch>, <age> past timebox. /<cmd> <slug> to resume, /promote <slug> kill to close.` |
 | `P1` | Promote keep | `Promoted <slug>.` / tripwire table / `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` / `Brief PR #<p>. Code: <branch> @ <sha>, kept until the product spec ships.` / `Next: merge #<p>. Starting /spec...` |
+| `P1b` | Promote keep, `go` spike (its spec PR merged before `/promote`) | `Promoted <slug>.` / tripwire table / `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` / `Spike spec #<p> is merged. Code: <branch> @ <sha>, deletable after <date>.` / `Next: Starting /spec...` |
 | `P2` | Promote kill | `Killed <slug>. Learned: <one line>. Brief PR #<p>. Next: merge #<p>.` |
 | `P3` | Promote iterate | `Logged. Next: /prototype <slug>.` |
 | `P4` | Kill question | `What did we learn? One line is fine. Reply "nothing" to record "abandoned, no findings".` |
@@ -374,9 +375,9 @@ Every operator-facing string is defined here once. Reports end with exactly one 
 | `M1` | Preflight bounce, contained head | `This PR can never merge (NA-IG-2): land the spec with land-spec, or /promote.` |
 
 **Who prints what.** Scripts print the messages they can decide, so they are tested: `explore-start.mjs`
-prints `C1` to `C3` and `K5`; `spec-slice.mjs` prints `T1` to `T4` and `S1`; `start-gate.mjs` prints `G1`
+prints `C1` to `C3`, `K1` and `K5`; `promote-report.mjs` prints `P1` and `P1b`; `spec-slice.mjs` prints `T1` to `T4` and `S1`; `start-gate.mjs` prints `G1`
 to `G6`, and relays `G7` from `contract-check.mjs`; `mm-preflight.sh` carries `M1`. The command prose
-prints the rest (`A1`, `K0` to `K4`, `P1` to `P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
+prints the rest (`A1`, `K0`, `K2` to `K4`, `P2` to `P8`, `R1`, `F1`, `F2`) from the text in this table. The spec PR for an issue is found by head
 `spec/<slug>` (or `spec/<fleet>/<slug>`), with the slug taken from the issue's `spec_refs` path.
 
 ### 10. Acceptance criteria (operator's view)
@@ -1026,8 +1027,8 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
   The spec carries `## Log` and `## Next step`; checkpoints are triggered by events the model can observe,
   never by elapsed time.
 - **Model and effort.** Command files for `/spike` and `/prototype` carry no `model:` frontmatter:
-  switching a warm session's model costs a full prompt-cache miss and is not portable. `K1` suggests
-  lowering effort for a spike, once. The optional lens uses its persona default. `/promote` runs at the
+  switching a warm session's model costs a full prompt-cache miss and is not portable. At a spike's
+  start, `explore-start.mjs` prints one line beside `K1` suggesting lower effort. The optional lens uses its persona default. `/promote` runs at the
   judgement tier.
 - **Spawn prompts** follow the existing rule (write to `tmp/<agent>-<topic>.md`, reply with the path, no
   long-running commands) and pass the committed brief path as the baseline instead of chat history.
@@ -1116,7 +1117,7 @@ Wording, agreed in principle by the operator on 2026-12-04, to be written into `
 | `CT-IG-08` | P0 | Five templates follow the contract | Each `core/templates/spec-*.md.tmpl` | Ends with `## Outcome`; has its kind's `##` headings from Product § 1; `spec-proto` has exactly one ledger begin line and one end line; anchors in block-list form; with placeholders filled from a fixture, `validateSpecFrontmatter` passes | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-09` | P0 | New files ship in both layouts (list grows each phase) | `runInstall` for `claude` and `antigravity`. Templates (P0); `issue-contract.mjs` (P2); `start-gate.mjs` (P3); `land-spec.mjs` (P5); `tripwire-paths.mjs` (P6); `git-prune-contained-branches.sh` (P9); `explore-start.mjs`, `explore-checkpoint.mjs`, `proto-ledger.mjs` (P10). A source absent from `core/` is skipped | Templates in `.claude/templates/` and `.agents/templates/`, libs in `lib/`, scripts in `scripts/`, all managed: `runVerify` ok, and uninstall leaves zero files. Each script's `--help` exits 0 from the copy layout and from the plugin layout. `xray` `requiredModules` lists exactly the libs present | Auto · `lib/selftest.js`, `core/scripts/plugin-mode-layout.test.mjs`, `core/fleet/lib/xray.test.mjs` |
 | `CT-IG-10` | P0 | Every test file runs | `git ls-files '*.test.mjs' '*.test.sh'` against `SUITES` | Every file is listed, the three former orphans included; no exemption list | Auto · `scripts/run-tests.test.mjs` |
-| `CT-IG-11` | P0 | Message catalog does not drift (owner map grows each phase) | Product § 9 parsed from this spec. Owner map: `T1`–`T4`, `S1` to `spec-slice.mjs` (P0); `A1` to the aliases (P1); `G1`, `G1b`, `G4`, `G6` to `start-gate.mjs` (P3); `R1` to `spec-workflow.md` (P5); `F1`, `F2` to `file-issue.md`, `G2`, `G3`, `G5` and the `G6` clause to `start-gate.mjs` (P6); `M1` to `mm-preflight.sh` (P9); `C1`–`C3`, `K5` to `explore-start.mjs`, `K0`–`K3` to `explore-workflow.md` (P10); `K4`, `P1`–`P8` (P11) | Every literal fragment between placeholders appears verbatim in the owner; every report with a `Next:` line ends with it. At P11 the map covers every catalog ID | Auto · `tests/intent-gradient.test.mjs` |
+| `CT-IG-11` | P0 | Message catalog does not drift (owner map grows each phase) | Product § 9 parsed from this spec. Owner map: `T1`–`T4`, `S1` to `spec-slice.mjs` (P0); `A1` to the aliases (P1); `G1`, `G1b`, `G4`, `G6` to `start-gate.mjs` (P3); `R1` to `spec-workflow.md` (P5); `F1`, `F2` to `file-issue.md`, `G2`, `G3`, `G5` and the `G6` clause to `start-gate.mjs` (P6); `M1` to `mm-preflight.sh` (P9); `C1`–`C3`, `K5` to `explore-start.mjs`, `K0`–`K3` to `explore-workflow.md` (P10); `K4`, `P1`–`P8` (P11); `K1` to `explore-start.mjs`, `P1` and `P1b` to `promote-report.mjs` (#491) | Every literal fragment between placeholders appears verbatim in the owner; every report with a `Next:` line ends with it. At P11 the map covers every catalog ID | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-12` | P1 | `/spec` and its alias files | `core/commands/spec.md`, `design-change.md`, `generate-project.md` | `spec.md`'s `description:` equals the Product § 1 string. Each alias: ≤ 10 lines; `description:` equals `Deprecated alias of /spec (removed in v2.5.0). Do not select for new work.`; contains `A1` with its own name; Reads `<engsys-root>/workflows/spec-workflow.md`; no `Skill(` and no instruction to run `/spec` | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-13` | P1 | The rename is complete | `git ls-files` outside `docs/specs/**` | `core/workflows/generate-project.md` absent, `spec-workflow.md` present; nothing references the old workflow path; triggers `design change:`, `generate project:` and `spec:` present. Phase 2 has `### Scope & Spec Tier Recommendation` with the `tier S/M/L` reply line, and its six TW labels equal the workflow's own TW table (TW-2 Public API, TW-3 Auth) | Auto · `tests/intent-gradient.test.mjs` |
 | `CT-IG-14` | P1 | Links resolve (new test; `CT-PS-05` is only a denylist) | Relative Markdown links and `<engsys-root>/<path>` in tracked `core/{commands,workflows,agents,skills}/**`, `stacks/**/SKILL.md`, `CLAUDE.md.tmpl`, `README.md`; a fixture with one broken link | Each target exists (`<engsys-root>/` maps to `core/`, `#anchor` stripped, URLs skipped). Targets containing `<` and the explicit `.tmpl` exemption list are skipped. The broken fixture link is reported (control). The `README.md:116-119` links and the dead links named in Implementation Notes are fixed | Auto · `tests/personas-and-skills.test.mjs` |

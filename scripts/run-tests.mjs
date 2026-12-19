@@ -125,6 +125,8 @@ export const SUITES = [
   ["bash core/skills/merge-monster/scripts/monster-bus.test.sh", { slow: 199 }],
   ["node --test core/fleet/health/health.test.mjs"],
   ["node --test core/.claude-plugin/weather-check.test.mjs"],
+  ["node --test core/.claude-plugin/explore-relay.test.mjs"],
+  ["node --test core/scripts/promote-report.test.mjs"],
   ["node --test core/fleet/lib/xray.test.mjs"],
   ["node --test tests/personas-and-skills.test.mjs"],
   ["node --test tests/intent-gradient.test.mjs"],

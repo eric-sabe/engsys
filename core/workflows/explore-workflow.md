@@ -38,16 +38,11 @@ issue, no tests, no review. Only the spec lands on the default branch; the code 
    thing would fire under `## If built for real`, and the first `## Next step`. `status: active`,
    `branch: spike/<slug>`, `timebox: 90m` unless the operator named one. Never write `started_at` or
    `containment`. Quote external text only in a fenced `text` block headed `source: <url or #n>`, at most 20 lines.
-2. Start: run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md`. **No edit
-   other than the spec before it exits 0.** Relay every `C1`, `C2` and `C3` line it prints. Exit 5 printed `K5`:
-   stop; `/spike <slug>` retries the push once access is fixed. Any other non-zero exit: relay it and stop. On exit 0,
-   print `K1` from its last line (`started kind=... slug=... branch=... worktree=... timebox=...`):
-
-   ```text
-   Started <kind> <slug> in <worktree> on <branch>. Timebox <t>. Resume with /<cmd> <slug>.
-   ```
-
-   Once per spike, add one line: a spike rarely needs high reasoning effort, so the operator may lower it now.
+2. Start: run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> docs/specs/<slug>.md` as its own command
+   (at most a `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands; the same when you re-run it after
+   fixing a refusal). **No edit other than the spec before it exits 0.** Exit 5 printed `K5`: relay it and any `C1` to `C3`
+   lines, then stop; `/spike <slug>` retries the push once access is fixed. Any other non-zero exit: relay it and stop. **Once it exits 0, your next
+   reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike's effort line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.
 3. Explore in the worktree. Work only in `<worktree>`. **Checkpoint** at every change of approach, before every
    reply to the operator, and at least every 10 tool calls:
    1. append one line to `## Log`: `<UTC time> tried X -> result -> next` (the time from `date -u +%H:%MZ`);
@@ -103,7 +98,7 @@ exploring at once, relay that line, and wait. The operator replies:
 
 1. Run `node <engsys-root>/scripts/explore-start.mjs --repo <owner/name> --resume <slug>`. It refuses, naming them,
    a branch that changed control paths (NA-IG-8) before anything is checked out; relay that and stop. If the first
-   push had failed (`K5`), it retries that push.
+   push had failed (`K5`), it retries that push, then prints `K1` (and a spike's effort line): relay them as in step 2.
 2. Re-read the spec in the worktree it names. `## Log` and `## Next step` are the resume point, never the chat or a
    summary. Carry on from `## Next step` with the checkpoint rule.
 
@@ -116,7 +111,7 @@ work as in § Spike, with `--open --tier P`, `proto/<slug>` and `K0`'s prototype
 
 1. Brief from `<engsys-root>/templates/spec-proto.md.tmpl`, after at most one batch of 3 questions: a demo path
    of at most 7 steps, one `## Containment obligations` line per tripwire the real thing would fire, fake or own data only.
-2. Start as § Spike step 2 and print `K1`. Optional single lens, Leith (UX-led) or Melvin (tech-led), spawned with the committed brief's path as its baseline, never the chat.
+2. Start as § Spike step 2, relaying its lines and `K1` first. Optional single lens, Leith (UX-led) or Melvin (tech-led), spawned with the committed brief's path as its baseline, never the chat.
 3. Build with § Spike's checkpoint rule, marking every deliberate shortcut `PROTO(<slug>): <what is faked> -> <what real needs>`.
    The markers are the only source of truth: each checkpoint regenerates `## Shortcut ledger` first (never edit it). Its exit `5` committed nothing: fix the near-miss line (or ledger block) it names and re-run.
 4. Gate: it builds, it runs, one smoke test passes the demo path. Record it in `## Smoke evidence`, checkpoint, print `K4`:
@@ -150,10 +145,11 @@ set `status: concluded` and `outcome: killed` (`inconclusive` for a spike), and 
 3. `TW-3` fired by any input: dispatch Nyx's promote review (`<engsys-root>/agents/nyx.md`, § Promote Review) with the worktree, slug, tip,
    merge base and the `secret-scan.yml` run on the tip. Copy `tmp/nyx-promote-<slug>.md` (in the operator's checkout, never the worktree) into `## Outcome` as `### Security review at promote (Nyx)` with `reviewed_sha: <tip>`.
 4. Rebuild (any tripwire, or `FINDINGS`) is normal `/spec` work with the prototype as reference. Harden in place needs zero tripwires, a clean secret scan of the range, and no control path, credential file or floor suspect.
-5. Put the tripwire table and the path in `## Outcome`, set `status: concluded` and `outcome: promoted`, run `land-spec.mjs ... --from <branch>`,
-   print `P1`: `Promoted <slug>.` / the tripwire table / `Rebuild (<N> tripwires fire)` or `Harden in place (0 tripwires)` /
-   `Brief PR #<p>. Code: <branch> @ <sha>, kept until the product spec ships.` / `Next: merge #<p>. Starting /spec...`
-6. Start `/spec` here: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
+5. Put the tripwire table and the path in `## Outcome`, set `status: concluded` and `outcome: promoted`, run `land-spec.mjs ... --from <branch>`.
+6. **Before any `/spec` tool call (the Skill tool included), run `node <engsys-root>/scripts/promote-report.mjs --repo-root <worktree> docs/specs/<slug>.md
+   --pr <p> --fired <TW-n,...|none> --path <rebuild|harden>` and relay what it prints**: `P1`, or `P1b` for a `go` spike, whose `#<p>` is its merged
+   spec PR (exit 1: relay its reason and stop). A hook also shows the block to the operator.
+7. Start `/spec` here, only after `P1` or `P1b`: the brief loaded by `spec-slice.mjs --evidence` (the worktree holds the blob its `spec/` PR lands), `promoted_from: <spec_id>`, one acceptance-checklist item per ledger row.
 
 **Harden in place lands no contained commit (NA-IG-3).** Isabelle's `agent/<n>-<slug>`, cut from the default branch, takes files with
 `git --literal-pathspecs checkout <final_sha> -- <paths>` as new commits (`git --literal-pathspecs rm -- <paths>` for deleted ones), never a merge, rebase or cherry-pick of `<branch>`. Its PR fails the guard while any `PROTO(<slug>):` marker remains.

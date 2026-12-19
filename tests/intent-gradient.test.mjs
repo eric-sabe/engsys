@@ -145,14 +145,17 @@ const OWNERS = {
   C1: 'core/scripts/explore-start.mjs',
   C2: 'core/scripts/explore-start.mjs',
   C3: 'core/scripts/explore-start.mjs',
-  // P10: the /spike prose prints K0 to K3 from explore-workflow.md § Spike.
+  // #491: explore-start prints K1 right before its `started` line, and the session relays it.
+  K1: 'core/scripts/explore-start.mjs',
+  // P10: the /spike prose prints K0, K2 and K3 from explore-workflow.md § Spike.
   K0: 'core/workflows/explore-workflow.md',
-  K1: 'core/workflows/explore-workflow.md',
   K2: 'core/workflows/explore-workflow.md',
   K3: 'core/workflows/explore-workflow.md',
   // P11: the /prototype prose prints K4 from § Prototype; the /promote prose prints P1 to P8 from § Promote.
   K4: 'core/workflows/explore-workflow.md',
-  P1: 'core/workflows/explore-workflow.md',
+  // #491: promote-report.mjs prints P1, and P1b for a go spike, whose spec PR is merged before /promote.
+  P1: 'core/scripts/promote-report.mjs',
+  P1b: 'core/scripts/promote-report.mjs',
   P2: 'core/workflows/explore-workflow.md',
   P3: 'core/workflows/explore-workflow.md',
   P4: 'core/workflows/explore-workflow.md',
@@ -225,6 +228,16 @@ describe('SPEC-2026-INTENT-GRADIENT message catalog (#318)', () => {
 
   it('CT-IG-11: at P11 the owner map covers every catalog ID, and names only catalog IDs', () => {
     assert.deepEqual(Object.keys(OWNERS).sort(), [...catalog.keys()].sort());
+  });
+
+  it('CT-IG-11 (#491): explore-start\'s k1() is Product § 9\'s K1 with its placeholders filled, for both kinds', () => {
+    const [template] = catalog.get('K1');
+    for (const [tier, word, cmd] of [['X', 'spike', 'spike'], ['P', 'prototype', 'prototype']]) {
+      const fill = { kind: word, slug: 's-1', worktree: '/w/t', branch: 'b/s-1', t: '2h', cmd };
+      const expected = template.replace(/<([a-z]+)>/g, (m, k) => (k in fill ? fill[k] : m));
+      assert.doesNotMatch(expected, /<[a-z]+>/, 'every placeholder is filled');
+      assert.equal(exploreStart.k1(exploreStart.KINDS[tier], 's-1', '/w/t', 'b/s-1', '2h'), expected);
+    }
   });
 
   it('CT-IG-11 control: a changed word in the catalog text is caught', () => {
@@ -1787,7 +1800,30 @@ describe('SPEC-2026-INTENT-GRADIENT /spike command and workflow (#353)', () => {
     assert.doesNotMatch(front, /^model\s*:/m, 'no model: frontmatter (AI section, "Model and effort")');
     for (const need of ['explore-start.mjs', 'explore-checkpoint.mjs', 'explore-workflow.md', '## Spike', 'K1']) assert.ok(text.includes(need), `${SPIKE} names ${need}`);
     assert.match(text, /\]\(<engsys-root>\/workflows\/explore-workflow\.md\)/, 'it links the workflow');
-    assert.match(text, /once suggest lowering the session's reasoning effort/, 'K1 suggests lowering effort, once');
+    assert.match(text, /Once it exits 0, your next reply opens with the `C1` to `C3` lines, the effort line and `K1` it printed\s+above its `started` line: as text before any other tool call, or else atop the reply that ends your turn\./, 'it relays what explore-start printed (#491)');
+  });
+
+  it('CT-IG-71 (#491): § Spike step 2 and § Prototype step 2 relay the script\'s C1-C3, effort and K1 lines as the first reply text; § Promote prints P1 before /spec, for a go spike too', () => {
+    const text = read(EXPLORE);
+    const spike = text.slice(text.indexOf('\n2. Start: run'), text.indexOf('\n3. Explore in the worktree'));
+    for (const need of ['**Once it exits 0, your next\n   reply opens with the lines it printed under `Open your next reply`** (`C1` to `C3`, a spike\'s effort line, `K1`), verbatim: as text before any other tool call, or else atop the reply that ends your turn.', 'Exit 5 printed `K5`: relay it and any `C1` to `C3`\n   lines, then stop',
+      // The relay hook matches only a call of the script on its own (#508 security re-review), so the start is one.
+      'docs/specs/<slug>.md` as its own command\n   (at most a `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands; the same when you re-run it after\n   fixing a refusal).']) {
+      assert.ok(spike.includes(need), `§ Spike step 2: ${need}`);
+    }
+    assert.ok(exploreStart.RELAY_LINE.startsWith('Open your next reply '), 'the workflow names the line explore-start prints');
+    assert.ok(text.includes('2. Start as § Spike step 2, relaying its lines and `K1` first.'), '§ Prototype step 2');
+    assert.ok(!/print `K1`/i.test(text), 'the session relays K1; it never composes it');
+    const keep = text.slice(text.indexOf('**Keep.**'));
+    const p1 = keep.indexOf('6. **Before any `/spec` tool call (the Skill tool included), run `node <engsys-root>/scripts/promote-report.mjs --repo-root <worktree> docs/specs/<slug>.md\n   --pr <p> --fired <TW-n,...|none> --path <rebuild|harden>` and relay what it prints**: `P1`, or `P1b` for a `go` spike');
+    assert.ok(p1 > 0 && p1 < keep.indexOf('7. Start `/spec` here, only after `P1` or `P1b`'), 'promote-report prints P1 or P1b in its own step, before /spec starts');
+    assert.ok(text.includes('it retries that push, then prints `K1` (and a spike\'s effort line): relay them as in step 2.'), '§ Resume relays K1 after a K5 retry');
+    assert.ok(text.includes('skip keep steps 1 and 5;'), 'a go spike skips the land step but not P1');
+    for (const cmd of ['spike', 'prototype']) {
+      const flat = read(`core/commands/${cmd}.md`).replace(/\s+/g, ' ');
+      assert.ok(flat.includes('docs/specs/<slug>.md` as its own command (at most a `cd <dir> &&` or `cd <dir>;` prefix, never chained after other commands, also on a re-run).'), `${cmd}.md: explore-start runs on its own`);
+    }
+    assert.match(read('core/commands/prototype.md'), /Once it exits 0, your next reply opens with the `C1` to `C3` lines and `K1` it printed above its\s+`started` line: as text before any other tool call, or else atop the reply that ends your turn\./);
   });
 
   it('CT-IG-71: ## Spike appears exactly once in explore-workflow.md, and it covers the steps, the checkpoint rule, the timebox, resume and the floor', () => {
