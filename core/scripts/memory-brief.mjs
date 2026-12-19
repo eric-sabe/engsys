@@ -842,7 +842,9 @@ function buildBriefOnce(opts) {
 		// suppress a real security:true lesson, or claim to be "reviewed" via a forged path. Now
 		// the DB contributes nothing but a BM25 relevance number, keyed by a key that must already
 		// exist in `docsByKey` to mean anything.
-		const frontmatterRows = handle.docs.map((d) => ({
+		// engsys#539: the overlay reaches the brief only as the overlay above; as a lesson candidate it scored on
+		// BM25 like any doc and came back as a second copy that took a lesson slot.
+		const frontmatterRows = handle.docs.filter((d) => d.kind !== 'overlay').map((d) => ({
 			key: d.key, globs: d.globs, stacks: d.stacks, roles: d.roles, keywords: d.keywords,
 			security: d.security, supersedes: d.supersedes, path: d.path, title: d.title,
 		}));
