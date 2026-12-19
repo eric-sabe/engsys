@@ -489,12 +489,14 @@ Deliberately out of v1 scope; the design leaves each a clean seam.
 
 ## 14. Portability & requirements
 
-- **Ships as** an engsys core skill, alongside the `/merge-monster` command
-  and the enqueue-protocol workflow doc, in either install mode:
+- **Ships as** an engsys core skill, invoked as `/merge-monster`, alongside
+  the `/start-merge-monster` command and the enqueue-protocol workflow doc,
+  in either install mode:
   - **Copy mode:** installed into any project by the engsys installer
     (`core/skills/` is always-all), so it lives under `.claude/skills/`.
-  - **Plugin mode:** part of the `engsys` core plugin; the command is
-    `/engsys:merge-monster`, and `<engsys-root>` is the plugin root. Its
+  - **Plugin mode:** part of the `engsys` core plugin; the skill is
+    `/engsys:merge-monster`, the command is `/engsys:start-merge-monster`,
+    and `<engsys-root>` is the plugin root. Its
     scripts run from the plugin cache (the plugin's hook auto-approves
     exactly those bookkeeping scripts).
   - **Fleet kit:** for an always-on machine, `core/fleet/` (see

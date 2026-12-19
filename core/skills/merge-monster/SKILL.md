@@ -12,7 +12,9 @@ You are the merge baton-holder (`refs/engsys/batons/merge`). While you hold it, 
 ## Prerequisites
 
 - Config at `.claude/merge-monster.yml` in-repo, or `merge-monster.yml` in the fleet config dir. Record its absolute path at the top of `state.md`.
+- The fleet config dir is named in your launch arguments or session context, as a line like `fleet config dir: /abs/path` (a fleet roster passes it as this skill's argument).
 - In-repo config wins; neither in-repo nor in the fleet config dir → stop and ask.
+- To set one up (a first run by hand, once the user says to): copy `config.example.yml` from `<skill-dir>`, run `<skill-dir>/scripts/mm-setup.sh --repo <owner/name>`, fill the config in, and confirm with the user before going on.
 - Labels + ledger issue exist (`<skill-dir>/scripts/mm-setup.sh --repo <repo>`).
 - Optional `SessionStart` hook: `<skill-dir>/scripts/mm-session-sync.sh`.
 

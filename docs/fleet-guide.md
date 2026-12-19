@@ -181,8 +181,9 @@ acme-mm-web|~/git/web|/engsys:merge-monster fleet config dir: __CONFIG_DIR_WEB__
 acme-build|||--add-dir __WORKTREES_DIR__ --remote-control --permission-mode auto
 ```
 
-In plugin mode the monster commands are namespaced (`/engsys:merge-monster`); in copy mode they are bare
-(`/merge-monster`). Names must start with the namespace (`acme-`); beyond that, you choose. A repo that needs its own merge
+A monster prompt invokes the monster's skill: namespaced in plugin mode (`/engsys:merge-monster`), bare in copy
+mode (`/merge-monster`). The matching commands are `/engsys:start-merge-monster` and `/start-merge-monster`; the roster
+does not need them. Names must start with the namespace (`acme-`); beyond that, you choose. A repo that needs its own merge
 orchestrator gets its own monster session and its own ledger.
 
 ### Per-repo monster configs
