@@ -1,6 +1,6 @@
 ---
 description: "Build a demoable throwaway version to test whether it is worth building. Only the brief lands on main."
-argument-hint: [what you believe and who it is for, or the slug of an open prototype to resume]
+argument-hint: "[what you believe and who it is for, or the slug of an open prototype to resume]"
 ---
 
 Follow `## Prototype` in [<engsys-root>/workflows/explore-workflow.md](<engsys-root>/workflows/explore-workflow.md).

@@ -1,6 +1,6 @@
 ---
 description: Deprecated alias of /spec (removed in v2.5.0). Do not select for new work.
-argument-hint: [optional goal description or warm-chat continuation]
+argument-hint: "[optional goal description or warm-chat continuation]"
 ---
 
 First, print this line once, verbatim: `/design-change` is now `/spec`; this alias goes away in v2.5.0.

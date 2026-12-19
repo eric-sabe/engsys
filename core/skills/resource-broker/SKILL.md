@@ -1,6 +1,6 @@
 ---
 name: resource-broker
-description: Run the Resource Broker session, the third monster. It arbitrates a pool of scarce host resources (test ports, databases, emulators, devices) among fleet sessions: it actively reaps grants whose holder died, relays async grant nudges to waiting sessions, reconciles the lease store at startup, and actuates host-tier windows (drain, restart a container runtime, all-clear) when directed. It ACTUATES access; it does not decide environment health or flake-versus-regression. Stack specifics come only from resource-broker.yml in the fleet config dir. Use when the user says "start the resource broker", "run the broker session", or "/engsys:resource-broker".
+description: 'Run the Resource Broker session, the third monster. It arbitrates a pool of scarce host resources (test ports, databases, emulators, devices) among fleet sessions: it actively reaps grants whose holder died, relays async grant nudges to waiting sessions, reconciles the lease store at startup, and actuates host-tier windows (drain, restart a container runtime, all-clear) when directed. It ACTUATES access; it does not decide environment health or flake-versus-regression. Stack specifics come only from resource-broker.yml in the fleet config dir. Use when the user says "start the resource broker", "run the broker session", or "/engsys:resource-broker".'
 ---
 
 # Resource Broker: the host's resource arbiter
