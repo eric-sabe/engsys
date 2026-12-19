@@ -50,6 +50,33 @@ Repo gates are copied into a project once and are not part of any harness render
 following "Upgrading for SPEC-2026-INTENT-GRADIENT" in
 [`core/templates/repo-gates/README.md`](../core/templates/repo-gates/README.md#upgrading-for-spec-2026-intent-gradient).
 
+### Which engsys hooks run under Antigravity
+
+Two of the copy-mode hooks run under Antigravity (`agy` 1.6.0): the fleet relay inbox (`fleet-inbox.mjs`) and the
+Fleet Health Desk weather check (`weather-check.mjs`). Each runs at session start and before every model call, and
+injects text only when there is something new. The rest have no Antigravity equivalent:
+
+| Claude Code hook | Under Antigravity |
+| --- | --- |
+| `SessionStart`: `fleet-inbox.mjs session-start`, `weather-check.mjs session-start` | Run, as `SessionStart`. |
+| `UserPromptSubmit`: `fleet-inbox.mjs prompt`, `weather-check.mjs prompt` | Run, as `PreInvocation`, which fires before each model call, including the one after each tool call. |
+| `PostToolUse` (all tools): `fleet-inbox.mjs post-tool-use` | Not rendered: the `PreInvocation` hook delivers the same messages at the next model call. |
+| `PostToolUse` `Edit\|Write\|MultiEdit`: `post-edit-reminders.sh` | Not rendered: an Antigravity `PostToolUse` hook can replace a tool's result but cannot add context, so the reminders have no way to reach the model. |
+| `PreToolUse` `Agent\|Task`, `SubagentStart`: `subagent-memory-inject.mjs` | Not rendered: Antigravity has no `SubagentStart` event, and the `PreToolUse` half only prepares for it, so subagents start without the memory brief. |
+| `SubagentStop`, `Stop`: `handback-guard.mjs` | Not rendered: Antigravity has no `SubagentStop` event, and the `Stop` half acts only on hand-backs that half recorded. |
+| `SessionStart` `compact`, `clear\|resume`: the re-ground scripts | Not rendered: Antigravity's `SessionStart` carries no source to match, and it loads `GEMINI.md` and `AGENTS.md` as rules in every session. |
+
+So no engsys `PreToolUse` or `Stop` guard runs under Antigravity today. Antigravity sessions have no handback guard, no singleton write fence and no post-edit reminders. Wiring a guard for Antigravity also needs `core/lib/harness-io.mjs` to answer in Antigravity's blocking shape (#520).
+
+`lib/render.js` (`renderAntigravityHooksJson`) writes `.agents/hooks.json` in Antigravity's schema: one named hook per
+script (`engsys-fleet-inbox`, `engsys-weather-check`), flat handler lists for `SessionStart` and `PreInvocation`, and
+commands relative to `.agents/`, the directory Antigravity runs hooks in. Antigravity parses a hook's stdout strictly as
+JSON, so both scripts read the hook payload, detect Antigravity from it (`detectHarness(env, payload)` in
+`core/lib/harness-io.mjs`), and print `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`. Antigravity
+rejects the whole file when one entry is malformed, so `lib/selftest.js` checks the rendered file against that schema
+(`antigravityHooksProblems`). Antigravity's own reference is `agy-customizations/docs/hooks.md` among the CLI's built-in
+skills (`~/.gemini/antigravity-cli/builtin/skills/`).
+
 ---
 
 ## Step-by-Step Execution Protocol for an Assessing Agent

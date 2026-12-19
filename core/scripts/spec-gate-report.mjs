@@ -255,13 +255,17 @@ async function issueContract({ api, gh, repo, pull, files, closing, env, cwd, bu
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-gate-run-'));
   try {
     const contracts = [];
+    const numbers = []; // each contract's issue number, for the cited spec's issues: check (#496)
     const unchecked = [];
     for (const n of closing.issues) {
       const { doc, config } = await fetchIssue({ number: n, repo, cwd, env: cleanEnv(env, home), gh });
       const unreadable = doc.status !== 'ok' || typeof doc.issue?.body !== 'string' || (doc.unreadable ?? []).length > 0;
       if (unreadable) return { failure: `the trust of issue #${n} could not be decided (${doc.status !== 'ok' ? `status ${doc.status}` : (doc.unreadable ?? []).map((u) => u.where).join(', ') || 'its body was not returned'})` };
       const record = contractRecord(doc, config);
-      if (record.meta) contracts.push(record);
+      if (record.meta) {
+        contracts.push(record);
+        numbers.push(n);
+      }
       else unchecked.push(n);
     }
     if (!contracts.length) return { neutral: `no closing issue (${closing.issues.map((n) => `#${n}`).join(', ')}) has a trusted engsys meta` };
@@ -284,7 +288,7 @@ async function issueContract({ api, gh, repo, pull, files, closing, env, cwd, bu
       }
     }
     const verdict = verifyContract({
-      repoRoot: work, issueContracts: contracts, changedFiles: changed, phase: 'pr', checkTestIds: false,
+      repoRoot: work, issueContracts: contracts, issueNumbers: numbers, changedFiles: changed, phase: 'pr', checkTestIds: false,
       specSource: { kind: 'snapshot', files: baseSnap }, headSource: { kind: 'snapshot', files: headSnap },
       prBody: typeof pull.body === 'string' ? pull.body : '', prBodyHtml: typeof pull.body_html === 'string' ? pull.body_html : null,
       sensitiveGlobs: source.globs,

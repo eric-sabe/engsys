@@ -254,6 +254,33 @@ test('GH_APP_CACHE in the env file overrides the cache path', async () => {
   assert.equal(fs.statSync(custom).mode & 0o777, 0o600);
 });
 
+test('GH_APP_CACHE=none (engsys#220): every call mints, nothing is read from or written to any cache', async () => {
+  granted = ALL; mints = 0;
+  const envf = envFile('nocache.env', { FLEET_ORG: 'nocache' });
+  // a valid cached token for the same installation is NOT served
+  const dir = path.join(HOME, '.cache', 'nocache');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'gh-app-token-99.json'), JSON.stringify({ token: 'ghs_cached', expires_at: new Date(Date.now() + 3600e3).toISOString() }), { mode: 0o600 });
+  const a = await run([], { env: { GH_APP_ENV_FILE: envf, GH_APP_CACHE: 'none' } });
+  const b = await run([], { env: { GH_APP_ENV_FILE: envf, GH_APP_CACHE: 'none' } });
+  assert.equal(a.code, 0, a.stderr);
+  assert.notEqual(a.stdout.trim(), 'ghs_cached');
+  assert.notEqual(a.stdout.trim(), b.stdout.trim());
+  assert.equal(mints, 2);
+  // the planted file is untouched, and no other cache file appeared anywhere under HOME's cache
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'gh-app-token-99.json'), 'utf8')).token, 'ghs_cached');
+  assert.deepEqual(fs.readdirSync(dir), ['gh-app-token-99.json']);
+  assert.equal(fs.existsSync(path.join(TMP, 'none')), false);
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'none')), false);
+  // the same in the env file, and as a git credential helper
+  const envf2 = envFile('nocache2.env', { FLEET_ORG: 'nocache2', GH_APP_CACHE: 'none' });
+  const g = await run(['git-credential', 'get'], { env: { GH_APP_ENV_FILE: envf2 }, input: 'protocol=https\nhost=github.com\n\n' });
+  assert.equal(g.code, 0, g.stderr);
+  assert.match(g.stdout, /^username=x-access-token\npassword=ghs_test_\d+\n$/);
+  assert.equal(fs.existsSync(path.join(HOME, '.cache', 'nocache2')), false);
+  assert.deepEqual(cachePath({ GH_APP_CACHE: 'none', GH_APP_INSTALLATION_ID: '1' }), { file: null, custom: true });
+});
+
 test('--check: all default permissions present -> exit 0', async () => {
   granted = { ...ALL, extra_perm: 'write' };
   const r = await run(['--check'], { env: { GH_APP_ENV_FILE: envFile('ok.env', { FLEET_ORG: 'ok' }) } });

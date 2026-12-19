@@ -611,6 +611,7 @@ const bodyIssues = ENFORCE
 			.map((m) => ({ n: Number(m[1]), body: readPkg(m[0]) }))
 			.filter(({ body }) => /<!--\s*engsys:issue-meta\b/.test(body));
 const issueContracts = [];
+const issueNumbers = []; // each contract's issue number, so contract-check can check a cited spec's issues: (#496)
 const issueJsonErrors = [];
 if (checker) {
 	for (const { n } of bodyIssues) {
@@ -635,7 +636,10 @@ if (checker) {
 			}
 			const parsed = checker.readIssueContract(doc);
 			if (parsed.error) issueJsonErrors.push(`invalid_issue_json: ${found}: ${parsed.error}; ${rerun}`);
-			else issueContracts.push(parsed.contract);
+			else {
+				issueContracts.push(parsed.contract);
+				issueNumbers.push(n);
+			}
 		} catch (e) {
 			issueJsonErrors.push(`invalid_issue_json: ${found}: unreadable (${e?.message || e}); ${rerun}`);
 		}
@@ -1661,6 +1665,7 @@ if (readOnly) {
 							: verifyContract({
 									repoRoot: worktree,
 									issueContracts,
+									issueNumbers,
 									changedFiles: changedPaths,
 									// The base side (tier, CT-* ids, presence) is the package's frozen head commit, read from
 									// git: the worker cannot move HEAD (checked above) and its edits are uncommitted, so its own
@@ -1671,6 +1676,8 @@ if (readOnly) {
 								})
 						: { ok: true, status: 'ok', errors: [] };
 					const cc = blocked.length ? { ...checked, ok: false, status: 'missing_issue_meta', errors: [...blocked, ...checked.errors] } : checked;
+					// A warning such as spec_issues_unchecked is shown whether or not the check passed (#496).
+					if (Array.isArray(cc.warnings) && cc.warnings.length) console.error(`worker-run: contract-check warnings: ${cc.warnings.join(', ')}`);
 					if (!cc.ok) {
 						console.error(`worker-run: contract-check warnings/errors: ${cc.errors.join('; ')}`);
 						if (process.env.ENGSYS_ENFORCE_CONTRACT_CHECK === '1') {

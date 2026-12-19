@@ -57,29 +57,44 @@ function normalizeHarnessName(raw) {
 }
 
 /**
- * Detect active harness ('claude' | 'copilot' | 'antigravity') from environment or hook stdin payload.
+ * The harness a hook payload's shape proves, or null when the shape proves none. Claude Code's snake_case
+ * `hook_event_name` or `tool_name` is tested first. Antigravity is proven only by top-level fields Claude Code
+ * never sends (`toolCall`, `conversationId`, `workspacePaths`), never by a tool's arguments: those are chosen
+ * by the model, so a Claude Code payload for an MCP tool whose `tool_input` holds `TargetFile` must still read
+ * as Claude Code (engsys#518 review), or a deny would go out in a shape Claude Code does not treat as a block.
+ */
+function decisivePayloadHarness(o) {
+  if (!o || typeof o !== 'object') return null;
+  if ('hook_event_name' in o || 'tool_name' in o) return 'claude';
+  if (
+    (o.toolCall && typeof o.toolCall === 'object') ||
+    'conversationId' in o ||
+    Array.isArray(o.workspacePaths)
+  ) {
+    return 'antigravity';
+  }
+  return null;
+}
+
+/**
+ * Detect active harness ('claude' | 'copilot' | 'antigravity') from a hook's stdin payload or the environment.
+ *
+ * A payload whose shape proves its harness (decisivePayloadHarness) wins over every environment variable:
+ * the harness that ran the hook sent it. The environment decides only when there is no payload or its shape
+ * proves nothing. engsys#518 review: HARNESS, FLEET_HARNESS and the like can be stale (fleet-env.sh exports
+ * HARNESS into the tmux server, so a HARNESS_FALLBACK relaunch on another harness inherits the old value), and
+ * a stale value would make a hook answer in a shape its harness drops.
  */
 export function detectHarness(env = process.env, rawStdinObj = null) {
+  const proven = decisivePayloadHarness(rawStdinObj);
+  if (proven) return proven;
+
   const explicit = normalizeHarnessName(
     env?.ENGSYS_HARNESS || env?.FLEET_ACTIVE_HARNESS || env?.FLEET_HARNESS || env?.HARNESS,
   );
   if (explicit) return explicit;
 
   if (rawStdinObj && typeof rawStdinObj === 'object') {
-    const tName =
-      rawStdinObj.tool_name ??
-      rawStdinObj.toolName ??
-      (rawStdinObj.toolCall && rawStdinObj.toolCall.name);
-    if (
-      AGY_TOOLS.has(tName) ||
-      (rawStdinObj.toolCall && typeof rawStdinObj.toolCall === 'object') ||
-      'conversationId' in rawStdinObj ||
-      Array.isArray(rawStdinObj.workspacePaths) ||
-      (rawStdinObj.tool_input && ('CommandLine' in rawStdinObj.tool_input || 'TargetFile' in rawStdinObj.tool_input))
-    ) {
-      return 'antigravity';
-    }
-
     if (
       'toolArgs' in rawStdinObj ||
       'sessionId' in rawStdinObj ||
@@ -91,10 +106,6 @@ export function detectHarness(env = process.env, rawStdinObj = null) {
       COPILOT_TOOLS.has(rawStdinObj.toolName)
     ) {
       return 'copilot';
-    }
-
-    if ('hook_event_name' in rawStdinObj || 'tool_name' in rawStdinObj) {
-      return 'claude';
     }
   }
 
@@ -390,6 +401,15 @@ export function emitPostToolContext(harness, additionalContext) {
 }
 
 /**
+ * Antigravity's context output for SessionStart and PreInvocation hooks (agy 1.6.0,
+ * agy-customizations/docs/hooks.md): agy parses a hook's stdout strictly as JSON, so plain text or a
+ * Claude-shaped `additionalContext` fails to parse and is dropped. Text goes in as a system message.
+ */
+export function agyInjectSteps(text) {
+  return { injectSteps: [{ systemMessage: { systemMessage: String(text ?? '') } }] };
+}
+
+/**
  * CT-05, CT-07: SessionStart context output descriptor.
  */
 export function emitSessionStartContext(harness, additionalContext, { jsonMode = false } = {}) {
@@ -397,7 +417,7 @@ export function emitSessionStartContext(harness, additionalContext, { jsonMode =
   const ctx = String(additionalContext ?? '');
   if (h === 'antigravity') {
     return {
-      stdout: ctx,
+      json: agyInjectSteps(ctx),
       exitCode: 0,
     };
   }
@@ -596,7 +616,7 @@ export function writeHookResult(result, { stdout = process.stdout, stderr = proc
       decision = 'deny';
     } else if (j?.decision === 'block') {
       decision = 'block';
-    } else if (j?.additionalContext || j?.hookSpecificOutput?.additionalContext) {
+    } else if (j?.additionalContext || j?.hookSpecificOutput?.additionalContext || j?.injectSteps?.length) {
       decision = 'context';
     }
   } else if (typeof result.stdout === 'string' && result.stdout.length > 0) {
