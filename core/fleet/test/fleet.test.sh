@@ -92,6 +92,8 @@ cat >"$T/bin/tmux" <<'SH'
 # stub tmux: windows/panes/pane text live in $FAKE/tmux/ (windows, cmd-<w>, pid-<w>, cap-<w>, session)
 F="$FAKE/tmux"; mkdir -p "$F"; touch "$F/windows"
 { printf 'tmux'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >>"$FAKE/tmux.log"
+# engsys#220: the security App's env file path must never reach tmux (its server's global environment reaches every window)
+[ -z "${GH_SECURITY_APP_ENV+x}${ENGSYS_SECURITY_APP_ENV_FILE+x}" ] || echo "tmux $1 saw a security App path in its environment" >>"$FAKE/tmux-env.log"
 sub="${1:-}"; shift || true
 t="" fmt="" nm="" prev="" last=""
 for a in "$@"; do
@@ -684,9 +686,9 @@ has "roster: monster line" "$ROSTER_OUT" "acme-mm|$HOME/git/app|/merge-monster|-
 # the identity re-assert after the env file and the ENGSYS_CONFIG_DIR_SESSIONS decision (engsys#287) are dropped here;
 # launch-golden.test.sh pins them
 tl() { grep -F "tmux [script] [acme:$1] " "$FAKE/tmux.log" | head -1 | sed -E -e 's/command rm -f -- [^ ]+ && //' -e 's/set \+a && export ENGSYS_SESSION=[^ ]+ ENGSYS_SESSION_RUN=[^ ]+ ENGSYS_SESSION_ROOT=[^ ]+( ENGSYS_SINGLETON_ROLE=[a-z]+)? && (unset ENGSYS_SINGLETON_ROLE && )?/set +a \&\& /' -e 's/(export ENGSYS_CONFIG_DIR_SESSIONS=[^ ]+|unset ENGSYS_CONFIG_DIR_SESSIONS) \&\& //'; }
-has "mm: default env (roster ENV_FILE)" "$(tl acme-mm)" "cd $HOME/git/app && set -a && . $STATE/env/session.env && set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command claude --name acme-mm"
+has "mm: default env (roster ENV_FILE)" "$(tl acme-mm)" "cd $HOME/git/app && set -a && . $STATE/env/session.env && set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command claude --name acme-mm"
 has "mm: prompt before the extra flags" "$(tl acme-mm)" "/merge-monster --model model-m --dangerously-skip-permissions"
-has "security: the 5th field replaces ENV_FILE" "$(tl acme-security)" "set -a && . $STATE/env/security.env && set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command claude --name acme-security"
+has "security: the 5th field replaces ENV_FILE" "$(tl acme-security)" "set -a && . $STATE/env/security.env && set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && unset FLEET_CLAUDE_CONFIG_DIR FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command claude --name acme-security"
 hasnt "security: the roster-level env is NOT used" "$(tl acme-security)" "session.env"
 has "security: prompt before the extra flags" "$(tl acme-security)" "/maintenance-monster --model claude-opus-4-8"
 has "rel: a relative 5th field resolves against the roster's directory" "$(tl acme-rel)" "set -a && . $STATE/env/rel.env && set +a"
@@ -760,7 +762,7 @@ done
 has "the rendered session env carries it too" "$(cat "$STATE/env/session.env")" "CLAUDE_CONFIG_DIR=$FCFG"
 has "…and the security env" "$(cat "$STATE/env/security.env")" "CLAUDE_CONFIG_DIR=$FCFG"
 for w in acme-mm acme-security acme-build; do
-  has "$w (scope all): the dir is set after the env file, so no env-file variable can move it" "$(tl "$w")" "set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=$FCFG && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && export CLAUDE_CONFIG_DIR=$FCFG && unset ENGSYS_MM_CONFIG && command claude"
+  has "$w (scope all): the dir is set after the env file, so no env-file variable can move it" "$(tl "$w")" "set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=$FCFG && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && export CLAUDE_CONFIG_DIR=$FCFG && unset ENGSYS_MM_CONFIG && command claude"
   case "$(grep -F "tmux [script] [acme:$w] " "$FAKE/tmux.log" | head -1)" in *"set +a && export ENGSYS_SESSION=$w ENGSYS_SESSION_RUN="*) ok "$w: its identity is exported again after the env file (engsys#287)" ;; *) bad "$w: its identity is exported again after the env file (engsys#287)" ;; esac
 done
 # FLEET_CLAUDE_CONFIG_DIR_SCOPE=supervised: monsters and the security lane keep the fleet dir; the
@@ -1922,6 +1924,57 @@ setconf "FLEET_SECURITY_VERDICT_KEY=maybe"
 run fleet launch
 rc_is "a bad value is refused" 1
 has "…saying why" "$OUT" "FLEET_SECURITY_VERDICT_KEY must be on or off"
+rm -f "$LC"
+
+echo "== P220. engsys#220: GH_SECURITY_APP_ENV tells only the security lane where its own GitHub App is"
+SEC_APP="$T/sec-app.env"
+printf 'GH_APP_ID=3001\nGH_APP_INSTALLATION_ID=4001\nGH_APP_PEM=/nowhere/sec.pem\n' >"$SEC_APP"; chmod 600 "$SEC_APP"
+rm -f "$FAKE/tmux-env.log"
+setconf
+rm -rf "$FAKE/tmux"; : >"$FAKE/tmux.log"; run fleet launch
+rc_is "unconfigured (the default): launch exits 0" 0
+has "…and says so in the launch log" "$OUT" "security App: not configured (GH_SECURITY_APP_ENV unset); the security lane posts its verdicts with the fleet App, as before"
+hasnt "…nobody is told a security App" "$(cat "$FAKE/tmux.log")" "export ENGSYS_SECURITY_APP_ENV_FILE"
+has "…the security lane has it unset after its env file" "$(tl acme-security)" "set +a && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && "
+hasnt "…and no line carries the GH_APP_ENV_FILE guard" "$(cat "$FAKE/tmux.log")" "unset GH_APP_ENV_FILE"
+setconf "GH_SECURITY_APP_ENV=$SEC_APP"
+rm -rf "$FAKE/tmux"; : >"$FAKE/tmux.log"; run fleet launch
+rc_is "configured: launch exits 0" 0
+has "…the launch log names the App" "$OUT" "security App: GitHub App 3001 posts the security lane's verdicts (GH_SECURITY_APP_ENV)"
+has "the security lane is told the security App's env file" "$(tl acme-security)" "export ENGSYS_SECURITY_APP_ENV_FILE=$SEC_APP && "
+for n in acme-mm acme-build acme-rel; do
+  hasnt "$n (not the security lane) is not told it" "$(tl "$n")" "export ENGSYS_SECURITY_APP_ENV_FILE"
+  has "$n has it unset" "$(tl "$n")" "unset ENGSYS_SECURITY_APP_ENV_FILE && "
+done
+hasnt "no launch line carries the App's key path" "$(cat "$FAKE/tmux.log")" "/nowhere/sec.pem"
+if [ ! -s "$FAKE/tmux-env.log" ]; then ok "tmux never saw a security App path in its environment"; else bad "tmux never saw a security App path in its environment" "$(cat "$FAKE/tmux-env.log")"; fi
+# a misconfigured App refuses the security lane, never the rest, and never launches it on the fleet App
+sec_bad() { # sec_bad <label> <want in output> <conf line>...
+  local label="$1" want="$2"; shift 2
+  setconf "$@"
+  rm -rf "$FAKE/tmux"; : >"$FAKE/tmux.log"; run fleet launch
+  rc_is "$label: the launch fails (a refusal is an error)" 1
+  has "$label: …saying why" "$OUT" "$want"
+  has "$label: …the security lane is SKIPPED" "$OUT" "SKIPPED: acme-security (a security-lane session, and the security App is misconfigured"
+  if grep -Fq "[acme:acme-security]" "$FAKE/tmux.log"; then bad "$label: …and not launched"; else ok "$label: …and not launched"; fi
+  if grep -Fq "[acme:acme-build]" "$FAKE/tmux.log"; then ok "$label: …the other sessions still launch"; else bad "$label: …the other sessions still launch" "$OUT"; fi
+}
+sec_bad "a missing file" "GH_SECURITY_APP_ENV is not a readable file" "GH_SECURITY_APP_ENV=$T/no-such.env"
+sec_bad "a relative path" "GH_SECURITY_APP_ENV must be an absolute path" "GH_SECURITY_APP_ENV=sec-app.env"
+sec_bad "the fleet App's own env file" "GH_SECURITY_APP_ENV is the fleet App's own env file" "GH_SECURITY_APP_ENV=$HOME/.config/acme/gh-app.env"
+printf 'GH_APP_ID=3001\nGH_APP_PEM=/nowhere/sec.pem\n' >"$T/sec-partial.env"
+sec_bad "an env file without an installation id" "does not set GH_APP_INSTALLATION_ID" "GH_SECURITY_APP_ENV=$T/sec-partial.env"
+cp "$HOME/.config/acme/gh-app.env" "$T/fleet-app.bak"
+printf 'GH_APP_ID="3001"\n' >>"$HOME/.config/acme/gh-app.env"
+sec_bad "the same App id as the fleet App" "the security lane needs a separate App" "GH_SECURITY_APP_ENV=$SEC_APP"
+cp "$T/fleet-app.bak" "$HOME/.config/acme/gh-app.env"
+sec_bad "no fleet App" "GH_SECURITY_APP_ENV needs GH_APP_ENV" "GH_SECURITY_APP_ENV=$SEC_APP" "GH_APP_ENV="
+setconf "GH_SECURITY_APP_ENV=$T/no-such.env"
+run fleet launch acme-security
+rc_is "a named launch of the security lane with a misconfigured App is refused" 1
+has "…saying why" "$OUT" "not launching acme-security: it is a security-lane session and its security App is misconfigured"
+rm -rf "$FAKE/tmux"; : >"$FAKE/tmux.log"; run fleet launch acme-build
+rc_is "…a named launch of another session still works" 0
 rm -f "$LC"
 
 echo "== Q. F5: FLEET_MEMORY_SIGNING_KEY=on gives only merge/maintain the memory signing key PATH"

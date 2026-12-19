@@ -61,6 +61,9 @@ case "$1 $2" in
     jq -c '.[]' "$FAKE/rules.json" ;;
   "api graphql")
     case "$*" in *"issue(number"*) exec node "$IC_STUB_JS" "$@" ;; esac
+    case "$*" in *lastEditedAt*)   # engsys#220 review: each comment's edit state, as GraphQL reports it
+      [ ! -f "$FAKE/edits-fail" ] || { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; }
+      cat "$FAKE/edits.json"; exit 0 ;; esac
     echo '{"nodes":[]}' ;;
   "api -i") exec node "$IC_STUB_JS" "$@" ;;
   "api repos/acme/app/pulls/7/files"*) [ ! -f "$FAKE/files-fail" ] || { echo "gh: HTTP 502" >&2; exit 1; }; cat "$FAKE/files.json" ;;
@@ -83,6 +86,9 @@ case "$1 $2" in
          fi ;;
     esac ;;
   "api repos/acme/app/compare/"*) cat "$FAKE/compare" 2>/dev/null || echo ahead ;;
+  "api repos/acme/app/issues/7/comments"*)   # engsys#220: the REST comments, with the author fields GitHub sets
+    [ ! -f "$FAKE/comments-fail" ] || { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; }
+    cat "$FAKE/comments.json" ;;
   "api repos/acme/app/contents/"*)
     c="${2#repos/acme/app/contents/}"; ref="${c##*\?ref=}"; c="${c%%\?*}"
     c="$(printf '%b' "${c//%/\\x}")"   # the path arrives percent-encoded, one segment at a time
@@ -336,6 +342,123 @@ rc_is "  …a key that is not a string: exit 3, outside the catch" 3
 RC=0; OUT="$(node -e "$KF_JS" "$HERE/../../../lib/yaml.cjs" "$KCFG" 2>&1)" || RC=$?
 rc_is "  …a key that is set: exit 0" 0
 if [ "$OUT" = "$KEY" ]; then ok "  …printing the path"; else bad "  …printing the path" "$OUT"; fi
+
+echo "engsys#220: ready_requirements.security_verdict_app accepts a verdict only from the security App's bot"
+# rest <app slug> <app id> <body>... writes $T/comments.json: one REST comment per body, posted (as GitHub reports it) by that App's
+# bot, with ids 501, 502, ...; and $T/edits.json, GraphQL's edit state of each: never edited, except the 1-based positions in
+# $REST_EDITED (lastEditedAt set) and $REST_CREATED_EDIT (includesCreatedEdit), and none for the positions in $REST_UNLISTED.
+rest() {
+  local slug="$1" id="$2" arr="[]" nodes="[]" b n=0; shift 2
+  for b in "$@"; do
+    n=$((n + 1))
+    arr="$(jq -c --arg b "$b" --arg s "$slug" --argjson i "$id" --argjson c "$((500 + n))" '. + [{id:$c, body:$b, created_at:"2026-10-19T10:00:00Z",
+      updated_at:"2026-10-19T10:00:00Z", user:{login:($s + "[bot]"), type:"Bot", id:(90000 + $i)}, performed_via_github_app:{id:$i, slug:$s, name:$s}}]' <<<"$arr")"
+    case " ${REST_UNLISTED:-} " in *" $n "*) continue ;; esac
+    local le=null ce=false
+    case " ${REST_EDITED:-} " in *" $n "*) le='"2026-10-19T11:00:00Z"' ;; esac
+    case " ${REST_CREATED_EDIT:-} " in *" $n "*) ce=true ;; esac
+    nodes="$(jq -c --argjson c "$((500 + n))" --argjson le "$le" --argjson ce "$ce" '. + [{databaseId:$c, lastEditedAt:$le, includesCreatedEdit:$ce}]' <<<"$nodes")"
+  done
+  printf '%s\n' "$arr" >"$T/comments.json"
+  jq -n -c --argjson n "$nodes" '{data:{repository:{pullRequest:{comments:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:$n}}}}}' >"$T/edits.json"
+}
+ACFG="$T/mm-app.yml"
+printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n  security_verdict_app: acme-security\n  security_verdict_app_id: 3001\n' "$KEY" >"$ACFG"
+files README.md; view "$GOOD"
+rest acme-security 3001 "$GOOD"; : >"$T/gh.log"
+run --config "$ACFG"
+rc_is "positive control: a signed PASS posted by the security App's bot passes (the App alone turns the check on)" 0
+has "  …verified" '"state": "verified"'
+grep -q 'issues/7/comments' "$T/gh.log" && ok "  …the comments were read over REST" || bad "  …the comments were read over REST" "$(cat "$T/gh.log")"
+rest acme-fleet 2002 "$GOOD"
+run --config "$ACFG"
+rc_is "the same signed PASS posted with the shared fleet App token is rejected" 1
+has "  …as verdict_not_from_security_app" "verdict_not_from_security_app"
+hasnt "  …never as verified" '"state": "verified"'
+files "services/dashboard/app/(auth)/login/page.tsx"
+printf 'security_sensitive_globs:\n  - services/dashboard/app/(auth)/**\n' >>"$ACFG"
+run --config "$ACFG"
+rc_is "…and on a PR that requires a verdict it asks for a review (exit 3), it never passes" 3
+has "  …no_valid_verdict" "no_valid_verdict"
+rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "  …the security App's PASS satisfies the requirement (positive control)" 0
+rest acme-security 3001 "$UNSIGNED"
+run --config "$ACFG"
+rc_is "the HMAC stays a second layer: an unsigned PASS from the security App's bot does not satisfy it" 3
+files README.md
+rest acme-security 3001 "$(sign "$OTHER_KEY" "$HEAD_SHA" PASS 'No findings.')"
+run --config "$ACFG"
+rc_is "  …nor one signed with another key" 1
+has "  …forged_or_unsigned" "forged_or_unsigned"
+rest acme-security 4004 "$GOOD"
+run --config "$ACFG"
+rc_is "an App with the same slug but another id is rejected" 1
+rest acme-security 3001 "$GOOD"; touch "$T/comments-fail"
+run --config "$ACFG"
+rc_is "an unreadable comment list fails closed" 1
+has "  …security_verdict_comments_unreadable" "security_verdict_comments_unreadable"
+rm -f "$T/comments-fail"
+printf 'repo: acme/app\nready_requirements:\n  security_verdict_app: acme-other\n' >"$T/mm-app2.yml"
+ENGSYS_MM_CONFIG="$T/mm-app2.yml" run --config "$ACFG"
+rc_is "two configs naming different security Apps: rc 1" 1
+has "  …security_config_unreadable, naming both" "the security App is"
+for bad in 'acme-security[bot]' '[a, b]' '-x'; do
+  printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n  security_verdict_app: %s\n' "$KEY" "$bad" >"$T/mm-app3.yml"
+  run --config "$T/mm-app3.yml"
+  rc_is "security_verdict_app '$bad' is refused (rc 1)" 1
+  has "  …not an App slug" "not an App slug"
+done
+printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n  security_verdict_app_id: 3001\n' "$KEY" >"$T/mm-app4.yml"
+run --config "$T/mm-app4.yml"
+rc_is "an App id without an App slug is refused (rc 1)" 1
+printf 'repo: acme/app\nready_requirements:\n  security_verdict_key_file: %s\n  security_verdict_app: acme-security\n  security_verdict_app_id: x\n' "$KEY" >"$T/mm-app5.yml"
+run --config "$T/mm-app5.yml"
+rc_is "an App id that is not a number is refused (rc 1)" 1
+mkdir -p "$T/acwd/.claude"; printf 'repo: acme/app\nready_requirements:\n  security_verdict_app: acme-fleet\n' >"$T/acwd/.claude/merge-monster.yml"
+rest acme-security 3001 "$GOOD"; view "$GOOD"
+RC=0; OUT="$(cd "$T/acwd" && bash "$HERE/mm-preflight.sh" --repo acme/app --pr 7 --config "$KCFG" 2>&1)" || RC=$?
+rc_is "the working directory's config cannot name the security App (it would pick who a verdict is trusted from)" 0
+hasnt "  …so no author check ran" "verdict_not_from_security_app"
+echo "engsys#220 review: a security-bot verdict that was ever edited fails the gate (GitHub keeps the original author on an edit)"
+files README.md; view "$GOOD"
+REST_EDITED=1 rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "the bot's comment, edited into a validly signed PASS, is rejected" 1
+has "  …as verdict_comment_edited" "verdict_comment_edited"
+hasnt "  …never as verified" '"state": "verified"'
+grep -q 'lastEditedAt' "$T/gh.log" && ok "  …the edit state was read over GraphQL" || bad "  …the edit state was read over GraphQL" "$(tail -3 "$T/gh.log")"
+REST_CREATED_EDIT=1 rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "includesCreatedEdit alone also counts as edited" 1
+has "  …verdict_comment_edited" "verdict_comment_edited"
+FIND_SEC="$(sign "$KEY" "$HEAD_SHA" FINDINGS 'Finding: F1.' 5)"
+REST_EDITED=2 rest acme-security 3001 "$(sign "$KEY" "$HEAD_SHA" PASS 'No findings.' 60)" "$FIND_SEC"
+run --config "$ACFG"
+rc_is "an edit to a later FINDINGS cannot revive an earlier PASS" 1
+has "  …verdict_comment_edited" "verdict_comment_edited"
+REST_UNLISTED=1 rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "a comment GraphQL does not list (edit state unknown) fails closed" 1
+has "  …verdict_edit_state_unknown" "verdict_edit_state_unknown"
+rest acme-security 3001 "$GOOD"; touch "$T/edits-fail"
+run --config "$ACFG"
+rc_is "an unreadable edit state fails closed" 1
+has "  …security_verdict_comments_unreadable" "security_verdict_comments_unreadable"
+rm -f "$T/edits-fail"
+echo '{"data":null,"errors":[{"message":"x"}]}' >"$T/edits.json"
+run --config "$ACFG"
+rc_is "a GraphQL error answer fails closed" 1
+has "  …security_verdict_comments_unreadable" "security_verdict_comments_unreadable"
+rest acme-security 3001 "$GOOD"
+run --config "$ACFG"
+rc_is "positive control: the same comment, never edited, passes" 0
+has "  …verified" '"state": "verified"'
+echo "engsys#220: unset everywhere, the verdict check is the one from before"
+rest acme-fleet 2002 "$GOOD"; : >"$T/gh.log"
+run --config "$KCFG"
+rc_is "a signed PASS from the fleet App's bot passes as before" 0
+grep -q 'issues/7/comments' "$T/gh.log" && bad "  …and no REST comment read happens" "$(cat "$T/gh.log")" || ok "  …and no REST comment read happens"
 view
 view
 # a large PR: patch bodies of several MB per page must not reach an argument list (E2BIG)

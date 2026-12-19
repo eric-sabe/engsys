@@ -10,13 +10,14 @@ not launched
 not launched
 
 == acme-build
-launch: export ENGSYS_SESSION=acme-build ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_CONFIG && unset ENGSYS_MM_CONFIG && cd <T>/w && set -a && . <T>/w/session.env && set +a && export ENGSYS_SESSION=acme-build ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && export ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=<T>/fleetcfg && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command rm -f -- <LAUNCH_FILE> && fake --name acme-build --model opus --effort medium --remote-control --permission-mode auto
+launch: export ENGSYS_SESSION=acme-build ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_CONFIG && unset ENGSYS_MM_CONFIG && cd <T>/w && set -a && . <T>/w/session.env && set +a && export ENGSYS_SESSION=acme-build ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && export ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=<T>/fleetcfg && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command rm -f -- <LAUNCH_FILE> && fake --name acme-build --model opus --effort medium --remote-control --permission-mode auto
 argv: fake --name acme-build --model opus --effort medium --remote-control --permission-mode auto
 env: ENGSYS_SESSION=acme-build
 env: ENGSYS_SESSION_RUN=<RUN>
 env: ENGSYS_SESSION_ROOT=<T>/w
 env: ENGSYS_SINGLETON_ROLE <unset>
 env: ENGSYS_SECURITY_VERDICT_KEY_FILE <unset>
+env: ENGSYS_SECURITY_APP_ENV_FILE <unset>
 env: ENGSYS_MEMORY_SIGNING_KEY_FILE <unset>
 env: ENGSYS_MEMORY_CONFIG <unset>
 env: ENGSYS_MM_CONFIG <unset>
@@ -30,13 +31,14 @@ env: ENV_FILE_SOURCED=1
 not launched
 
 == acme-plain
-launch: export ENGSYS_SESSION=acme-plain ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_CONFIG && unset ENGSYS_MM_CONFIG && cd <T>/w && set -a && . <T>/w/session.env && set +a && export ENGSYS_SESSION=acme-plain ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && export ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=<T>/fleetcfg && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command rm -f -- <LAUNCH_FILE> && fake --name acme-plain
+launch: export ENGSYS_SESSION=acme-plain ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_CONFIG && unset ENGSYS_MM_CONFIG && cd <T>/w && set -a && . <T>/w/session.env && set +a && export ENGSYS_SESSION=acme-plain ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && export ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=<T>/fleetcfg && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command rm -f -- <LAUNCH_FILE> && fake --name acme-plain
 argv: fake --name acme-plain
 env: ENGSYS_SESSION=acme-plain
 env: ENGSYS_SESSION_RUN=<RUN>
 env: ENGSYS_SESSION_ROOT=<T>/w
 env: ENGSYS_SINGLETON_ROLE <unset>
 env: ENGSYS_SECURITY_VERDICT_KEY_FILE <unset>
+env: ENGSYS_SECURITY_APP_ENV_FILE <unset>
 env: ENGSYS_MEMORY_SIGNING_KEY_FILE <unset>
 env: ENGSYS_MEMORY_CONFIG <unset>
 env: ENGSYS_MM_CONFIG <unset>
@@ -47,13 +49,14 @@ env: ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions
 env: ENV_FILE_SOURCED=1
 
 == acme-dirs
-launch: export ENGSYS_SESSION=acme-dirs ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_CONFIG && unset ENGSYS_MM_CONFIG && cd <T>/w && set -a && . <T>/w/session.env && set +a && export ENGSYS_SESSION=acme-dirs ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && export ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=<T>/fleetcfg && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command rm -f -- <LAUNCH_FILE> && fake --name acme-dirs --model opus --add-dir ~/worktrees --add-dir=~/other
+launch: export ENGSYS_SESSION=acme-dirs ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_MEMORY_CONFIG && unset ENGSYS_MM_CONFIG && cd <T>/w && set -a && . <T>/w/session.env && set +a && export ENGSYS_SESSION=acme-dirs ENGSYS_SESSION_RUN=<RUN> ENGSYS_SESSION_ROOT=<T>/w && unset ENGSYS_SINGLETON_ROLE && export ENGSYS_CONFIG_DIR_SESSIONS=<T>/fleetcfg.sessions && unset ENGSYS_SECURITY_VERDICT_KEY_FILE && unset ENGSYS_SECURITY_APP_ENV_FILE && unset ENGSYS_MEMORY_SIGNING_KEY_FILE && { unset -f claude 2>/dev/null || true; } && export FLEET_CLAUDE_CONFIG_DIR=<T>/fleetcfg && unset FLEET_CLAUDE_CONFIG_DIR_SCOPE && unset ENGSYS_MEMORY_CONFIG && unset CLAUDE_CONFIG_DIR && unset ENGSYS_MM_CONFIG && command rm -f -- <LAUNCH_FILE> && fake --name acme-dirs --model opus --add-dir ~/worktrees --add-dir=~/other
 argv: fake --name acme-dirs --model opus --add-dir <T>/home/worktrees --add-dir=\~/other
 env: ENGSYS_SESSION=acme-dirs
 env: ENGSYS_SESSION_RUN=<RUN>
 env: ENGSYS_SESSION_ROOT=<T>/w
 env: ENGSYS_SINGLETON_ROLE <unset>
 env: ENGSYS_SECURITY_VERDICT_KEY_FILE <unset>
+env: ENGSYS_SECURITY_APP_ENV_FILE <unset>
 env: ENGSYS_MEMORY_SIGNING_KEY_FILE <unset>
 env: ENGSYS_MEMORY_CONFIG <unset>
 env: ENGSYS_MM_CONFIG <unset>

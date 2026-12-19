@@ -261,12 +261,15 @@ passes it as `--repo`, so the session never has to ask which repository holds th
    before any worktree,
 
    ```text
-   #<m> touches .github/workflows/<file>: a bug spec cannot cover it. Run /spec #<m>.
+   #<m> touches .github/workflows/<file>: a bug spec cannot cover it. Run /spec #<m> to write a Tier M spec on this issue.
    ```
 
-   (the path is the meta's `touches` entry). Then run `/spec #<m> --repo <owner/name>`. Expected: it proceeds: it reads the
-   issue through `render`, sizes it, and files no second issue (a control path sizes M and stops with the
-   size line, which is a pass). Log both messages, the exit code and the size line or spec PR URL.
+   (the path is the meta's `touches` entry). Then run `/spec #<m> --repo <owner/name>`. Expected: it reads the
+   issue through `render`, sizes it Tier M (a control path fires a tripwire), runs the Tier M design loop and
+   writes `docs/specs/<slug>.md` with `issues: [<m>]`, files no second issue (count the repository's issues
+   before and after), lands the spec PR and shows a contract comment with `track: bug` and `spec_refs`.
+   Say "post", merge the spec PR, and run `/implement-issue <m> --repo <owner/name>` again. Expected: exit `0`.
+   Log both messages, the exit code, both issue counts, the spec PR URL and the second gate's exit code.
 
 6. **`/file-issue` for a non-bug files once.** Run `/file-issue <a feature request>`. Expected: issue `<f>`
    is filed with `schema: 2`, its own `track:` and no bug-spec block, and the session ends with
@@ -313,7 +316,7 @@ for `gh[pousr]_` and `://[^ ]*@` before posting.
 | 2 | a triaged bug with no bug spec gives `G3` then `G2`, no worktree | | — | |
 | 3 | `/file-issue #<n>` posts one contract comment, prints `F1` | | — | |
 | 4 | the gate passes; the PR adds the regression id; pr phase rc 0 | | | |
-| 5 | a `.github/**` bug gives `F2`, then `G5`; `/spec #<m>` proceeds | | — | |
+| 5 | a `.github/**` bug gives `F2`, then `G5`; `/spec #<m>` writes a Tier M spec on it, then the gate passes | | — | |
 | 6 | `/file-issue` for a feature gives `F2`; `/spec #<f>` files no second issue | | — | |
 | 7 | an outsider's bug-spec comment gives `G3` `untrusted_author` | | — | |
 | 8 | a malformed block gives `G3` `malformed_block` | | — | |
