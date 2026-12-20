@@ -54,12 +54,12 @@ Commands:
       Scaffold engsys.config.yaml in <path> (default: current dir) from the
       bundled example. Handy after \`npm install -g engsys\`, where you don't
       have the repo's example file to copy. Edit it, then run \`install\`.
-  install --into <path> [--config <file>] [--harness claude|copilot|antigravity|all] [--dry-run] [--force]
+  install --into <path> [--config <file>] [--harness claude|copilot|antigravity|all|<name>,<name>] [--dry-run] [--force]
       First-time materialization. Adopts existing infra: backs up a foreign
       CLAUDE.md (folding it into project facts), merges settings/.mcp.json,
       preserves the project's own agents, and imports Copilot/Cursor config.
       Re-running over an existing install behaves as update.
-  update  --into <path> [--config <file>] [--harness claude|copilot|antigravity|all] [--dry-run]
+  update  --into <path> [--config <file>] [--harness claude|copilot|antigravity|all|<name>,<name>] [--dry-run]
       Re-render from current engsys + config. Preserves CLAUDE.md project facts
       and hand-added permissions; prunes files orphaned by deselected packs.
   verify  --into <path>
@@ -276,9 +276,10 @@ function main() {
   if (cmd === 'uninstall') {
     if (!args.into) { console.error('error: --into <path> is required'); process.exit(1); }
     const into = path.resolve(args.into);
-    const r = runUninstall({ into, dryRun: args.dryRun });
     const tag = args.dryRun ? ' (dry run — nothing written)' : '';
     console.log(`engsys uninstall${tag} → ${into}`);
+    // #536: a warning about a rollback copy prints before uninstall restores it.
+    const r = runUninstall({ into, dryRun: args.dryRun, onWarning: (w) => console.log(`  ! ${w}`) });
     console.log(`  removed ${r.removed.length} engsys file(s), restored ${r.restored.length} original(s).`);
     for (const w of r.warnings || []) console.log(`  ! ${w}`);
     if (!r.hadManifest) console.log('  note: no rollback manifest found — removed engsys files but had no snapshot to restore.');

@@ -1,16 +1,43 @@
 ---
 name: pre-push
-description: Run the project's diff-aware pre-push gate before pushing — builds, lints, and tests only what changed. Use when the user says "run precheck", "pre-push check", or "validate before push".
+description: Run the project's pre-push gate before pushing, using its diff-aware precheck or the CLAUDE.md gate commands (build, lint, format, test, plus path-gated checks for migrations, IaC and containers). Use for /pre-push, or when the user says "run precheck", "pre-push check", or "validate before push".
 ---
 
 # Pre-push Gate
 
-Trigger: user says "run precheck", "pre-push check", "validate before push", or equivalent.
+Trigger: `/pre-push` (`/engsys:pre-push` in plugin mode), or the user says "run precheck", "pre-push
+check", "validate before push", or equivalent. **Don't push if any step fails**; fix locally first.
+
+## Running the gate
+
+The project defines the gate commands: `CLAUDE.md` § Pre-push gate (the Project facts) and, where present,
+a `precheck` or `pre-push` task that the local pre-push hook runs. This skill is the discipline; the
+project supplies the commands.
+
+1. **Identify the touched paths** against the default branch, `refs/remotes/origin/<default>`
+   (`<default>` is the start gate's recorded `base.default_branch`; never a typed `origin/main`):
+
+   ```bash
+   git diff --name-only refs/remotes/origin/<default>...HEAD
+   ```
+
+2. **Run the core gate.** If the project has a single precheck entrypoint, run it; it is usually
+   diff-driven (§ The Contract). Otherwise run the core gate by hand from `CLAUDE.md`, which mirrors CI:
+   build or typecheck, lint, format check, unit tests.
+3. **Then run each path-gated check the touched paths call for**, whichever way step 2 ran. Skip a
+   check only when the precheck's output shows it already ran that check for this diff:
+   - Database migrations touched: build the data layer and apply the migration against a local
+     database, to confirm the SQL and schema apply cleanly.
+   - Infrastructure-as-code touched: run the project's IaC validate, synth or plan step (whatever the
+     active stack's skill pack defines).
+   - A container build file touched: smoke-build the image. A build failure (a missing COPY, a bad
+     layer) blocks the push; runtime env or database errors when running the image are expected and fine.
+4. Report each step as green or red. All green clears the push.
 
 ## The Contract
 
 Run the project's pre-push gate from the repo root before every `git push`. The gate is a
-**diff-aware contract**: it inspects `git diff origin/main...HEAD`, then runs only the checks
+**diff-aware contract**: it inspects the branch diff against the default branch, then runs only the checks
 relevant to the files that changed. It should be enforced by a `pre-push` git hook so it runs
 automatically on `git push`. Run it manually if you want early feedback before committing.
 
@@ -35,7 +62,7 @@ what the diff touched. Each project defines its own table — the shape is alway
 | -------------------------------------- | ------------------------------------------------------ |
 | Any                                    | build + lint (always)                                  |
 | Source files                           | + unit tests                                           |
-| Data/schema/migration files           | + codegen + dependent-package builds                   |
+| Data/schema/migration files           | + codegen + package builds + apply to a local DB       |
 | End-to-end / integration spec files    | + e2e for the changed specs only                       |
 | Test-harness / matrix config           | + full e2e suite (harness change can affect all specs) |
 | UI / frontend source                   | + browser/e2e suite                                    |
