@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-21T06:22:01.885Z",
+  "generatedAt": "2026-12-22T06:17:08.983Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-21",
+    "to": "2026-12-22",
     "bucket": "week"
   },
   "repoCount": 56,
   "totals": {
-    "issuesOpened": 5156,
-    "issuesClosed": 4647,
-    "commits": 9162,
-    "prsMerged": 2941,
-    "locAdded": 6172283,
-    "locRemoved": 885630
+    "issuesOpened": 5177,
+    "issuesClosed": 4670,
+    "commits": 9201,
+    "prsMerged": 2966,
+    "locAdded": 6199272,
+    "locRemoved": 904537
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1187,14 +1187,14 @@
     },
     {
       "weekStart": "2026-12-21",
-      "issuesOpened": 1,
-      "issuesClosed": 1,
-      "commits": 14,
-      "prsMerged": 4,
-      "locAdded": 5925,
-      "locRemoved": 415,
-      "locAddedViaPR": 4763,
-      "locAddedDirect": 1162,
+      "issuesOpened": 22,
+      "issuesClosed": 24,
+      "commits": 53,
+      "prsMerged": 29,
+      "locAdded": 32914,
+      "locRemoved": 19322,
+      "locAddedViaPR": 30470,
+      "locAddedDirect": 2444,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
       "agentCommits": 0,
@@ -1569,7 +1569,8 @@
     "2026-12-18": 210,
     "2026-12-19": 76,
     "2026-12-20": 16,
-    "2026-12-21": 14
+    "2026-12-21": 43,
+    "2026-12-22": 10
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -1611,11 +1612,11 @@
     "2026-11-25": 2
   },
   "languages": {
-    "TypeScript": 52513887,
-    "Python": 37242486,
+    "TypeScript": 53221606,
+    "Python": 37416498,
     "JavaScript": 21623031,
-    "Shell": 8782644,
-    "HTML": 8756125,
+    "Shell": 8785328,
+    "HTML": 8781954,
     "Kotlin": 5354722,
     "Java": 4319841,
     "PLpgSQL": 4006644,
@@ -13207,10 +13208,10 @@
       "totals": {
         "issuesOpened": 0,
         "issuesClosed": 0,
-        "commits": 1,
+        "commits": 2,
         "prsMerged": 0,
-        "locAdded": 1,
-        "locRemoved": 0
+        "locAdded": 777,
+        "locRemoved": 93
       },
       "series": [
         {
@@ -14219,13 +14220,35 @@
           "agentPrsReviewedByYou": 0,
           "agentLocAdded": 0,
           "agentLocRemoved": 0
+        },
+        {
+          "weekStart": "2026-12-21",
+          "issuesOpened": 0,
+          "issuesClosed": 0,
+          "commits": 1,
+          "prsMerged": 0,
+          "locAdded": 776,
+          "locRemoved": 93,
+          "locAddedViaPR": 0,
+          "locAddedDirect": 776,
+          "agentIssuesOpened": 0,
+          "agentIssuesClosed": 0,
+          "agentCommits": 0,
+          "agentPrsMerged": 0,
+          "agentPrsMergedByYou": 0,
+          "agentPrsReviewedByYou": 0,
+          "agentLocAdded": 0,
+          "agentLocRemoved": 0
         }
       ],
       "daily": {
-        "2026-09-28": 1
+        "2026-09-28": 1,
+        "2026-12-21": 1
       },
       "agentDaily": {},
-      "languages": {}
+      "languages": {
+        "Python": 174012
+      }
     },
     {
       "_id": "4c8df26d",
@@ -16392,12 +16415,12 @@
       "_id": "451b3e1e",
       "alias": "Lazy Kangaroo",
       "totals": {
-        "issuesOpened": 0,
-        "issuesClosed": 0,
-        "commits": 46,
-        "prsMerged": 10,
-        "locAdded": 11123,
-        "locRemoved": 1194
+        "issuesOpened": 3,
+        "issuesClosed": 3,
+        "commits": 50,
+        "prsMerged": 12,
+        "locAdded": 11227,
+        "locRemoved": 1249
       },
       "series": [
         {
@@ -17428,13 +17451,13 @@
         },
         {
           "weekStart": "2026-12-21",
-          "issuesOpened": 0,
-          "issuesClosed": 0,
-          "commits": 2,
-          "prsMerged": 1,
-          "locAdded": 1650,
-          "locRemoved": 346,
-          "locAddedViaPR": 1650,
+          "issuesOpened": 3,
+          "issuesClosed": 3,
+          "commits": 6,
+          "prsMerged": 3,
+          "locAdded": 1754,
+          "locRemoved": 401,
+          "locAddedViaPR": 1754,
           "locAddedDirect": 0,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -17451,11 +17474,11 @@
         "2026-07-07": 6,
         "2026-06-04": 1,
         "2026-05-31": 24,
-        "2026-12-21": 2
+        "2026-12-21": 6
       },
       "agentDaily": {},
       "languages": {
-        "Shell": 175479,
+        "Shell": 178163,
         "PowerShell": 118352
       }
     },
@@ -20637,10 +20660,10 @@
       "totals": {
         "issuesOpened": 0,
         "issuesClosed": 0,
-        "commits": 23,
+        "commits": 24,
         "prsMerged": 6,
-        "locAdded": 18919,
-        "locRemoved": 1556
+        "locAdded": 18941,
+        "locRemoved": 18910
       },
       "series": [
         {
@@ -21649,6 +21672,25 @@
           "agentPrsReviewedByYou": 0,
           "agentLocAdded": 0,
           "agentLocRemoved": 0
+        },
+        {
+          "weekStart": "2026-12-21",
+          "issuesOpened": 0,
+          "issuesClosed": 0,
+          "commits": 1,
+          "prsMerged": 0,
+          "locAdded": 22,
+          "locRemoved": 17354,
+          "locAddedViaPR": 0,
+          "locAddedDirect": 22,
+          "agentIssuesOpened": 0,
+          "agentIssuesClosed": 0,
+          "agentCommits": 0,
+          "agentPrsMerged": 0,
+          "agentPrsMergedByYou": 0,
+          "agentPrsReviewedByYou": 0,
+          "agentLocAdded": 0,
+          "agentLocRemoved": 0
         }
       ],
       "daily": {
@@ -21661,12 +21703,12 @@
         "2026-06-22": 2,
         "2026-06-11": 1,
         "2025-11-20": 1,
-        "2025-11-04": 2
+        "2025-11-04": 2,
+        "2026-12-21": 1
       },
       "agentDaily": {},
       "languages": {
-        "Rust": 384789,
-        "HTML": 315680
+        "HTML": 819
       }
     },
     {
@@ -29089,10 +29131,10 @@
       "totals": {
         "issuesOpened": 0,
         "issuesClosed": 0,
-        "commits": 37,
+        "commits": 38,
         "prsMerged": 0,
-        "locAdded": 44433,
-        "locRemoved": 10011
+        "locAdded": 44909,
+        "locRemoved": 10646
       },
       "series": [
         {
@@ -30139,6 +30181,25 @@
           "agentPrsReviewedByYou": 0,
           "agentLocAdded": 0,
           "agentLocRemoved": 0
+        },
+        {
+          "weekStart": "2026-12-21",
+          "issuesOpened": 0,
+          "issuesClosed": 0,
+          "commits": 1,
+          "prsMerged": 0,
+          "locAdded": 476,
+          "locRemoved": 635,
+          "locAddedViaPR": 0,
+          "locAddedDirect": 476,
+          "agentIssuesOpened": 0,
+          "agentIssuesClosed": 0,
+          "agentCommits": 0,
+          "agentPrsMerged": 0,
+          "agentPrsMergedByYou": 0,
+          "agentPrsReviewedByYou": 0,
+          "agentLocAdded": 0,
+          "agentLocRemoved": 0
         }
       ],
       "daily": {
@@ -30150,7 +30211,8 @@
         "2026-02-08": 17,
         "2026-02-07": 1,
         "2026-11-14": 5,
-        "2026-11-13": 1
+        "2026-11-13": 1,
+        "2026-12-21": 1
       },
       "agentDaily": {},
       "languages": {
@@ -40511,12 +40573,12 @@
       "_id": "3d97c371",
       "alias": "Restless Newt",
       "totals": {
-        "issuesOpened": 52,
-        "issuesClosed": 43,
-        "commits": 36,
-        "prsMerged": 18,
-        "locAdded": 409772,
-        "locRemoved": 2064
+        "issuesOpened": 70,
+        "issuesClosed": 63,
+        "commits": 66,
+        "prsMerged": 41,
+        "locAdded": 435375,
+        "locRemoved": 2827
       },
       "series": [
         {
@@ -41547,13 +41609,13 @@
         },
         {
           "weekStart": "2026-12-21",
-          "issuesOpened": 1,
-          "issuesClosed": 1,
-          "commits": 6,
-          "prsMerged": 3,
-          "locAdded": 3217,
-          "locRemoved": 46,
-          "locAddedViaPR": 3113,
+          "issuesOpened": 19,
+          "issuesClosed": 21,
+          "commits": 36,
+          "prsMerged": 26,
+          "locAdded": 28820,
+          "locRemoved": 809,
+          "locAddedViaPR": 28716,
           "locAddedDirect": 104,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -41567,18 +41629,19 @@
       ],
       "daily": {
         "2026-02-07": 2,
-        "2026-12-21": 6,
         "2026-12-20": 15,
         "2026-12-19": 5,
         "2026-12-18": 5,
-        "2026-12-17": 3
+        "2026-12-17": 3,
+        "2026-12-22": 10,
+        "2026-12-21": 26
       },
       "agentDaily": {},
       "languages": {
-        "TypeScript": 5824946,
+        "TypeScript": 6532665,
         "JavaScript": 3718314,
         "Shell": 2236790,
-        "HTML": 48167,
+        "HTML": 73616,
         "Go Template": 9348
       }
     },
@@ -51093,10 +51156,10 @@
       "totals": {
         "issuesOpened": 0,
         "issuesClosed": 0,
-        "commits": 1,
+        "commits": 3,
         "prsMerged": 0,
-        "locAdded": 12,
-        "locRemoved": 0
+        "locAdded": 20,
+        "locRemoved": 7
       },
       "series": [
         {
@@ -51155,14 +51218,35 @@
           "agentPrsReviewedByYou": 0,
           "agentLocAdded": 0,
           "agentLocRemoved": 0
+        },
+        {
+          "weekStart": "2026-12-21",
+          "issuesOpened": 0,
+          "issuesClosed": 0,
+          "commits": 2,
+          "prsMerged": 0,
+          "locAdded": 8,
+          "locRemoved": 7,
+          "locAddedViaPR": 0,
+          "locAddedDirect": 8,
+          "agentIssuesOpened": 0,
+          "agentIssuesClosed": 0,
+          "agentCommits": 0,
+          "agentPrsMerged": 0,
+          "agentPrsMergedByYou": 0,
+          "agentPrsReviewedByYou": 0,
+          "agentLocAdded": 0,
+          "agentLocRemoved": 0
         }
       ],
       "daily": {
-        "2026-11-30": 1
+        "2026-11-30": 1,
+        "2026-12-21": 2
       },
       "agentDaily": {},
       "languages": {
-        "HTML": 248
+        "Rust": 384789,
+        "HTML": 315489
       }
     },
     {
