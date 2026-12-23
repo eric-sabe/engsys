@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-22T06:17:08.983Z",
+  "generatedAt": "2026-12-23T06:16:16.272Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-22",
+    "to": "2026-12-23",
     "bucket": "week"
   },
   "repoCount": 56,
   "totals": {
-    "issuesOpened": 5177,
-    "issuesClosed": 4670,
-    "commits": 9201,
-    "prsMerged": 2966,
-    "locAdded": 6199272,
-    "locRemoved": 904537
+    "issuesOpened": 5181,
+    "issuesClosed": 4674,
+    "commits": 9226,
+    "prsMerged": 2991,
+    "locAdded": 6221085,
+    "locRemoved": 905537
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1187,13 +1187,13 @@
     },
     {
       "weekStart": "2026-12-21",
-      "issuesOpened": 22,
-      "issuesClosed": 24,
-      "commits": 53,
-      "prsMerged": 29,
-      "locAdded": 32914,
-      "locRemoved": 19322,
-      "locAddedViaPR": 30470,
+      "issuesOpened": 26,
+      "issuesClosed": 28,
+      "commits": 78,
+      "prsMerged": 54,
+      "locAdded": 54727,
+      "locRemoved": 20322,
+      "locAddedViaPR": 52283,
       "locAddedDirect": 2444,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
@@ -1570,7 +1570,8 @@
     "2026-12-19": 76,
     "2026-12-20": 16,
     "2026-12-21": 43,
-    "2026-12-22": 10
+    "2026-12-22": 28,
+    "2026-12-23": 7
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -1612,11 +1613,11 @@
     "2026-11-25": 2
   },
   "languages": {
-    "TypeScript": 53221606,
+    "TypeScript": 53910949,
     "Python": 37416498,
     "JavaScript": 21623031,
+    "HTML": 8824347,
     "Shell": 8785328,
-    "HTML": 8781954,
     "Kotlin": 5354722,
     "Java": 4319841,
     "PLpgSQL": 4006644,
@@ -1626,7 +1627,7 @@
     "Swift": 911634,
     "TeX": 885575,
     "Go": 786972,
-    "CSS": 574217,
+    "CSS": 594015,
     "C++": 376174,
     "HCL": 214919,
     "PowerShell": 136081,
@@ -40573,12 +40574,12 @@
       "_id": "3d97c371",
       "alias": "Restless Newt",
       "totals": {
-        "issuesOpened": 70,
-        "issuesClosed": 63,
-        "commits": 66,
-        "prsMerged": 41,
-        "locAdded": 435375,
-        "locRemoved": 2827
+        "issuesOpened": 74,
+        "issuesClosed": 67,
+        "commits": 91,
+        "prsMerged": 66,
+        "locAdded": 457188,
+        "locRemoved": 3827
       },
       "series": [
         {
@@ -41609,13 +41610,13 @@
         },
         {
           "weekStart": "2026-12-21",
-          "issuesOpened": 19,
-          "issuesClosed": 21,
-          "commits": 36,
-          "prsMerged": 26,
-          "locAdded": 28820,
-          "locRemoved": 809,
-          "locAddedViaPR": 28716,
+          "issuesOpened": 23,
+          "issuesClosed": 25,
+          "commits": 61,
+          "prsMerged": 51,
+          "locAdded": 50633,
+          "locRemoved": 1809,
+          "locAddedViaPR": 50529,
           "locAddedDirect": 104,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
@@ -41633,15 +41634,17 @@
         "2026-12-19": 5,
         "2026-12-18": 5,
         "2026-12-17": 3,
-        "2026-12-22": 10,
+        "2026-12-23": 7,
+        "2026-12-22": 28,
         "2026-12-21": 26
       },
       "agentDaily": {},
       "languages": {
-        "TypeScript": 6532665,
+        "TypeScript": 7222008,
         "JavaScript": 3718314,
         "Shell": 2236790,
-        "HTML": 73616,
+        "HTML": 116009,
+        "CSS": 19798,
         "Go Template": 9348
       }
     },
