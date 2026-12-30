@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-29T06:16:33.637Z",
+  "generatedAt": "2026-12-30T06:16:35.288Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-29",
+    "to": "2026-12-30",
     "bucket": "week"
   },
   "repoCount": 56,
   "totals": {
-    "issuesOpened": 5228,
-    "issuesClosed": 4723,
-    "commits": 9275,
-    "prsMerged": 3032,
-    "locAdded": 6286842,
-    "locRemoved": 908901
+    "issuesOpened": 5229,
+    "issuesClosed": 4725,
+    "commits": 9277,
+    "prsMerged": 3033,
+    "locAdded": 6287130,
+    "locRemoved": 909125
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1206,14 +1206,14 @@
     },
     {
       "weekStart": "2026-12-28",
-      "issuesOpened": 0,
-      "issuesClosed": 0,
-      "commits": 0,
-      "prsMerged": 0,
-      "locAdded": 0,
-      "locRemoved": 0,
-      "locAddedViaPR": 0,
-      "locAddedDirect": 0,
+      "issuesOpened": 1,
+      "issuesClosed": 2,
+      "commits": 2,
+      "prsMerged": 1,
+      "locAdded": 288,
+      "locRemoved": 224,
+      "locAddedViaPR": 28,
+      "locAddedDirect": 260,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
       "agentCommits": 0,
@@ -1594,7 +1594,8 @@
     "2026-12-24": 20,
     "2026-12-25": 6,
     "2026-12-26": 4,
-    "2026-12-27": 9
+    "2026-12-27": 9,
+    "2026-12-29": 2
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -40692,12 +40693,12 @@
       "_id": "3d97c371",
       "alias": "Restless Newt",
       "totals": {
-        "issuesOpened": 121,
-        "issuesClosed": 116,
-        "commits": 136,
-        "prsMerged": 107,
-        "locAdded": 522724,
-        "locRemoved": 7181
+        "issuesOpened": 122,
+        "issuesClosed": 118,
+        "commits": 138,
+        "prsMerged": 108,
+        "locAdded": 523012,
+        "locRemoved": 7405
       },
       "series": [
         {
@@ -41747,14 +41748,14 @@
         },
         {
           "weekStart": "2026-12-28",
-          "issuesOpened": 0,
-          "issuesClosed": 0,
-          "commits": 0,
-          "prsMerged": 0,
-          "locAdded": 0,
-          "locRemoved": 0,
-          "locAddedViaPR": 0,
-          "locAddedDirect": 0,
+          "issuesOpened": 1,
+          "issuesClosed": 2,
+          "commits": 2,
+          "prsMerged": 1,
+          "locAdded": 288,
+          "locRemoved": 224,
+          "locAddedViaPR": 28,
+          "locAddedDirect": 260,
           "agentIssuesOpened": 0,
           "agentIssuesClosed": 0,
           "agentCommits": 0,
@@ -41777,7 +41778,8 @@
         "2026-12-24": 17,
         "2026-12-23": 17,
         "2026-12-22": 28,
-        "2026-12-21": 26
+        "2026-12-21": 26,
+        "2026-12-29": 2
       },
       "agentDaily": {},
       "languages": {
