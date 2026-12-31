@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-12-30T06:16:35.288Z",
+  "generatedAt": "2026-12-31T06:16:58.624Z",
   "window": {
     "from": "2025-10-22",
-    "to": "2026-12-30",
+    "to": "2026-12-31",
     "bucket": "week"
   },
-  "repoCount": 56,
+  "repoCount": 57,
   "totals": {
-    "issuesOpened": 5229,
-    "issuesClosed": 4725,
-    "commits": 9277,
-    "prsMerged": 3033,
-    "locAdded": 6287130,
-    "locRemoved": 909125
+    "issuesOpened": 5236,
+    "issuesClosed": 4732,
+    "commits": 9299,
+    "prsMerged": 3047,
+    "locAdded": 6510753,
+    "locRemoved": 910182
   },
   "agentCount": 1,
   "agentTotals": {
@@ -1206,14 +1206,14 @@
     },
     {
       "weekStart": "2026-12-28",
-      "issuesOpened": 1,
-      "issuesClosed": 2,
-      "commits": 2,
-      "prsMerged": 1,
-      "locAdded": 288,
-      "locRemoved": 224,
-      "locAddedViaPR": 28,
-      "locAddedDirect": 260,
+      "issuesOpened": 8,
+      "issuesClosed": 9,
+      "commits": 24,
+      "prsMerged": 15,
+      "locAdded": 223911,
+      "locRemoved": 1281,
+      "locAddedViaPR": 62687,
+      "locAddedDirect": 161224,
       "agentIssuesOpened": 0,
       "agentIssuesClosed": 0,
       "agentCommits": 0,
@@ -1595,7 +1595,8 @@
     "2026-12-25": 6,
     "2026-12-26": 4,
     "2026-12-27": 9,
-    "2026-12-29": 2
+    "2026-12-29": 2,
+    "2026-12-31": 22
   },
   "agentDaily": {
     "2026-09-25": 7,
@@ -1637,26 +1638,26 @@
     "2026-11-25": 2
   },
   "languages": {
-    "TypeScript": 55911302,
+    "TypeScript": 56230251,
     "Python": 37417892,
-    "JavaScript": 21623031,
-    "HTML": 8847622,
-    "Shell": 8794496,
+    "JavaScript": 25274217,
+    "Shell": 11048589,
+    "HTML": 8889690,
     "Kotlin": 5354722,
     "Java": 4319841,
     "PLpgSQL": 4006644,
-    "Rust": 2195768,
+    "Rust": 3061529,
     "Bicep": 1132589,
     "Svelte": 1017111,
     "Swift": 911634,
     "TeX": 885575,
     "Go": 786972,
-    "CSS": 603640,
+    "CSS": 620525,
     "C++": 376174,
     "HCL": 214919,
     "PowerShell": 136081,
     "Dockerfile": 122670,
-    "Go Template": 69885,
+    "Go Template": 79233,
     "BibTeX Style": 57748,
     "C": 27574,
     "AIDL": 27332,
@@ -51680,6 +51681,52 @@
       "languages": {
         "Python": 19441,
         "Shell": 343
+      }
+    },
+    {
+      "_id": "45b64076",
+      "alias": "Happy Flamingo",
+      "totals": {
+        "issuesOpened": 7,
+        "issuesClosed": 7,
+        "commits": 22,
+        "prsMerged": 14,
+        "locAdded": 223623,
+        "locRemoved": 1057
+      },
+      "series": [
+        {
+          "weekStart": "2026-12-28",
+          "issuesOpened": 7,
+          "issuesClosed": 7,
+          "commits": 22,
+          "prsMerged": 14,
+          "locAdded": 223623,
+          "locRemoved": 1057,
+          "locAddedViaPR": 62659,
+          "locAddedDirect": 160964,
+          "agentIssuesOpened": 0,
+          "agentIssuesClosed": 0,
+          "agentCommits": 0,
+          "agentPrsMerged": 0,
+          "agentPrsMergedByYou": 0,
+          "agentPrsReviewedByYou": 0,
+          "agentLocAdded": 0,
+          "agentLocRemoved": 0
+        }
+      ],
+      "daily": {
+        "2026-12-31": 22
+      },
+      "agentDaily": {},
+      "languages": {
+        "JavaScript": 3651186,
+        "Shell": 2254093,
+        "Rust": 865761,
+        "TypeScript": 318949,
+        "HTML": 42068,
+        "CSS": 16885,
+        "Go Template": 9348
       }
     }
   ]
